@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
+import { chromium, webkit, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { fromEnvironment, TEST_APP_ROLE, testDatabaseUrl } from "../server/testing.ts";
 
@@ -199,6 +199,17 @@ export function serverEnv(opts: { port: number; databaseUrl: string; env?: Recor
     IMAGE_DIR: imageDir,
     ...opts.env,
   };
+}
+
+/**
+ * Both taps of a Remove that asks on its own spot
+ * (client/components/AskTwice.tsx). The second one counts only half a
+ * second after the first.
+ */
+export async function tapTwice(button: Locator, tap: (button: Locator) => Promise<void> = (b) => b.click()): Promise<void> {
+  await tap(button);
+  await sleep(600);
+  await tap(button);
 }
 
 export function sleep(ms: number): Promise<void> {

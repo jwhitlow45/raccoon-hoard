@@ -11,7 +11,7 @@ import { color, font, gap, leading, radius, space, weight } from "../lib/theme.t
 /*
  * **Add an image** (docs/design/m4b-images.md, sections 5.5, 5.6 and 8,
  * Appendix C): **Choose a picture**, which opens the device's picker, the
- * types and the size it takes, **Paste its address** with **Add**
+ * types and the size it takes, **Paste a picture's address** with **Add**
  * while the server fetches images by address, and **Cancel**. A sheet from
  * the bottom on a phone and a tablet, and a row under the formatting bar
  * from 1,024 px, as the link field is. Words that refuse a file or an

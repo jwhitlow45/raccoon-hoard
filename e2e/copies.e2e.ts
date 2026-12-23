@@ -449,7 +449,18 @@ describe("unsaved edits kept on the device", () => {
       await page.reload();
       await page.getByText(words).waitFor();
       await editorOf(page).getByText("Before the change.").waitFor();
+      // It asks first, and Cancel keeps the copy and gives the focus back to the button.
       await page.getByRole("button", { name: "Discard my changes" }).tap();
+      const step = page.getByRole("group", { name: "Discard your changes to this page? They can't come back." });
+      await step.waitFor();
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Discard your changes to this page? They can't come back.", "the question has the focus");
+      await layoutOk(page, PHONE, "read-only-discard");
+      await step.getByRole("button", { name: "Cancel" }).tap();
+      await step.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Discard my changes");
+      assert.ok(await copyHolds(page, "Before the change."), "Cancel keeps it");
+      await page.getByRole("button", { name: "Discard my changes" }).tap();
+      await step.getByRole("button", { name: "Discard my changes" }).tap();
       await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
       await waitFor("the stored page", async () => (await editorOf(page).getByText("Before the change.").count()) === 0 || null);
       assert.equal(await page.getByText(words).count(), 0);
@@ -987,6 +998,13 @@ describe("unsaved edits kept on the device", () => {
       await again.getByRole("button", { name: "Copy my text" }).waitFor();
       await layoutOk(again, PHONE, "field-kept-apart");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();
+      const step = again.getByRole("group", { name: "Discard this change to Status? It can't come back." });
+      await step.getByRole("button", { name: "Cancel" }).tap();
+      await again.getByText(words).waitFor();
+      assert.equal((await kept(again)).copies.length, 1, "Cancel keeps it");
+      await again.getByRole("button", { name: "Discard", exact: true }).tap();
+      await layoutOk(again, PHONE, "field-discard");
+      await step.getByRole("button", { name: "Discard", exact: true }).tap();
       await waitFor("the line gone", async () => (await again.getByText(words).count()) === 0 || null);
       await waitFor("the copy deleted", async () => (await kept(again)).copies.length === 0 || null);
     } finally {
@@ -2039,6 +2057,7 @@ describe("unsaved edits kept on the device", () => {
       const actions = page.locator("div", { has: line }).last();
       assert.equal(await actions.getByRole("button", { name: "Copy my text" }).count(), 0);
       await actions.getByRole("button", { name: "Discard", exact: true }).click();
+      await page.getByRole("group", { name: "Discard this change to Class and level? It can't come back." }).getByRole("button", { name: "Discard", exact: true }).click();
       await line.waitFor({ state: "detached" });
     } finally {
       await context.close();

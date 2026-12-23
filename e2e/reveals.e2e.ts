@@ -563,19 +563,19 @@ describe("removing a value that was shared", () => {
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
         // A pages field's last entry removed removes its value, which asks the same.
-        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks", exact: true }));
+        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks from Location, only you", exact: true }));
         const pagesStep = panel.getByRole("group", { name: `${valueWords.remove} Location, only you` });
         await pagesStep.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await press(size, pagesStep.getByRole("button", { name: valueWords.cancel, exact: true }));
         await pagesStep.waitFor({ state: "hidden" });
         assert.ok((await audiences(w.mira.id)).some(([what]) => what === "location"), "Cancel keeps it");
-        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks", exact: true }));
+        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks from Location, only you", exact: true }));
         await press(size, pagesStep.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Location removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "location") || null);
       } finally {
         await done(dm.context);
       }
-      // A value never shared has no history to lose, so Remove asks nothing. One shown and hidden again on this screen does.
+      // A value never shared has no history to lose, so Remove asks on its own spot. One shown and hidden again on this screen opens the step.
       const never = await open(size, `/c/${w.id}/pages/${kestrel.id}`, w.dm);
       try {
         await editorReady(never.page);
@@ -584,7 +584,12 @@ describe("removing a value that was shared", () => {
         // was never trimmed, so it was never shared (B4-FABLE-20).
         await panel.getByText("Not shared yet.", { exact: true }).waitFor();
         await layoutOk(never.page, size, "not-shared-yet");
-        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true }));
+        const once = panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true });
+        await press(size, once);
+        await panel.getByRole("status").filter({ hasText: "Remove? Tap again to remove Class and level, only you." }).waitFor({ state: "attached" });
+        assert.ok((await audiences(kestrel.id)).some(([what]) => what === "class"), "one tap removes nothing");
+        await sleep(600);
+        await press(size, once);
         await waitFor("Class removed", async () => !(await audiences(kestrel.id)).some(([what]) => what === "class") || null);
         assert.equal(await panel.getByText(valueWords.removeValueStep, { exact: true }).count(), 0);
 

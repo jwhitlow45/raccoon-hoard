@@ -13,6 +13,7 @@ import { html, loadTsx, tags } from "./componentTesting.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const { Add, AddLine } = await loadTsx<typeof import("./Add.tsx")>(here("./Add.tsx"));
+const { AskTwiceButton, AskTwiceIcon } = await loadTsx<typeof import("./AskTwice.tsx")>(here("./AskTwice.tsx"));
 const { Button, ButtonLink } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
 const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
@@ -118,6 +119,36 @@ describe("IconButton", () => {
     assert.equal(button.style.color, color.dangerText);
     assert.equal(button.style["border-color"], "transparent");
     assert.equal(tags(html(IconButton, { icon: "close", label: "Close", hangs: false }), "button")[0]!.style["margin-right"], "0");
+  });
+});
+
+describe("AskTwice", () => {
+  test("a Remove at rest wears a bin, says nothing yet, and has the room its question needs", () => {
+    const markup = html(AskTwiceButton, { word: "Revoke", onAct: () => {} });
+    const [button] = tags(markup, "button");
+    assert.ok(markup.includes(BIN));
+    assert.ok(markup.indexOf("Revoke?") < markup.lastIndexOf("Revoke") && markup.includes("visibility:hidden"), "a hidden copy of the longer words holds the width");
+    assert.equal(button?.attributes["aria-label"], undefined);
+    assert.equal(tags(markup, "span").find((s) => s.attributes.role === "status")?.words, "", "the live region is there before it speaks");
+  });
+
+  test("a bin alone names what it removes and from where", () => {
+    const markup = html(AskTwiceIcon, { label: "Remove Ash from Other names", of: "Ash", onAct: () => {} });
+    const [button] = tags(markup, "button");
+    assert.equal(button?.attributes["aria-label"], "Remove Ash from Other names");
+    assert.equal(button.words, "");
+    assert.equal(button.style.color, color.dangerText);
+    assert.ok(markup.includes(BIN));
+  });
+});
+
+describe("an IconButton that asks", () => {
+  test("shows its question in the icon's place and keeps its name", () => {
+    const markup = html(IconButton, { icon: "trash-2", label: "Remove Ash from Other names", kind: "remove", asks: "Remove?" });
+    const [button] = tags(markup, "button");
+    assert.equal(button?.words, "Remove?");
+    assert.equal(button.attributes["aria-label"], "Remove Ash from Other names");
+    assert.ok(!markup.includes(BIN));
   });
 });
 

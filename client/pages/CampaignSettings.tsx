@@ -360,6 +360,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
             <Button
               ref={openRef}
               kind="remove"
+              sign="log-out"
               onClick={() => {
                 setConfirming(true);
                 // Whom a last DM can hand it to may have changed since the page read the members.
@@ -445,7 +446,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
                   </Button>
                 }
               >
-                <Button ref={actRef} kind="remove" armed type="submit" aria-busy={busy || undefined}>
+                <Button ref={actRef} kind="remove" armed sign="log-out" type="submit" aria-busy={busy || undefined}>
                   {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
                 </Button>
               </Foot>
@@ -527,7 +528,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
     <Card id="settings-delete" title="Delete campaign">
       <p style={{ ...muted, ...breaksAnywhere }}>{deleteWarning(campaign.name)}</p>
       {!confirming ? (
-        <Button ref={openRef} kind="remove" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
+        <Button ref={openRef} kind="remove" sign="trash-2" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
           Delete campaign
         </Button>
       ) : (
@@ -549,7 +550,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
               </Button>
             }
           >
-            <Button kind="remove" armed type="submit" aria-busy={busy || undefined}>
+            <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined}>
               Delete for everyone
             </Button>
           </Foot>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Page, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
 import { changeLine } from "../lib/audienceWords.ts";
@@ -160,9 +160,10 @@ export function RevealPicker({ reveals, page, dmCount, wide, onClose }: { reveal
  * (section 5.12, D-261206-40): **Reveal…** opens the panel, and **Hide
  * again**, while anyone but the DMs reads the value, asks first with its
  * own words, then narrows it back to only you, the page-wide value and
- * the alias standing as they were.
+ * the alias standing as they were. `far` stands at the other end of the
+ * line, as the value's **Remove** does.
  */
-export function ValueReveal({ item, page, reveals, open }: { item: Exclude<RevealItem, { kind: "page" | "secret" }>; page: Page; reveals: ItemReveals; open: (item: RevealItem) => void }) {
+export function ValueReveal({ item, page, reveals, open, far }: { item: Exclude<RevealItem, { kind: "page" | "secret" }>; page: Page; reveals: ItemReveals; open: (item: RevealItem) => void; far?: ReactNode }) {
   const [asking, setAsking] = useState(false);
   const current = useCurrent(reveals);
   const shown = itemAudience(page, item);
@@ -172,8 +173,8 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
   const only = { kind: "dms" as const, readers: [] };
   const step = changeLine(idsOf(shown), only, namesFrom(shown, null), name);
   return (
-    <div style={column}>
-      <div style={row}>
+    <div style={{ ...column, alignSelf: "stretch" }}>
+      <Foot far={far}>
         <Button aria-label={`${REVEAL_WORDS.reveal} ${name}`} onClick={() => open(item)}>
           {REVEAL_WORDS.reveal}
         </Button>
@@ -182,7 +183,7 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
             {REVEAL_WORDS.hideAgain}
           </Button>
         )}
-      </div>
+      </Foot>
       {asking && step !== null && (
         <div role="group" aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} style={{ ...column, gap: gap.between }}>
           <p style={line}>{step}</p>
@@ -211,5 +212,4 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
 }
 
 const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 };
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within };
 const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere", color: color.text };

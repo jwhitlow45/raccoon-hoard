@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import { pageWideFields, type FieldValue, type RevealItem } from "#shared/pages.ts";
 import { OTHER_NAMES, PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
@@ -12,11 +12,12 @@ import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
 import { itemName, partWords } from "../lib/revealWords.ts";
+import { useRowFocus } from "../lib/rowFocus.ts";
 import { valueWords } from "../lib/valueWords.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
+import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
-import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
@@ -78,6 +79,8 @@ export function PropertiesPanel({
   // A list of Other names only some read, which a DM reads in `fields` beside the page-wide one (section 5.10).
   const truePart = page.values?.parts.find((p) => p.part === OTHER_NAMES) ?? null;
   const listed = page.fields[OTHER_NAMES];
+  // The real name's **Reveal…**, once an alias stands in for it.
+  const aliasReveal = reveals === null || page.values?.alias == null ? null : (far: ReactNode) => <ValueReveal item={{ kind: "title" }} page={page} reveals={reveals} open={openReveal} far={far} />;
   const trueNames = truePart !== null && Array.isArray(listed) ? listed.filter((n): n is string => typeof n === "string") : [];
   return (
     <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: gap.section, minWidth: 0 }}>
@@ -103,9 +106,16 @@ export function PropertiesPanel({
                     (f.kind === "pages" ? (
                       <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={removalHistory(page, sharing)} />
                     ) : (
-                      <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} history={removalHistory(page, sharing)} />
+                      <OnlyYouValue
+                        field={f}
+                        page={page}
+                        values={canEdit ? values : null}
+                        state={canEdit ? valuesState : null}
+                        history={removalHistory(page, sharing)}
+                        reveal={reveals === null ? null : (remove) => <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} far={remove} />}
+                      />
                     ))}
-                  {onlyYou && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
+                  {onlyYou && f.kind === "pages" && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
                 </div>
               ))}
             </div>
@@ -135,10 +145,9 @@ export function PropertiesPanel({
       )}
       <Group title="Who sees this">
         <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
-        {canEdit && ((values !== null && valuesState !== null) || (reveals !== null && page.values?.alias != null)) && (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, marginTop: gap.between - gap.within, minWidth: 0 }}>
-            {values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
-            {reveals !== null && page.values?.alias != null && <ValueReveal item={{ kind: "title" }} page={page} reveals={reveals} open={openReveal} />}
+        {canEdit && ((values !== null && valuesState !== null) || aliasReveal !== null) && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
+            {values !== null && valuesState !== null ? <AliasControl page={page} values={values} state={valuesState} reveal={aliasReveal} /> : aliasReveal?.(undefined)}
           </div>
         )}
         {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
@@ -264,7 +273,7 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
 }
 
 /**
- * Other names: each with **Remove**, and **Add a name** while there are
+ * Other names: each with a bin that asks on its own spot, and **Add a name** while there are
  * fewer than 10. The list shows the edits not yet answered. The store
  * builds each edit on the names as they are when its turn comes, so a
  * quick second removal never brings the first back, and sends a name being
@@ -274,17 +283,24 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
   const draft = state.nameDraft;
   // A name goes at one tap, and the next one's **Remove** comes up in its place.
   const guard = usePressGuard(names);
+  const add = useRef<HTMLButtonElement>(null);
+  const { list, removes } = useRowFocus(names.length, add, guard.ref);
   return (
     <>
       {names.length > 0 && (
-        <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
+        <ul {...guard} ref={list} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {names.map((name, i) => (
             <li key={`${i}-${name}`} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
               <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{name}</span>
               {canEdit && (
-                <button type="button" aria-label={`Remove ${name}`} onClick={() => store.dispatch({ type: "removeName", name })} style={iconButton}>
-                  <Icon name="close" size={16} />
-                </button>
+                <AskTwiceIcon
+                  label={`Remove ${name} from Other names`}
+                  of={name}
+                  onAct={() => {
+                    removes(i);
+                    store.dispatch({ type: "removeName", name });
+                  }}
+                />
               )}
             </li>
           ))}
@@ -310,7 +326,7 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
             style={fieldStyle}
           />
         ) : (
-          names.length < 10 && <Button onClick={() => store.dispatch({ type: "openName" })}>Add a name</Button>
+          names.length < 10 && <Button ref={add} onClick={() => store.dispatch({ type: "openName" })}>Add a name</Button>
         ))}
       {canEdit && <p style={muted}>{PAGE_WORDS.upToTen}</p>}
       {canEdit && state.namesError !== null && (
@@ -357,17 +373,3 @@ function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) 
 }
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
-
-const iconButton: CSSProperties = {
-  cursor: "pointer",
-  flex: "0 0 auto",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: touch,
-  height: touch,
-  borderRadius: radius.md,
-  border: `1px solid ${color.border}`,
-  background: color.surfaceRaised,
-  color: color.text,
-};

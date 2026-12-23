@@ -6,7 +6,7 @@ import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
 
 /**
- * **Paste its address** with **Add** (docs/design/m4b-images.md,
+ * **Paste a picture's address** with **Add** (docs/design/m4b-images.md,
  * section 5.5, Appendix C), in **Add an image** and in the cover's sheet.
  * `add` takes the address `checkImageUrl()` passed and answers the words
  * that refuse it before it is sent, or null when it went on its way. A

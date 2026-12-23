@@ -23,7 +23,7 @@ export function SignOutStep({ titles, busy, onAnyway, onStay }: { titles: readon
           </Button>
         }
       >
-        <Button kind="remove" armed onClick={onAnyway} aria-busy={busy || undefined}>
+        <Button kind="remove" armed sign="log-out" onClick={onAnyway} aria-busy={busy || undefined}>
           Sign out anyway
         </Button>
       </Foot>

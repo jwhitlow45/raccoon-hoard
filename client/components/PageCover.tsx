@@ -200,7 +200,7 @@ export function CoverActions({ act, online, busy }: { act: (action: CoverAction)
         <Button aria-disabled={off} onClick={press("description")}>
           {COVER_WORDS.description}
         </Button>
-        <Button aria-disabled={off} aria-busy={busy || undefined} onClick={press("remove")}>
+        <Button kind="remove" sign="trash-2" aria-disabled={off} aria-busy={busy || undefined} onClick={press("remove")}>
           {COVER_WORDS.remove}
         </Button>
       </div>

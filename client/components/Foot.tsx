@@ -24,9 +24,12 @@ export function Foot(props: FootParts) {
 
 type FootParts = { over?: boolean; leave?: ReactNode; far?: ReactNode; children?: ReactNode };
 
+/** Whether a part has something to draw, since callers leave one out with a condition. */
+const shows = (part: ReactNode): boolean => part !== undefined && part !== null && part !== false;
+
 /** The same on a window known to be a phone's or not. */
 export function FootOn({ phone, over = false, leave, far, children }: FootParts & { phone: boolean }) {
-  const alone = children === undefined || children === null || children === false;
+  const alone = !shows(children);
   const fills = over && phone;
   // The end of the way out that stands on the content's edge, or past it once the row is full.
   const edge = over ? (alone ? "right" : phone ? "left" : null) : alone ? "left" : "right";
@@ -44,7 +47,7 @@ export function FootOn({ phone, over = false, leave, far, children }: FootParts 
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: over ? "flex-end" : "flex-start" }}>
       {over ? [out, steps] : [steps, out]}
-      {far !== undefined && <span style={{ display: "flex", marginLeft: "auto" }}>{far}</span>}
+      {shows(far) && <span style={{ display: "flex", marginLeft: "auto" }}>{far}</span>}
     </div>
   );
 }

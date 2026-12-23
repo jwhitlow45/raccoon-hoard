@@ -240,12 +240,13 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
             return (
               <li key={m.accountId} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, members.length) }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: dm ? touch : undefined }}>
-                  <span style={{ flex: "1 1 160px", minWidth: 0, fontWeight: weight.strong, ...breaksAnywhere }}>
+                  <span style={{ flex: "999 1 160px", minWidth: 0, fontWeight: weight.strong, ...breaksAnywhere }}>
                     {m.displayName}
                     {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
                   </span>
                   {dm ? (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), flex: "0 0 auto", maxWidth: "100%" }}>
+                    // On a line of its own on a phone, which it fills, so Remove stands at the far end there too.
+                    <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: space(2), flex: "1 0 auto", maxWidth: "100%" }}>
                       <select
                         aria-label={roleLabel(m.displayName)}
                         aria-describedby={mine?.kind === "role" ? questionId(m.accountId) : undefined}
@@ -264,7 +265,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                         ))}
                       </select>
                       {!m.you && (
-                        <Button kind="remove" aria-expanded={mine?.kind === "remove"} onClick={(e) => open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget)}>
+                        <Button kind="remove" sign="log-out" aria-expanded={mine?.kind === "remove"} onClick={(e) => open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget)}>
                           {MEMBER_WORDS.remove}
                         </Button>
                       )}
@@ -301,7 +302,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                 <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, heldSeats.length) }}>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: touch }}>
                     <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
-                    <Button kind="remove" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
+                    <Button kind="remove" sign="log-out" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
                       {MEMBER_WORDS.freeSeatNow}
                     </Button>
                   </div>
@@ -317,7 +318,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                           </Button>
                         }
                       >
-                        <Button kind="remove" armed aria-busy={busy || undefined} onClick={() => void free(seat)}>
+                        <Button kind="remove" armed sign="log-out" aria-busy={busy || undefined} onClick={() => void free(seat)}>
                           {MEMBER_WORDS.freeSeat}
                         </Button>
                       </Foot>
@@ -391,7 +392,7 @@ function ConfirmStep({
         }
       >
         {step.kind === "remove" ? (
-          <Button kind="remove" armed aria-busy={busy || undefined} onClick={onAct}>
+          <Button kind="remove" armed sign="log-out" aria-busy={busy || undefined} onClick={onAct}>
             {MEMBER_WORDS.remove}
           </Button>
         ) : (

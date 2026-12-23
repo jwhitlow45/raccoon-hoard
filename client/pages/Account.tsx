@@ -801,6 +801,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
         <Button
           ref={openRef}
           kind="remove"
+          sign="trash-2"
           onClick={() => {
             pressed.current = true;
             setConfirming(true);
@@ -836,7 +837,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
               }
             >
               {formShows(proof) && (
-                <Button kind="remove" armed type="submit" aria-busy={busy || undefined}>
+                <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined}>
                   Delete my account
                 </Button>
               )}

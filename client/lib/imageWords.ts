@@ -38,7 +38,7 @@ export const IMAGE_WORDS = {
   busyRetrying: "The server is busy. Trying again…",
   busy: "The server is busy. Try again in a minute.",
   interrupted: "The upload was interrupted. Try again.",
-  addressLabel: "Paste its address",
+  addressLabel: "Paste a picture's address",
   addressPlaceholder: "https://…",
   add: "Add",
   fetching: "Fetching the image…",

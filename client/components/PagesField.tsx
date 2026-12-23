@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Audience, FieldValue, LinkMap, MatchRow, PagesFieldEntry } from "#shared/pages.ts";
 import type { Field, PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "../lib/api.ts";
@@ -9,12 +9,14 @@ import { pagesEntries, type PagesEntry } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { useRowFocus } from "../lib/rowFocus.ts";
+import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { MentionCover } from "./coverAvatar.ts";
 import { fieldStyle } from "./Field.tsx";
 import { linkTargetPull } from "./Form.tsx";
-import { Icon } from "./Icon.tsx";
+import { IconButton } from "./IconButton.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
@@ -51,6 +53,7 @@ export function PagesField({
   adding,
   setAdding,
   write,
+  lastAsks = false,
 }: {
   field: Extract<Field, { kind: "pages" }>;
   value: FieldValue | undefined;
@@ -65,6 +68,8 @@ export function PagesField({
   adding: boolean;
   setAdding: (on: boolean) => void;
   write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
+  /** Whether `write` asks in a step of its own before the last page goes, so its bin asks nothing first. */
+  lastAsks?: boolean;
 }) {
   const named = pagesEntries(value, field.key, links, labels);
   const [text, setText] = useState("");
@@ -99,6 +104,7 @@ export function PagesField({
 
   // `busy` holds back the second tap only until the write is answered, when the next page's **Remove** comes up in its place.
   const guard = usePressGuard(named.map((n) => n.link));
+  const { list, removes } = useRowFocus(named.length, undefined, guard.ref);
 
   const kept = (n: PagesEntry): PagesFieldEntry => ({ link: n.link });
 
@@ -173,8 +179,8 @@ export function PagesField({
     <div style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
       {named.length > 0 && (
         // With no button beside them the names are lines of text, which stand as far from their label as any value does.
-        <ul {...guard} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
-          {named.map((n) => {
+        <ul {...guard} ref={list} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
+          {named.map((n, i) => {
             const target = n.target;
             // An entry the reader cannot read, or whose page is gone, shows and goes by its stored text.
             const shown = target?.title ?? n.text;
@@ -193,9 +199,16 @@ export function PagesField({
                   )}
                 </span>
                 {canEdit && (
-                  <button type="button" aria-label={`Remove ${shown}`} disabled={busy} onClick={() => send(named.filter((other) => other.link !== n.link).map(kept))} style={iconButton}>
-                    <Icon name="close" size={16} />
-                  </button>
+                  <RemoveEntry
+                    label={`Remove ${shown} from ${field.label}`}
+                    of={shown}
+                    asksLater={lastAsks && named.length === 1}
+                    busy={busy}
+                    act={() => {
+                      removes(i);
+                      send(named.filter((other) => other.link !== n.link).map(kept));
+                    }}
+                  />
                 )}
               </li>
             );
@@ -256,17 +269,8 @@ export function PagesField({
   );
 }
 
-const iconButton: CSSProperties = {
-  cursor: "pointer",
-  flex: "0 0 auto",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: touch,
-  height: touch,
-  borderRadius: radius.md,
-  border: `1px solid ${color.border}`,
-  background: color.surfaceRaised,
-  color: color.text,
-  fontSize: font.small,
-};
+/** The bin beside a page. It asks on its own spot, unless what it calls asks in a step of its own. */
+function RemoveEntry({ label, of, asksLater, busy, act }: { label: string; of: string; asksLater: boolean; busy: boolean; act: () => void }) {
+  if (asksLater) return <IconButton icon="trash-2" kind="remove" label={label} disabled={busy} onClick={act} />;
+  return <AskTwiceIcon label={label} of={of} disabled={busy} onAct={act} />;
+}

@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -514,7 +514,7 @@ describe("links, mentions and stubs", () => {
       // The page in the trash shows by its stored title, with nothing to open, and can still be removed.
       await panel.getByText("Tide Wardens", { exact: true }).waitFor();
       assert.equal(await panel.getByRole("link", { name: "Tide Wardens" }).count(), 0);
-      await panel.getByRole("button", { name: "Remove Tide Wardens", exact: true }).waitFor();
+      await panel.getByRole("button", { name: "Remove Tide Wardens from Factions", exact: true }).waitFor();
       await panel.getByRole("button", { name: "Add Factions", exact: true }).click();
       await page.keyboard.type("Lamp");
       await panel.getByRole("listbox", { name: "Factions" }).getByRole("option", { name: /Lamplighters/ }).click();
@@ -528,7 +528,7 @@ describe("links, mentions and stubs", () => {
       await page.reload();
       await editorReady(page);
       await panel.getByRole("link", { name: "Tide Wardens" }).waitFor();
-      await panel.getByRole("button", { name: "Remove Drowned Bells", exact: true }).click();
+      await tapTwice(panel.getByRole("button", { name: "Remove Drowned Bells from Factions", exact: true }));
       await waitFor("the dead entry went", async () => (await panel.getByText("Drowned Bells", { exact: true }).count()) === 0);
       const left = (await linkRows(mira.id)).filter((r) => r.part === "factions");
       assert.deepEqual(left.map((r) => r.target).sort(), [tide.id, lamps.id].sort());
@@ -823,7 +823,7 @@ describe("links, mentions and stubs", () => {
           await route.continue();
         },
       );
-      await panel.getByRole("button", { name: "Remove Drowned Bells", exact: true }).click();
+      await tapTwice(panel.getByRole("button", { name: "Remove Drowned Bells from Factions", exact: true }));
       await waitFor("the copy holds the change", async () => (await copied(page, mira.id)) === 2 || null);
       await sleep(400);
       assert.equal(await page.getByText("Editing moved to another tab.").count(), 0, "the editor goes on");
@@ -833,7 +833,7 @@ describe("links, mentions and stubs", () => {
       slow = false;
       // Offline, the change waits in the copy, which outlives the tab, and the next opening sends it.
       await context.setOffline(true);
-      await panel.getByRole("button", { name: "Remove Lamplighters", exact: true }).click();
+      await tapTwice(panel.getByRole("button", { name: "Remove Lamplighters from Factions", exact: true }));
       await waitFor("the copy holds the change", async () => (await copied(page, mira.id)) === 1 || null);
       await page.close();
       assert.deepEqual(await factions(mira.id), [tide.id, lamps.id].sort(), "nothing sent offline");
@@ -850,7 +850,7 @@ describe("links, mentions and stubs", () => {
       await again.goto(`${server.origin}/c/${campaign.id}/pages/${corin.id}`);
       await editorReady(again);
       await context.setOffline(true);
-      await again.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Remove Reed Runners", exact: true }).click();
+      await tapTwice(again.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Remove Reed Runners from Factions", exact: true }));
       await waitFor("the copy holds the change", async () => (await copied(again, corin.id)) === 1 || null);
       await again.close();
       await context.setOffline(false);

@@ -8,7 +8,7 @@ import type { Audience, MatchRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
-import { Icon, type BarIconName } from "../components/Icon.tsx";
+import { Icon, type BarIconName, type IconName } from "../components/Icon.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
@@ -17,8 +17,9 @@ import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
+import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useScale } from "../lib/scale.ts";
-import { besideLetters, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { besideLetters, color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { AddImage } from "./AddImage.tsx";
@@ -338,28 +339,16 @@ function BarButton({ icon, label, beside, guard, pressed, disabled = false, when
 }
 
 /** A button of the table's menu, by its words, as Appendix G gives them. */
-function TableButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick: () => void }) {
+function TableButton({ label, sign, disabled, onClick }: { label: string; sign?: IconName | undefined; disabled: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
-      disabled={disabled}
+      aria-disabled={disabled || undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      style={{
-        cursor: disabled ? "default" : "pointer",
-        flex: "0 0 auto",
-        minHeight: touch,
-        minWidth: touch,
-        padding: `0 ${space(2.5)}px`,
-        borderRadius: radius.md,
-        border: "1px solid transparent",
-        background: "transparent",
-        color: disabled ? color.textMuted : color.text,
-        fontSize: font.small,
-        fontWeight: weight.strong,
-        whiteSpace: "nowrap",
-      }}
+      {...drawn(sign === undefined ? kinds.actIcon : kinds.removeIcon, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
     >
+      {sign !== undefined && <Icon name={sign} size={16} />}
       {label}
     </button>
   );
@@ -466,7 +455,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, line }: { 
         <Button onMouseDown={keep} onClick={edit}>
           Edit
         </Button>
-        <Button onMouseDown={keep} onClick={remove}>
+        <Button kind="remove" sign="trash-2" onMouseDown={keep} onClick={remove}>
           Remove
         </Button>
       </div>
@@ -631,16 +620,16 @@ function TableRow({ editor, line }: { editor: Editor; line: CSSProperties }) {
       return { rows: 0, columns: 0 };
     },
   });
-  const items: Array<[string, () => boolean, boolean]> = [
+  const items: Array<[string, () => boolean, boolean, IconName?]> = [
     ["Add row above", () => editor.chain().focus().addRowBefore().run(), size.rows < TABLE_MAX_ROWS],
     ["Add row below", () => editor.chain().focus().addRowAfter().run(), size.rows < TABLE_MAX_ROWS],
     ["Add column left", () => editor.chain().focus().addColumnBefore().run(), size.columns < TABLE_MAX_COLUMNS],
     ["Add column right", () => editor.chain().focus().addColumnAfter().run(), size.columns < TABLE_MAX_COLUMNS],
-    ["Delete row", () => editor.chain().focus().deleteRow().run(), true],
-    ["Delete column", () => editor.chain().focus().deleteColumn().run(), true],
-    ["Delete table", () => editor.chain().focus().deleteTable().run(), true],
+    ["Delete row", () => editor.chain().focus().deleteRow().run(), true, "trash-2"],
+    ["Delete column", () => editor.chain().focus().deleteColumn().run(), true, "trash-2"],
+    ["Delete table", () => editor.chain().focus().deleteTable().run(), true, "trash-2"],
   ];
-  const children: ReactNode[] = items.map(([label, run, allowed]) => <TableButton key={label} label={label} disabled={!allowed} onClick={() => allowed && run()} />);
+  const children: ReactNode[] = items.map(([label, run, allowed, sign]) => <TableButton key={label} label={label} sign={sign} disabled={!allowed} onClick={() => allowed && run()} />);
   return (
     <div role="group" aria-label="Table" style={{ ...buttonRow, ...line }}>
       {children}

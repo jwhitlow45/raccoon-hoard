@@ -104,6 +104,9 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
           )}
           {selected && (
             <Button
+              kind="remove"
+              sign="trash-2"
+              style={{ marginLeft: "auto" }}
               onClick={() => {
                 deleteNode();
                 editor.commands.focus();

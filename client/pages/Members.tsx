@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { normalizeEmail } from "#shared/accounts.ts";
 import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type Role } from "#shared/campaigns.ts";
+import { AskTwiceButton } from "../components/AskTwice.tsx";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { Field, fieldStyle, selectStyle } from "../components/Field.tsx";
 import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
@@ -303,7 +305,8 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
  * The invites that still work, newest first: each one's role and uses,
  * until when and who made it, and whether its code still works or it went
  * by email, never a secret, with **New code** for a Player or Viewer
- * invite and **Revoke**. A new code shows in its row once.
+ * invite and **Revoke**, which asks on its own spot, since a new invite
+ * takes one tap. A new code shows in its row once.
  */
 function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; state: InvitesState; reload: () => void; retry: () => void }) {
   const { codes } = useMadeInvites(campaign.id);
@@ -373,19 +376,16 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
             const fresh = codes.get(invite.id);
             const canCode = invite.role !== "dm" && !invite.byEmail && !campaign.archived;
             return (
-              <li key={invite.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, state.invites.length) }}>
+              <li key={invite.id} style={{ display: "flex", flexDirection: "column", gap: gap.between, ...cardRow(i, state.invites.length) }}>
                 <div style={{ display: "flex", flexDirection: "column" }}>
                   <span style={{ fontWeight: weight.strong, lineHeight: leading.body }}>{inviteSummary(invite)}</span>
                   <span style={{ ...muted, ...breaksAnywhere }}>{inviteMadeBy(invite)}</span>
                   <span style={muted}>{inviteCodeWords(invite)}</span>
                 </div>
                 {fresh !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{newCodeWords(fresh)}</p>}
-                <div style={buttonRow}>
+                <Foot far={<AskTwiceButton word="Revoke" aria-busy={busy === `${invite.id} revoke` || undefined} onAct={() => void act(invite, "revoke")} />}>
                   {canCode && <NewCode code={fresh} busy={busy === `${invite.id} code`} make={() => void act(invite, "code")} />}
-                  <Button kind="remove" aria-busy={busy === `${invite.id} revoke` || undefined} onClick={() => void act(invite, "revoke")}>
-                    Revoke
-                  </Button>
-                </div>
+                </Foot>
               </li>
             );
           })}

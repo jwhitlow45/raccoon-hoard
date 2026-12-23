@@ -90,7 +90,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
               {SECRET_WORDS.reveal}
             </Button>
           )}
-          <Button kind="remove" onClick={() => setMenu("step")}>
+          <Button kind="remove" sign="trash-2" onClick={() => setMenu("step")} style={{ marginLeft: "auto" }}>
             {SECRET_WORDS.deleteSecret}
           </Button>
         </div>
@@ -105,7 +105,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
               </Button>
             }
           >
-            <Button kind="remove" armed onClick={() => deps.remove(id)}>
+            <Button kind="remove" armed sign="trash-2" onClick={() => deps.remove(id)}>
               {SECRET_WORDS.deleteSecret}
             </Button>
           </Foot>

@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -538,9 +538,9 @@ describe("the panel's saves", () => {
 
       // Two removals, the second made while the first is out (M3B-ASTRA-02).
       const removing = await hold(page, properties, "POST", "first");
-      await panel.getByRole("button", { name: "Remove Ash" }).click();
+      await tapTwice(panel.getByRole("button", { name: "Remove Ash" }));
       await removing.sent;
-      await panel.getByRole("button", { name: "Remove Birch" }).click();
+      await tapTwice(panel.getByRole("button", { name: "Remove Birch" }));
       removing.release();
       await panel.getByRole("button", { name: /^Remove / }).first().waitFor({ state: "detached" });
       await waitForStored(corin.id, (p) => p?.fields?.other_names === undefined);
@@ -1138,6 +1138,61 @@ describe("the panel's saves", () => {
       await context.close();
     }
   });
+});
+
+describe("the bin beside another name", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`asks on its own spot, goes back to a bin on Escape, a tap beside it and after 4 seconds, and gives the focus to the next one, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const corin = await newPage(dm, campaign.id, "person", "Corin Ash");
+      const names = ["Harbormaster", "Ash", "Warden of the Tarn and every bridge over it"];
+      assert.equal((await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/properties`, { otherNames: names, otherNamesBase: [] })).status, 200);
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        const bin = panel.getByRole("button", { name: "Remove Ash from Other names" });
+        const asked = bin.filter({ hasText: "Remove?" });
+        const row = panel.getByRole("listitem").filter({ hasText: "Ash" });
+        const said = panel.getByRole("status").filter({ hasText: "Remove? Tap again to remove Ash." });
+        await bin.waitFor();
+        const before = await row.boundingBox();
+        // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
+        await page.clock.install();
+        await page.clock.pauseAt(Date.now() + 1000);
+        await press(size, bin);
+        await press(size, bin);
+        await asked.waitFor();
+        await said.waitFor({ state: "attached" });
+        assert.deepEqual(await row.boundingBox(), before, "the line keeps its place and height");
+        await layoutOk(page, size, "name-asks");
+        await page.keyboard.press("Escape");
+        await asked.waitFor({ state: "detached" });
+        await press(size, bin);
+        await asked.waitFor();
+        await page.clock.runFor(600);
+        await press(size, panel.getByText("Harbormaster", { exact: true }));
+        await asked.waitFor({ state: "detached" });
+        await press(size, bin);
+        await asked.waitFor();
+        await page.clock.runFor(4_100);
+        await asked.waitFor({ state: "detached" });
+        assert.deepEqual((await storedPage(corin.id))?.fields?.other_names, names, "all three still stored");
+        // From the keyboard, the bin that comes in its place has the focus next.
+        await bin.focus();
+        await page.keyboard.press("Enter");
+        await asked.waitFor();
+        await page.clock.runFor(600);
+        await page.keyboard.press("Enter");
+        await page.clock.resume();
+        await waitForStored(corin.id, (p) => JSON.stringify(p?.fields?.other_names) === JSON.stringify([names[0], names[2]]));
+        const focused = await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label"));
+        assert.equal(focused, `Remove ${names[2]} from Other names`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
 
 describe("Other names across writers", () => {

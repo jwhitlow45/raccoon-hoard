@@ -13,6 +13,8 @@ export const valueWords = {
   aliasMissing: "Type the name players see.",
   removeAlias: "Remove alias",
   changeAlias: "Change alias",
+  /** The words **Change alias** wears beside the alias, which say the rest. */
+  change: "Change",
   cancel: "Cancel",
   addValue: "Add a value only you see",
   onlyYou: "Only you",

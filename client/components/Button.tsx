@@ -25,7 +25,8 @@ export type ButtonKind = "main" | "act" | "remove" | "leave";
  * `disabled` takes no tap and has no color. The keyboard still reaches it,
  * so words beside it that say what is missing can be its description. While
  * `aria-busy` a button keeps its colors, its size and its focus, and a
- * spinner stands before its words. No state changes a button's size.
+ * spinner stands before its words. No state changes a button's size. One
+ * whose words change says the `widest` of them, whose room it then holds.
  */
 export function Button({
   kind = "act",
@@ -33,11 +34,12 @@ export function Button({
   sign,
   disabled = false,
   type = "button",
+  widest,
   onClick,
   style,
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; ref?: Ref<HTMLButtonElement> }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; ref?: Ref<HTMLButtonElement> }) {
   const busy = rest["aria-busy"] === true;
   const off = disabled || rest["aria-disabled"] === true;
   const roomy = useLayoutFrom(layout.smallestPhone);
@@ -53,9 +55,24 @@ export function Button({
       }}
       {...drawn(kinds[kind], stateOf({ off, busy, armed }), roomy ? style : { ...TAKES_LINES, ...style })}
     >
-      <Label sign={sign} busy={busy}>
-        {children}
-      </Label>
+      {widest === undefined ? (
+        <Label sign={sign} busy={busy}>
+          {children}
+        </Label>
+      ) : (
+        <span style={{ display: "inline-grid", justifyItems: "center" }}>
+          <span aria-hidden="true" style={{ ...stacked, visibility: "hidden" }}>
+            <Label sign={sign} busy={false}>
+              {widest}
+            </Label>
+          </span>
+          <span style={stacked}>
+            <Label sign={sign} busy={busy}>
+              {children}
+            </Label>
+          </span>
+        </span>
+      )}
     </button>
   );
 }
@@ -64,6 +81,9 @@ export function Button({
 export function ButtonLink({ kind = "act", style, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; kind?: "main" | "act" }) {
   return <Link {...rest} {...drawn(kinds[kind], "rest", style)} />;
 }
+
+/** One of two sets of words on the same spot. */
+const stacked: CSSProperties = { gridArea: "1 / 1", display: "inline-flex", alignItems: "center", gap: space(2) };
 
 /** A label wider than its whole row, in a layout under a small phone's. */
 const TAKES_LINES: CSSProperties = { maxWidth: "100%", whiteSpace: "normal", paddingBlock: space(1) };

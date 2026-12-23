@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { pageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
@@ -11,6 +11,7 @@ import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState }
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { titleProblemWords } from "../lib/pageWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
+import { AskTwiceButton } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
@@ -69,9 +70,10 @@ const noState = (): TrueValuesState | null => null;
  * **Use an alias** and **Remove alias** (section 5.10), in **Who sees
  * this**: the form for the title players see with the step that says who
  * reads which name from now on, or the alias that stands with its removal
- * and its step.
+ * and its step. `reveal` draws the real name's **Reveal…** on the line under
+ * the alias, with what it is given at that line's other end.
  */
-export function AliasControl({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
+export function AliasControl({ page, values, state, reveal }: { page: Page; values: TrueValues; state: TrueValuesState; reveal: ((far: ReactNode) => ReactNode) | null }) {
   const alias = page.values?.alias ?? null;
   const [open, setOpen] = useState<"set" | "remove" | null>(null);
   const error = state.error?.part === TITLE_PART ? state.error.words : null;
@@ -137,10 +139,39 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
       </Button>
     );
   }
+  const removes = (
+    <Button
+      kind="remove"
+      sign="trash-2"
+      aria-label={valueWords.removeAlias}
+      aria-expanded={open === "remove"}
+      onClick={() => {
+        values.dismiss();
+        setOpen(open === "remove" ? null : "remove");
+        setTyped("");
+      }}
+    >
+      {valueWords.remove}
+    </Button>
+  );
   return (
-    <div {...guard} style={column}>
-      <p style={line}>{valueWords.playersSee(alias)}</p>
-      {open === "remove" ? (
+    <div {...guard} style={{ ...column, width: "100%" }}>
+      <div style={{ ...row, flexWrap: "nowrap" }}>
+        <p style={{ ...line, flex: 1, minWidth: 0 }}>{valueWords.playersSee(alias)}</p>
+        <Button
+          aria-label={valueWords.changeAlias}
+          onClick={() => {
+            values.dismiss();
+            setTyped(alias);
+            setOpen("set");
+          }}
+          style={{ flex: "0 0 auto" }}
+        >
+          {valueWords.change}
+        </Button>
+      </div>
+      {reveal === null ? <Foot far={removes} /> : reveal(removes)}
+      {open === "remove" && (
         <div role="group" aria-label={valueWords.removeAlias} style={asks}>
           <p style={line}>{valueWords.removeStep(page.title)}</p>
           {error !== null && (
@@ -156,7 +187,9 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
             }
           >
             <Button
-              kind="main"
+              kind="remove"
+              armed
+              sign="trash-2"
               aria-busy={state.busy || undefined}
               onClick={() => {
                 if (!state.busy) void values.removeAlias().then((done) => done && close());
@@ -165,27 +198,6 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
               {valueWords.removeAlias}
             </Button>
           </Foot>
-        </div>
-      ) : (
-        <div style={row}>
-          <Button
-            onClick={() => {
-              values.dismiss();
-              setOpen("remove");
-              setTyped("");
-            }}
-          >
-            {valueWords.removeAlias}
-          </Button>
-          <Button
-            onClick={() => {
-              values.dismiss();
-              setTyped(alias);
-              setOpen("set");
-            }}
-          >
-            {valueWords.changeAlias}
-          </Button>
         </div>
       )}
     </div>
@@ -280,6 +292,7 @@ export function OnlyYouPages({
         adding={adding}
         setAdding={setAdding}
         write={write}
+        lastAsks={part !== undefined && everShared(part, history)}
       />
       {asking !== null && <RemoveStep name={named.label} go={asking} />}
       {error !== null && (
@@ -295,6 +308,10 @@ export function OnlyYouPages({
  * Under a field, for a DM (section 5.10): the value only the DMs read,
  * "Only you: Dead", with its control and **Remove** while they write the
  * page, or **Add a value only you see** while it has none.
+ *
+ * `reveal` draws the value's **Reveal…** with **Remove** at the other end
+ * of its line. **Remove** asks on its own spot for a value nobody else was
+ * ever shown, and opens a step for one whose reveal history goes with it.
  */
 export function OnlyYouValue({
   field,
@@ -302,6 +319,7 @@ export function OnlyYouValue({
   values,
   state,
   history = null,
+  reveal = null,
 }: {
   field: TypeField;
   page: Page;
@@ -309,6 +327,7 @@ export function OnlyYouValue({
   state: TrueValuesState | null;
   /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
+  reveal?: ((remove: ReactNode) => ReactNode) | null;
 }) {
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
@@ -357,8 +376,9 @@ export function OnlyYouValue({
     const settle = draft.sent();
     void values.setValue(field.key, value).then(settle);
   };
+  const asks = part !== undefined && everShared(part, history);
   const remove = () => {
-    if (part !== undefined && everShared(part, history)) setRemoving(true);
+    if (asks) setRemoving(true);
     else write(null);
   };
   // Cancel keeps the value, and the field shows it again, emptied as it may have been.
@@ -389,6 +409,14 @@ export function OnlyYouValue({
   const id = `only-${field.key}`;
   // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12).
   const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
+  const label = `${valueWords.remove} ${field.label}, ${whom}`;
+  const removes = asks ? (
+    <Button kind="remove" sign="trash-2" aria-expanded={removing} aria-label={label} onClick={() => !state.busy && remove()}>
+      {valueWords.remove}
+    </Button>
+  ) : (
+    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} aria-label={label} onAct={() => !state.busy && remove()} />
+  );
   return (
     <div style={{ ...column, width: "100%" }}>
       <label htmlFor={id} style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
@@ -433,12 +461,8 @@ export function OnlyYouValue({
             style={{ ...fieldStyle, flex: 1 }}
           />
         )}
-        {held && (
-          <Button onClick={() => !state.busy && remove()} aria-label={`${valueWords.remove} ${field.label}, ${whom}`}>
-            {valueWords.remove}
-          </Button>
-        )}
       </div>
+      {held && (reveal === null ? <Foot far={removes} /> : reveal(removes))}
       {removing && (
         <RemoveStep
           name={`${field.label}, ${whom}`}
@@ -470,7 +494,7 @@ function RemoveStep({ name, go }: { name: string; go: (go: boolean) => void }) {
           </Button>
         }
       >
-        <Button kind="remove" armed onClick={() => go(true)}>
+        <Button kind="remove" armed sign="trash-2" onClick={() => go(true)}>
           {valueWords.remove}
         </Button>
       </Foot>

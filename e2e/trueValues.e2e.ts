@@ -7,7 +7,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -286,7 +286,7 @@ describe("an alias and a value only you see", () => {
       const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         const panel = panelOf(again.page);
-        await press(size, panel.getByRole("button", { name: `Remove ${salt.title}`, exact: true }));
+        await tapTwice(panel.getByRole("button", { name: `Remove ${salt.title} from Location, only you`, exact: true }), (button) => press(size, button));
         await panel.locator('button[aria-describedby="field-location-label"]').waitFor();
         assert.deepEqual(await storedParts(w.mira.id), []);
         await panel.getByRole("link", { name: "The Docks" }).first().waitFor();

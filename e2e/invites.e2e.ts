@@ -242,7 +242,55 @@ describe("inviting and joining, end to end", () => {
       await page.getByRole("link", { name: "More invite choices" }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}/members`);
 
-      await live.getByRole("button", { name: "Revoke" }).tap();
+      // Revoke asks on its own spot. A double tap, Escape, a tap beside it and a few seconds all leave the invite.
+      const ends: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "DELETE") ends.push(req.url());
+      });
+      const revoke = live.getByRole("button", { name: /^Revoke\??$/ });
+      const [asked, resting] = [live.getByRole("button", { name: "Revoke?", exact: true }), live.getByRole("button", { name: "Revoke", exact: true })];
+      const said = live.getByRole("status").filter({ hasText: "Revoke? Tap again to revoke." });
+      const before = await revoke.boundingBox();
+      // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
+      await page.clock.install();
+      await page.clock.pauseAt(Date.now() + 1000);
+      await revoke.tap();
+      await revoke.tap();
+      await asked.waitFor();
+      await said.waitFor({ state: "attached" });
+      assert.deepEqual(await revoke.boundingBox(), before, "the question stands where Revoke stood, as wide");
+      await layoutOk(page, PHONE, "revoke-asks");
+      await page.clock.runFor(600);
+      await page.keyboard.press("Escape");
+      await resting.waitFor();
+      assert.equal(await said.count(), 0);
+      await revoke.tap();
+      await asked.waitFor();
+      await page.clock.runFor(600);
+      await live.getByRole("heading", { name: "Invites that still work" }).tap();
+      await resting.waitFor();
+      await revoke.tap();
+      await asked.waitFor();
+      await page.clock.runFor(3900);
+      assert.equal(await asked.count(), 1);
+      await page.clock.runFor(200);
+      await resting.waitFor();
+      // Enter held down asks and never answers, and the focus leaving puts the question away.
+      await revoke.focus();
+      await page.keyboard.down("Enter");
+      await asked.waitFor();
+      await page.clock.runFor(600);
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      assert.equal(await asked.count(), 1);
+      await page.keyboard.press("Tab");
+      await resting.waitFor();
+      assert.deepEqual(ends, [], "nothing went to the server yet");
+      await revoke.tap();
+      await page.clock.runFor(600);
+      await revoke.tap();
+      await page.clock.resume();
       await live.getByText("Invite revoked.").waitFor();
       assert.equal(await focusedText(page), "Invite revoked.");
       await live.getByText("No invites are waiting.").waitFor();
