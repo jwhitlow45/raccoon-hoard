@@ -66,7 +66,7 @@ export class TrueValues {
   #ended = false;
   /** The writes asked for while one is out, by part, in the order first asked, each the newest for its part. */
   readonly #waiting = new Map<string, Waiting>();
-  /** Each value's field on screen, which `settle()` reads. */
+  /** Each value's field on screen, which `settle()` and `unsaved()` read. */
   readonly #drafts = new Set<FieldDraft>();
   /** The `settle()` calls not yet answered, which the screen's close answers. */
   readonly #settling = new Set<(stored: boolean) => void>();
@@ -96,7 +96,16 @@ export class TrueValues {
     for (const settle of [...this.#settling]) settle(false);
   }
 
-  /** Counts a value's field in `settle()` while it shows. Answers how to stop. */
+  /**
+   * Whether a write of these is out or waits, or a value's field on screen
+   * shows text the server does not store (`FieldDraft.unsaved()`), for
+   * **Reload**'s question (client/live/reload.ts).
+   */
+  unsaved(): boolean {
+    return this.#state.busy || this.#waiting.size > 0 || [...this.#drafts].some((draft) => draft.unsaved());
+  }
+
+  /** Counts a value's field in `settle()` and `unsaved()` while it shows. Answers how to stop. */
   track(draft: FieldDraft): () => void {
     this.#drafts.add(draft);
     return () => {

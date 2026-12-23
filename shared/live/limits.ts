@@ -4,7 +4,7 @@
  * server enforces them, and the client follows the ones it must keep to.
  */
 
-/** The protocol's version, which `hello` carries: a tab of another version closes `4005` and reloads. */
+/** The protocol's version, which `hello` carries: a tab of another version closes `4005` and offers **Reload**. */
 export const LIVE_VERSION = 1;
 
 /** The socket's path under a campaign (section 4). */
@@ -79,6 +79,16 @@ export const CLIENT_REQUEST_MS = 8_000;
  * password change's new cookie may not have arrived yet.
  */
 export const QUESTION = { afterFails: 2, everyMs: 60_000, againMs: 3_000 } as const;
+
+/**
+ * **Reload** in the banner after `4003` or `4005`: how long it gives the
+ * page's open saves to land before it looks at what is still unsaved, and
+ * how long it waits for the index, whose `200` it needs before it reloads,
+ * so a server that can't be reached never replaces the page with the
+ * browser's error page.
+ */
+export const RELOAD_SETTLE_MS = 3_000;
+export const RELOAD_INDEX_MS = 8_000;
 
 /** A rate: tokens a second and the burst, as RaccoonVTT's token buckets count them. */
 export type Rate = { readonly perSec: number; readonly burst: number };

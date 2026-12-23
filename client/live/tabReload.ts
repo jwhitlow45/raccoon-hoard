@@ -1,0 +1,96 @@
+import { useState, useSyncExternalStore } from "react";
+import { keptUnsaved } from "../lib/keptText.ts";
+import { closedUnsaved } from "../lib/pageStore.ts";
+import { FieldChanges, ReloadPress, SAVES_ITSELF_SELECTOR, settleSources, sourcesUnsaved, type FieldReader, type PressDeps, type PressView } from "./reload.ts";
+
+/*
+ * **Reload** in this tab (client/live/reload.ts): the browser's index, its
+ * reload, and what may still be unsaved here.
+ */
+
+type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+/**
+ * Inputs whose value is no change of the person's to keep: buttons, and a
+ * file picked for an upload, which its upload counts while it is on its way.
+ */
+const PASSED = new Set(["button", "submit", "reset", "image", "file", "hidden"]);
+
+const reader: FieldReader<Field> = {
+  value(field) {
+    if (field.closest(SAVES_ITSELF_SELECTOR) !== null) return null;
+    if (field instanceof HTMLInputElement) {
+      if (PASSED.has(field.type)) return null;
+      if (field.type === "checkbox" || field.type === "radio") return String(field.checked);
+    }
+    return field.value;
+  },
+  guess(field) {
+    if (field instanceof HTMLSelectElement) return null;
+    if (field instanceof HTMLInputElement && field.type === "checkbox") return String(!field.checked);
+    if (field instanceof HTMLInputElement && field.type === "radio") return "false";
+    return "";
+  },
+  group(field) {
+    if (!(field instanceof HTMLInputElement) || field.type !== "radio" || field.name === "") return [field];
+    const scope = field.form ?? field.ownerDocument;
+    return [...scope.querySelectorAll<HTMLInputElement>('input[type="radio"]')].filter((r) => r.name === field.name && r.form === field.form);
+  },
+  shown: (field) => field.isConnected,
+};
+
+const fields = new FieldChanges(reader);
+
+function fieldOf(target: EventTarget | null): Field | null {
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return target;
+  // A press on a field's label changes the field with no press of its own, and Safari gives a clicked checkbox no focus.
+  const control = target instanceof Element ? target.closest("label")?.control : null;
+  return control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement ? control : null;
+}
+
+/** Watches the document's fields for **Reload**'s question, from before the first thing is typed. */
+export function watchFields(doc: Document): void {
+  const touching = (event: Event) => {
+    const field = fieldOf(event.target);
+    if (field !== null) fields.touching(field);
+  };
+  const changed = (event: Event) => {
+    const field = fieldOf(event.target);
+    if (field !== null) fields.changed(field);
+  };
+  for (const type of ["focusin", "pointerdown", "beforeinput"]) doc.addEventListener(type, touching, true);
+  for (const type of ["input", "change"]) doc.addEventListener(type, changed, true);
+}
+
+/**
+ * Whether anything on the page may not be saved yet: what the open page's
+ * store, its editor, its values only the DMs see, its images and its cover
+ * hold (`useUnsaved()`), a closed page's writes still out and its held
+ * name, the text and the deletions this tab keeps for a page's next
+ * editor, and any other field the person changed.
+ */
+export function tabUnsaved(): boolean {
+  return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any();
+}
+
+const browser: PressDeps = {
+  settle: settleSources,
+  unsaved: tabUnsaved,
+  async reachable(signal) {
+    const res = await fetch("/", { cache: "no-store", signal });
+    void res.body?.cancel().catch(() => undefined);
+    return res.status === 200;
+  },
+  reload: () => location.reload(),
+  schedule(run, ms) {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+  },
+};
+
+/** The banner's **Reload**: where a press stands, the press, and the question's answer. */
+export function useReloadPress(): { view: PressView; press: () => void; answer: (reload: boolean) => void } {
+  const [press] = useState(() => new ReloadPress(browser));
+  const view = useSyncExternalStore(press.subscribe, press.view);
+  return { view, press: () => void press.press(), answer: (reload) => void press.answer(reload) };
+}

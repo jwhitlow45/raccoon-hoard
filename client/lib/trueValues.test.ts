@@ -488,3 +488,33 @@ test("a widening's wait for the values ends false after its bound, and at once w
   assert.equal(await Promise.race([waiting, new Promise((r) => setTimeout(() => r("still waiting"), 200))]), false, "the close answers at once");
   assert.equal(await h.values.settle(), false, "a closed screen widens nothing");
 });
+
+test("the values count for Reload's question while a write is out or waits, or a field on screen shows text not stored", async () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const answers: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
+  const h = harness(() => new Promise<unknown>((resolve, reject) => answers.push({ resolve: () => resolve({}), reject })));
+  assert.equal(h.values.unsaved(), false);
+  const status = new FieldDraft("Alive");
+  const stop = h.values.track(status);
+  status.typed("Dead");
+  assert.equal(h.values.unsaved(), true, "typed and not sent");
+  void h.values.setValue("status", "dead").then(status.sent());
+  void h.values.removeAlias();
+  assert.equal(h.values.unsaved(), true, "one out and one waiting");
+  answers.shift()!.resolve();
+  await tick();
+  assert.equal(h.values.unsaved(), true, "the waiting one is out now");
+  answers.shift()!.resolve();
+  await tick();
+  assert.equal(h.values.unsaved(), false, "both stored");
+  status.typed("Missing");
+  void h.values.setValue("status", "missing").then(status.sent());
+  answers.shift()!.reject(new ApiError(400, "invalid_body", null));
+  await tick();
+  assert.equal(h.values.unsaved(), true, "refused, its text still on screen");
+  status.kept();
+  assert.equal(h.values.unsaved(), false, "the stored value typed back");
+  status.typed("Lost");
+  stop();
+  assert.equal(h.values.unsaved(), false, "a field no longer on screen counts no more");
+});

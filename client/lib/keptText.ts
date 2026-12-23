@@ -57,6 +57,20 @@ export function clearKept(): void {
 onNewSignIn(clearKept);
 onTakenOver(clearKept);
 
+/**
+ * Whether this tab keeps, under the sign-in now, text an editor could not
+ * save as it closed, or a page's deletion a stored save has not yet named
+ * or a save whose outcome is not known, for **Reload**'s question
+ * (client/live/reload.ts). Each outlives its editor in this tab's memory
+ * alone, so a reload takes it on a device that keeps no copy
+ * (M5A1-OPUS-22, M5A1-FABLE-25).
+ */
+export function keptUnsaved(): boolean {
+  for (const held of kept.values()) if (current(held.signIn)) return true;
+  for (const held of deletions.values()) if (current(held.signIn) && (held.deletes.owes() || held.deletes.unknown().length > 0)) return true;
+  return false;
+}
+
 /** How many pages have text kept, for the tests. */
 export function keptPages(): number {
   return kept.size;

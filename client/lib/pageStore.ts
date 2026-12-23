@@ -66,13 +66,6 @@ type BodyAsk = { resolve: (answer: unknown) => void; reject: (error: unknown) =>
  * the copy, exactly as it goes, before it goes, and none goes when the copy
  * says the sign-in or the page moved on (`false`).
  */
-/**
- * What the editor answers before a reload after `4005` (client/live/reloadGate.ts):
- * its copy on the device holds every edit of the page's, its save stopped
- * for good with the device keeping nothing, or neither.
- */
-export type DeviceKeeps = "kept" | "halted" | "not_kept";
-
 export type CopyHooks = {
   sending: (req: SaveRequest) => Promise<boolean>;
   /** Whether the copy is still its hold's, checked just before its properties go again (M3D-SEC-03). */
@@ -325,26 +318,6 @@ export class PageStore {
     return () => this.#beforeClose.delete(run);
   }
 
-  /** The editor's answer to whether the device keeps every edit of the page, for the reload after `4005`. */
-  readonly #keeps = new Set<() => Promise<DeviceKeeps>>();
-
-  /** Registers `keeps`, which writes the page's copy at once and answers what the device holds. Answers how to stop. */
-  onDevice(keeps: () => Promise<DeviceKeeps>): () => void {
-    this.#keeps.add(keeps);
-    return () => this.#keeps.delete(keeps);
-  }
-
-  /**
-   * Whether the device keeps every edit of the page now: `kept` only when
-   * an editor answers and each says so, since the page's properties live in
-   * the editor's copy, and `halted` when one says its save stopped for good.
-   */
-  async deviceKeeps(): Promise<DeviceKeeps> {
-    const answers = await Promise.all([...this.#keeps].map((k) => k().catch((): DeviceKeeps => "not_kept")));
-    if (answers.length > 0 && answers.every((a) => a === "kept")) return "kept";
-    return answers.includes("halted") ? "halted" : "not_kept";
-  }
-
   /** What sends the editor's last body edits at once, as the editor registers it, for **Duplicate** (`settle()`). */
   readonly #beforeCopy = new Set<() => Promise<boolean>>();
 
@@ -356,6 +329,17 @@ export class PageStore {
   beforeCopy(finish: () => Promise<boolean>): () => void {
     this.#beforeCopy.add(finish);
     return () => this.#beforeCopy.delete(finish);
+  }
+
+  /**
+   * Whether the page holds a change the server has not stored, for
+   * **Reload**'s question (client/live/reload.ts): a write queued, out or
+   * held for the connection, or a title, field or Other name typed,
+   * waiting or refused with its words (`stored()`). A refused type or names
+   * write is not counted, since the screen shows the server's again.
+   */
+  unsaved(): boolean {
+    return writing(this.#state) || !stored(this.#state, new Set());
   }
 
   /**
@@ -1111,6 +1095,18 @@ export function carryHeldName(key: string, store: PageStore): void {
   if (held === undefined) return;
   heldNames.delete(key);
   store.carryName(held.value, held.fence);
+}
+
+/**
+ * Whether a store whose screen closed still has a write to send, or a name
+ * typed as a page's names locked waits for its next screen, for
+ * **Reload**'s question (client/live/reload.ts). Both outlive their screen
+ * in this tab's memory alone (H-M5A1-04).
+ */
+export function closedUnsaved(): boolean {
+  if (heldNames.size > 0) return true;
+  for (const store of draining.values()) if (!store.snapshot().ended && writing(store.snapshot())) return true;
+  return false;
 }
 
 /** The store a page's next screen waits for, by `key`: the last one closed with writes still to send (M3B-ASTRA-16). */

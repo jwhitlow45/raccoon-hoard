@@ -27,6 +27,7 @@ import { ValueReveal } from "./Reveals.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
 import type { ItemReveals } from "../lib/reveals.ts";
+import { SAVES_ITSELF } from "../live/reload.ts";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
@@ -302,7 +303,7 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
 
   if (field.kind === "choice") {
     return (
-      <select id={id} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} style={selectStyle}>
+      <select id={id} {...SAVES_ITSELF} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} style={selectStyle}>
         <option value="">None</option>
         {field.choices.map((c) => (
           <option key={c.key} value={c.key}>
@@ -313,11 +314,12 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
     );
   }
   if (field.kind === "date") {
-    return <input id={id} type="date" min="0001-01-01" max="9999-12-31" value={value} autoFocus={autoFocus} onChange={(e) => type(e.target.value)} onBlur={submit} style={fieldStyle} />;
+    return <input id={id} {...SAVES_ITSELF} type="date" min="0001-01-01" max="9999-12-31" value={value} autoFocus={autoFocus} onChange={(e) => type(e.target.value)} onBlur={submit} style={fieldStyle} />;
   }
   return (
     <input
       id={id}
+      {...SAVES_ITSELF}
       type="text"
       inputMode={field.kind === "number" ? "numeric" : undefined}
       autoComplete="off"
@@ -378,6 +380,7 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
         (draft !== null ? (
           <input
             aria-label="Other name"
+            {...SAVES_ITSELF}
             type="text"
             autoComplete="off"
             autoFocus

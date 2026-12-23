@@ -13,7 +13,7 @@ import { pagesTitles } from "./copyProps.ts";
 import type { Edits } from "./deviceStore.ts";
 import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
-import { PageStore, type PageStoreDeps, type PageTransport } from "./pageStore.ts";
+import { closedUnsaved, closeStore, PageStore, type PageStoreDeps, type PageTransport } from "./pageStore.ts";
 import { pagesEntries, TITLE } from "./pageState.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { storeWrites, TrueValues } from "./trueValues.ts";
@@ -557,69 +557,40 @@ test("a body save after another DM hid a name and took its entry away drops the 
   assert.equal(reads, 2, "and that read asks for no other");
 });
 
-const copy = (over: Partial<Edits> = {}): Edits => ({ campaign: CAMPAIGN, title: "Saltmere", at: 0, ackRev: 1, pending: null, body: null, newLinks: {}, props: null, drafts: null, kept: [], lines: [], stuck: null, ...over }) as Edits;
-const named = (id: string) => copy({ props: { title: "Salt Mere", typed: { title: { id, at: 1 } } } });
+test("the store counts for Reload's question while a title is typed, out, refused or held, and a closed one while its last write is out (H-M5A1-04)", async () => {
+  const { store: s, writes } = store();
+  await tick();
+  s.keepCopies({ sending: () => Promise.resolve(true), current: () => Promise.resolve(true) });
+  assert.equal(s.unsaved(), false);
+  s.dispatch({ type: "type", key: TITLE, value: "Saltmere Ruins" });
+  assert.equal(s.unsaved(), true, "typed");
+  s.dispatch({ type: "submit", key: TITLE });
+  await tick();
+  assert.equal(writes.length, 1);
+  assert.equal(s.unsaved(), true, "out");
+  writes[0]?.fail(new ApiError(400, "invalid_body", null, { field: "title" }));
+  await tick();
+  assert.equal(s.unsaved(), true, "refused, its words on screen");
+  s.dispatch({ type: "type", key: TITLE, value: "Saltmere" });
+  s.dispatch({ type: "submit", key: TITLE });
+  await tick();
+  writes[1]?.fail(new ApiError(0, "network", null));
+  await tick();
+  assert.equal(s.snapshot().held.length, 1);
+  assert.equal(s.unsaved(), true, "held for the connection");
+  s.resend();
+  await tick();
+  writes[2]?.answer();
+  await tick();
+  assert.equal(s.unsaved(), false, "stored");
 
-for (const [what, before, now] of [
-  ["its text", copy({ body: doc("B") as Edits["body"] }), null],
-  ["a first save of its text, with more since", copy({ body: doc("B") as Edits["body"] }), copy({ body: doc("BC") as Edits["body"], ackRev: 2 })],
-  ["its title", named("one"), null],
-  ["its title, with its text still to go", { ...named("one"), body: doc("B") as Edits["body"] }, copy({ body: doc("B") as Edits["body"] })],
-  ["its names", copy({ props: { otherNames: ["Mere"], title: "Salt Mere" } }), copy({ props: { title: "Salt Mere" } })],
-] as const) {
-  test(`a page is behind once ${what} left the device's copy by another hold, until a read begun after it (PLAY-1)`, async () => {
-    let kept: Edits | null = before;
-    const { store: made } = store({}, { kept: () => kept });
-    await tick();
-    assert.equal(made.behind(), false);
-    kept = now;
-    made.copiesChanged();
-    assert.equal(made.behind(), true);
-    assert.notEqual(await made.readNow(), null);
-    assert.equal(made.behind(), false);
-  });
-}
-
-test("a title or a text typed on in the tab that holds the copy sends nothing, so another tab may take the page while the read fails offline (TYP-OPUS-12)", async () => {
-  const typing = (id: string, words: string) => copy({ body: doc(words) as Edits["body"], drafts: { fields: { title: words }, typed: { title: { id, at: 1 } } } });
-  let kept: Edits | null = typing("one", "Salt");
-  const { store: made } = store({}, { kept: () => kept });
+  assert.equal(closedUnsaved(), false);
+  s.dispatch({ type: "type", key: TITLE, value: "Saltmere Deeps" });
+  closeStore("reload-test", s);
   await tick();
-  kept = typing("two", "Salt M");
-  made.copiesChanged();
-  assert.equal(made.behind(), false);
-  // Submitted as it stands: the same title, still in the copy.
-  kept = copy({ body: doc("Salt M") as Edits["body"], props: named("two").props });
-  assert.equal(made.behind(), false);
-  // And typed on over the one submitted, which the later edit takes out of the copy.
-  kept = typing("three", "Salt Me");
-  assert.equal(made.behind(), false);
-});
-
-test("a read that was out as the device's copy was sent may be from before it, and one that fails changes nothing (PLAY-1)", async () => {
-  let kept: Edits | null = named("one");
-  const reads: Array<{ answer: () => void; fail: () => void }> = [];
-  const { store: made } = store({ read: () => new Promise((resolve, reject) => reads.push({ answer: () => resolve(page("Saltmere")), fail: () => reject(new ApiError(0, "network", null)) })) }, { kept: () => kept });
+  assert.equal(writes.length, 4, "closing sends the title");
+  assert.equal(closedUnsaved(), true, "the closed screen's write is out");
+  writes[3]?.answer();
   await tick();
-  kept = null;
-  assert.equal(made.behind(), true);
-  reads.shift()!.answer();
-  await tick();
-  assert.equal(made.behind(), true);
-  const failed = made.readNow();
-  await tick();
-  reads.shift()!.fail();
-  assert.equal(await failed, null);
-  assert.equal(made.behind(), true);
-});
-
-test("what the screen itself holds the copy of never leaves it behind, nor does a copy that only grew (PLAY-1)", async () => {
-  let kept: Edits | null = null;
-  const { store: made } = store({}, { kept: () => kept });
-  await tick();
-  kept = named("one");
-  assert.equal(made.behind(), false);
-  made.keepCopies({ sending: () => Promise.resolve(true), current: () => Promise.resolve(true) });
-  kept = null;
-  assert.equal(made.behind(), false);
+  assert.equal(closedUnsaved(), false);
 });

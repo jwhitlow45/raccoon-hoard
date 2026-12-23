@@ -3,7 +3,6 @@ import { BANNER_MS, livePath } from "#shared/live/limits.ts";
 import { askLive } from "../lib/api.ts";
 import { pageSession } from "../lib/pageSession.ts";
 import { browserEnv, connectLive, liveUrl, type LiveFull, type LiveState } from "./connection.ts";
-import { reloadGate, useReloadView, type GateView } from "./reloadGate.ts";
 
 /** What the campaign's screens show of the live connection. */
 export type LiveView = {
@@ -12,8 +11,6 @@ export type LiveView = {
   banner: boolean;
   /** While it connects: whose cap refuses the tab's sockets, once the question said so, which the banner says in place of reconnecting. */
   full: LiveFull | null;
-  /** After `4005`: where the tab's reload stands (client/live/reloadGate.ts). */
-  reload: GateView;
 };
 
 /** One tab's ID for the page's life, which every `hello` names. */
@@ -25,9 +22,8 @@ const TAB = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.ran
  * campaign changes, and closed `1000` as they go. `recheck` reads the
  * account and the campaign again after a `4001`, and says whether both
  * answered. After tries that never opened, the tab asks the socket's
- * route why (`askLive`). After a `4005` the reload gate takes over: the
- * page reloads once every open page and form says what it holds is saved
- * or kept.
+ * route why (`askLive`). After a `4005` the banner offers **Reload**, and
+ * the tab never reloads by itself (client/live/reload.ts).
  */
 export function useLive(campaignId: string, opts: { enabled: boolean; recheck: () => Promise<boolean> }): LiveView {
   const [state, setState] = useState<LiveState | null>(null);
@@ -64,12 +60,6 @@ export function useLive(campaignId: string, opts: { enabled: boolean; recheck: (
     return () => clearTimeout(timer);
   }, [due]);
 
-  useEffect(() => {
-    if (state?.status === "updating") reloadGate().start();
-    else if (state?.status === "open") reloadGate().welcomed();
-  }, [state?.status]);
-  const reload = useReloadView();
-
-  if (state === null) return { status: "connecting", banner: false, full: null, reload };
-  return { status: state.status, banner: due !== null && Date.now() >= due, full: state.status === "connecting" ? state.full : null, reload };
+  if (state === null) return { status: "connecting", banner: false, full: null };
+  return { status: state.status, banner: due !== null && Date.now() >= due, full: state.status === "connecting" ? state.full : null };
 }

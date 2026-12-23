@@ -42,6 +42,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius } from "../lib/theme.ts";
+import { useUnsaved } from "../live/reload.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
@@ -543,20 +544,13 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   useEffect(() => beforeClose(() => void sessionRef.current?.close()), []);
   // **Duplicate** copies what is stored, so the session sends its last edits at once first, and the screen stays open.
   useEffect(() => store.beforeCopy(() => sessionRef.current?.finish() ?? Promise.resolve(true)), []);
-  // Before a reload after `4005` (client/live/reloadGate.ts): images still on their way land first, since each is an edit,
-  // then the copy is written at once, and the device keeping it is as good as the server storing it, since the next
-  // opening takes it up. The page is frozen by then, so nothing is typed after the write.
-  const addsRef = useRef<SurfaceKit | null>(null);
-  useEffect(
-    () =>
-      store.onDevice(async () => {
-        await imagesLanded(addsRef.current);
-        const copy = copyRef.current;
-        if (copy !== null && !copy.ended() && (await copy.flush()) === "ok" && !copy.ended()) return "kept";
-        return sessionRef.current?.view().halt != null ? "halted" : "not_kept";
-      }),
-    [],
-  );
+  // **Reload** in the live banner asks first while the editor holds text the server has not stored, a stopped or
+  // restored editor's included, and writes the page's copy at once before it looks, while the store's `settle()` sends
+  // the session's last edits (client/live/reload.ts).
+  useUnsaved({
+    unsaved: () => stoppedRef.current !== null || (sessionRef.current !== null && !sessionRef.current.settled()),
+    settle: () => copyRef.current?.flush() ?? Promise.resolve(),
+  });
 
   // Another tab signed out or in, or this one signed out: this tab's copy and saves stop at once, before storage
   // is cleared, and the screen around the editor closes (section 5.6).
@@ -939,7 +933,6 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       }}
       pageId={latest.id}
       onEditor={(editor) => setSurface(editor === null ? null : { editor, generation: current.generation })}
-      onKit={(kit) => (addsRef.current = kit)}
     />
   );
 }
@@ -1149,7 +1142,6 @@ function EditorSurface({
   trashRestore,
   useNewer,
   onEditor,
-  onKit,
   pageId,
 }: {
   body: BodyJson;
@@ -1184,8 +1176,6 @@ function EditorSurface({
   useNewer: () => void;
   /** Tells the page which editor shows the body, once it exists, and when it goes. */
   onEditor: (editor: Editor | null) => void;
-  /** Tells the page the images this editor adds, for the reload after `4005`, and when they go. */
-  onKit: (kit: SurfaceKit | null) => void;
   /** The page's ID, under which an editor that goes leaves its status line's words for the next. */
   pageId: string;
 }) {
@@ -1263,6 +1253,8 @@ function EditorSurface({
   // Images still on their way end with their editor, and say so in the next one's status line.
   useImageQueue(kit.adds, () => leaveWords(pageId, IMAGE_WORDS.interrupted));
   useStopWhenNotEditing(kit.adds, editable && session !== null);
+  // An image on its way is an edit the server has not stored yet, which **Reload** asks about (client/live/reload.ts).
+  useUnsaved({ unsaved: () => kit.adds.pending() > 0 });
   const busy = useSyncExternalStore(kit.subscribe, () => kit.adds.retrying());
   const [copied, setCopied] = useState(false);
   const touchScreen = useMemo(() => typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches, []);
@@ -1449,10 +1441,6 @@ function EditorSurface({
     onEditor(editor);
     return () => onEditor(null);
   }, [editor]);
-  useEffect(() => {
-    onKit(kit);
-    return () => onKit(null);
-  }, [kit]);
   editorRef.current = editor;
   const online = useOnline();
   const barImage: BarImage | null =
@@ -1657,19 +1645,4 @@ async function copyText(editor: Editor): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-/** The images an editor adds, as the reload after `4005` waits on them. */
-type SurfaceKit = { adds: { pending(): number }; subscribe: (listener: () => void) => () => void };
-
-/** Resolves once no image is on its way in `kit`. The reload's own 10 seconds bound the wait. */
-function imagesLanded(kit: SurfaceKit | null): Promise<void> {
-  if (kit === null || kit.adds.pending() === 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    const stop = kit.subscribe(() => {
-      if (kit.adds.pending() > 0) return;
-      stop();
-      resolve();
-    });
-  });
 }

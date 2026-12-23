@@ -350,7 +350,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
     >
       {(narrow) => (
         <>
-          <LiveBanner live={live} writer={previewing === null && role !== "viewer"} narrow={narrow} />
+          <LiveBanner live={live} writer={previewing === null && role !== "viewer"} preview={previewing !== null} narrow={narrow} />
           {banner(narrow)}
           {endedLine !== null && <PreviewEnded words={endedLine} narrow={narrow} />}
           {/* Keyed by the path, so its "Campaign reopened." stays only until the page moves. */}

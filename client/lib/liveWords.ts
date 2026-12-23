@@ -12,12 +12,12 @@ export const LIVE_WORDS = {
   tooManyPeople: "Too many people are connected right now. This page will keep up with changes again when there's room.",
   /** After `4003`: the server stopped the socket for a message it could not take. */
   stopped: "Live editing stopped on this page. Reload to keep going.",
-  /** After `4005`, while this device still has changes to send. */
-  updating: "Hoard was updated. Your changes are being saved, then this page reloads.",
-  /** After `4005`, while a form holds text that is kept nowhere, as New page's name before it is sent. */
-  typing: "Hoard was updated. Send or clear what you're typing, then this page reloads.",
-  /** After `4005`, for changes that can be neither saved nor kept on this device, with **Reload**. */
-  lost: (titles: readonly string[]) => `Hoard was updated, but your last changes to ${titles.map((t) => `"${t}"`).join(", ")} can't be saved or kept on this device. Copy your text, then reload.`,
-  /** After a second `4005` that a reload did not cure, or in a tab that can keep no mark of the first, with **Reload**. */
-  again: "Hoard was updated. Reload this page to keep going.",
+  /** After `4005`, with **Reload**. Nothing else on the page changes, and saves go on over HTTP. */
+  updated: "Hoard was updated. Reload to see new changes.",
+  /** After either, while the tab previews, since a reload ends the preview. */
+  previewEnds: "This ends the preview.",
+  /** **Reload** pressed while the index answered no `200`, so the page stays. */
+  unreachable: "Can't reach Hoard right now. Try again in a moment.",
+  /** **Reload** pressed while something on the page may not be saved yet, with **Keep editing** and **Reload**. */
+  unsaved: "Some changes on this page may not be saved yet. Reload anyway?",
 } as const;

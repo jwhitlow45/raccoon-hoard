@@ -20,6 +20,7 @@ import { Foot } from "./Foot.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
+import { SAVES_ITSELF } from "../live/reload.ts";
 import { usePressGuard } from "./rowsInPlace.ts";
 
 /*
@@ -424,6 +425,7 @@ export function OnlyYouValue({
           <select
             id={id}
             aria-describedby={removing === null ? undefined : question}
+            {...SAVES_ITSELF}
             value={text}
             autoFocus={!held}
             disabled={state.busy}
@@ -444,6 +446,7 @@ export function OnlyYouValue({
           <input
             id={id}
             aria-describedby={removing === null ? undefined : question}
+            {...SAVES_ITSELF}
             type={field.kind === "date" ? "date" : "text"}
             inputMode={field.kind === "number" ? "numeric" : undefined}
             autoComplete="off"

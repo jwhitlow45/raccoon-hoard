@@ -16,7 +16,6 @@ import { DOING } from "../lib/working.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
-import { useHeldText } from "../live/reloadGate.ts";
 import { fieldStyle } from "./Field.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 
@@ -316,9 +315,6 @@ const tile: CSSProperties = { cursor: "pointer", display: "block", width: AVATAR
  * description saves, as in **Description**.
  */
 function Move({ first, campaignId, page, picked, wide, busy, error, change, save, cancel }: { first: (el: HTMLElement | null) => void; campaignId: string; page: Page; picked: Picked; wide: boolean; busy: boolean; error: string | null; change: (next: Picked) => void; save: () => void; cancel: () => void }) {
-  // A description typed for the cover and not yet saved is kept nowhere, so it holds the reload after `4005`
-  // (client/live/reloadGate.ts). Where the picture sits is quickly set again, so it holds nothing.
-  useHeldText(picked.description !== (page.cover?.description ?? ""));
   /** The picture's own box, which a press maps to, inside a frame at least a touch target on each side. */
   const drawn = useRef<HTMLDivElement>(null);
   const marker = useRef<HTMLButtonElement | null>(null);
@@ -489,8 +485,6 @@ function DescriptionField({ value, change, field }: { value: string; change: (ne
 /** **Description** alone, from the cover's menu: the field, **Save** and **Cancel**. */
 function Describe({ first, initial, busy, error, save, cancel }: { first: (el: HTMLElement | null) => void; initial: string; busy: boolean; error: string | null; save: (description: string) => void; cancel: () => void }) {
   const [text, setText] = useState(initial);
-  // A description typed and not yet saved is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
-  useHeldText(text !== initial);
   return (
     <form
       style={{ display: "flex", flexDirection: "column", gap: gap.between }}

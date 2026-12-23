@@ -10,7 +10,6 @@ import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, gap, space } from "../lib/theme.ts";
 import type { ImageFacts } from "./imageFacts.ts";
-import { useHeldText } from "../live/reloadGate.ts";
 import type { PastedImages } from "./pastedImages.ts";
 
 /*
@@ -124,8 +123,6 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
 /** The description's field under its image: its words, the placeholder, a count from 250 code points, **Save** and **Cancel** (Appendix C). */
 function DescriptionField({ initial, focus, save, cancel }: { initial: string; focus: boolean; save: (text: string) => void; cancel: () => void }) {
   const [text, setText] = useState(initial);
-  // A description typed and not yet saved is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
-  useHeldText(text !== initial);
   const field = useId();
   const counted = useId();
   const count = descriptionCount(text);

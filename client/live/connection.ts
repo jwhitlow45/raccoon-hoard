@@ -45,7 +45,7 @@ import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
  * - While the browser is offline it opens nothing and asks nothing, and the
  *   `online` event wakes it.
  * - `4003` stops for good: live editing stopped, with **Reload**.
- * - `4005` stops reconnecting, and the page reloads once nothing is unsaved.
+ * - `4005` stops reconnecting, and the banner offers **Reload**.
  *
  * Modeled on raccoon-vtt's client/state/socket.ts at commit 8f2aff5f790f,
  * written for Hoard (D-261222-129).

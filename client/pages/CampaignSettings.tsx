@@ -20,7 +20,6 @@ import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { parseRoute } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { useHeldText } from "../live/reloadGate.ts";
 import { color, leading } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 
@@ -95,8 +94,6 @@ function NameCard({ campaign, session, change }: { campaign: Campaign; session: 
     setGiven(campaign.name);
     if (name === given) setName(campaign.name);
   }
-  // A new name typed and not yet saved is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
-  useHeldText(name !== campaign.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
   // The name a save stored, whose words show only while the campaign still has it.

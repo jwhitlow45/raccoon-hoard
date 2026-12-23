@@ -21,7 +21,6 @@ import { focusWaits } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
-import { useHeldText } from "../live/reloadGate.ts";
 import { color, font, gap, leading, weight } from "../lib/theme.ts";
 
 /**
@@ -238,8 +237,6 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
  */
 function EmailInvite({ campaign, screen, role, retry, sent }: { campaign: Campaign; screen: ScreenSession; role: Role; retry: () => void; sent: () => void }) {
   const [address, setAddress] = useState("");
-  // An address typed and not yet sent is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
-  useHeldText(address.trim() !== "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
   const [done, setDone] = useState<string | null>(null);

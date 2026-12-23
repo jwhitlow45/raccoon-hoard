@@ -3,7 +3,6 @@ import { checkImageUrl, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, gap, leading, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
-import { useHeldText } from "../live/reloadGate.ts";
 import { fieldStyle } from "./Field.tsx";
 
 /**
@@ -19,8 +18,6 @@ export function AddressField({ add }: { add: (address: string) => string | null 
   const id = useId();
   const words = useId();
   const [text, setText] = useState("");
-  // An address typed and not yet added is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
-  useHeldText(text.trim() !== "");
   const [error, setError] = useState<string | null>(null);
   const submit = () => {
     let address: string;

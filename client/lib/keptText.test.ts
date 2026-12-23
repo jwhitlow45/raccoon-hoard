@@ -5,7 +5,7 @@ import { ApiError } from "./api.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { forgetDmCopies } from "./fence.ts";
-import { dropKept, keepText, keptKey, keptPages, onKept, peekKept, tabDeletes, type Kept } from "./keptText.ts";
+import { clearKept, dropKept, keepText, keptKey, keptPages, keptUnsaved, onKept, peekKept, tabDeletes, type Kept } from "./keptText.ts";
 import type { SecretDeletes } from "./secretDeletes.ts";
 import { screenSession, signInTakenOver } from "./pageSession.ts";
 import { loadSession, sessionGeneration, signedIn, signedOut } from "./session.ts";
@@ -94,6 +94,32 @@ test("an answer that shows the account is no DM here any more drops the tab's de
   assert.equal(ownPage.owes(), true);
   assert.equal(tabDeletes(keptKey("c6", "p1"), signIn, true), elsewhere, "another campaign's DM page keeps its own");
   assert.equal(elsewhere.owes(), true);
+});
+
+test("the tab's kept text, a deletion owed and a save of unknown outcome count for Reload's question (M5A1-OPUS-22, M5A1-FABLE-25)", () => {
+  clearKept();
+  const signIn = sessionGeneration();
+  const X = "00000000-0000-4000-8000-000000000002";
+  const doc = (...ids: string[]): BodyJson => ({ type: "doc", content: [...ids.map((id) => ({ type: "secret", attrs: { id }, content: [{ type: "paragraph" }] })), { type: "paragraph" }] });
+  assert.equal(keptUnsaved(), false);
+  keepText(keptKey("c7", "p1"), entry("Mira"), signIn);
+  assert.equal(keptUnsaved(), true, "text an editor could not save as it closed");
+  dropKept(keptKey("c7", "p1"), signIn);
+  assert.equal(keptUnsaved(), false);
+  const deletes = tabDeletes(keptKey("c7", "p2"), signIn, true);
+  deletes.start({ rev: 4, ids: [X] }, doc(X));
+  assert.equal(keptUnsaved(), false, "a page's deletions with nothing owed");
+  deletes.add(X);
+  assert.equal(keptUnsaved(), true, "a deletion no stored save has named");
+  deletes.read({ rev: 5, ids: [] });
+  assert.equal(keptUnsaved(), false, "the page no longer stores the secret");
+  const req: SaveRequest = { baseRev: 5, saveId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", doc: doc(), newLinks: {} };
+  deletes.sent(req);
+  deletes.going(req);
+  deletes.answered(req.saveId, { kind: "temporary", why: "network", retryAfter: null });
+  assert.equal(keptUnsaved(), true, "a save whose answer was lost");
+  clearKept();
+  assert.equal(keptUnsaved(), false, "a new sign-in clears them");
 });
 
 test("another sign-in taking this one over clears every entry at once, from the takeover itself, with no page screen open (M3C-ASTRA-11)", async () => {

@@ -27,6 +27,7 @@ import { color, font, gap, leading, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { DOING } from "../lib/working.ts";
+import { SAVES_ITSELF } from "../live/reload.ts";
 import { AddImage } from "./AddImage.tsx";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
 import { makeSecretOff } from "./secrets.ts";
@@ -214,6 +215,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       <BarButton kind="act" icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
       <select
         aria-label="Text style"
+        {...SAVES_ITSELF}
         value={state.style}
         onChange={(e) => {
           const item = TEXT_STYLES.find((b) => b.key === e.target.value);

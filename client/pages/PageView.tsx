@@ -16,14 +16,13 @@ import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
-import type { Covers } from "../lib/covers.ts";
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
-import { reloadGate, useReloadHold } from "../live/reloadGate.ts";
+import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
 import { AudienceChip } from "../components/AudienceChip.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Words } from "../components/Words.tsx";
@@ -187,29 +186,16 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // nothing (docs/design/m4b-covers.md, sections 5.1 and 8).
   const { covers, state: coverState } = useCovers({ campaignId, page, store, session, uploads, moved: retry, writes: state !== null && editable(state) && !preview });
   const coverWide = useCoverWide();
-  // Before a reload after `4005` (docs/design/m5-coediting.md, section 5.1): a cover on its way lands first, the DMs'
-  // values go at once, then the page is safe once the device keeps all of it or the server stores it. A save stopped
-  // for good, with the device keeping nothing, names the page, since the reload would lose its text.
-  const titleRef = useRef(page?.title ?? "");
-  titleRef.current = page?.title ?? titleRef.current;
-  useReloadHold(
+  // **Reload** in the live banner asks first while the page's writes, its drafts, its values only the DMs see or its
+  // cover are not stored yet, and sends them at once before it looks (client/live/reload.ts).
+  useUnsaved(
     store === null
       ? null
       : {
-          settle: async () => {
-            if (covers !== null) await coverLanded(covers);
-            if (values !== null && !(await values.settle())) return "waiting";
-            if ((await store.deviceKeeps()) === "kept") return "safe";
-            if (await store.settle()) return "safe";
-            return (await store.deviceKeeps()) === "halted" ? { lost: titleRef.current } : "waiting";
-          },
+          unsaved: () => store.unsaved() || (values?.unsaved() ?? false) || covers?.snapshot().uploading === true || covers?.snapshot().busy === true,
+          settle: () => Promise.all([store.settle(), values?.settle()]),
         },
   );
-  // The next save after a reload that could not happen yet tries it again.
-  const quiet = state !== null && ![...state.sent, ...state.queue].some((op) => op.kind !== "read") && !coverState?.uploading && !coverState?.busy;
-  useEffect(() => {
-    if (quiet) reloadGate().changed();
-  }, [quiet]);
   const online = useOnline();
   const [coverMenu, setCoverMenu] = useState(false);
   const [sheet, setSheet] = useState<SheetStep | null>(null);
@@ -582,6 +568,7 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
       <textarea
         ref={ref}
         aria-label="Title"
+        {...SAVES_ITSELF}
         rows={1}
         value={value}
         spellCheck
@@ -779,16 +766,3 @@ function PageActions({
 
 /** The page's menu, opened under the title. */
 const actions: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between };
-
-/** Resolves once no cover is on its way or being written. The reload's own 10 seconds bound the wait. */
-function coverLanded(covers: Covers): Promise<void> {
-  const busy = () => covers.snapshot().uploading || covers.snapshot().busy;
-  if (!busy()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const stop = covers.subscribe(() => {
-      if (busy()) return;
-      stop();
-      resolve();
-    });
-  });
-}
