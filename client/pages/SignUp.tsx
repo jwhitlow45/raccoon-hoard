@@ -239,7 +239,7 @@ function EmailForm({ invite, config, siteKey, onGone, onSent }: { invite: string
           </div>
         )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
+        {/* It refuses every tap while the check is out, and a check that fails ends the wait, in the effect on `turnstile.failed` above, so nobody gets stuck. */}
         <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
           Send sign-up link
         </Button>
@@ -535,7 +535,7 @@ function CampaignForm({
           </div>
         )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
+        {/* It refuses every tap while the check is out, and a check that fails ends the wait, in the effect on `turnstile.failed` above, so nobody gets stuck. */}
         <Button kind="main" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
           {config.email ? "Send sign-up link" : "Create account"}
         </Button>

@@ -64,4 +64,3 @@ export function CampaignLoadingColumn({ narrow, words, children }: { narrow: boo
     </PageColumn>
   );
 }
-

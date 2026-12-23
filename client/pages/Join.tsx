@@ -378,4 +378,3 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
     </section>
   );
 }
-

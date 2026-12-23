@@ -158,8 +158,8 @@ function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }
           </div>
         )}
         <StatusLine message={error?.text ?? hint?.notice ?? null} drawn={error ? error.field === null : hint !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-        {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
-        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} doing={DOING.signIn} style={{ alignSelf: "flex-start" }}>
+        {/* It refuses every tap while the check is out, and a check that fails ends the wait, in the effect on `turnstile.failed` above, so nobody gets stuck. */}
+        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} doing={busy ? DOING.signIn : undefined} style={{ alignSelf: "flex-start" }}>
           Sign in
         </Button>
       </form>
