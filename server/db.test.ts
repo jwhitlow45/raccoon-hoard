@@ -622,8 +622,10 @@ describe("onConnectionLost", () => {
       let lost = 0;
       const stop = onConnectionLost(client as unknown as pg.ClientBase, () => lost++);
       client.emit(event, new Error("terminated"));
+      assert.equal(lost, 1, `the ${event} alone is the loss`);
+      client.emit("error", new Error("terminated"));
       client.emit("end");
-      assert.equal(lost, 1);
+      assert.equal(lost, 1, "told once");
       const again = new EventEmitter();
       again.on("error", () => undefined);
       let after = 0;
@@ -635,4 +637,16 @@ describe("onConnectionLost", () => {
       stop();
     });
   }
+
+  test("a stop in an earlier listener of the same event is a stop, though the event still reaches the watch", () => {
+    const client = new EventEmitter();
+    client.on("error", () => undefined);
+    let stop = (): void => undefined;
+    // A listener told first stops the watch inside the very event that would report the loss, as a command ending its own connection would.
+    client.on("end", () => stop());
+    let lost = 0;
+    stop = onConnectionLost(client as unknown as pg.ClientBase, () => lost++);
+    client.emit("end");
+    assert.equal(lost, 0);
+  });
 });

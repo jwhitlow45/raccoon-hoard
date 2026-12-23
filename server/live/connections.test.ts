@@ -400,6 +400,10 @@ describe("one request at a time on a connection", () => {
     first.answer();
     await turn;
     assert.ok(http.drops(second.req), "its answer could never go out");
+    // Node can still hand over a request read in the same bytes: it is dropped at once, never set to wait on a connection that is ending.
+    const later = c.ask("203.0.113.1");
+    assert.equal(http.turn(later.req), undefined);
+    assert.ok(http.drops(later.req));
     const third = connect();
     third.socket.writableEnded = true;
     assert.ok(http.drops(third.ask("203.0.113.1").req), "a request on an ending connection is dropped at once too");
