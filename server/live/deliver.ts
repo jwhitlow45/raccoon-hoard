@@ -244,6 +244,45 @@ function overload(o: Outlet, buffers: SendBuffers): void {
   buffers.settle(o);
 }
 
+/**
+ * Answers a peer's pings one answer at a time, and always its latest ping
+ * (RFC 6455, section 5.5.3, D-261223-123). A ping that comes while an
+ * answer is on its way waits, in place of any that waited before it, and
+ * is answered once that answer is written. So a peer that pings and never
+ * reads holds one answer and one waiting ping, and the last ping of a
+ * burst still gets its answer, without which a client waiting for its
+ * newest ping would read the line as dead.
+ */
+export class LatestAnswer<T> {
+  readonly #send: (ping: T, written: () => void) => boolean;
+  #out = false;
+  #waiting: { ping: T } | null = null;
+
+  /** `send` queues the answer to `ping`, calls `written` once it is written or the socket is gone, and says whether it queued it. */
+  constructor(send: (ping: T, written: () => void) => boolean) {
+    this.#send = send;
+  }
+
+  answer(ping: T): void {
+    if (this.#out) this.#waiting = { ping };
+    else this.#go(ping);
+  }
+
+  #go(ping: T): void {
+    this.#out = true;
+    const queued = this.#send(ping, () => {
+      this.#out = false;
+      const next = this.#waiting;
+      this.#waiting = null;
+      if (next !== null) this.#go(next.ping);
+    });
+    if (!queued) {
+      this.#out = false;
+      this.#waiting = null;
+    }
+  }
+}
+
 /** The protocol's answer to the peer's own ping, echoing its payload. `written` is called once it is written, or the socket is gone. */
 export function pong(o: Outlet, data: Buffer, written: () => void): boolean {
   if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;

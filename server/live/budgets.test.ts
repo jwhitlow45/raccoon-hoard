@@ -5,7 +5,7 @@ import fc from "fast-check";
 import type { WebSocket } from "ws";
 import { CLOSE, FRAME_RATE, OTHER_RATE, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
 import { RateGate, TokenBucket } from "./budgets.ts";
-import { deliver, queue, SendBuffers, type Outlet } from "./deliver.ts";
+import { deliver, LatestAnswer, queue, SendBuffers, type Outlet } from "./deliver.ts";
 import { SeatRegistry, type Seat } from "./registry.ts";
 
 /**
@@ -391,5 +391,55 @@ describe("the send buffer", () => {
         }
       }),
     );
+  });
+});
+
+describe("answers to the peer's pings", () => {
+  /** Each answer queued, and the call that says it was written. */
+  function answering(queues = () => true) {
+    const sent: Array<{ ping: string; written: () => void }> = [];
+    const answers = new LatestAnswer<string>((ping, written) => {
+      if (!queues()) return false;
+      sent.push({ ping, written });
+      return true;
+    });
+    return { answers, sent };
+  }
+
+  test("one answer is on its way at a time, and once it is written the latest ping that came meanwhile is answered", () => {
+    const { answers, sent } = answering();
+    for (const ping of ["1", "2", "3", "4"]) answers.answer(ping);
+    assert.deepEqual(sent.map((a) => a.ping), ["1"], "a peer that pings and never reads holds one answer");
+    sent[0]!.written();
+    assert.deepEqual(sent.map((a) => a.ping), ["1", "4"], "the last ping of the burst gets its answer, the ones between none");
+    sent[1]!.written();
+    assert.equal(sent.length, 2, "nothing waits");
+    answers.answer("5");
+    assert.deepEqual(sent.map((a) => a.ping), ["1", "4", "5"], "with nothing on its way a ping is answered at once");
+  });
+
+  test("an answer the socket does not queue, as when it closes, leaves nothing on its way or waiting", () => {
+    let open = true;
+    const { answers, sent } = answering(() => open);
+    answers.answer("1");
+    answers.answer("2");
+    open = false;
+    sent[0]!.written();
+    assert.equal(sent.length, 1);
+    open = true;
+    answers.answer("3");
+    assert.deepEqual(sent.map((a) => a.ping), ["1", "3"], "nothing stayed on its way, and the ping that waited was let go");
+  });
+
+  test("an answer written at once, inside its own send, lets the next ping go at once too", () => {
+    const sent: string[] = [];
+    const answers = new LatestAnswer<string>((ping, written) => {
+      sent.push(ping);
+      written();
+      return true;
+    });
+    answers.answer("1");
+    answers.answer("2");
+    assert.deepEqual(sent, ["1", "2"]);
   });
 });

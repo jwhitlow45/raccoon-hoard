@@ -175,7 +175,7 @@ describe("received bytes", () => {
     rawOf(s).write(Buffer.concat([...Array.from({ length: 6 }, () => frame(TEXT, ping)), first, ...Array.from({ length: pongs }, () => pong)]));
     await until("a pong", () => s.messages.some((m) => m.t === "pong"));
     await quiet();
-    assert.equal(s.messages.filter((m) => m.t === "pong").length, 1, "the six pings were read, and answered one at a time: the five behind the first found its answer still waiting");
+    assert.equal(s.messages.filter((m) => m.t === "pong").length, 2, "the six pings were read in one go: the first answered at once, and the last once that answer was written");
     assert.equal(s.ws.readyState, WebSocket.OPEN);
     assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account), "no whole message counts toward the bound");
     rawOf(s).write(Buffer.concat(Array.from({ length: 3 }, () => pong)));
@@ -187,7 +187,8 @@ describe("received bytes", () => {
     await s.hello(dm);
     clock += 60_000;
     for (let i = 0; i < 20; i++) s.send({ t: "ping" });
-    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length === 20);
+    // The first ping and the latest are answered, and those between as their reads allow.
+    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length >= 2);
     rawOf(s).write(frame(TEXT, Buffer.from('{"t":'), false));
     await quiet();
     assert.equal(s.ws.readyState, WebSocket.OPEN, "one fragment is no violation");
@@ -199,7 +200,6 @@ describe("received bytes", () => {
     const { s, dm } = await opened();
     await s.hello(dm);
     // hello took one of the 200. The clock stands still, so nothing refills.
-    // Fewer pings than ws's own cap on pongs it owes, past which it ends the socket itself.
     for (let i = 0; i < 40; i++) s.ws.ping();
     for (let i = 0; i < 159; i++) s.ws.pong();
     s.send("{garbage past the budget, never parsed");
@@ -248,10 +248,17 @@ describe("frames", () => {
     const { s, dm } = await opened();
     await s.hello(dm);
     clock += 10_000;
-    for (let i = 0; i < 40; i++) s.send({ t: "ping" });
-    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length >= 30);
+    const pongs = () => s.messages.filter((m) => m.t === "pong").length;
+    for (let i = 0; i < 30; i++) s.send({ t: "ping" });
+    // The first and the latest of the burst are answered, and those between as their reads allow.
+    await until("the pongs", () => pongs() >= 2);
     await quiet();
-    assert.equal(s.messages.filter((m) => m.t === "pong").length, 30);
+    const answered = pongs();
+    assert.ok(answered >= 2 && answered <= 30, `${answered} pongs`);
+    // The burst is spent and the clock stands still, so these are dropped before they are read, and none is answered.
+    for (let i = 0; i < 10; i++) s.send({ t: "ping" });
+    await quiet();
+    assert.equal(pongs(), answered);
     assert.equal(s.ws.readyState, WebSocket.OPEN);
     s.ws.close();
   });
@@ -343,19 +350,20 @@ describe("the heartbeat and shutdown", () => {
     }
   });
 
-  test("the peer's own pings are answered one at a time, so a peer that pings and never reads holds one answer", async () => {
+  test("the peer's own pings are answered one at a time, the first at once and the latest once that answer is written", async () => {
     const { s, dm } = await opened();
     await s.hello(dm);
-    let pongs = 0;
-    s.ws.on("pong", () => pongs++);
-    // Thirty pings in one write are read in one go, so every answer after the first finds it still waiting.
-    rawOf(s).write(Buffer.concat(Array.from({ length: 30 }, () => frame(PING, Buffer.from("tab")))));
-    await until("an answer", () => pongs > 0);
+    const pongs: string[] = [];
+    s.ws.on("pong", (data: Buffer) => pongs.push(data.toString()));
+    // Thirty pings in one write are read in one go, so each after the first finds the first's answer on its way, and
+    // only the latest of them waits: a peer that pings and never reads holds one answer and one ping.
+    rawOf(s).write(Buffer.concat(Array.from({ length: 30 }, (_, i) => frame(PING, Buffer.from(`tab ${i}`)))));
+    await until("the answers", () => pongs.length >= 2);
     await quiet();
-    assert.equal(pongs, 1);
-    // Once it is written, the next ping is answered.
+    assert.deepEqual(pongs, ["tab 0", "tab 29"], "the last ping of the burst is answered (RFC 6455, section 5.5.3)");
     s.ws.ping(Buffer.from("again"));
-    await until("the next answer", () => pongs === 2);
+    await until("the next answer", () => pongs.length === 3);
+    assert.equal(pongs[2], "again");
     s.ws.close();
   });
 

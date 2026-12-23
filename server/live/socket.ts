@@ -16,7 +16,7 @@ import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import { RateGate, type Clock } from "./budgets.ts";
 import type { HttpConnections } from "./connections.ts";
-import { cut, deliver, ping, pong, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
+import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
 import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
 
 /**
@@ -91,9 +91,6 @@ export class LiveSocket implements Outlet {
   alive = true;
   /** The payload of the server's last ping, which only its own pong echoes. */
   pingData: Buffer | null = null;
-  /** An answer to the peer's own ping, or to its `ping` message, still waiting to be written: a second waits for none. */
-  pongOwed = false;
-  pongMessageOwed = false;
   queued = 0;
   settled = false;
   closing = false;
@@ -320,7 +317,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // The received bytes are judged as ws reads each network read, so its
     // messages and pongs must come in the same call (`allowSynchronousEvents`,
     // pinned against a change of ws's default). It answers no ping itself
-    // (`autoPong`): the socket answers one at a time.
+    // (`autoPong`): the socket answers one at a time, the latest ping.
     options: { maxPayload: MAX_FRAME_BYTES, maxFragments: 1, maxBufferedChunks: 64, perMessageDeflate: false, allowSynchronousEvents: true, autoPong: false },
     errorHandler(error, socket, request) {
       request.log.warn({ err: error }, "websocket error");
@@ -427,6 +424,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     sockets.add(s);
     bySocket.set(ws, s);
     const log = req.log;
+    const pongs = new LatestAnswer<Buffer>((data, written) => pong(s, data, written));
+    const pongMessages = new LatestAnswer<null>((_ping, written) => deliver(s, { t: "pong" }, buffers, log, written));
     const ids = () => ({ campaignId: s.campaign, accountId: s.account, socketId: s.id });
     log.info(ids(), "socket opened");
 
@@ -472,12 +471,14 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     const control = () => {
       if (!s.closing && s.frames.accept(now()) === "abuse") abuse("frames");
     };
-    // A peer's own ping is answered once its last answer is written, so a
-    // peer that pings and never reads holds one pong, not one a ping.
+    // A peer's own ping is answered once its last answer is written, the
+    // latest one that came meanwhile, so a peer that pings and never reads
+    // holds one pong, and the last ping of a burst gets its own. A waiting
+    // ping's payload is copied, since ws may hand it over as a view into the
+    // whole network read it came in.
     ws.on("ping", (data: Buffer) => {
       control();
-      if (s.pongOwed) return;
-      s.pongOwed = pong(s, data, () => (s.pongOwed = false));
+      pongs.answer(Buffer.from(data));
     });
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
@@ -510,9 +511,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         const other = s.other.accept(now());
         if (other === "abuse") return abuse("other");
         if (other === "drop") return;
-        // One `pong` waits at a time, for the same reason as a protocol ping's answer.
-        if (s.pongMessageOwed) return;
-        s.pongMessageOwed = deliver(s, { t: "pong" }, buffers, log, () => (s.pongMessageOwed = false));
+        // One `pong` on its way at a time, and the latest `ping` answered, as for a protocol ping.
+        pongMessages.answer(null);
       } catch (err) {
         log.error({ err, ...ids() }, "live message failed");
         close(CLOSE.internal, "internal error");
