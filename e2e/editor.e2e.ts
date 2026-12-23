@@ -2343,18 +2343,21 @@ describe("the bar at the text's end", () => {
         await editorOf(page).getByText("Paragraph 120.").waitFor();
         await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
         await page.getByRole("button", { name: "Add a secret" }).waitFor();
-        // Room to scroll the row past the window's top, which a page with nothing under its text has not.
-        await page.addStyleTag({ content: "body { padding-bottom: 100vh; }" });
         // What stands at each button's middle, at every other pixel the page scrolls as the row goes out at the window's top.
-        const { met, seen } = await page.evaluate(() => {
+        const { met, seen, scrolled } = await page.evaluate(() => {
           type El = { textContent: string; contains(o: unknown): boolean; getBoundingClientRect(): { top: number; left: number; width: number; height: number } };
-          const w = globalThis as unknown as Scroller & { document: { querySelectorAll(s: string): ArrayLike<El>; elementFromPoint(x: number, y: number): El | null } };
+          const w = globalThis as unknown as Scroller & { document: { body: { style: { paddingBottom: string } }; querySelectorAll(s: string): ArrayLike<El>; elementFromPoint(x: number, y: number): El | null } };
+          // Room to scroll the row past the window's top, which a page with nothing under its text has not. Set on the
+          // element, since the app's Content Security Policy refuses a style sheet of the test's own.
+          w.document.body.style.paddingBottom = "200vh";
           const buttons = Array.from(w.document.querySelectorAll("button")).filter((b) => b.textContent === "Add text" || b.textContent === "Add a secret");
-          const start = w.scrollY + Math.min(...buttons.map((b) => b.getBoundingClientRect().top)) - 300;
+          const start = Math.round(w.scrollY + Math.min(...buttons.map((b) => b.getBoundingClientRect().top))) - 300;
           const met: string[] = [];
+          const scrolled = { wanted: start + 400, reached: 0 };
           let seen = 0;
-          for (let y = start; y < start + 400; y += 2) {
+          for (let y = start; y <= scrolled.wanted; y += 2) {
             w.scrollTo(0, y);
+            scrolled.reached = w.scrollY;
             for (const b of buttons) {
               const box = b.getBoundingClientRect();
               const middle = box.top + box.height / 2;
@@ -2363,8 +2366,9 @@ describe("the bar at the text's end", () => {
               if (!b.contains(w.document.elementFromPoint(box.left + box.width / 2, middle))) met.push(`${b.textContent} at ${Math.round(middle)} px`);
             }
           }
-          return { met, seen };
+          return { met, seen, scrolled };
         });
+        assert.equal(scrolled.reached, scrolled.wanted, `the page scrolled over the whole range at ${size.width} px`);
         assert.ok(seen > 200, `both buttons went up the window at ${size.width} px (${seen})`);
         assert.deepEqual(met, [], `at ${size.width} px`);
         await clean(page);
