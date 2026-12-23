@@ -107,6 +107,20 @@ describe("a look as an inline style", () => {
     assert.equal(css.indexOf("[data-at-rest]:hover", at + 1), -1);
   });
 
+  test("a control says its kind, and that it is picked or off, for forced colors, which take away the look that says so", () => {
+    for (const name of NAMES) {
+      const marks = (state: KindState) => {
+        const { style: _style, "data-at-rest": _rest, ...said } = drawn(kinds[name], state);
+        return said;
+      };
+      assert.deepEqual(marks("rest"), { "data-kind": name });
+      assert.deepEqual(marks("busy"), { "data-kind": name });
+      assert.deepEqual(marks("chosen"), { "data-kind": name, "data-chosen": "" });
+      assert.deepEqual(marks("off"), { "data-kind": name, "data-off": "" });
+      assert.deepEqual(marks("offChosen"), { "data-kind": name, "data-chosen": "", "data-off": "" });
+    }
+  });
+
   test("a place's own style lies over the look", () => {
     assert.equal(drawn(kinds.act, "rest", { minHeight: 50 }).style.minHeight, 50);
   });

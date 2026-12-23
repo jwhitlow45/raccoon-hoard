@@ -274,6 +274,13 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   half second, so a double tap never answers its own question. A tap
   elsewhere, Escape and the focus leaving put it back. Rule 8 says which ones
   open a step instead.
+- **In forced colors,** as Windows has them in high contrast, the browser
+  drops every fill and every shadow and draws every edge. The end of
+  `client/globals.css` brings back what only those say, in the system's own
+  colors and on the same boxes: Main is solid, what is picked has an edge,
+  and what is off is dim. An Add gets no box, since its box would lie over
+  the words above it. `e2e/forcedColors.e2e.ts` checks it on the dark ground
+  and on the light one.
 
 **Where a control stands says as much as its look.**
 

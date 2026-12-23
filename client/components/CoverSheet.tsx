@@ -396,8 +396,8 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
             onKeyDown={keys}
             style={{ position: "absolute", ...markerAt, transform: "translate(-50%, -50%)", width: touch, height: touch, padding: 0, border: 0, background: "transparent", cursor: "grab", display: "flex", alignItems: "center", justifyContent: "center" }}
           >
-            {/* White with a dark edge inside and out, not the theme's colors, so the ring shows on any picture, light or dark. */}
-            <span aria-hidden="true" style={{ width: 22, height: 22, boxSizing: "border-box", borderRadius: "50%", border: "3px solid #ffffff", boxShadow: "0 0 0 2px rgb(0 0 0 / 0.65), inset 0 0 0 2px rgb(0 0 0 / 0.65)" }} />
+            {/* White with a dark edge inside and out, not the theme's colors or the system's, so the ring shows on any picture, light or dark. */}
+            <span aria-hidden="true" style={{ width: 22, height: 22, boxSizing: "border-box", borderRadius: "50%", border: "3px solid #ffffff", forcedColorAdjust: "none", boxShadow: "0 0 0 2px rgb(0 0 0 / 0.65), inset 0 0 0 2px rgb(0 0 0 / 0.65)" }} />
           </button>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: gap.between, alignItems: "flex-start" }}>

@@ -3,7 +3,8 @@
    the hidden attribute, focus rings, link hover, what a pointer changes on a
    control, placeholders, selection, the menu's backdrop and slide, the boot
    message's delay, a busy button's spinner, the wrap rules every heading and
-   paragraph share, words held as room, and reduced motion. Everything else is
+   paragraph share, words held as room, reduced motion, and forced colors.
+   Everything else is
    inline from lib/theme.ts, as in RaccoonVTT. */
 
 /* Inter, the interface font (lib/interFont.ts, which says why one font),
@@ -283,5 +284,83 @@ dialog[data-hoard-sheet="index"]::backdrop {
 
   [data-hoard-spinner] > svg + svg {
     display: block;
+  }
+}
+
+/* Forced colors, as Windows has them in high contrast, drop every shadow and
+   every fill, and draw every edge, a transparent one too. What only those
+   say comes back here in the system's own colors, on the same box: which
+   control is the main one, which is picked, and which can't be tapped
+   (lib/kinds.ts marks them). !important, since the looks are inline. An
+   element that sets its own colors hands that down, so what a picked one
+   holds goes back to the system's. */
+@media (forced-colors: active) {
+  [data-kind="main"]:not([data-off]) {
+    forced-color-adjust: none;
+    border-color: ButtonText !important;
+    background-color: ButtonText !important;
+    color: ButtonFace !important;
+    outline-color: ButtonText !important;
+    box-shadow: none !important;
+  }
+
+  /* What is open already shows it, by what it opened. */
+  [data-chosen]:not([data-kind^="open"]) {
+    forced-color-adjust: none;
+    border-color: Highlight !important;
+    background-color: ButtonFace !important;
+    color: ButtonText !important;
+    outline-color: ButtonText !important;
+    box-shadow: inset 0 0 0 2px Highlight !important;
+  }
+
+  [data-chosen]:not([data-kind^="open"]) > * {
+    forced-color-adjust: auto;
+  }
+
+  [data-chosen][data-kind="view"] {
+    border-color: transparent !important;
+    box-shadow: inset 0 -3px 0 Highlight !important;
+  }
+
+  /* The system dims only what is `disabled`, which these are not, since they keep the focus. */
+  [data-off] {
+    border-color: GrayText !important;
+    color: GrayText !important;
+  }
+
+  [data-chosen][data-off]:not([data-kind^="open"]) {
+    box-shadow: inset 0 0 0 2px GrayText !important;
+  }
+
+  /* An Add's box lies over the words above it, whose letters its edge would cross. */
+  [data-kind="add"]:not([data-off]) {
+    forced-color-adjust: none;
+    border-color: transparent !important;
+    background-color: transparent !important;
+    color: ButtonText !important;
+    outline-color: ButtonText !important;
+  }
+
+  /* The dot of a picked radio and the tick of a ticked box (components/Sharing.tsx, components/Form.tsx). */
+  span:has(+ input[type="radio"]:checked) > span {
+    background-color: ButtonText !important;
+  }
+
+  span:has(+ input[type="checkbox"]:checked) > svg path {
+    stroke: ButtonText;
+  }
+
+  /* The line of a list that Enter would pick, as in the / and @ menus. */
+  [role="option"][aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* A select's arrow is a picture, which keeps its color, so on the system's light ground it is a dark one (components/Field.tsx). */
+@media (forced-colors: active) and (prefers-color-scheme: light) {
+  select {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
   }
 }

@@ -38,6 +38,8 @@ const { open } = kindLooks(KIND_COLORS, { side: space(3) });
 
 export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open };
 
+const nameOf = new Map(Object.entries(kinds).map(([name, look]) => [look, name]));
+
 /** The state a control is drawn in. Busy comes before off, since what is on its way is still the step that was tapped, and off before armed. */
 export function stateOf(now: { off?: boolean; busy?: boolean; armed?: boolean; chosen?: boolean }): KindState {
   if (now.busy) return "busy";
@@ -78,8 +80,10 @@ export function clicks<E extends { preventDefault(): void }>(refused: boolean, o
  * under a pointer: only a control at rest changes there, so one that is
  * open, chosen, armed or off keeps saying so. The ring is the look's
  * `outlineColor`, which globals.css draws on keyboard focus alone.
+ * `data-kind`, `data-chosen` and `data-off` are for forced colors, which
+ * take the fills and the shadows away and with them what those say.
  */
-export function drawn(look: KindLook, state: KindState = "rest", style: CSSProperties = {}): { style: CSSProperties; "data-at-rest"?: "" } {
+export function drawn(look: KindLook, state: KindState = "rest", style: CSSProperties = {}): { style: CSSProperties; "data-kind"?: string | undefined; "data-at-rest"?: ""; "data-chosen"?: ""; "data-off"?: "" } {
   const { backgroundColor, borderColor, color: words, outlineColor, boxShadow } = look[state];
   const own: CSSProperties = {
     cursor: state === "off" || state === "offChosen" ? "default" : state === "busy" ? "progress" : "pointer",
@@ -99,6 +103,12 @@ export function drawn(look: KindLook, state: KindState = "rest", style: CSSPrope
     outlineOffset: look.focus.outlineOffset ?? 0,
     boxShadow: boxShadow ?? "none",
   };
-  if (state !== "rest") return { style: { ...own, ...style } };
-  return { "data-at-rest": "", style: { ...pointerVars(look), ...own, ...style } };
+  const kind = { "data-kind": nameOf.get(look) };
+  if (state === "rest") return { ...kind, "data-at-rest": "", style: { ...pointerVars(look), ...own, ...style } };
+  return {
+    ...kind,
+    ...(state === "chosen" || state === "offChosen" ? { "data-chosen": "" } : {}),
+    ...(state === "off" || state === "offChosen" ? { "data-off": "" } : {}),
+    style: { ...own, ...style },
+  };
 }

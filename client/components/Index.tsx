@@ -61,6 +61,7 @@ function IndexRow({ href, section, current, height, count }: { href: string; sec
     <Link
       href={href}
       aria-current={current ? "page" : undefined}
+      data-chosen={current ? "" : undefined}
       style={{
         display: "flex",
         alignItems: "center",

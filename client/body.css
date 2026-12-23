@@ -275,6 +275,16 @@
   box-shadow: inset 0 0 0 2px #16161a;
 }
 
+/* Forced colors drop the fill and the shadow, and an empty box says that the item isn't done. */
+@media (forced-colors: active) {
+  :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::after {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+    background: CanvasText;
+    box-shadow: inset 0 0 0 2px Canvas;
+  }
+}
+
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label input {
   position: absolute;
   inset: 0;
