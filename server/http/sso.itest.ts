@@ -5,7 +5,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { buildApp } from "../app.ts";
-import { limitKey, SIGNIN_OK, SSO_FINISH, SSO_START } from "../auth/budgets.ts";
+import { limitKey, SIGNIN_OK, SSO_FINISH, SSO_FINISH_BURST, SSO_START } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { startOidcProvider, type OidcProvider } from "../fixtures/oidcProvider.ts";
@@ -123,6 +123,22 @@ describe("signing in with the provider", () => {
     assert.equal(await count("sso_flows where token_hash = $1", [sha256(made.token)]), 0, "the trip is over");
     const me = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${token}` } });
     assert.deepEqual(me.json<{ account: unknown }>().account, body.account);
+  });
+
+  test("signs a linked person in without reading userinfo, which only a question needs", async () => {
+    const id = await linked();
+    provider.namesFromUserinfo = true;
+    try {
+      const read = () => provider.requests.filter((path) => path === "/userinfo").length;
+      const before = read();
+      assert.equal((await finishTrip(app, await trip())).json<{ account: { id: string } }>().account.id, id);
+      assert.equal(read(), before);
+      await owner.query("delete from sso_identities where user_id = $1", [id]);
+      assert.equal((await finishTrip(app, await trip())).json<{ label: string }>().label, provider.person.preferred_username);
+      assert.equal(read(), before + 1);
+    } finally {
+      provider.namesFromUserinfo = false;
+    }
   });
 
   test("ends the session the device's cookie named, so none planted before survives", async () => {
@@ -423,17 +439,37 @@ describe("limits", () => {
     assert.equal((await finishTrip(app, made)).statusCode, 200, "the trip is still there for another address");
   });
 
-  test("a sign-in takes one of the address's 30 an hour, whichever way it was made, and one past them never spends the code", async () => {
+  test("10 finishes in 10 seconds from one address, so made-up codes cannot hold every request to the provider, and the next one keeps its trip", async () => {
+    const id = await linked();
+    const ip = freshIp();
+    const trips = [];
+    for (let i = 0; i <= SSO_FINISH_BURST.limit; i++) trips.push(await trip());
+    const asked = provider.requests.filter((path) => path === "/token").length;
+    const all = await Promise.all(trips.map(({ token, returned }) => finishTrip(app, { token, returned: { ...returned, code: "made-up" } }, { ip })));
+    assert.deepEqual(all.map(code).sort(), [...Array.from({ length: SSO_FINISH_BURST.limit }, () => "400 sso_failed"), "429 rate_limited"]);
+    assert.equal(provider.requests.filter((path) => path === "/token").length - asked, SSO_FINISH_BURST.limit);
+    const last = all.findIndex((res) => res.statusCode === 429);
+    assert.ok(Number(all[last]!.headers["retry-after"]) <= SSO_FINISH_BURST.seconds);
+    assert.deepEqual([await slots(limitKey.ssoFinish(ip)), await slots(limitKey.ssoFinishBurst(ip))], [SSO_FINISH_BURST.limit, SSO_FINISH_BURST.limit], "a refused one takes no slot of either");
+    await owner.query("update rate_events set at = at - make_interval(secs => $2) where key = $1", [limitKey.ssoFinishBurst(ip), SSO_FINISH_BURST.seconds]);
+    assert.equal((await finishTrip(app, trips[last]!, { ip })).statusCode, 200, "and works a moment later");
+    assert.equal(await sessionsOf(id), 1);
+  });
+
+  test("a sign-in takes one of the address's 30 an hour, whichever way it was made, and one past them begins no trip and ends none", async () => {
     const id = await linked();
     const ip = freshIp();
     assert.equal((await finishTrip(app, await trip({ ip }), { ip })).statusCode, 200);
     assert.equal(await slots(limitKey.signinOk(ip)), 1);
-    await fill(limitKey.signinOk(ip), SIGNIN_OK.limit - 1);
     const made = await trip({ ip });
-    const asked = provider.requests.length;
+    await fill(limitKey.signinOk(ip), SIGNIN_OK.limit - 1);
+    const [asked, trips, from] = [provider.requests.length, await count("sso_flows"), log.lines.length];
+    assert.equal(code(await startTrip(app, { ip })), "429 rate_limited", "nobody is sent to the provider to be refused");
     assert.equal(code(await finishTrip(app, made, { ip })), "429 rate_limited");
-    assert.equal(provider.requests.length, asked);
+    assert.deepEqual(linesSince(from).map(({ limit }) => limit), ["signin:ok", "signin:ok"]);
+    assert.deepEqual([provider.requests.length, await count("sso_flows"), await slots(limitKey.signinOk(ip))], [asked, trips, SIGNIN_OK.limit]);
     assert.equal(await sessionsOf(id), 1);
+    assert.equal((await finishTrip(app, made)).statusCode, 200, "the trip and its code still work, here from another address");
   });
 });
 
@@ -503,6 +539,27 @@ describe("an account with no password", () => {
     assert.equal(code(await send("DELETE", "/api/account", { password: PASSWORD })), "403 sso_confirm_needed");
     assert.equal(await count("users where id = $1 and password_hash is null", [id]), 1);
     assert.equal(await count("rate_events where key = $1", [limitKey.reauthTry(id)]), 0);
+  });
+
+  test("has no password that matches, whatever a verify says, for a link here or for a change on a server without a provider", async () => {
+    const id = await linked();
+    await owner.query("update users set password_hash = null where id = $1", [id]);
+    const session = sessionOf(await finishTrip(app, await trip()))!;
+    canaries.push(session);
+    const without = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
+    const verify = hasher.verify.bind(hasher);
+    hasher.verify = async () => true;
+    try {
+      const changed = await without.inject({ method: "POST", url: "/api/account/password", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}` }, payload: JSON.stringify({ password: PASSWORD, newPassword: `${PASSWORD}-new` }) });
+      assert.equal(code(changed), "403 wrong_password");
+      // Unlinked, since a link is refused by name before any password is looked at.
+      await owner.query("delete from sso_identities where user_id = $1", [id]);
+      assert.equal(code(await startTrip(app, { session }, { kind: "link", password: PASSWORD })), "403 wrong_password");
+      assert.equal(await count("users where id = $1 and password_hash is null", [id]), 1);
+    } finally {
+      hasher.verify = verify;
+      await without.close();
+    }
   });
 });
 

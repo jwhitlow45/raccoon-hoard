@@ -2,7 +2,7 @@ import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { z } from "zod";
 import { randomToken } from "#core/server/tokens.ts";
 import { SSO_RETURNED, SsoAnswerBody, SsoFinishBody, SsoStartBody, type SsoAnswered, type SsoFinished } from "#shared/accounts.ts";
-import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SSO_FINISH, SSO_START } from "../auth/budgets.ts";
+import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SSO_FINISH, SSO_FINISH_BURST, SSO_START } from "../auth/budgets.ts";
 import { enforce, HttpError, parseBody } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
 import { labelOf, shownAddress, suggestedName, verifiedAddress } from "../sso/identities.ts";
@@ -40,6 +40,8 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
       const body = parseBody(SsoStartBody, req.body);
       const ip = limitIp(req, config);
       enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoStart(ip), SSO_START.seconds, SSO_START.limit)), "sso:start", req.log);
+      // Read and not taken, so nobody is sent to the provider for a sign-in the finish would refuse.
+      if (body.kind === "sign_in") enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
       const trip = body.kind === "link" ? await links.toLink(req, body.password) : body.kind === "confirm" ? await links.toConfirm(req, body.change) : { kind: body.kind };
       const token = randomToken();
       let url: string;
@@ -71,14 +73,22 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
     r.post("/api/sso/finish", async (req, reply): Promise<SsoFinished> => {
       const { state, ...answer } = parseBody(SsoFinishBody, req.body);
       const ip = limitIp(req, config);
-      enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoFinish(ip), SSO_FINISH.seconds, SSO_FINISH.limit)), "sso:finish", req.log);
+      await withTx(pool, async (tx) => {
+        enforce(await limits.reserve(tx, limitKey.ssoFinishBurst(ip), SSO_FINISH_BURST.seconds, SSO_FINISH_BURST.limit), "sso:finish:burst", req.log);
+        enforce(await limits.reserve(tx, limitKey.ssoFinish(ip), SSO_FINISH.seconds, SSO_FINISH.limit), "sso:finish", req.log);
+      });
 
       const token = tripToken(req, config);
       if (token === null) throw expired();
       const secrets = tripSecrets(token);
       // Before anything else of the return is read, so somebody's link to the callback ends no trip under way.
       if (!sameText(state, secrets.state)) throw expired();
-      const taken = await takeTrip(pool, token);
+      const taken = await withTx(pool, async (tx) => {
+        const taken = await takeTrip(tx, token);
+        // Read before the trip is gone, so a sign-in the budget refuses spends neither it nor the provider's code.
+        if (taken?.live && taken.trip.kind === "sign_in") enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK, tx), "signin:ok", req.log);
+        return taken;
+      });
       if (taken === null || !taken.live) throw expired();
       const { trip } = taken;
 
@@ -98,8 +108,6 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
         return { kind: "confirm", change: trip.change };
       }
 
-      // Read now, so a sign-in the budget would refuse never spends the provider's code.
-      enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
       const person = await ended(req.log, sso.finish(answer, secrets));
       const who = { issuer: person.issuer, subject: person.subject };
       const account = await accounts.signIn(req, reply, who);
@@ -116,6 +124,8 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
       const token = tripToken(req, config);
       // An older tab's page holds another trip's `state`, so its answer never lands on the question a newer tab asks.
       if (token === null || !sameText(body.state, tripSecrets(token).state)) throw expired();
+      // Whether a question was there or not: it is gone either way, and a second Cancel has nothing to repair. It does not
+      // say that nothing was made, since a yes in another tab may have come first.
       if (body.answer === "cancel") {
         await useQuestion(pool, token);
         return reply.code(204).send();
