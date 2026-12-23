@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
-import { runSchema as runSchemaWith, runSchemaOn } from "./db.ts";
+import { runSchemaOn } from "./db.ts";
 import { forgetSchemaRun } from "./schemaRun.ts";
 import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE } from "./itesting.ts";
 
@@ -527,10 +527,11 @@ describe("db/schema.sql on milestone 1's database", () => {
     await runSchema(pool);
     const client = await pool.connect();
     try {
+      // The file itself, inside a transaction the test keeps open to read the run's locks. runSchema() refuses that
+      // shape, since its check begins and commits a transaction of its own (server/schemaRun.ts).
       await client.query("begin");
-      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
-      await forgetSchemaRun(client);
-      await runSchemaWith(client, TEST_APP_ROLE);
+      await client.query("select set_config('hoard.app_role', $1, false)", [TEST_APP_ROLE]);
+      await client.query(await readFile(new URL("../db/schema.sql", import.meta.url), "utf8"));
       const { rows } = await client.query<{ table: string }>("select relation::regclass::text as table from pg_locks where pid = pg_backend_pid() and mode = 'AccessExclusiveLock' and relation is not null and granted");
       const whole = rows.map((row) => row.table);
       assert.deepEqual(Object.keys(ACCOUNT_COLUMNS).filter((table) => whole.includes(table)), []);

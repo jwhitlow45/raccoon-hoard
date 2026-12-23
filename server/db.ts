@@ -386,6 +386,8 @@ export type SchemaWarning = (message: string) => void;
  * runs as one transaction. Each warning it raises, SQLSTATE class 01, goes
  * to `onWarning` once the run has committed. A database the same file and
  * role last ran on whole, unchanged since, skips the run (server/schemaRun.ts).
+ * Not for a connection inside a transaction: the check begins and commits
+ * one of its own, which would end the caller's.
  */
 export async function runSchema(owner: pg.ClientBase, appRole: string, onWarning: SchemaWarning = () => undefined): Promise<void> {
   await requirePostgres17(owner);

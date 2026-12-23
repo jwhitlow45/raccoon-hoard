@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 import { runSchema, runSchemaOn } from "./db.ts";
-import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, Throwaways } from "./itesting.ts";
+import { ownerPool, prepareTestDatabase, quoteIdent, scratchDatabase, TEST_APP_ROLE, Throwaways } from "./itesting.ts";
 import { schemaKey, schemaRunCurrent } from "./schemaRun.ts";
 
 type RunRecord = { file_key: string; state: string; at: Date };
@@ -52,6 +52,35 @@ async function one(pool: pg.Pool, sql: string, values: unknown[] = []): Promise<
   return Object.values((await pool.query(sql, values)).rows[0] ?? {})[0];
 }
 
+/** How many advisory locks this database's sessions hold or wait on, the run's and the check's. */
+async function advisoryLocks(pool: pg.Pool): Promise<unknown> {
+  return one(pool, "select count(*)::int from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())");
+}
+
+/** `client` with the run's own limit cut to `ms`, where pg reads it, from the run's query. */
+function withRunLimit(client: pg.Client, ms: number): pg.Client {
+  return new Proxy(client, {
+    get(target, name) {
+      const value: unknown = Reflect.get(target, name);
+      if (name !== "query") return typeof value === "function" ? value.bind(target) : value;
+      return (q: unknown, ...rest: unknown[]) =>
+        (target.query as (...args: unknown[]) => Promise<unknown>)(typeof q === "object" && q !== null && "query_timeout" in q ? { ...q, query_timeout: ms } : q, ...rest);
+    },
+  });
+}
+
+/** What `promise` settled with, its error's message or "passed", or "still waiting" after `ms`. */
+async function within(ms: number, promise: Promise<unknown>): Promise<string> {
+  const waited = new AbortController();
+  return Promise.race([
+    promise.then(
+      () => "passed",
+      (err: unknown) => (err as Error).message,
+    ),
+    sleep(ms, "still waiting", { signal: waited.signal }),
+  ]).finally(() => waited.abort());
+}
+
 /** How many sessions in this database wait on an advisory lock, here the run's. */
 async function waitingOnRunLock(pool: pg.Pool): Promise<unknown> {
   return one(pool, "select count(*)::int from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())");
@@ -79,46 +108,34 @@ async function withRunUnderWay(pool: pg.Pool, change: string, fn: (commit: () =>
 }
 
 describe("the record of the last schema run (docs/design/m2-campaigns.md, section 2, SCHEMA-RERUN-LOCKS)", () => {
-  test("a boot records the file and the app role, and a later boot of the same build skips the run, reading the record, server_facts and server_settings and locking nothing else, so a transaction that holds the campaign tables whole keeps it waiting for nothing", { timeout: 60_000 }, async () => {
+  test("a boot records the file and the app role, and a later boot of the same build skips the run, reading the record, server_facts and server_settings and locking nothing else, so a transaction that holds every other table whole keeps it waiting for nothing, and the check leaves no lock", { timeout: 60_000 }, async () => {
     await withDatabase(async (pool) => {
       const first = await lastRun(pool);
       assert.equal(first?.file_key, schemaKey(TEST_APP_ROLE, await schemaFile()));
       assert.ok(await current(pool));
 
-      // A long request on the campaign tables, as an owner's command meets while the site serves. A run would drop and
-      // make again their policies, which waits for it, and every request after the run would wait behind the run.
+      // A long transaction, as an owner's command meets while the site serves: every table but the three the check
+      // reads held whole, and those three held against any lock above a read's. A run would drop and make again the
+      // campaign tables' policies, which waits for it, and every request after the run would wait behind the run. A
+      // check that took any other lock would wait out its lock timeout and run the file, which would wait too.
+      const read = ["schema_last_run", "server_facts", "server_settings"];
+      const others = (await pool.query<{ name: string }>("select tablename as name from pg_tables where schemaname = 'public' and tablename <> all($1) order by 1", [read])).rows.map((r) => r.name);
+      assert.ok(others.includes("campaigns") && others.includes("users"), "the others are the app's tables");
       const hold = await pool.connect();
-      const waited = new AbortController();
       let run: Promise<void> | undefined;
       try {
         await hold.query("begin");
-        await hold.query("lock table campaigns, campaign_members, pages in access exclusive mode");
+        await hold.query(`lock table ${others.map(quoteIdent).join(", ")} in access exclusive mode`);
+        await hold.query(`lock table ${read.join(", ")} in exclusive mode`);
         run = runSchemaOn(pool, TEST_APP_ROLE);
-        const ended = await Promise.race([run.then(() => true), sleep(10_000, false, { signal: waited.signal })]);
-        assert.ok(ended, "the start ended while the transaction held the tables");
+        assert.equal(await within(10_000, run), "passed", "the start ended while the transaction held the tables");
       } finally {
-        waited.abort();
         await hold.query("rollback");
         hold.release();
         await run;
       }
-
-      const client = await pool.connect();
-      try {
-        await client.query("begin");
-        await runSchema(client, TEST_APP_ROLE);
-        const { rows } = await client.query<{ table: string; mode: string }>(
-          `select c.relname as table, l.mode from pg_locks l join pg_class c on c.oid = l.relation
-            where l.pid = pg_backend_pid() and c.relnamespace = 'public'::regnamespace order by 1, 2`,
-        );
-        assert.ok(rows.some((r) => r.table === "schema_last_run"), "the check read the record");
-        const read = new Set(["schema_last_run", "schema_last_run_pkey", "server_facts", "server_facts_pkey", "server_settings", "server_settings_pkey"]);
-        assert.deepEqual(rows.filter((r) => !read.has(r.table) || r.mode !== "AccessShareLock"), [], "no other lock, and no lock above a read's");
-      } finally {
-        await client.query("rollback");
-        client.release();
-      }
       assert.deepEqual(await lastRun(pool), first, "no run wrote the record again");
+      assert.equal(await advisoryLocks(pool), 0, "the check's lock ended with it");
     });
   });
 
@@ -207,6 +224,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
       }
       assert.equal(await one(pool, "select count(*)::int from pg_policy where polrelid = 'campaigns'::regclass and polname = 'campaigns_read'"), 1, "the start's run came after the other's");
       assert.ok(await current(pool));
+      assert.equal(await advisoryLocks(pool), 0, "the check that found the lock taken kept none");
     });
   });
 
@@ -242,24 +260,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         const pid = (await runner.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
         await hold.query("begin");
         await hold.query("lock table campaigns in access exclusive mode");
-        // The run's own limit cut to one second, where pg reads it, from the run's query.
-        const limited = new Proxy(runner, {
-          get(target, name) {
-            const value: unknown = Reflect.get(target, name);
-            if (name !== "query") return typeof value === "function" ? value.bind(target) : value;
-            return (q: unknown, ...rest: unknown[]) =>
-              (target.query as (...args: unknown[]) => Promise<unknown>)(typeof q === "object" && q !== null && "query_timeout" in q ? { ...q, query_timeout: 1_000 } : q, ...rest);
-          },
-        });
-        const waited = new AbortController();
-        const ended = await Promise.race([
-          runSchema(limited, TEST_APP_ROLE).then(
-            () => "passed",
-            (err: unknown) => (err as Error).message,
-          ),
-          sleep(10_000, "still waiting", { signal: waited.signal }),
-        ]).finally(() => waited.abort());
-        assert.equal(ended, "Query read timeout");
+        assert.equal(await within(10_000, runSchema(withRunLimit(runner, 1_000), TEST_APP_ROLE)), "Query read timeout");
         // The run goes on in its backend, still waiting on the lock, until it ends.
         await pool.query("select pg_terminate_backend($1)", [pid]);
       } finally {
@@ -267,6 +268,67 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         hold.release();
         await runner.end().catch(() => undefined);
       }
+    });
+  });
+
+  test("a start while another transaction holds server_settings whole gives the check up at its lock timeout and goes on to the run, which waits under its own limit, and keeps no lock of the check's", { timeout: 60_000 }, async () => {
+    await withDatabase(async (pool, url) => {
+      const runner = new pg.Client({ connectionString: url });
+      // The termination below reaches the client as an error event.
+      runner.on("error", () => undefined);
+      await runner.connect();
+      const hold = await pool.connect();
+      try {
+        const pid = (await runner.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
+        await hold.query("begin");
+        await hold.query("lock table server_settings in access exclusive mode");
+        const started = Date.now();
+        assert.equal(await within(20_000, runSchema(withRunLimit(runner, 1_000), TEST_APP_ROLE)), "Query read timeout", "the run, not the check, ran out of time");
+        assert.ok(Date.now() - started >= 5_000, "the check waited out its lock timeout first");
+        const { rows } = await pool.query("select mode, granted from pg_locks where pid = $1 and locktype = 'advisory'", [pid]);
+        assert.deepEqual(rows, [{ mode: "ExclusiveLock", granted: true }], "the run holds its own lock, and the check's is gone");
+        // The run goes on in its backend, still waiting on the table, until it ends.
+        await pool.query("select pg_terminate_backend($1)", [pid]);
+      } finally {
+        await hold.query("rollback");
+        hold.release();
+        await runner.end().catch(() => undefined);
+      }
+      await until("the ended run's locks go", async () => (await advisoryLocks(pool)) === 0);
+    });
+  });
+
+  test("a connection that ends in the middle of the check fails the start with the check's own error, and leaves no lock", { timeout: 60_000 }, async () => {
+    await withDatabase(async (pool, url) => {
+      const runner = new pg.Client({ connectionString: url });
+      runner.on("error", () => undefined);
+      await runner.connect();
+      const hold = await pool.connect();
+      try {
+        const pid = (await runner.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
+        await hold.query("begin");
+        await hold.query("lock table server_settings in access exclusive mode");
+        const checking = runSchema(runner, TEST_APP_ROLE).then(
+          () => null,
+          (err: unknown) => err as { code?: unknown; message?: unknown },
+        );
+        await until("the check, holding its lock, waits on server_settings", async () => {
+          const { rows } = await pool.query<{ waits: boolean; checks: boolean }>(
+            `select exists (select 1 from pg_locks where pid = $1 and not granted and relation = 'server_settings'::regclass) as waits,
+                    exists (select 1 from pg_locks where pid = $1 and granted and locktype = 'advisory' and mode = 'ShareLock') as checks`,
+            [pid],
+          );
+          return rows[0]?.waits === true && rows[0]?.checks === true;
+        });
+        await pool.query("select pg_terminate_backend($1)", [pid]);
+        const failed = await checking;
+        assert.equal(failed?.code, "57P01", String(failed?.message));
+      } finally {
+        await hold.query("rollback");
+        hold.release();
+        await runner.end().catch(() => undefined);
+      }
+      await until("the ended check's lock goes", async () => (await advisoryLocks(pool)) === 0);
     });
   });
 
@@ -392,6 +454,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         await change();
         assert.equal(await current(pool), false, `${what}: the check sees it`);
         await runSchemaOn(pool, TEST_APP_ROLE);
+        assert.equal(await advisoryLocks(pool), 0, `${what}: no lock left`);
         const after = await lastRun(pool);
         assert.equal(after?.file_key, schemaKey(TEST_APP_ROLE, await schemaFile()), `${what}: the run wrote its record`);
         assert.ok(before === undefined || (after !== undefined && after.at > before.at), `${what}: a new record`);
