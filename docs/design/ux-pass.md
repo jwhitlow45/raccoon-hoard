@@ -148,7 +148,8 @@ and what stands beside a page's column, 28 px from it. A target smaller
 than 44 px to the eye, such as a link on a line of its own, reaches past
 its line with a negative margin, so the words keep their step. Where such
 a target stands in a row that wraps, as under a page's title, the lines
-stand 16 px apart, so no two targets overlap.
+that hold targets stand 16 px apart, so no two overlap. The labels beside
+them, which only tell something, keep to lines 8 px apart.
 
 **A page's text has its own rhythm** (`client/body.css`), the same read and
 edited:

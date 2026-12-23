@@ -10,7 +10,7 @@ import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * Revealing a secret, a real name and a field's value, and hiding each
@@ -176,6 +176,16 @@ async function world(size: Size) {
   return { id: campaign.id, dm, bree, corin, mira, real: mira.title, secret, breeId: idOf(bree), corinId: idOf(corin) };
 }
 
+/** The lines the labels under the title stand in, from the group they share with the save status. */
+async function labelLines(page: Page): Promise<Array<{ top: number; bottom: number }>> {
+  const boxes = await page.getByRole("status", { name: "Autosave" }).evaluate((status) => {
+    type Drawn = { getBoundingClientRect(): { top: number; bottom: number; width: number } };
+    const group = (status as unknown as { parentElement: { children: ArrayLike<Drawn> } }).parentElement;
+    return Array.from(group.children).filter((child) => (child as unknown) !== status).map((child) => child.getBoundingClientRect()).map((box) => ({ top: Math.round(box.top), bottom: Math.round(box.bottom) }));
+  });
+  return boxes.filter((box, i) => i === 0 || box.top !== boxes[i - 1]!.top);
+}
+
 /** Picks Chosen players and Bree in the open picker. */
 async function pickBree(size: Size, picker: Locator): Promise<void> {
   await press(size, picker.getByText("Chosen players", { exact: true }));
@@ -192,6 +202,10 @@ describe("revealing and hiding again", () => {
         // The chips count each kind by audience, under the title (Appendix C).
         for (const words of ["1 secret only you see", "Real name only you see", "1 value only you see", valueWords.playersSee(ALIAS)]) await dm.page.getByText(words, { exact: true }).first().waitFor();
         await layoutOk(dm.page, size, "chips");
+        assert.deepEqual(await checkOverlaps(dm.page), [], `chips at ${size.width} px`);
+        const lines = await labelLines(dm.page);
+        if (size.width <= 390) assert.ok(lines.length >= 3, `the labels wrap at ${size.width} px: ${JSON.stringify(lines)}`);
+        for (const [i, line] of lines.entries()) if (i > 0) assert.equal(line.top - lines[i - 1]!.bottom, 8, `the labels under the title stand in close lines, apart from the targets: ${JSON.stringify(lines)}`);
 
         // The secret, from its menu.
         const frame = dm.page.getByRole("group", { name: "Secret: Only you" });

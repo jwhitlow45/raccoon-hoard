@@ -417,8 +417,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           {previewAs}
         </div>
       )}
-      {/* Its lines are as tall as a chip, and a target in it reaches 8 px past its line on each side, so lines that wrap
-          stand far enough apart that no two targets overlap. */}
+      {/* Its lines are as tall as a chip, and a target in it reaches 8 px past its line on each side, so lines that hold
+          targets stand far enough apart that no two overlap. What only tells stands as its own group, in closer lines. */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.between}px ${gap.within}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
         {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
         <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), marginBlock: chipTargetPull, minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
@@ -433,16 +433,18 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           </span>
         )}
         <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
-        {/* While the party reads the real name too, the alias is no one's name, so the chip goes. */}
-        {page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
-        <ItemChips page={page} />
-        {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
-        <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
-          {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
-              move under the row's other words first, so short words keep to one line. */}
-          {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
-          {saveStatus?.detail && <span>{saveStatus.detail}</span>}
-        </span>
+        <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
+          {/* While the party reads the real name too, the alias is no one's name, so the chip goes. */}
+          {page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
+          <ItemChips page={page} />
+          {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
+          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
+            {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
+                move under the row's other words first, so short words keep to one line. */}
+            {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
+            {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+          </span>
+        </div>
       </div>
       {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
       <SharingNotice sharing={archived ? null : sharing} state={shared} />
