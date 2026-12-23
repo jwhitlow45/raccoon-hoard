@@ -9,7 +9,7 @@ import { buildApp } from "../app.ts";
 import { HttpError } from "../auth/http.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { SessionStore } from "../auth/sessions.ts";
-import { withTx } from "../auth/tx.ts";
+import { CommitOutcomeUnknown, withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { runSchemaOn } from "../db.ts";
@@ -561,25 +561,65 @@ describe("an account's deletion, one campaign at a time", () => {
     for (const c of campaigns) assert.equal(await named(c.secret, player.id), true, c.id);
   });
 
-  test("hoard_forget_account() refuses an account with a session or a membership in the scope's campaign, and a missing scope, so a signed-in member's request takes no name off history, while a former member with no session looks to it as a deletion does", async () => {
+  test("hoard_forget_account() refuses an account not marked for its deletion, or with a session, a membership in the scope's campaign or no scope, and a mark on an account still there is refused at the commit, so nothing the forgetting did stays", async () => {
     const { player, campaigns } = await playerOfEach(1);
     const campaign = campaigns[0]!.id;
-    const forget = (scope: { account: string; campaign?: string }, first?: string) =>
+    const forget = (scope: { account: string; campaign?: string }, ...first: string[]) =>
       withScope(pool, scope, async (tx) => {
-        if (first) await tx.query(first, [scope.account]);
+        for (const sql of first) await tx.query(sql, [scope.account]);
         await tx.query("select hoard_forget_account()");
       }).then(
         () => "done",
-        (err: { code?: string }) => err.code,
+        // A refusal at the commit comes as CommitOutcomeUnknown, with the database's error as its cause.
+        (err: { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } }) => (err instanceof CommitOutcomeUnknown ? err.cause?.constraint : (err.constraint ?? err.code)),
       );
-    assert.equal(await forget({ account: player.id, campaign }), "42501", "a member with a session");
-    assert.equal(await forget({ account: player.id, campaign }, "delete from auth_sessions where user_id = $1"), "42501", "a member with no session");
+    const signOut = "delete from auth_sessions where user_id = $1";
+    const mark = "update users set deleting = true where id = $1";
+    assert.equal(await forget({ account: player.id, campaign }, mark), "42501", "a member with a session");
+    assert.equal(await forget({ account: player.id, campaign }, signOut, mark), "42501", "a member with no session");
     const left = await campaignWith(await member(), 1);
     await names(left, player.id);
-    assert.equal(await forget({ account: player.id, campaign: left }), "42501", "a former member with a session");
-    assert.equal(await forget({ account: player.id }, "delete from auth_sessions where user_id = $1"), "42501", "no campaign in scope");
-    assert.equal(await forget({ account: player.id, campaign: left }, "delete from auth_sessions where user_id = $1"), "done", "a former member with no session, as the deletion leaves it");
-    assert.equal((await owner.query(NAMING, [player.id])).rows[0]!.changes, 1, "every transaction above rolled back but the last, which cleared its campaign alone");
+    const naming = (await owner.query(NAMING, [player.id])).rows[0];
+    assert.equal(await forget({ account: player.id, campaign: left }, mark), "42501", "a former member with a session");
+    assert.equal(await forget({ account: player.id }, signOut, mark), "42501", "no campaign in scope");
+    assert.equal(await forget({ account: player.id, campaign: left }, signOut), "42501", "a former member with no session and no mark");
+    assert.equal(await forget({ account: player.id, campaign: left }, signOut, mark), "users_deleting_unkept", "the forgetting went through, and its commit is refused while the account stands");
+    assert.deepEqual((await owner.query(NAMING, [player.id])).rows[0], naming, "every transaction above rolled back whole");
+    assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [player.id])).rowCount, 1, "no mark was committed");
+  });
+
+  test("hoard_deleting_unkept() attached to a copy of users is refused, and on users it lets a mark through to the commit only once the row is gone", async () => {
+    const client = await owner.connect();
+    try {
+      await client.query("begin");
+      await client.query("create temp table spoof (like users including defaults)");
+      await client.query("create constraint trigger spoof_unkept after insert on spoof for each row execute function hoard_deleting_unkept()");
+      const id = randomUUID();
+      await assert.rejects(
+        client.query("insert into spoof (id, email, display_name, password_hash, deleting) values ($1, $2, 'Spoof', 'x', true)", [id, `${id}@example.com`]),
+        (err: { code?: string; message?: string }) => err.code === "42501" && /runs only as the trigger on users/.test(err.message ?? ""),
+      );
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+    const gone = await insertAccount(owner);
+    await withTx(owner, async (tx) => {
+      await tx.query("update users set deleting = true where id = $1", [gone]);
+      await tx.query("delete from users where id = $1", [gone]);
+    });
+    assert.equal((await owner.query("select 1 from users where id = $1", [gone])).rowCount, 0);
+    const kept = await insertAccount(owner);
+    await assert.rejects(
+      withTx(owner, (tx) => tx.query("update users set deleting = true where id = $1", [kept])),
+      (err: unknown) => err instanceof CommitOutcomeUnknown && (err.cause as { code?: string }).code === "23000" && (err.cause as { constraint?: string }).constraint === "users_deleting_unkept",
+    );
+    // Taken back before the commit, a mark is gone too, so nothing is left to refuse.
+    await withTx(owner, async (tx) => {
+      await tx.query("update users set deleting = true where id = $1", [kept]);
+      await tx.query("update users set deleting = false where id = $1", [kept]);
+    });
+    assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [kept])).rowCount, 1);
   });
 
   test("the admin command's deletion, as the owner with no scope, takes the same path and leaves no scope behind", async () => {

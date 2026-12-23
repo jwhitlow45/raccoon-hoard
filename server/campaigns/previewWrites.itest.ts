@@ -254,7 +254,11 @@ describe("in a preview the database writes no campaign row, through a policy, a 
           where not t.tgisinternal and c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[]) order by 1, 2`,
         [ACCOUNT_TABLES],
       ),
-      [{ table: "users", trigger: "account_gone" }],
+      // users_deleting_unkept writes nothing: it raises at the commit while a deletion's mark stands on a row.
+      [
+        { table: "users", trigger: "account_gone" },
+        { table: "users", trigger: "users_deleting_unkept" },
+      ],
       "the triggers on the account tables, which no policy binds",
     );
     // A statement trigger runs even when the policies hide every row its statement names. The secrets' cap counts and
@@ -412,13 +416,15 @@ describe("in a preview the database writes no campaign row, through a policy, a 
     }
 
     // hoard_forget_account() refuses by raising, so it is read apart, for the departed member, who has no session and
-    // no membership in One, as an account's deletion leaves it there.
+    // no membership in One, as an account's deletion leaves it there. With no preview the account is marked for its
+    // deletion too, inside the savepoint, so no commit meets the mark. A preview's transaction writes no mark.
     const departed: Scope = { account: w.departed, campaign: w.one };
     const forget = async (preview: string) =>
       as(departed, preview, async (tx) => {
         await tx.query("savepoint attempt");
         let code: string | undefined;
         try {
+          if (preview === "") await tx.query("update users set deleting = true where id = $1", [w.departed]);
           await tx.query("select hoard_forget_account()");
         } catch (err) {
           code = (err as { code?: string }).code;

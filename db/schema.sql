@@ -132,6 +132,16 @@ begin
     alter table users alter column password_hash drop not null;
   end if;
 end $$;
+-- An account whose deletion has begun, in that deletion's own transaction (CSL-SOL-06). deleteAccount() sets it once
+-- it holds the row's lock, and users_deleting_unkept refuses the commit of a mark whose row is still there, so no mark
+-- is ever committed, and one a query sees was set in its own transaction, which deletes the account or keeps nothing.
+-- hoard_forget_account() asks for it.
+do $$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = 'public.users'::regclass and attname = 'deleting' and not attisdropped) then
+    alter table users add column deleting boolean not null default false;
+  end if;
+end $$;
 -- A reset link the owner's command made. While passwords are off only those work, since such a link then signs in.
 do $$
 begin
@@ -2025,6 +2035,30 @@ begin
   end if;
 end $$;
 
+-- Refuses at the commit a deletion's mark whose account is still there (users.deleting), so a transaction that set the
+-- mark has deleted the account or keeps nothing. It reads the row again, since the trigger is deferred to the commit
+-- and the row it fired for may be gone by then. It runs as the owner, so it refuses any table but users, and the
+-- app's role may not execute it. Made once, as account_gone is: dropping it would lock users whole at every run.
+create or replace function hoard_deleting_unkept() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.users'::regclass then
+    raise exception 'hoard_deleting_unkept() runs only as the trigger on users' using errcode = 'insufficient_privilege';
+  end if;
+  if exists (select 1 from public.users u where u.id = new.id and u.deleting) then
+    raise exception 'an account marked for its deletion was still there at the commit'
+      using errcode = 'integrity_constraint_violation', constraint = 'users_deleting_unkept';
+  end if;
+  return null;
+end $$;
+do $$
+begin
+  if not exists (select 1 from pg_trigger where tgname = 'users_deleting_unkept' and tgrelid = 'public.users'::regclass) then
+    create constraint trigger users_deleting_unkept after insert or update of deleting on users
+      deferrable initially deferred for each row when (new.deleting) execute function hoard_deleting_unkept();
+  end if;
+end $$;
+
 -- The orphan sweep's two questions, with no scope: which of a folder's image IDs, and which campaign folders,
 -- still have rows. Each answers only IDs the caller named.
 create or replace function hoard_image_rows(c uuid, ids uuid[]) returns setof uuid language sql stable security definer
@@ -2200,13 +2234,13 @@ create or replace function hoard_named_campaigns(account uuid) returns setof uui
 -- (CSL-OPUS-9), and it stops being named as a page's maker or trasher, a change's author or an image's maker, in
 -- the order the account's cascade takes them. The pool gives each query 30 seconds, and a campaign's history alone
 -- can name the account 131,072 times, so each campaign is a query of its own and the account's delete is left with
--- what is its own. It acts only for an account with no session and no membership in the campaign, as its deletion
--- leaves it after endSessions() and the membership's delete in the same transaction, so a signed-in member's request
--- cannot take their name off history. A former member signed out everywhere looks the same, so the guard does not
--- prove a deletion: deleteAccount() is its only caller, which a source test holds
--- (server/accounts/deleteAccount.test.ts), and the app's role may delete the account itself anyway, which does this
--- and more (CSL-OPUS-8). It runs as the owner, since the app's role may not update history or an image, and refuses
--- a preview and a missing scope. The deletion holds the campaign's lock already.
+-- what is its own. It acts only for an account marked for its deletion (users.deleting), with no session and no
+-- membership in the campaign, as deleteAccount() leaves it after endSessions() and the membership's delete in the
+-- same transaction. No mark is ever committed, so the transaction that set it deletes the account or keeps nothing
+-- this did, and nobody takes their name off history and stays (CSL-SOL-06). deleteAccount() is its only caller,
+-- which a source test holds (server/accounts/deleteAccount.test.ts). It runs as the owner, since the app's role may
+-- not update history or an image, and refuses a preview and a missing scope. The deletion holds the campaign's lock
+-- already.
 create or replace function hoard_forget_account() returns void language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -2214,6 +2248,7 @@ declare
   c uuid := public.hoard_campaign_id();
 begin
   if a is null or c is null or not public.hoard_no_preview()
+     or not exists (select 1 from public.users where id = a and deleting)
      or exists (select 1 from public.auth_sessions where user_id = a)
      or exists (select 1 from public.campaign_members where campaign_id = c and account_id = a) then
     raise exception 'hoard_forget_account() runs only in the account''s deletion' using errcode = 'insufficient_privilege';
@@ -2372,7 +2407,7 @@ begin
                            'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()',
                            'hoard_image_bytes_moved()', 'hoard_image_gone()', 'hoard_campaign_images_gone()',
                            'hoard_image_use_counted()', 'hoard_lock_page_images()', 'hoard_account_gone()',
-                           'hoard_secrets_capped()'] loop
+                           'hoard_secrets_capped()', 'hoard_deleting_unkept()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

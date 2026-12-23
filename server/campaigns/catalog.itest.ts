@@ -722,6 +722,7 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_image_use_counted: "campaigns/catalog.itest.ts",
     hoard_lock_page_images: "campaigns/catalog.itest.ts",
     hoard_account_gone: "restore.itest.ts",
+    hoard_deleting_unkept: "http/secretCap.itest.ts",
     hoard_secrets_capped: "http/secretCap.itest.ts",
   };
   /**

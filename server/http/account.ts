@@ -201,7 +201,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       // Beside the record the deletion's trigger wrote, so a restore of an older backup deletes the account again
       // even when the database was lost with that record (docs/design/m4b-images.md, section 5.10).
       await noteDeletedAccount(deps.config.IMAGE_DIR, session.accountId, req.log);
-      // The files of its own images, which the cascade queued, go to the image trash, read from the queue now that the
+      // The files of its own images, which the deletion queued, go to the image trash, read from the queue now that the
       // deletion committed (docs/design/m4b-images.md, section 5.10).
       deps.imageCleanup.moveAfter(campaigns);
       sessions.clearCookie(reply);

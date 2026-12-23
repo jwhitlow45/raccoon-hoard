@@ -381,7 +381,7 @@ async function main(argv: string[]): Promise<void> {
         if (!deleted.done) throw new UsageError(NO_ACCOUNT);
         // Beside the record its trigger wrote, so a restore deletes it again even when the database was lost (docs/design/m4b-images.md, section 5.10).
         await noteDeletedAccount(config.IMAGE_DIR, found.id, cleanupLog);
-        // The files its cascade queued go to the image trash, as after Delete account (docs/design/m4b-images.md, section 5.10).
+        // The files the deletion queued go to the image trash, as after Delete account (docs/design/m4b-images.md, section 5.10).
         await new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }).afterDeletion(deleted.campaigns);
         console.log(`Deleted the account that used ${email}.`);
         break;

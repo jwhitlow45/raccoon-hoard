@@ -22,7 +22,7 @@ function runSchema(pool: pg.Pool): Promise<void> {
   return runSchemaOn(pool, TEST_APP_ROLE);
 }
 
-/** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 and docs/design/sso.md section 2 give them. */
+/** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 and docs/design/sso.md section 2 give them, with the deletion's mark of docs/design/m4-audiences.md (CSL-SOL-06). */
 const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
   server_settings: { one: "not null", signup_mode: "not null", updated_at: "not null" },
   users: {
@@ -33,6 +33,7 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     password_hash: "null",
     auth_epoch: "not null",
     created_at: "not null",
+    deleting: "not null",
   },
   auth_sessions: {
     id: "not null",

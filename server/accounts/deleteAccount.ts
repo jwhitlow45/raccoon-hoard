@@ -10,7 +10,9 @@ import { afterCommit, inTx, type Queryable } from "../auth/tx.ts";
  * (`leaveEachCampaign()`), and the account itself, whose other links go
  * with it. It takes the account's row lock
  * first (section 4.9, rule 2), so a sign-in, a change or the admin command
- * acting on the same account waits for it or goes first, never between.
+ * acting on the same account waits for it or goes first, never between,
+ * and then marks the row (`users.deleting`), which `hoard_forget_account()`
+ * asks for and which no commit keeps while the row stands.
  * Its caller has run `lockForDeletion()` in the same transaction, which
  * locks every campaign the account is in or named in, in order, before
  * that row, so the walk of `leaveEachCampaign()` meets only campaigns it
@@ -28,6 +30,8 @@ export async function deleteAccount(tx: Queryable, accountId: string, opts: { by
   const { rows } = await tx.query<{ email: string }>("select email from users where id = $1 for update", [accountId]);
   const email = rows[0]?.email;
   if (email === undefined) return false;
+  // The mark hoard_forget_account() asks for, which no commit keeps while the row stands (CSL-SOL-06).
+  await tx.query("update users set deleting = true where id = $1", [accountId]);
   // By the address, so a sign-up link sent to it, which has no account, goes too.
   await tx.query("delete from email_tokens where email = $1", [email]);
   await endSessions(tx, accountId, { all: true }, "deleted", opts.log);

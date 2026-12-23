@@ -142,7 +142,7 @@ export class MemberSetGrew extends Error {
  * writes (`lockMemberCampaigns()`), then `lockAccount()`, the route's own lock of the account's row
  * (`lockForChange()` or `lockAtAddress()`) with its rechecks, then read the
  * member set again, and answers the campaigns it locked, whose image
- * files the deletion's cascade may queue for the trash
+ * files the deletion may queue for the trash
  * (docs/design/m4b-images.md, section 5.10). A campaign joined between
  * the two reads was not locked, so `MemberSetGrew` rolls the transaction
  * back. Under those locks
