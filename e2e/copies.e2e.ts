@@ -527,6 +527,44 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
+  test("a title waiting behind a save, over a campaign archived and reopened before that save's answer, stays in this device's copy and is stored (TYP-OPUS-2)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "place", "Saltmere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await adopted(page);
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let out = false;
+      await page.route("**/body", async (route) => {
+        out = true;
+        await held;
+        await route.continue();
+      });
+      await editorOf(page).click();
+      await page.keyboard.type("A save on its way.");
+      await waitFor("the save out", () => out || null);
+      await page.getByRole("textbox", { name: "Title" }).fill("Saltmere Ruins");
+      await waitFor("the copy", () => copyHolds(page, '"title":"Saltmere Ruins"'));
+      await db.query("update campaigns set archived_at = now() where id = $1", [campaign.id]);
+      await shownAgain(page);
+      await waitFor("the editor gone", async () => (await editorOf(page).count()) === 0 || null);
+      await db.query("update campaigns set archived_at = null where id = $1", [campaign.id]);
+      await shownAgain(page);
+      // Longer than the copy's own pause, in which it was emptied.
+      await sleep(1_500);
+      assert.ok(await copyHolds(page, '"title":"Saltmere Ruins"'), "the title is still in the copy");
+      release();
+      await waitFor("the title stored", async () => (await db.query<{ title: string }>("select title from pages where id = $1", [made.id])).rows[0]?.title === "Saltmere Ruins" || null);
+      await waitFor("nothing kept on the device", async () => (await kept(page)).copies.length === 0 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("once another tab of this device restored the page and saved those words, this tab shows them as Saved and offers no Keep my version", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
@@ -602,7 +640,7 @@ describe("unsaved edits kept on the device", () => {
       await page.getByRole("textbox", { name: "Title" }).fill("Saltmere Ruins");
       await goWithin(page, `/c/${campaign.id}/places`);
       await waitFor("the page closed", async () => (await editorOf(page).count()) === 0 || null);
-      assert.ok(await copyHolds(page, "Saltmere Ruins"), "kept while its answer is out");
+      await waitFor("the copy, kept while the title's answer is out", () => copyHolds(page, "Saltmere Ruins"));
       release();
       await waitFor("the title's answer", () => answers.length > 0 || null);
       assert.deepEqual(answers, [200]);
