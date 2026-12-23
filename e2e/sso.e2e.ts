@@ -1,0 +1,728 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, beforeEach, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
+import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
+import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { checkSideways, checkTargets } from "./layout.ts";
+
+/**
+ * Single sign-on in the browser (docs/design/sso.md, sections 9 and 10):
+ * signing in, linking and confirming with the test provider, each question
+ * and failure, a reload while a question waits with an invite held, `/sso`
+ * opened with nothing to finish, and passwords turned off. The provider
+ * runs at `127.0.0.1` beside the app at `localhost`, so it is another site
+ * and no `Strict` cookie comes along on the return. Every screen is laid
+ * out at 320, 360, 390, 768 and 1,280 px with a provider's name of 40
+ * characters and a label of 200 (axe-core is not a dependency of this
+ * app, so the checks here and the roles and names each step finds its
+ * controls by stand in for it).
+ */
+
+const DESK = { width: 1280, height: 800, phone: false } as const;
+const PHONE = { width: 390, height: 844, phone: true } as const;
+const WIDTHS = [{ width: 320, height: 640, phone: true }, { width: 360, height: 740, phone: true }, PHONE, { width: 768, height: 1024, phone: false }, DESK] as const;
+type Size = (typeof WIDTHS)[number];
+const LONG_NAME = "The Lantern Guild's Shared Sign-in Porch";
+const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
+const EXPIRED = "That took too long, or was started somewhere else. Try again.";
+
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let provider: OidcProvider;
+let closeProvider: () => Promise<void>;
+let server: Server;
+let browser: Browser;
+let db: pg.Pool;
+let mailDir: string;
+const consoles: ConsoleWatch[] = [];
+
+/** The settings of a server with the test provider. */
+const settings = (env: Record<string, string> = {}): Record<string, string> => ({
+  OIDC_ISSUER: provider.issuer,
+  OIDC_CLIENT_ID: provider.clientId,
+  OIDC_CLIENT_SECRET: provider.clientSecret ?? "",
+  OIDC_PROVIDER_NAME: "Example ID",
+  ...env,
+});
+
+before(async () => {
+  mailDir = mkdtempSync(path.join(tmpdir(), "hoard-e2e-sso-"));
+  ({ provider, close: closeProvider } = await startOidcProvider());
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  browser = await launchChrome();
+});
+
+after(async () => {
+  await browser?.close();
+  await closeProvider?.();
+  await db?.end();
+  rmSync(mailDir, { recursive: true, force: true });
+});
+
+/** The tests of one server, whose settings are its own. */
+function served(name: string, env: Record<string, string>, tests: () => void): void {
+  describe(name, () => {
+    before(async () => {
+      server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: settings(env) });
+    });
+    // Once the server has run the schema, and before each test, since a fast run's sign-ins from this one address could pass 10 in 10 seconds.
+    beforeEach(clearLoopbackLimits);
+    after(() => server?.stop());
+    tests();
+  });
+}
+
+type Who = Person & { label: string };
+
+/** Whoever signs in at the provider from now on: a new person, with the label they are shown by. */
+function person(over: Partial<Person> = {}): Who {
+  const tag = randomUUID().slice(0, 8);
+  const next = { sub: randomUUID(), name: `Bree ${tag}`, preferred_username: `bree-${tag}`, email: newAddress("bree"), email_verified: true, ...over };
+  provider.person = next;
+  provider.lies = {};
+  provider.signedInAt = Math.floor(Date.now() / 1_000);
+  return { ...next, label: next.preferred_username ?? next.name ?? next.sub };
+}
+
+/** Runs `use` on a page of its own, and closes it whatever happens. */
+async function on(size: Size, at: string, account: Pick<TestAccount, "cookie"> | undefined, use: (page: Page, context: BrowserContext) => Promise<void>): Promise<void> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  try {
+    if (account) await useSession(context, server, account);
+    const page = await context.newPage();
+    const watch = new ConsoleWatch();
+    watch.attach(page);
+    consoles.push(watch);
+    await page.goto(server.origin + at);
+    await page.locator("section, header").first().waitFor();
+    await use(page, context);
+  } finally {
+    await context.close();
+  }
+}
+
+async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
+  await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+  await shots.take(page, `sso-${name}-${size.width}`);
+  assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
+  if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
+}
+
+const button = (at: Page | Locator, name: string) => at.getByRole("button", { name, exact: true });
+const said = (at: Page | Locator, text: string) => at.getByText(text, { exact: true }).first().waitFor();
+const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+/** At the provider's own page, the person agrees or cancels there. */
+async function atProvider(page: Page, choice: "agree" | "cancel" = "agree"): Promise<void> {
+  await page.getByRole("heading", { name: "Test provider" }).waitFor();
+  await page.locator(`#${choice}`).click();
+}
+/** The words of the element that has focus. */
+const focused = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent?.trim());
+/** Tabs to the control and presses it, as somebody with a keyboard alone does. */
+async function byKeyboard(page: Page, control: Locator): Promise<void> {
+  await control.waitFor();
+  for (let tabs = 0; tabs < 60; tabs++) {
+    if (await control.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement)) return page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+  }
+  assert.fail("no Tab reaches the control");
+}
+
+async function idOf(email: string): Promise<string> {
+  const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [email]);
+  assert.ok(rows[0], `no account at ${email}`);
+  return rows[0].id;
+}
+async function linked(email: string, who: Who): Promise<void> {
+  await db.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $3, $4)", [provider.issuer, who.sub, await idOf(email), who.label]);
+}
+async function linksOf(email: string): Promise<string[]> {
+  return (await db.query<{ subject: string }>("select subject from sso_identities where user_id = $1", [await idOf(email)])).rows.map((row) => row.subject);
+}
+/** An account as the provider makes one, so it has no password. */
+async function withoutPassword(who: Who): Promise<TestAccount> {
+  const account = await signedUpAccount(server);
+  await db.query("update users set password_hash = null where id = $1", [await idOf(account.email)]);
+  await linked(account.email, who);
+  return account;
+}
+/** The path of a reset link the owner prints. */
+async function resetPath(email: string, env: Record<string, string>): Promise<string> {
+  const line = (await admin(server, ["reset-link", email], env)).split("\n").find((l) => l.includes("/reset#token="));
+  assert.ok(line, "reset-link prints a link");
+  return line.trim().slice(server.origin.length);
+}
+
+served("with passwords on", {}, () => {
+  test("link by mouse, sign out, sign in at the provider and unlink", async () => {
+    const account = await signedUpAccount(server);
+    const other = await signInCookie(server, account);
+    const who = person();
+    await on(DESK, "/account", account, async (page) => {
+      const sso = card(page, "Single sign-on");
+      await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
+      await layoutOk(page, DESK, "card-not-linked");
+      await button(sso, "Link Example ID").click();
+      await said(sso, "Enter your password.");
+      await sso.getByLabel("Current password").fill("not-the-password-at-all");
+      await button(sso, "Link Example ID").click();
+      await said(sso, "That isn't your current password.");
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Link Example ID").click();
+      await atProvider(page);
+
+      await page.getByRole("heading", { name: `Link ${who.label} to this account?` }).waitFor();
+      assert.equal(new URL(page.url()).hash, "", "nothing of the return stays in the address");
+      for (const text of [account.email, who.email!, "Someone else? Sign out at Example ID first."]) await said(page, text);
+      assert.deepEqual(await linksOf(account.email), [], "nothing is linked before the answer");
+      await layoutOk(page, DESK, "question-link");
+      await button(page, "Link").click();
+      await page.waitForURL(`${server.origin}/account`);
+      await said(sso, "Linked. You can now sign in with Example ID.");
+      assert.equal(await focused(page), "Linked. You can now sign in with Example ID.");
+      await said(sso, `Linked to ${who.label} on Example ID.`);
+      assert.equal(await stillSignedIn(server, other), true, "linking ends no session");
+      await layoutOk(page, DESK, "card-linked");
+
+      await button(page, `Account: ${account.displayName}`).click();
+      await button(page, "Sign out").click();
+      await page.waitForURL(`${server.origin}/signin`);
+      await said(page, "You may still be signed in to Example ID.");
+      await layoutOk(page, DESK, "sign-in-after-sign-out");
+      await page.goto(`${server.origin}/signin?next=%2Faccount`);
+      await button(page, "Sign in with Example ID").click();
+      await atProvider(page);
+      await page.waitForURL(`${server.origin}/account`);
+
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Unlink").click();
+      await said(sso, "Unlinked. Sign in with your password from now on.");
+      await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
+      assert.equal(await stillSignedIn(server, other), false, "unlinking ends every other session");
+      assert.deepEqual(await linksOf(account.email), []);
+    });
+  });
+
+  test("sign in, link and confirm by keyboard alone", async () => {
+    const account = await signedUpAccount(server);
+    const who = person();
+    await on(DESK, "/account", account, async (page) => {
+      const sso = card(page, "Single sign-on");
+      await sso.getByLabel("Current password").focus();
+      await page.keyboard.type(account.password);
+      await page.keyboard.press("Enter");
+      await byKeyboard(page, page.locator("#agree"));
+      await page.getByRole("heading", { name: `Link ${who.label} to this account?` }).waitFor();
+      await byKeyboard(page, button(page, "Link"));
+      await said(sso, "Linked. You can now sign in with Example ID.");
+    });
+    await on(DESK, "/signin", undefined, async (page) => {
+      await byKeyboard(page, button(page, "Sign in with Example ID"));
+      await byKeyboard(page, page.locator("#agree"));
+      await page.waitForURL(`${server.origin}/campaigns`);
+    });
+    await db.query("update users set password_hash = null where email = $1", [account.email]);
+    await on(DESK, "/account", account, async (page) => {
+      const email = card(page, "Email");
+      await byKeyboard(page, button(email, "Confirm with Example ID"));
+      await byKeyboard(page, page.locator("#agree"));
+      await said(email, "Confirmed. Make this change within 5 minutes.");
+      assert.equal(await focused(page), "Confirmed. Make this change within 5 minutes.");
+      const next = newAddress("moved");
+      await page.keyboard.press("Tab");
+      await page.keyboard.type(next);
+      await page.keyboard.press("Enter");
+      await said(email, "Email changed. Every other device is signed out.");
+      await said(email, next);
+      await button(email, "Confirm with Example ID").waitFor();
+    });
+  });
+
+  test("cancelling a link's question goes back to the card, and a cancelled trip says so there", async () => {
+    const account = await signedUpAccount(server);
+    person();
+    await on(PHONE, "/account", account, async (page) => {
+      const sso = card(page, "Single sign-on");
+      const start = async (choice: "agree" | "cancel") => {
+        await sso.getByLabel("Current password").fill(account.password);
+        await button(sso, "Link Example ID").tap();
+        await atProvider(page, choice);
+      };
+      await start("agree");
+      await button(page, "Cancel").tap();
+      await page.waitForURL(`${server.origin}/account`);
+      await button(sso, "Link Example ID").waitFor();
+      await start("cancel");
+      await page.waitForURL(`${server.origin}/account`);
+      await said(sso, "Linking was cancelled.");
+      assert.equal(await focused(page), "Linking was cancelled.");
+      assert.deepEqual(await linksOf(account.email), []);
+    });
+  });
+
+  test("a person another account has, and an account linked from another tab meanwhile, are told on the card", async () => {
+    const [account, holder] = [await signedUpAccount(server), await signedUpAccount(server)];
+    const who = person();
+    await linked(holder.email, who);
+    await on(PHONE, "/account", account, async (page) => {
+      const sso = card(page, "Single sign-on");
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Link Example ID").tap();
+      await atProvider(page);
+      await said(sso, `${who.label} is already linked to another account here. Sign in with Example ID to use that one.`);
+      await layoutOk(page, PHONE, "card-taken");
+      await linked(account.email, person());
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Link Example ID").tap();
+      await said(sso, "This account is already linked. Unlink it first.");
+      await button(sso, "Unlink").waitFor();
+    });
+  });
+
+  test("a new person without an invite is told where to get one, and one with an account goes to it", async () => {
+    const who = person();
+    await on(PHONE, "/signin", undefined, async (page) => {
+      await layoutOk(page, PHONE, "sign-in");
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, `No account here is linked to ${who.label}.`);
+      await said(page, "To make a new one, ask whoever runs this server for an invite.");
+      assert.equal(await button(page, "Make a new account").count(), 0);
+      await layoutOk(page, PHONE, "question-new-no-invite");
+      const account = await signedUpAccount(server);
+      await button(page, "I already have an account").tap();
+      await page.waitForURL(`${server.origin}/signin?next=%2Faccount`);
+      await said(page, "Sign in with your password, then link Example ID in your account.");
+      await page.getByLabel("Email", { exact: true }).fill(account.email);
+      await page.getByLabel("Password", { exact: true }).fill(account.password);
+      await button(page, "Sign in").tap();
+      await page.waitForURL(`${server.origin}/account`);
+      await button(card(page, "Single sign-on"), "Link Example ID").waitFor();
+    });
+  });
+
+  test("a question outlasts a reload with the invite it holds, which makes the account, once", async () => {
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const who = person();
+    await on(PHONE, invite, undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await button(page, "Make a new account").waitFor();
+      assert.equal(await page.getByLabel("Display name").inputValue(), who.name);
+      await said(page, `It will use ${who.email}.`);
+      await layoutOk(page, PHONE, "question-new");
+      await page.reload();
+      await said(page, `No account here is linked to ${who.label}.`);
+      await page.getByLabel("Display name").fill("");
+      await button(page, "Make a new account").tap();
+      await said(page, "Use 1 to 40 characters, at least one of them visible.");
+      await page.getByLabel("Display name").fill("Bree Tealeaf");
+      await button(page, "Make a new account").tap();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      await button(page, "Account: Bree Tealeaf").waitFor();
+      assert.deepEqual(await linksOf(who.email!), [who.sub]);
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { sessionStorage: { getItem(key: string): string | null } }).sessionStorage.getItem("hoard.sso")), null, "nothing of the trip is left in the tab");
+      await page.goto(`${server.origin}/account`);
+      await said(card(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
+      await layoutOk(page, PHONE, "account-no-password");
+    });
+    await on(PHONE, invite, undefined, async (page) => said(page, "This invite no longer works. Ask the person who sent it for a new one."));
+  });
+
+  test("a campaign invite follows the trip: a new person joins with it, and a linked one gets its Join campaign", async () => {
+    const dm = await signedUpAccount(server);
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const at = new URL((await newInvite(server, dm, campaign.id)).link);
+    const invite = at.pathname + at.hash;
+    person();
+    await on(PHONE, invite, undefined, async (page) => {
+      await page.getByRole("link", { name: "Sign up to join" }).tap();
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, "Sign up to join Lanterns of Vel.");
+      await button(page, "Make a new account").tap();
+      await page.waitForURL(`${server.origin}/c/${campaign.id}`);
+    });
+    const member = await signedUpAccount(server);
+    await linked(member.email, person());
+    await on(PHONE, invite, undefined, async (page) => {
+      await page.getByRole("link", { name: "Sign in to join" }).tap();
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await page.waitForURL(`${server.origin}/join`);
+      await button(page, "Join campaign").tap();
+      await page.waitForURL(`${server.origin}/c/${campaign.id}`);
+    });
+    // Cancelling the trip or its question gives the invite back too.
+    person();
+    await on(PHONE, invite, undefined, async (page) => {
+      await page.getByRole("link", { name: "Sign up to join" }).tap();
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page, "cancel");
+      await said(page, "Signing in with Example ID was cancelled.");
+      await layoutOk(page, PHONE, "cancelled");
+      await button(page, "Try again").tap();
+      await atProvider(page);
+      await button(page, "Cancel").tap();
+      await page.waitForURL(`${server.origin}/signup`);
+      await said(page, "Sign up to join Lanterns of Vel.");
+    });
+  });
+
+  test("Use another account asks again, says when it is the same person, and leaves no question behind it that would expire", async () => {
+    const who = person();
+    await on(PHONE, "/signin", undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await button(page, "Use another Example ID account").tap();
+      await page.getByRole("heading", { name: "Test provider" }).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("prompt"), "select_account");
+      await page.locator("#agree").click();
+      await said(page, `Still ${who.label}. Sign out of Example ID in this browser, or wait a minute, then try again.`);
+      await layoutOk(page, PHONE, "question-new-still");
+      await button(page, "Use another Example ID account").tap();
+      await page.getByRole("heading", { name: "Test provider" }).waitFor();
+      await page.goBack();
+      await said(page, EXPIRED);
+      const next = person();
+      await button(page, "Try again").tap();
+      await atProvider(page);
+      await said(page, `No account here is linked to ${next.label}.`);
+      assert.equal(await page.getByText("Still ", { exact: false }).count(), 0);
+    });
+  });
+
+  test("an older tab's question answers nothing once another tab began a trip", async () => {
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const who = person();
+    await on(PHONE, invite, undefined, async (older, context) => {
+      await button(older, "Sign in with Example ID").tap();
+      await atProvider(older);
+      await button(older, "Make a new account").waitFor();
+      const newer = await context.newPage();
+      const second = person();
+      await newer.goto(`${server.origin}/signin`);
+      await button(newer, "Sign in with Example ID").tap();
+      await atProvider(newer);
+      await said(newer, `No account here is linked to ${second.label}.`);
+      await button(older, "Make a new account").tap();
+      await said(older, EXPIRED);
+      await button(newer, "Cancel").tap();
+      await newer.waitForURL(`${server.origin}/signin`);
+      assert.equal((await db.query("select 1 from users where email = any($1)", [[who.email, second.email]])).rowCount, 0);
+    });
+  });
+
+  test("an address with an account here, and one the provider did not verify, make none", async () => {
+    const account = await signedUpAccount(server);
+    const invite = (await makeInvite(server, 2)).slice(server.origin.length);
+    person({ email: account.email });
+    await on(PHONE, invite, undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await button(page, "Make a new account").tap();
+      await said(page, `An account here already uses ${account.email}. Sign in with your password, then link Example ID in your account.`);
+      await layoutOk(page, PHONE, "email-taken");
+      await page.getByRole("link", { name: "Back to Sign in" }).tap();
+      assert.equal(await page.getByLabel("Email", { exact: true }).inputValue(), account.email);
+    });
+    person({ email_verified: false });
+    await on(PHONE, invite, undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, "Example ID didn't say that your email address is verified, so it can't be used for a new account. Whoever runs Example ID can change that.");
+      assert.equal(await button(page, "Make a new account").count(), 0);
+      await layoutOk(page, PHONE, "question-new-not-verified");
+    });
+  });
+
+  test("/sso opened with nothing to finish, or with somebody else's return, says so and never waits", async () => {
+    for (const hash of ["", `#code=${randomUUID()}&state=${randomUUID()}`]) {
+      await on(PHONE, `/sso${hash}`, undefined, async (page) => {
+        await said(page, EXPIRED);
+        assert.equal(page.url(), `${server.origin}/sso`);
+        await page.getByRole("link", { name: "Back to Sign in" }).tap();
+        await page.waitForURL(`${server.origin}/signin`);
+      });
+    }
+    await on(PHONE, "/sso", await signedUpAccount(server), async (page) => {
+      await said(page, EXPIRED);
+      assert.equal(await button(page, "Try again").count(), 0, "somebody signed in has nothing to sign in to");
+      await page.getByRole("link", { name: "Back to Home" }).tap();
+      await page.waitForURL(`${server.origin}/campaigns`);
+    });
+  });
+
+  test("a return the provider got wrong says so, and one the server never answered, or a limit refused, is sent again", async () => {
+    await on(PHONE, "/signin", undefined, async (page, context) => {
+      person();
+      provider.lies = { returned: { iss: "https://elsewhere.example.com" } };
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, "Signing in with Example ID didn't work. Try again, or use your password.");
+      const who = person();
+      await context.route("**/api/sso/finish", (route) => route.abort());
+      await button(page, "Try again").tap();
+      await atProvider(page);
+      await said(page, "Can't reach the server. Check your connection and try again.");
+      await context.unroute("**/api/sso/finish");
+      // The browser's own address, by IPv4 or IPv6, has made its 10 finishes in 10 seconds.
+      const spent = ["127.0.0.1", "0:0:0:0::/64"].map((ip) => `sso:finish:burst:ip:${ip}`);
+      await db.query("insert into rate_events (key, at) select key, now() + interval '1 hour' from unnest($1::text[]) key, generate_series(1, 10)", [spent]);
+      await button(page, "Try again").tap();
+      await page.getByText("Too many tries from your network. Try again in ").waitFor();
+      await db.query("delete from rate_events where key = any($1)", [spent]);
+      await button(page, "Try again").tap();
+      await said(page, `No account here is linked to ${who.label}.`);
+    });
+  });
+
+  test("an account with no password confirms each change at the provider, and sets a password", async () => {
+    const who = person();
+    const account = await withoutPassword(who);
+    await on(PHONE, "/account", account, async (page) => {
+      const [email, password] = [card(page, "Email"), card(page, "Password")];
+      const confirm = async (at: Locator) => {
+        await button(at, "Confirm with Example ID").tap();
+        await atProvider(page);
+      };
+      await said(email, "Confirm it's you by signing in to Example ID again.");
+      assert.equal(await email.getByLabel("New email").count(), 0, "the form comes after it, since the trip would lose what was typed");
+      await layoutOk(page, PHONE, "account-confirm");
+
+      // Somebody else at the provider, then one who signed in too long ago.
+      person();
+      await confirm(password);
+      await said(password, "That isn't the Example ID account linked here.");
+      person(who);
+      provider.ageRule = "ignored";
+      provider.signedInAt -= 3_600;
+      try {
+        await confirm(password);
+        await said(password, "Example ID didn't show a new sign-in. Try once more. If that fails too, ask whoever runs this server for a reset link.");
+        await layoutOk(page, PHONE, "confirm-not-fresh");
+      } finally {
+        provider.ageRule = "once";
+      }
+
+      // A confirmation that ran out before it was used.
+      person(who);
+      await confirm(email);
+      await said(email, "Confirmed. Make this change within 5 minutes.");
+      await layoutOk(page, PHONE, "confirmed");
+      await db.query("delete from sso_proofs where user_id = $1", [await idOf(account.email)]);
+      await email.getByLabel("New email").fill(newAddress("late"));
+      await button(email, "Change email").tap();
+      await said(email, "That confirmation ran out. Confirm again.");
+
+      await confirm(password);
+      await password.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      await button(password, "Set password").tap();
+      await said(password, "Password set. Every other device is signed out.");
+      await said(password, `${who.label} on Example ID still opens this account. Unlink it under Single sign-on if you don't know it.`);
+      await button(card(page, "Single sign-on"), "Unlink").waitFor();
+      assert.equal(await button(email, "Confirm with Example ID").count(), 0, "its password proves it from now on");
+    });
+  });
+
+  test("an account with no password deletes itself after a fresh sign-in", async () => {
+    const gone = await withoutPassword(person());
+    await on(PHONE, "/account", gone, async (page) => {
+      const deletion = card(page, "Delete account");
+      await button(deletion, "Delete account").tap();
+      await button(deletion, "Confirm with Example ID").tap();
+      await atProvider(page, "cancel");
+      await said(deletion, "Nothing was confirmed.");
+      await button(deletion, "Confirm with Example ID").tap();
+      await atProvider(page);
+      await said(deletion, "Confirmed. Make this change within 5 minutes.");
+      await layoutOk(page, PHONE, "delete-confirmed");
+      await button(deletion, "Delete my account").tap();
+      await page.waitForURL(`${server.origin}/signin`);
+      assert.equal((await db.query("select 1 from users where email = $1", [gone.email])).rowCount, 0);
+    });
+  });
+
+  test("a reset of a linked account says it unlinks the provider", async () => {
+    const account = await signedUpAccount(server);
+    await linked(account.email, person());
+    await on(PHONE, await resetPath(account.email, settings()), undefined, async (page) => {
+      await said(page, "This also unlinks Example ID. If you didn't link it, whoever did loses the account.");
+      await layoutOk(page, PHONE, "reset-linked");
+    });
+  });
+});
+
+served("with accounts for anyone the provider knows", { OIDC_AUTO_CREATE: "true" }, () => {
+  test("Sign up offers the provider without an invite, and a new person makes an account", async () => {
+    const who = person();
+    await on(DESK, "/signup", undefined, async (page) => {
+      await layoutOk(page, DESK, "sign-up-anyone");
+      await button(page, "Sign in with Example ID").click();
+      await atProvider(page);
+      await button(page, "Make a new account").waitFor();
+      await layoutOk(page, DESK, "question-new-anyone");
+      await button(page, "Make a new account").click();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      assert.deepEqual(await linksOf(who.email!), [who.sub]);
+    });
+  });
+});
+
+describe("with passwords off", () => {
+  const env = () => settings({ OIDC_PASSWORD_LOGIN: "false", DEV_MAIL_DIR: mailDir });
+  let account: TestAccount;
+  let stranger: TestAccount;
+  beforeEach(clearLoopbackLimits);
+  before(async () => {
+    // Both accounts are from before passwords were turned off, with a session of their own.
+    const earlier = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: settings() });
+    try {
+      account = await signedUpAccount(earlier, { displayName: "Corin" });
+      stranger = await signedUpAccount(earlier, { displayName: "Dara" });
+    } finally {
+      await earlier.stop();
+    }
+    server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: env() });
+  });
+  after(() => server?.stop());
+
+  test("Sign in and Sign up have the provider's button alone, and Forgot password and an old link say why", async () => {
+    await on(PHONE, "/signin", undefined, async (page) => {
+      await button(page, "Sign in with Example ID").waitFor();
+      assert.deepEqual([await page.getByRole("textbox").count(), await page.getByRole("link").count()], [0, 0]);
+      await layoutOk(page, PHONE, "sign-in-passwords-off");
+    });
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const who = person();
+    await on(PHONE, invite, undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, "Already have an account here? Ask whoever runs this server for a reset link.");
+      assert.equal(await button(page, "I already have an account").count(), 0);
+      await layoutOk(page, PHONE, "question-new-passwords-off");
+      await button(page, "Make a new account").tap();
+      await page.waitForURL(`${server.origin}/campaigns`);
+      await page.goto(`${server.origin}/account`);
+      await said(card(page, "Single sign-on"), `Linked to ${who.label} on Example ID.`);
+      await said(card(page, "Single sign-on"), "To link another, ask whoever runs this server for a reset link.");
+    });
+    const gone = "A".repeat(43);
+    await on(PHONE, "/forgot", undefined, (page) => said(page, "Signing in with a password is turned off on this server. Ask whoever runs this server for a reset link."));
+    await on(PHONE, `/welcome#token=${gone}`, undefined, (page) => said(page, "Signing in with a password is turned off on this server."));
+    await on(PHONE, `/reset#token=${gone}`, undefined, (page) => said(page, "This link no longer works. Each link works once, until it expires. Ask whoever runs this server for a reset link."));
+  });
+
+  test("the owner's reset link asks another account's browser to sign out first, then signs in to a card that links the provider", async () => {
+    const reset = await resetPath(account.email, env());
+    const who = person();
+    await on(PHONE, reset, stranger, async (page) => {
+      const submitted: string[] = [];
+      page.on("request", (req) => {
+        if (new URL(req.url()).pathname === "/api/password/reset") submitted.push(req.method());
+      });
+      await said(page, `You're signed in as Dara (${stranger.email}). To reset the password of ${account.email}, sign out first.`);
+      assert.equal(await page.getByLabel("New password", { exact: true }).count(), 0);
+      await layoutOk(page, PHONE, "reset-signed-in-as-another");
+      await button(page, "Sign out").tap();
+      await page.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
+      assert.deepEqual(submitted, [], "nothing is sent while the other account is signed in");
+      await button(page, "Save password").tap();
+      await page.waitForURL(`${server.origin}/account`);
+      assert.deepEqual(submitted, ["POST"]);
+      const sso = card(page, "Single sign-on");
+      await said(sso, "You're signed in. Link Example ID now, since this browser is the only way into your account until you do.");
+      await layoutOk(page, PHONE, "card-after-reset");
+      await sso.getByLabel("Current password").fill(NEW_PASSWORD);
+      await button(sso, "Link Example ID").tap();
+      await atProvider(page);
+      await button(page, "Link").tap();
+      await said(sso, `Linked to ${who.label} on Example ID.`);
+      // Either proves who is here now, so the password stays beside the provider.
+      const email = card(page, "Email");
+      await button(email, "Confirm with Example ID").waitFor();
+      await said(email, "or with your current password");
+      await email.getByLabel("Current password").waitFor();
+      await layoutOk(page, PHONE, "account-either");
+    });
+  });
+
+  test("a page from before the change says that passwords are off", async () => {
+    await on(PHONE, "/signin", undefined, async (page, context) => {
+      await context.route("**/api/config", async (route) => {
+        const res = await route.fetch();
+        await route.fulfill({ response: res, json: { ...((await res.json()) as object), passwordLogin: true } });
+      });
+      await page.reload();
+      await page.getByLabel("Email", { exact: true }).fill(newAddress());
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await button(page, "Sign in").tap();
+      await said(page, "Signing in with a password is turned off on this server.");
+    });
+  });
+});
+
+served("with a long provider's name", { OIDC_PROVIDER_NAME: LONG_NAME, OIDC_AUTO_CREATE: "true" }, () => {
+  for (const size of WIDTHS) {
+    test(`every screen fits at ${size.width} px, with a long label, name and address`, async () => {
+      const long = { preferred_username: "bree-of-the-very-long-lantern-name".repeat(6), name: "Bree Tealeaf-Lanternhouse of the Northern Fens and Marshes" };
+      const email = newAddress("a".repeat(55));
+      person({ ...long, email });
+      await on(size, "/signin", undefined, async (page) => {
+        await layoutOk(page, size, "long-sign-in");
+        await button(page, `Sign in with ${LONG_NAME}`).click();
+        await atProvider(page);
+        await button(page, `Use another ${LONG_NAME} account`).waitFor();
+        await layoutOk(page, size, "long-question-new");
+        await button(page, `Use another ${LONG_NAME} account`).click();
+        await atProvider(page);
+        await page.getByText(/^Still /).waitFor();
+        await layoutOk(page, size, "long-question-still");
+      });
+      await on(size, "/sso", undefined, (page) => layoutOk(page, size, "long-expired"));
+
+      const dm = await signedUpAccount(server);
+      const campaign = await newCampaign(server, dm, longCampaignName());
+      const at = new URL((await newInvite(server, dm, campaign.id)).link);
+      await on(size, at.pathname + at.hash, undefined, async (page) => {
+        await page.getByRole("link", { name: "Sign up to join" }).click();
+        await button(page, `Sign in with ${LONG_NAME}`).waitFor();
+        await layoutOk(page, size, "long-sign-up-to-join");
+        await button(page, `Sign in with ${LONG_NAME}`).click();
+        await atProvider(page);
+        await button(page, "Make a new account").waitFor();
+        await layoutOk(page, size, "long-question-join");
+      });
+
+      const account = await signedUpAccount(server, { email: newAddress("b".repeat(55)) });
+      const who = person({ ...long, email });
+      await on(size, "/account", account, async (page) => {
+        const sso = card(page, "Single sign-on");
+        await sso.getByLabel("Current password").fill(account.password);
+        await button(sso, `Link ${LONG_NAME}`).click();
+        await atProvider(page);
+        await button(page, "Link").waitFor();
+        await layoutOk(page, size, "long-question-link");
+        await button(page, "Link").click();
+        await said(sso, `Linked. You can now sign in with ${LONG_NAME}.`);
+        await layoutOk(page, size, "long-account-linked");
+        await db.query("update users set password_hash = null where email = $1", [account.email]);
+        await page.reload();
+        await button(card(page, "Email"), `Confirm with ${LONG_NAME}`).waitFor();
+        await layoutOk(page, size, "long-account-confirm");
+      });
+      assert.deepEqual(await linksOf(account.email), [who.sub]);
+    });
+  }
+});
+
+test("no page logged an error of its own", () => {
+  const own = consoles.flatMap((watch) => [...watch.errors, ...watch.warnings]).filter((line) => !/Failed to load resource: (the server responded with a status of \d+|net::ERR_FAILED)/.test(line));
+  assert.deepEqual(own, []);
+});
