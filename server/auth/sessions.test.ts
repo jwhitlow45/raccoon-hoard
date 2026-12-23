@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
+import type { FastifyReply } from "fastify";
 import { randomToken } from "#core/server/tokens.ts";
 import { loadConfig } from "../config.ts";
 import { testConfig } from "../testing.ts";
-import { assertCookieSettings, cookieSettings, COOKIE_MAX_AGE_S, SESSION_MAX_AGE_S, SessionStore } from "./sessions.ts";
+import { afterRotation, assertCookieSettings, cookieSettings, COOKIE_MAX_AGE_S, onSessionsEnded, SESSION_MAX_AGE_S, SessionStore } from "./sessions.ts";
 
 /**
- * The session cookie's settings and the lookup's memory of misses
- * (docs/design/m1-accounts.md, section 4.3), on a pool that only counts.
+ * The session cookie's settings, the lookup's memory of misses
+ * (docs/design/m1-accounts.md, section 4.3), on a pool that only counts,
+ * and when a password change's rotation is told to the live sockets
+ * (docs/design/m5-coediting.md, D-261223-110, D-261223-124).
  * The rest needs Postgres, in sessions.itest.ts.
  *
  * Shaped after raccoon-vtt's server/auth/sessions.test.ts at commit d2768be0258d.
@@ -101,5 +105,27 @@ describe("session lookups", () => {
     const { store } = countingStore(() => 0);
     const req = { ...request(randomToken()), headers: {}, log: { info: () => undefined } };
     await assert.rejects(store.startSession({ query: async () => ({ rows: [] }) } as never, req, "00000000-0000-4000-8000-000000000000"), /needs a transaction/);
+  });
+});
+
+describe("a rotated session's live sockets", () => {
+  test("the rotated session's sockets wait for the reply: nothing is heard before its response closes, and the session is named once after", () => {
+    const heard: string[][] = [];
+    const stop = onSessionsEnded((ids) => heard.push([...ids]));
+    try {
+      const raw = new EventEmitter();
+      afterRotation({ raw } as unknown as FastifyReply, "a-session");
+      assert.deepEqual(heard, [], "not at the commit");
+      raw.emit("finish");
+      assert.deepEqual(heard, [], "not before the response closes");
+      raw.emit("close");
+      raw.emit("close");
+      assert.deepEqual(heard, [["a-session"]]);
+      // A reply that closed before the commit is told at once.
+      afterRotation({ raw: Object.assign(new EventEmitter(), { closed: true }) } as unknown as FastifyReply, "another-session");
+      assert.deepEqual(heard, [["a-session"], ["another-session"]]);
+    } finally {
+      stop();
+    }
   });
 });

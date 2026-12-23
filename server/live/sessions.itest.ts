@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import fc from "fast-check";
 import WebSocket from "ws";
 import { runSettings } from "#core/testing/property.ts";
 import { CLOSE, livePath } from "#shared/live/limits.ts";
 import { buildApp } from "../app.ts";
-import { afterRotation, endSessions, onSessionsEnded } from "../auth/sessions.ts";
+import { endSessions } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
@@ -417,26 +416,6 @@ describe("a password change gives the session a new token, and the old one's soc
     assert.equal(await answer, 403);
     await stillOpen(old);
     old.ws.close();
-  });
-
-  test("the rotated session's sockets wait for the reply: nothing is heard before its response closes, and the session is named once after", () => {
-    const heard: string[][] = [];
-    const stop = onSessionsEnded((ids) => heard.push([...ids]));
-    try {
-      const raw = new EventEmitter();
-      afterRotation({ raw } as unknown as FastifyReply, "a-session");
-      assert.deepEqual(heard, [], "not at the commit");
-      raw.emit("finish");
-      assert.deepEqual(heard, [], "not before the response closes");
-      raw.emit("close");
-      raw.emit("close");
-      assert.deepEqual(heard, [["a-session"]]);
-      // A reply that closed before the commit is told at once.
-      afterRotation({ raw: Object.assign(new EventEmitter(), { closed: true }) } as unknown as FastifyReply, "another-session");
-      assert.deepEqual(heard, [["a-session"], ["another-session"]]);
-    } finally {
-      stop();
-    }
   });
 });
 
