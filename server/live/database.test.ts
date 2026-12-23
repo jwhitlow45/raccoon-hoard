@@ -8,8 +8,10 @@ import { testConfig } from "../testing.ts";
  * The connections the app holds besides its sockets and HTTP
  * (docs/design/m5-coediting.md, section 7, Connections, D-261222-185): 22
  * to the database at most, the app's pool of 10, the admin command's owner
- * pool of 10, and the boot's short owner and login clients, after which
- * the startup lock holds one of its own (server/live/startupLock.itest.ts),
+ * pool of 10, and the boot's owner client, which holds the boot lock until
+ * the startup lock's own connection holds the serving lock, and its short
+ * login client, after which the startup lock holds one of its own
+ * (server/live/startupLock.itest.ts),
  * and SMTP's tunnels, one a send, which the mail queue's one worker sends
  * one at a time (server/mail/queue.itest.ts), so 2 are never passed.
  */

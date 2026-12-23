@@ -574,6 +574,30 @@ const WRONG_PASSWORD = "28P01";
 const NO_PRIVILEGE = "42501";
 
 /**
+ * The test helpers' way to bring a database up as a start does, on a
+ * connection of its own and outside the startup lock (startDatabase()), so
+ * their databases come up beside a running server without waiting for it.
+ */
+export async function prepareDatabase(settings: BootSettings, log: BootLog, queryMs: number = BOOT_QUERY_MS): Promise<void> {
+  const owner = await bootOwner(settings, queryMs);
+  try {
+    await prepareOn(owner, settings, log);
+  } finally {
+    await closeClient(owner);
+  }
+}
+
+/** The boot's one connection as the owner. `queryMs` is each statement's limit but the schema run's, which a test cuts. */
+async function bootOwner(settings: DatabaseSettings, queryMs: number = BOOT_QUERY_MS): Promise<pg.Client> {
+  const Owner = clientLimitedTo(queryMs);
+  const owner = new Owner({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS });
+  // A failure on the connection reaches the query waiting on it, which stops the boot.
+  owner.on("error", () => undefined);
+  await owner.connect();
+  return owner;
+}
+
+/**
  * Before the runtime pool opens: one connection as the owner runs the
  * schema, which makes the app's role when it is missing, checks it and
  * grants it its privileges, then the app logs in as that role. Only a
@@ -586,23 +610,12 @@ const NO_PRIVILEGE = "42501";
  * `restore_pending` or the file beside the images, stops the boot before
  * the schema runs, so a database restored halfway never serves and is
  * left as finish-restore expects it (docs/design/m4b-images.md, Appendix J).
- *
- * `queryMs` is each statement's limit but the run's, which a test cuts.
  */
-export async function prepareDatabase(settings: BootSettings, log: BootLog, queryMs: number = BOOT_QUERY_MS): Promise<void> {
-  const Owner = clientLimitedTo(queryMs);
-  const owner = new Owner({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS });
-  // A failure on the connection reaches the query waiting on it, which stops the boot.
-  owner.on("error", () => undefined);
-  await owner.connect();
-  try {
-    const marks = await restoreMarks(owner, settings.IMAGE_DIR ?? null);
-    if (marks.row || marks.file) throw new Error(RESTORE_UNFINISHED);
-    await runSchema(owner, settings.appRole, (warning) => log.warn({ warning }, "schema warning"));
-    await provisionLogin(owner, settings);
-  } finally {
-    await closeClient(owner);
-  }
+async function prepareOn(owner: pg.Client, settings: BootSettings, log: BootLog): Promise<void> {
+  const marks = await restoreMarks(owner, settings.IMAGE_DIR ?? null);
+  if (marks.row || marks.file) throw new Error(RESTORE_UNFINISHED);
+  await runSchema(owner, settings.appRole, (warning) => log.warn({ warning }, "schema warning"));
+  await provisionLogin(owner, settings);
 }
 
 /**
@@ -706,13 +719,16 @@ export async function checkAppRole(p: Pick<pg.Pool, "query">, role: string): Pro
 }
 
 /**
- * The key of the server's startup lock: the first 8 bytes of a SHA-256,
- * as the campaigns' locks take theirs (`hoard_campaign_lock()`), so it
- * meets none of theirs or the schema run's.
+ * The keys of the startup locks: the first 8 bytes of a SHA-256 of each
+ * lock's name, the query's first parameter, as the campaigns' locks take
+ * theirs (`hoard_campaign_lock()`), so they meet none of theirs, the schema
+ * run's, or another program's small integer keys. Exported for the tests,
+ * which read pg_locks.
  */
-const STARTUP_LOCK_KEY = "('x' || encode(substr(sha256(convert_to('raccoon-hoard server', 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint";
+export const STARTUP_LOCK_KEY = "('x' || encode(substr(sha256(convert_to($1::text, 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint";
+export const STARTUP_LOCKS = { boot: "raccoon-hoard boot", serving: "raccoon-hoard server" } as const;
 
-/** How long a start waits for the lock another server holds, past the 30 seconds a stopping container is given. */
+/** How long a start waits for the locks another server holds, past the 30 seconds a stopping container is given. */
 export const STARTUP_LOCK_WAIT_MS = 35_000;
 const STARTUP_LOCK_POLL_MS = 250;
 
@@ -722,50 +738,124 @@ export const STARTUP_LOCK_HELD = "Another Raccoon Hoard server is running on thi
 export type StartupLock = { release(): Promise<void> };
 
 /**
- * One server a database (docs/design/m5-coediting.md, section 6, rule 2,
- * D-261222-145): a session-level advisory lock, taken at boot on a
- * connection of its own as the app's role, with its pinned settings, so no
- * stored timeout can end it. Rooms keep a page's live documents in one
- * process, so a second server on the same database refuses to start. It
- * waits a while first, for a server that is still stopping, as a restart
- * starts the new process while the old one ends.
+ * Where a start stands: the boot lock alone, both locks before and after
+ * the schema run, the boot lock alone again once the owner's connection
+ * gave up the serving lock, and the boot lock while the app's connection
+ * holds the serving lock.
+ */
+export type StartStep = "boot" | "both" | "prepared" | "handed" | "serving";
+
+export type StartOptions = {
+  onLost: (err?: Error) => void;
+  waitMs?: number;
+  pollMs?: number;
+  /** For the tests alone, which hold a start at a step to start another beside it. */
+  step?: (at: StartStep) => Promise<void>;
+};
+
+/**
+ * The server's start on its database: one server a database
+ * (docs/design/m5-coediting.md, section 6, rule 2, D-261222-145), and a
+ * start that changes nothing while another server runs or starts. Rooms
+ * keep a page's live documents in one process, and a second start's
+ * schema run or password change would change what the running server
+ * uses (H-M5A1-01), so the owner's connection holds two session-level
+ * advisory locks before it changes anything.
  *
- * When the connection dies the lock is gone, and `onLost` is called, once:
- * the server then closes every socket `1012` and exits, so the next process
- * starts with the lock. TCP keep-alive finds a connection the network lost.
+ * The boot lock lets one start at a time change the database, and is held
+ * from before the schema run until the app's own connection holds the
+ * serving lock. The serving lock is held by a running server, so a start
+ * waits on it while another server runs. The owner's connection gives the
+ * serving lock up while it still holds the boot lock, the app's
+ * connection takes it, and only then does the owner's connection end. A
+ * start arriving meanwhile waits at the boot lock, so the serving lock is
+ * never free for it between the two connections.
  *
- * Only `server/main.ts`'s boot takes it, never `buildApp()`, which is the
- * switch the test helpers pass: their apps run beside each other on one
- * database, as the integration suites need.
+ * A start waits for the two locks together up to STARTUP_LOCK_WAIT_MS, for
+ * a server that is still stopping, as a restart starts the new process
+ * while the old one ends, then refuses with STARTUP_LOCK_HELD.
+ *
+ * Only `server/main.ts`'s boot takes them, never `buildApp()`, which is
+ * the switch the test helpers pass: their apps run beside each other on
+ * one database, as the integration suites need. The admin command's
+ * schema run and the test helpers' prepareDatabase() take neither, or each
+ * would wait out a running server and then refuse.
+ */
+export async function startDatabase(settings: BootSettings, log: BootLog, opts: StartOptions): Promise<StartupLock> {
+  const deadline = Date.now() + (opts.waitMs ?? STARTUP_LOCK_WAIT_MS);
+  const pollMs = opts.pollMs ?? STARTUP_LOCK_POLL_MS;
+  const step = opts.step ?? (async () => undefined);
+  const owner = await bootOwner(settings);
+  try {
+    await waitForLock(owner, STARTUP_LOCKS.boot, deadline, pollMs);
+    await step("boot");
+    await waitForLock(owner, STARTUP_LOCKS.serving, deadline, pollMs);
+    await step("both");
+    await prepareOn(owner, settings, log);
+    await step("prepared");
+    await owner.query(`select pg_advisory_unlock(${STARTUP_LOCK_KEY})`, [STARTUP_LOCKS.serving]);
+    await step("handed");
+    const lock = await holdStartupLock(settings, { onLost: opts.onLost, waitMs: 0 });
+    try {
+      await step("serving");
+    } catch (err) {
+      await lock.release();
+      throw err;
+    }
+    return lock;
+  } finally {
+    // The session's end lets the boot lock go, and after a failure the serving lock with it.
+    await owner.end();
+  }
+}
+
+/** Polls for a session-level advisory lock until it is taken, or refuses once `deadline` has passed. */
+async function waitForLock(client: pg.ClientBase, name: string, deadline: number, pollMs: number): Promise<void> {
+  for (;;) {
+    const { rows } = await client.query<{ got: boolean }>(`select pg_try_advisory_lock(${STARTUP_LOCK_KEY}) as got`, [name]);
+    if (rows[0]?.got === true) return;
+    if (Date.now() >= deadline) throw new Error(STARTUP_LOCK_HELD);
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+/**
+ * The serving lock, on a connection of its own as the app's role, with its
+ * pinned settings, so no stored timeout can end it, waiting up to `waitMs`.
+ *
+ * startDatabase() gives it no wait. Its boot lock keeps every other start
+ * from the serving lock, so a held one means the owner's connection died
+ * and another start went ahead, or something outside that order took it.
+ * Waiting could then take the lock in that start's own hand-over, and this
+ * server would serve on a schema the other start ran.
+ *
+ * When the connection dies while it holds the lock, the lock is gone, and
+ * `onLost` is called, once: the server then closes every socket `1012` and
+ * exits, so the next process starts with the lock. TCP keep-alive finds a
+ * connection the network lost. A connection that fails before it holds the
+ * lock is no loss: the start fails with that connection's own error.
  */
 export async function holdStartupLock(settings: DatabaseSettings, opts: { onLost: (err?: Error) => void; waitMs?: number; pollMs?: number }): Promise<StartupLock> {
   const client = new pg.Client({ ...appPoolConfig(settings), connectionTimeoutMillis: CONNECT_MS, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
-  let releasing = false;
-  let lost = false;
+  let holding = false;
   const losing = (err?: Error) => {
-    if (releasing || lost) return;
-    lost = true;
+    if (!holding) return;
+    holding = false;
     opts.onLost(err);
   };
   client.on("error", (err) => losing(err));
   client.on("end", () => losing());
   await client.connect();
-  const deadline = Date.now() + (opts.waitMs ?? STARTUP_LOCK_WAIT_MS);
   try {
-    for (;;) {
-      const { rows } = await client.query<{ got: boolean }>(`select pg_try_advisory_lock(${STARTUP_LOCK_KEY}) as got`);
-      if (rows[0]?.got === true) break;
-      if (Date.now() >= deadline) throw new Error(STARTUP_LOCK_HELD);
-      await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? STARTUP_LOCK_POLL_MS));
-    }
+    await waitForLock(client, STARTUP_LOCKS.serving, Date.now() + (opts.waitMs ?? STARTUP_LOCK_WAIT_MS), opts.pollMs ?? STARTUP_LOCK_POLL_MS);
   } catch (err) {
-    releasing = true;
     await client.end().catch(() => undefined);
     throw err;
   }
+  holding = true;
   return {
     async release() {
-      releasing = true;
+      holding = false;
       await client.end();
     },
   };

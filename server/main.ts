@@ -1,7 +1,7 @@
 import { effectiveSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { buildApp, CLEANUP_TIMES, ORPHAN_TIMES } from "./app.ts";
 import { hasEmail, loadConfig } from "./config.ts";
-import { closePool, getPool, holdStartupLock, prepareDatabase, type BootLog } from "./db.ts";
+import { closePool, getPool, startDatabase, type BootLog } from "./db.ts";
 import { scrubLine, serializeError } from "./log.ts";
 import { shutDown } from "./shutdown.ts";
 import { lockedOutAccounts } from "./sso/identities.ts";
@@ -18,13 +18,13 @@ let lockLost: (err?: Error) => void = (err) => bootFailed(err ?? new Error("the 
  * Boot: configuration, database, the startup lock, server, graceful
  * shutdown (server/shutdown.ts). A bad setting, an unreachable database or
  * another server on the same database stops the boot here, before anything
- * listens. The schema runs as the owner, and only then does the runtime
- * pool open, as the app's own role.
+ * listens, and another server stops it before it changes the database.
+ * The schema runs as the owner, and only then does the runtime pool open,
+ * as the app's own role.
  */
 async function boot() {
   const config = loadConfig();
-  await prepareDatabase(config, bootLog);
-  const lock = await holdStartupLock(config, { onLost: (err) => lockLost(err) });
+  const lock = await startDatabase(config, bootLog, { onLost: (err) => lockLost(err) });
   const pool = getPool(config);
   const app = await buildApp({ config, pool, cleanupTimes: CLEANUP_TIMES, orphanTimes: ORPHAN_TIMES });
   // In every mode, since turning the provider off strands an account with no password as surely as turning passwords off

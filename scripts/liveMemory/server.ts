@@ -15,7 +15,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { SEND_BUFFER } from "#shared/live/limits.ts";
 import { buildApp } from "#server/app.ts";
 import { loadConfig } from "#server/config.ts";
-import { getPool, holdStartupLock, prepareDatabase } from "#server/db.ts";
+import { getPool, startDatabase } from "#server/db.ts";
 import { Decoder } from "#server/images/decode.ts";
 import { CGROUP_DIR, residentGate, unreclaimable } from "#server/images/gate.ts";
 import { queue, type Outlet } from "#server/live/deliver.ts";
@@ -49,8 +49,8 @@ const CONTROL_PORT = Number(process.env.CONTROL_PORT ?? "3001");
 const FILE_DIR = process.env.FILE_DIR ?? path.join(tmpdir(), "live-memory-files");
 
 const config = loadConfig();
-await prepareDatabase(config, { warn: () => undefined });
-const lock = await holdStartupLock(config, { onLost: () => process.exit(1) });
+// The run starts as the server's boot does, so the locks a start holds count in its connections.
+const lock = await startDatabase(config, { warn: () => undefined }, { onLost: () => process.exit(1) });
 const pool = getPool(config);
 const owner = new pg.Pool({ connectionString: config.DATABASE_URL, max: 4 });
 // Lines at warn and above only: the run's own counts are what it reports.
