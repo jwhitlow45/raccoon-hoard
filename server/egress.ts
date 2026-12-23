@@ -240,6 +240,14 @@ export function proxyAgent(uri: string, connectAnswerMs: number = CONNECT_ANSWER
   return new ProxyAgent({
     uri,
     clientFactory: (origin, options) => new Pool(origin, { ...options, headersTimeout: connectAnswerMs }),
+    // HTTP/1.1 only. `pipelining: 0` below ends an HTTP/1.1 connection
+    // after its one request, but an HTTP/2 session ignores it, carrying
+    // every request to its origin over one tunnel and holding that tunnel's
+    // slot while idle. Set on the agent, the option reaches each pool and
+    // each Client the factory builds, and the Client hands it to the
+    // agent's connect, which then offers the origin only `http/1.1`
+    // (M5A1-OPUS-13).
+    allowH2: false,
     // Each origin's pool wraps the agent's own connect, the CONNECT and the
     // TLS inside it, in a slot of the count (D-261222-45), since undici
     // detaches a tunnel's socket from the client that made it. A tunnel

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
+import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { request } from "undici";
 import { lookupPublic, proxyAgent, TunnelCount, tunnelHop } from "../egress.ts";
@@ -15,8 +20,10 @@ import { until } from "../fixtures/live.ts";
  * CONNECT until its socket closes, across origins, the ninth waiting and
  * opening no socket, failed CONNECTs giving their slots back, a waiter
  * that left never opening one, the lookups' share of 4, and the public
- * way's 4 hops. A CONNECT proxy of the test's own stands in for squid's
- * strict port, in front of the egress stub's TLS server.
+ * way's 4 hops, and one request a tunnel when the server behind it offers
+ * HTTP/2. A CONNECT proxy of the test's own stands in for squid's strict
+ * port, in front of the egress stub's TLS server, and of an HTTP/2 server
+ * for `h2.example.com`.
  */
 
 let stub: EgressStub;
@@ -31,9 +38,15 @@ const silent = new Set<string>();
 const held = new Map<string, Array<() => void>>();
 /** The proxy's tunnels, which no HTTP close reaches. */
 const tunnels = new Set<net.Socket>();
+/** Targets the proxy sends to a server of their own, by host, in place of the egress stub's. */
+const upstreams = new Map<string, number>();
+/** A server that offers HTTP/2 first and takes HTTP/1.1 too, as a host behind Cloudflare does. */
+let h2: { server: http2.Http2SecureServer; ca: string; dir: string };
 
 before(async () => {
   stub = await startEgressStub();
+  h2 = await startH2();
+  upstreams.set("h2.example.com", (h2.server.address() as AddressInfo).port);
   proxy = http.createServer();
   proxy.on("connect", (req: http.IncomingMessage, client: net.Socket) => {
     const target = req.url ?? "";
@@ -46,7 +59,7 @@ before(async () => {
       client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
-    const upstream = net.connect(stub.tlsPort, "127.0.0.1", () => {
+    const upstream = net.connect(upstreams.get(target.replace(/:443$/, "")) ?? stub.tlsPort, "127.0.0.1", () => {
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       upstream.pipe(client);
       client.pipe(upstream);
@@ -63,7 +76,26 @@ after(async () => {
   proxy.closeAllConnections();
   await new Promise((resolve) => proxy.close(resolve));
   await stub.close();
+  await new Promise((resolve) => h2.server.close(resolve));
+  rmSync(h2.dir, { recursive: true, force: true });
 });
+
+/** An HTTP/2 server with a certificate of its own, for `h2.example.com`, that answers each request with its HTTP version. */
+async function startH2(): Promise<{ server: http2.Http2SecureServer; ca: string; dir: string }> {
+  const dir = mkdtempSync(path.join(tmpdir(), "hoard-h2-"));
+  const [key, cert] = [path.join(dir, "key.pem"), path.join(dir, "cert.pem")];
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=hoard h2 stub", "-addext", "subjectAltName=DNS:h2.example.com"], { stdio: "ignore" });
+  const ca = readFileSync(cert, "utf8");
+  const server = http2.createSecureServer({ key: readFileSync(key, "utf8"), cert: ca, allowHTTP1: true }, (req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(req.httpVersion);
+  });
+  // A session a failed test left open would hold the server's close. Past the test's own 1-second wait, so an idle
+  // session still shows as a held slot.
+  server.on("session", (session) => session.setTimeout(5_000, () => session.close()));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { server, ca, dir };
+}
 
 /** A picture at `https://host/held` whose answer waits until the test lets it go. */
 function holdAt(host: string): void {
@@ -167,6 +199,24 @@ describe("the strict proxy's count", () => {
     }
     await Promise.all(lookups);
     await until("every slot back", () => count.held === 0);
+    await agent.close();
+  });
+});
+
+describe("the strict proxy's tunnels with a server that offers HTTP/2 (M5A1-OPUS-13)", () => {
+  test("three requests make three CONNECTs and speak HTTP/1.1, so no idle tunnel holds a slot after the last", async () => {
+    const count = new TunnelCount(8, { lookup: 4 });
+    const agent = proxyAgent(proxyUrl, 1_000, { ca: h2.ca }, count);
+    connects.length = 0;
+    const versions: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const res = await request("https://h2.example.com/version", { dispatcher: agent });
+      versions.push(await res.body.text());
+    }
+    // undici's own idle connection would hold its slot for its 4-second keep-alive, and an HTTP/2 session longer.
+    await until("every slot back", () => count.held === 0, 1_000).catch(() => undefined);
+    const tunnelsMade = connects.filter((t) => t === "h2.example.com:443").length;
+    assert.deepEqual({ versions, tunnelsMade, held: count.held }, { versions: ["1.1", "1.1", "1.1"], tunnelsMade: 3, held: 0 }, "one CONNECT a request, each over HTTP/1.1, and no slot held after the last");
     await agent.close();
   });
 });
