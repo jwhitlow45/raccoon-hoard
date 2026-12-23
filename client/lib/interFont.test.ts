@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { describe, test } from "node:test";
+import { EASY_READ_FILES } from "./easyReadFont.ts";
 import { INTER_FAMILY, INTER_FILES, INTER_UNICODE_RANGE, INTER_VERSION } from "./interFont.ts";
 import { font } from "./theme.ts";
 
@@ -24,7 +25,7 @@ function fontFaces(css: string): Record<string, string>[] {
 }
 
 describe("the interface font", () => {
-  const faces = fontFaces(read("client/globals.css"));
+  const faces = fontFaces(read("client/globals.css")).filter((f) => f["font-family"] === INTER_FAMILY);
 
   test("globals.css has a roman and an italic face of Inter, each the subset the files keep, swapping in when it loads", () => {
     assert.deepEqual(faces.map((f) => f["font-style"]).sort(), ["italic", "normal"]);
@@ -38,13 +39,13 @@ describe("the interface font", () => {
     }
   });
 
-  test("each file is named for its hash, since browsers keep it for good, and no other font ships", () => {
+  test("each file is named for its hash, since browsers keep it for good, and no other font ships but the easy-read one", () => {
     for (const file of Object.values(INTER_FILES)) {
       const hash = createHash("sha256").update(readFileSync(new URL(`public${file}`, root))).digest("hex");
       assert.ok(file.endsWith(`-${hash.slice(0, 8)}.woff2`), `${file} holds ${hash.slice(0, 8)}`);
     }
     const shipped = readdirSync(new URL("public/fonts/", root)).filter((name) => name.endsWith(".woff2"));
-    assert.deepEqual(shipped.map((name) => `/fonts/${name}`).sort(), Object.values(INTER_FILES).sort());
+    assert.deepEqual(shipped.map((name) => `/fonts/${name}`).sort(), [...Object.values(INTER_FILES), ...Object.values(EASY_READ_FILES)].sort());
   });
 
   test("both files ship in public/, each within its 120 KB budget, with Inter's license beside them", () => {

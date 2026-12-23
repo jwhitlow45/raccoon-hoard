@@ -25,7 +25,10 @@ type Rule = "utf-8" | "lf" | "final newline" | "space indent" | "no trailing whi
 const BINARY = /\.(mov|mp3|mp4|pdf|png|wav|webm|webp|woff2)$/;
 
 /** Files that keep one rule broken, each for the reason given beside it. */
-const EXEMPT = new Map<string, Rule>([]);
+const EXEMPT = new Map<string, Rule>([
+  // The font's license ships as its authors wrote it, a space at the end of one line included.
+  ["public/fonts/AtkinsonHyperlegibleNext-LICENSE.txt", "no trailing whitespace"],
+]);
 
 /** The rules one file breaks, each with its first line, or 0 for a rule of the whole file. */
 function layoutProblems(file: string, bytes: Uint8Array): { rule: Rule; line: number }[] {

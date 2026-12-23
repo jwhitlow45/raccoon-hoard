@@ -1,4 +1,4 @@
-/* Only what inline styles cannot express: the interface font's faces, the
+/* Only what inline styles cannot express: the two fonts' faces, the
    base document, native controls drawn in the page's font and dark scheme,
    the hidden attribute, focus rings, link hover, placeholders, selection,
    the menu's backdrop and slide, the boot message's delay, the wrap rules every
@@ -29,6 +29,27 @@
   unicode-range: U+0020-007E, U+00A0-017F, U+2000-206F, U+2190-2199, U+2212;
 }
 
+/* The easy-read font (lib/easyReadFont.ts), the same way. A browser fetches
+   a face only once some text is drawn in it, so a page in Inter costs
+   nothing for these. */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/fonts/AtkinsonHyperlegibleNext-3125d4b8.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+2000-206F, U+2190-2199, U+2212;
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: italic;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("/fonts/AtkinsonHyperlegibleNext-Italic-9e0f75f1.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0-017F, U+2000-206F, U+2190-2199, U+2212;
+}
+
 /* Native selects, scrollbars and form fields draw for a dark page. */
 :root {
   color-scheme: dark;
@@ -48,6 +69,12 @@ body {
   line-height: 20px;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* The account's choice of the easy-read font (lib/look.ts sets the mark, docs/design/m6-players.md, section 5.12). What
+   sets the monospace, such as times, counts and modifiers, keeps it. */
+[data-hoard-easy-font] body {
+  font-family: "Atkinson Hyperlegible Next", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
 /* The browser's own stylesheet gives buttons and form fields its control
