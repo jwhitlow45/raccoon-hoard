@@ -24,8 +24,8 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `signup-mode invite` | only someone with an invite can make an account. This is the default |
 | `signup-mode closed` | only a sign-up invite from this command makes an account. A campaign invite then takes existing accounts only: someone who has an account signs in and joins, and a new address is told the server isn't taking new accounts, with no email sent |
 | `signup-mode open` | anyone who reaches the site can make an account, within the limits in [Open sign-up](#open-sign-up). It needs email, so a server without SMTP settings refuses it |
-| `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices and its last use |
-| `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device. It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
+| `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices, its last use, whether it has a password, and whether it is linked to the provider of [Single sign-on](#single-sign-on) |
+| `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device and unlinks the sign-in provider. With passwords off it also signs the person in (see [Turning passwords off](#turning-passwords-off)). It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
 | `sign-out <email>` | signs out every device of the account that uses that address. Page edits a device kept unsaved stay on it, and save once the same person signs in there again |
 | `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account. While the account is the only DM of a campaign it deletes nothing, prints each such campaign's ID and name, and exits with 2, since another member must become a DM of it, or it must be deleted, first (see [Removing a spam account](#removing-a-spam-account)) |
 | `campaigns` | every campaign, one per line: its ID, name, number of members, when it was archived or `no`, and when it was made |
@@ -1185,8 +1185,10 @@ it was or as the dump holds it, never between, and the marks in place:
 run the restore again, then finish it.
 
 What a restore rolls back: members, roles, audiences, pages, images,
-passwords, email addresses and the sign-up mode return to the moment of
-the backup's dump. Everyone signs in again, and anyone who changed a
+passwords, links to a sign-in provider, email addresses and the sign-up
+mode return to the moment of the backup's dump. So a link removed since
+then is there again, until its person unlinks it or you print them a
+`reset-link`. Everyone signs in again, and anyone who changed a
 password or an email address since the backup changes it again. Every
 invite is revoked, so DMs make new ones. Ask each campaign's DMs to check
 its members and shared pages before play. A campaign the restore deleted
@@ -1280,8 +1282,9 @@ password nor its hash reaches the log.
 
 On a server with SMTP settings, **Forgot password** emails a link that
 works for 30 minutes to an address with an account, and nothing to one
-without. Completing a reset signs out every device, and the account's
-address gets an email saying so.
+without. Completing a reset signs out every device and unlinks the sign-in
+provider, if the account was linked, and the account's address gets an
+email saying so.
 
 Without SMTP settings, **Forgot password** says to ask you. Print a link
 with `reset-link` (see [The admin command](#the-admin-command)) and give
@@ -1299,7 +1302,9 @@ until it does.
 ## Email changes
 
 A person changes their account's address on the Account page, with
-their current password. On a server with SMTP settings, the new address
+their current password, or with a fresh sign-in at the provider where the
+account has none (see
+[Changes that ask for a fresh sign-in](#changes-that-ask-for-a-fresh-sign-in)). On a server with SMTP settings, the new address
 gets a link, and the account moves only when **Confirm** on that link is
 tapped. The link works for 24 hours while the device that asked stays
 signed in, and a newer request, a password change or a reset stops it.
@@ -1322,6 +1327,267 @@ shows the address an account uses now, and `reset-link`, `sign-out` and
 `delete-account` take it. The server's log notes `email change requested`
 and `email changed` with the account's ID, never an address.
 
+## Single sign-on
+
+People can sign in with one OpenID Connect provider of yours, such as
+Authelia, Pocket ID, authentik, Keycloak or Google, beside their password
+or in place of it. It is off until `OIDC_ISSUER` is set. A person who has
+an account links it once on the Account page, and an invite makes a new
+account with the provider as it does with a password.
+
+| Setting | Value |
+| --- | --- |
+| `OIDC_ISSUER` | the provider's issuer, exactly as the provider writes it, a `/` at its end included, such as `https://auth.example.com`. An `https://` address on port 443 with a certificate from a public authority |
+| `OIDC_CLIENT_ID` | the client's ID at the provider |
+| `OIDC_CLIENT_SECRET` | the client's secret. Leave it out for a public client, which proves itself with PKCE alone |
+| `OIDC_CLIENT_SECRET_FILE` | in place of `OIDC_CLIENT_SECRET`, never beside it, the path inside the `hoard` container of a file that holds the secret, which you mount there yourself |
+| `OIDC_PROVIDER_NAME` | what the buttons call the provider, 1 to 40 characters. The issuer's host by default |
+| `OIDC_AUTO_CREATE` | `true` lets a person with no invite make an account with the provider, while `signup-mode` isn't `closed`. `false` by default |
+| `OIDC_PASSWORD_LOGIN` | `false` leaves the provider as the only way in (see [Turning passwords off](#turning-passwords-off)). `true` by default |
+| `OIDC_HOSTS` | up to 8 other hosts the provider's endpoints use, with commas between them. Google needs `oauth2.googleapis.com,www.googleapis.com,openidconnect.googleapis.com` |
+| `OIDC_ADDRESS` | the issuer host's private IPv4 address, for a provider on your own network or on this host |
+
+Without `OIDC_ISSUER` the others wait unread, but for
+`OIDC_PASSWORD_LOGIN=false`, which stops the start, since nobody could
+sign in.
+
+**Whoever runs the provider can enter every linked account.** So can
+anyone who gets into a person's account there. Before you turn it on,
+check two things at the provider:
+
+- **Each person's `sub` must stay theirs.** Hoard knows a person by the
+  issuer and that ID alone, so whoever gets the same `sub` later gets the
+  account. Use the provider's random ID, not a username or an email
+  address, and don't delete the provider's database while accounts are
+  linked to it.
+- **An address it calls verified must be one.** A new account gets its
+  address from the provider with no email of Hoard's own, so a provider
+  that lets people type any address and marks it verified lets one of them
+  make an account under somebody else's. An address that already has an
+  account here is refused, and never opens that account.
+
+### Turning it on
+
+1. Make a client for Hoard at the provider, with the authorization code
+   flow, PKCE with `S256`, the scopes `openid profile email`, and this
+   redirect address, which is your `PUBLIC_ORIGIN` with the path added:
+
+   ```
+   https://hoard.example.com/api/sso/callback
+   ```
+
+   Limit the client to the people who may use Hoard, if the provider
+   can, above all before you set `OIDC_AUTO_CREATE=true` with a provider
+   anyone can join, such as Google.
+
+2. Set the provider in `.env`:
+
+   ```bash
+   OIDC_ISSUER=https://auth.example.com
+   OIDC_CLIENT_ID=hoard
+   OIDC_CLIENT_SECRET=...
+   OIDC_PROVIDER_NAME=Authelia
+   ```
+
+3. For a provider on your own network or on this host, also do the steps
+   under [A provider on your network](#a-provider-on-your-network).
+
+4. Recreate the containers, so the app and the egress proxy both read the
+   settings:
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+   `hoard` and `egress` should show `(healthy)` in
+   `docker compose -f docker-compose.server.yml ps` within about 30
+   seconds, and Sign in should show **Sign in with Authelia** above the
+   password form. When either keeps restarting,
+   `docker compose -f docker-compose.server.yml logs hoard egress` names
+   the setting it refused.
+
+5. Sign in with your password, open **Account**, and link your own
+   account under **Single sign-on**. Then sign out and sign in with the
+   provider. When that fails, the server's log says why (see
+   [When a sign-in fails](#when-a-sign-in-fails)).
+
+### A provider on your network
+
+The egress proxy refuses every private address, and its DNS is
+Cloudflare's `1.1.1.1`, which knows no name of your network. `OIDC_ADDRESS`
+is the one exception: it tells the proxy where the issuer's host is, and
+lets it through to that host at that address on port 443, for the sign-in
+provider alone. It takes an address in `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16` or `100.64.0.0/10`. With a reverse proxy in front of the
+provider, that is the reverse proxy's address, and its certificate must be
+from a public authority.
+
+```bash
+OIDC_ISSUER=https://auth.example.com
+OIDC_ADDRESS=192.168.1.20
+```
+
+The host's firewall rules under
+[Images by address](#images-by-address) drop that traffic too, so accept
+it ahead of them. Put your address in place of `192.168.1.20`:
+
+```bash
+sudo iptables -I INPUT 1 -i br-hoard-egress -p tcp -m conntrack --ctorigdst 192.168.1.20 --ctorigdstport 443 -j ACCEPT
+sudo iptables -I DOCKER-USER 1 -i br-hoard-egress -p tcp -m conntrack --ctorigdst 192.168.1.20 --ctorigdstport 443 -j ACCEPT
+sudo netfilter-persistent save
+```
+
+The first covers a provider or a reverse proxy that runs on this host
+itself, and the second one on your network or in a container of this
+host. Both name the address and port the proxy asked for
+(`--ctorigdst`), since Docker rewrites them on the way to a published
+port. Under Docker's nftables backend, keep the `INPUT` line and put the
+other at the start of the table's chain:
+
+```bash
+sudo nft insert rule inet hoard_egress forward iifname "br-hoard-egress" ct original ip daddr 192.168.1.20 ct original proto-dst 443 accept
+```
+
+Never accept a public address here. Images by address reach whatever a
+public address you accept leads to, and a private one gives them nothing,
+since the proxy's image port refuses private addresses by itself.
+
+To check the way, ask the proxy for the provider from the app's
+container. It should print `200`:
+
+```bash
+docker compose -f docker-compose.server.yml exec hoard node -e '
+const { ProxyAgent, request } = require("undici");
+request(process.env.OIDC_ISSUER.replace(/\/$/, "") + "/.well-known/openid-configuration", { dispatcher: new ProxyAgent(process.env.EGRESS_STRICT_PROXY) }).then((r) => r.statusCode, (e) => e.message).then((said) => { console.log(said); process.exit(); });'
+```
+
+`Proxy response (403)` means the egress proxy refused, so `OIDC_ADDRESS`
+or `OIDC_HOSTS` is missing or didn't reach it: recreate the containers.
+`Proxy response (503)` or no answer means the proxy asked and got nothing,
+so look at the firewall rules and the address.
+
+### Turning passwords off
+
+`OIDC_PASSWORD_LOGIN=false` turns off Sign in, Sign up and **Forgot
+password** with a password. Everyone signs in with the provider, and an
+invite makes an account with it.
+
+1. Ask everyone to link their account first. The `accounts` command shows
+   who has a password and who is linked:
+
+   ```bash
+   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts accounts
+   ```
+
+2. Set it in `.env`, and recreate the containers:
+
+   ```bash
+   OIDC_PASSWORD_LOGIN=false
+   ```
+
+   ```bash
+   docker compose -f docker-compose.server.yml up -d
+   ```
+
+   When some accounts now have no way in, the start writes one warn line,
+   `accounts with no way to sign in`, with how many.
+
+3. Print a `reset-link` for each person who isn't linked, or who lost
+   their account at the provider. In this mode it is the one way in with a
+   password: whoever opens it sets a new password, is signed in, and links
+   the provider from there. It also removes a link the account already
+   had. Send it to the person only at their own address or in person.
+
+Devices that are signed in stay signed in.
+
+### Changes that ask for a fresh sign-in
+
+An account made with the provider has no password. To change its password
+or email address, or to delete it, the person signs in at the provider
+again, and Hoard checks that the sign-in is at most a minute old. While
+passwords are off, every linked account can do the same in place of typing
+its password. That check needs the provider to send `auth_time`:
+
+| Provider | Sends `auth_time` |
+| --- | --- |
+| Authelia, from 4.38 | always |
+| Pocket ID, from 2.10 | always |
+| authentik, from 2023.10 | always |
+| Keycloak | by default, through its `basic` client scope from version 25. Keep that scope on the client |
+| Google | only for a published, verified app with the claim turned on, and it is the time of the old sign-in, since Google doesn't ask again. A person signs out at Google first |
+
+This table and the next come from each provider's public source or
+documentation in December 2026. None was tried with Hoard yet.
+
+Where the provider sends none, the page says "Authelia didn't show a new
+sign-in.", and an account with no password sets one through **Forgot
+password** or a `reset-link` first. With passwords off you delete such an
+account with `delete-account`. Hoard never makes such a change without
+`auth_time`, or somebody at an open browser, signed in to Hoard and to
+the provider, could change the account with one tap.
+
+**Use another Authelia account**, under the question a new person gets,
+asks the provider to let the person choose, which some don't know:
+
+| Provider | **Use another ... account** |
+| --- | --- |
+| Google, Pocket ID from 2.7 | shows a choice of accounts |
+| Authelia from 4.38.16, authentik, Keycloak | may ask for a new sign-in, or go straight back as the same person, whom the page then tells to sign out at the provider first |
+| Authelia before 4.38.16, Pocket ID 2.6 | refuses it, so that button alone ends in "Signing in with Authelia didn't work." |
+
+### When a sign-in fails
+
+The page says that signing in didn't work, and the server's log has a line
+`sso failed` with the reason. It never holds a name, an address, a code or
+a token.
+
+| `reason` | What to do |
+| --- | --- |
+| `unreachable` | the provider didn't answer. `cause` says why: `proxy_refused_403` is the egress proxy's refusal, so see [A provider on your network](#a-provider-on-your-network), and recreate the containers when the settings changed. `proxy_refused_503`, `TimeoutError` or a certificate's error is the way to the provider or the provider itself |
+| `wrong_discovery_issuer` | set `OIDC_ISSUER` to the `providerIssuer` in the line, exactly |
+| `bad_discovery` | `OIDC_ISSUER` with `/.well-known/openid-configuration` added isn't a provider's document. Open it in a browser |
+| `endpoint_refused` | add each of the line's `hosts` to `OIDC_HOSTS`, if it is the provider's |
+| `code_refused` | the client's ID, secret or redirect address differs from the provider's, or the client may not use the authorization code flow with PKCE |
+| `provider_error` | the provider refused the request. Its own log says why |
+| `no_pkce`, `no_client_auth`, `bad_algorithm` | the provider or its client offers no PKCE with `S256`, no `client_secret_basic` or `client_secret_post`, or signs with a method Hoard refuses, such as `HS256` or `none`. Use `RS256` or `ES256` |
+| `no_auth_time`, `stale_auth_time`, `future_auth_time` | a change that asks for a fresh sign-in got none. See the table above, and check both servers' clocks |
+| `token_expired`, `token_in_future` | the clocks of the two servers are more than a minute apart |
+| `wrong_person` | a person confirmed a change as somebody else at the provider than the one linked. It comes with the account's ID, and needs nothing from you |
+| `cancelled` | the person said no at the provider |
+| any other | the provider's answer broke a rule of OpenID Connect, so nobody was signed in. When it keeps coming back, check that nothing between the two servers changes the answers |
+
+One address can begin 60 trips to the provider an hour and finish 60, 10
+of them in 10 seconds, beside the 30 sign-ins an hour under
+[Sign-in limits](#sign-in-limits).
+
+### When somebody leaves, or the provider changes
+
+- **Removing a person at the provider** stops their next sign-in, not the
+  devices that are signed in to Hoard. Sign those out too:
+
+  ```bash
+  docker compose -f docker-compose.server.yml exec hoard node server/admin.ts sign-out bree@example.com
+  ```
+
+- **Turning single sign-on off** keeps the links for later. An account
+  with no password then can't sign in until it gets a `reset-link`, and
+  each start logs how many can't. Unset `OIDC_PASSWORD_LOGIN` with
+  `OIDC_ISSUER`, since the server refuses to start with neither way in.
+- **Another provider, or another `OIDC_ISSUER`**, knows nobody yet. A
+  person signs in with their password, or with a `reset-link` where they
+  have none, and links the new one, which replaces the link to the old.
+  Links nobody replaced count again if you go back to the old issuer.
+- **A provider whose people got new IDs**, as after it was rebuilt, needs
+  every link removed, or an ID used again would open somebody else's
+  account. This removes them all, and can't be undone but by a restore:
+
+  ```bash
+  docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from sso_identities'
+  ```
+
+  It prints `DELETE` with the number of links. An account with no password
+  then needs a `reset-link`.
+
 ## Sign-in limits
 
 The limits count per client address, with an IPv6 /64 counted as one
@@ -1333,6 +1599,8 @@ address, and they live in the database, so a restart resets nothing:
   from their own address never locks anyone else out.
 - One address can try to sign in 100 times an hour and sign in 30 times an
   hour, and invites make at most 30 accounts an hour from one address.
+  Signing in with the provider of [Single sign-on](#single-sign-on) counts
+  among the 30.
 - The server checks at most 2 passwords at once, with 8 more waiting, and
   answers the rest with "The server is busy".
 
