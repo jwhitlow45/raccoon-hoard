@@ -4,6 +4,8 @@ import ConnectionParameters from "pg/lib/connection-parameters.js";
 import { z } from "zod";
 import { normalizeEmail } from "#shared/accounts.ts";
 import { APP_DIR, checkDatabaseDisk } from "./disk.ts";
+import { isHostName } from "./hostName.ts";
+import { OidcEnv, ssoSettings, type SsoSettings } from "./sso/settings.ts";
 
 /**
  * Every environment variable the server reads, validated once at boot.
@@ -17,25 +19,6 @@ import { APP_DIR, checkDatabaseDisk } from "./disk.ts";
  *
  * Shaped after raccoon-vtt's server/config.ts at commit d2768be0.
  */
-
-/** The longest DNS name, without the trailing dot. */
-const HOST_MAX = 253;
-const HOST_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
-const HOST_NAME = new RegExp(`^(?:${HOST_LABEL}\\.)+${HOST_LABEL}$`);
-
-/**
- * Whether `value` can be SMTP_HOST: a lowercase DNS name by the host rule
- * of an address (shared/accounts.ts), two or more labels of 1 to 63
- * letters, digits and hyphens, no hyphen at either end of a label, a letter
- * in the last one, and 253 characters at most. So never an IP address,
- * which TLS could not check against a name and squid's name list could not
- * match, never a port or a scheme, and never a leading dot, which squid
- * reads as every subdomain. docker/egress-entrypoint.sh checks the same
- * rule before it writes the name into squid's list.
- */
-export function isSmtpHost(value: string): boolean {
-  return value.length <= HOST_MAX && HOST_NAME.test(value) && /[a-z]/.test(value.slice(value.lastIndexOf(".") + 1));
-}
 
 /** Digits only, so `1e3`, `0x10` and `5.0`, which a number coercion takes, stop the boot. */
 function wholeNumber(min: number, max: number) {
@@ -167,7 +150,7 @@ const Env = z.object({
    */
   IMAGE_FETCH: z.enum(["0", "1"]).default("1"),
   /** The SMTP relay. Set, the server has email (docs/design/m1-accounts.md, section 2). */
-  SMTP_HOST: z.string().refine(isSmtpHost, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
+  SMTP_HOST: z.string().refine(isHostName, "must be a lowercase DNS name such as smtp.example.com, with no IP address, port, scheme or leading dot").optional(),
   /** 465 for TLS from the start, 587 for STARTTLS, which the transport then requires. */
   SMTP_PORT: z
     .enum(["465", "587"])
@@ -192,9 +175,11 @@ const Env = z.object({
   TURNSTILE_SECRET: turnstileKey.optional(),
   /** `1` turns on the breached-password check through the Pwned Passwords range API (docs/design/m1-accounts.md, section 6). */
   PWNED_PASSWORDS: z.enum(["0", "1"]).default("0"),
+  /** Single sign-on's settings, checked together below (server/sso/settings.ts). */
+  ...OidcEnv,
 });
 
-export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY" | "DATABASE_APP_ROLE"> & {
+export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY" | "DATABASE_APP_ROLE" | keyof typeof OidcEnv> & {
   production: boolean;
   /** The app's database role: DATABASE_APP_ROLE, or `<database>_app` without it. */
   appRole: string;
@@ -202,6 +187,10 @@ export type Config = Omit<z.infer<typeof Env>, "SECRET_KEY" | "DATABASE_APP_ROLE
   publicOrigin: string;
   /** 32 bytes for AES-256-GCM, decoded from SECRET_KEY. */
   secretKey: Buffer;
+  /** The sign-in provider, or null when OIDC_ISSUER is unset. */
+  sso: SsoSettings | null;
+  /** Whether people sign in with a password: `false` only beside a provider (OIDC_PASSWORD_LOGIN). */
+  passwordLogin: boolean;
 };
 
 /**
@@ -263,10 +252,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The key's text is dropped once decoded. The decoded key and the
   // database URL's password stay in the config, and only the logger hides
   // them (log.ts), so never print the config outside the logger.
-  const { SECRET_KEY: keyText, DATABASE_APP_ROLE: roleSetting, ...rest } = c;
+  const { SECRET_KEY: keyText, DATABASE_APP_ROLE: roleSetting, OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_CLIENT_SECRET_FILE, OIDC_PROVIDER_NAME, OIDC_AUTO_CREATE, OIDC_PASSWORD_LOGIN, OIDC_HOSTS, OIDC_ADDRESS, ...rest } = c;
+  const oidc = { OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_CLIENT_SECRET_FILE, OIDC_PROVIDER_NAME, OIDC_AUTO_CREATE, OIDC_PASSWORD_LOGIN, OIDC_HOSTS, OIDC_ADDRESS };
   const secretKey = keyText === undefined ? DEVELOPMENT_SECRET_KEY : secretKeyOf(keyText);
   const appRole = appRoleOf(c.DATABASE_URL, roleSetting);
-  return { ...rest, production, publicOrigin, secretKey, appRole };
+  return { ...rest, production, publicOrigin, secretKey, appRole, ...ssoSettings(oidc, { production, publicOrigin }) };
 }
 
 /**

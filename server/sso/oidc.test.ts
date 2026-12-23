@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { KEYS, OidcProvider, type Lies, type SigningAlg } from "../fixtures/oidcProvider.ts";
-import { OidcClient, OidcRefused, sameText, type OidcReason, type ProviderReturn, type SignedIn, type TripSecrets } from "./oidc.ts";
+import { KEYS, OidcProvider, type AgeRule, type Lies, type SigningAlg } from "../fixtures/oidcProvider.ts";
+import { OidcClient, OidcRefused, sameText, type Fresh, type OidcReason, type ProviderReturn, type SignedIn, type TripSecrets } from "./oidc.ts";
 
 /**
  * The protocol against the tests' own provider (server/fixtures/oidcProvider.ts):
@@ -22,7 +22,7 @@ function rig(change: (provider: OidcProvider) => void = () => undefined): Rig {
   const clock = { now: START };
   const provider = new OidcProvider(ISSUER, () => clock.now);
   change(provider);
-  const client = new OidcClient({ issuer: provider.issuer, clientId: provider.clientId, clientSecret: provider.clientSecret, redirectUri: REDIRECT }, (url, request) => provider.fetch(url, request), () => clock.now);
+  const client = new OidcClient({ issuer: provider.issuer, clientId: provider.clientId, clientSecret: provider.clientSecret, redirectUri: REDIRECT }, provider.way, () => clock.now);
   return { provider, client, clock };
 }
 
@@ -31,14 +31,14 @@ function returnedBy(address: string): ProviderReturn {
   return { code: back.get("code") ?? undefined, iss: back.get("iss") ?? undefined, error: back.get("error") ?? undefined };
 }
 
-type Trip = { fresh?: "required" | "when_sent"; cancel?: boolean; secrets?: TripSecrets; back?: (answer: ProviderReturn) => ProviderReturn };
+type Trip = { fresh?: Fresh; cancel?: boolean; secrets?: TripSecrets; back?: (answer: ProviderReturn) => ProviderReturn };
 
 /** One whole trip: the address, the person's answer there, and the exchange. */
 async function trip({ client, provider, clock }: Rig, opts: Trip = {}): Promise<SignedIn> {
   const since = clock.now;
-  const address = await client.authorizationUrl(SECRETS, { fresh: opts.fresh !== undefined });
+  const address = await client.authorizationUrl(SECRETS, opts.fresh === undefined ? {} : { fresh: opts.fresh });
   const answer = returnedBy(provider.authorize(address, { cancel: opts.cancel === true }));
-  return client.finish(opts.back?.(answer) ?? answer, opts.secrets ?? SECRETS, opts.fresh ? { fresh: { since, required: opts.fresh === "required" } } : {});
+  return client.finish(opts.back?.(answer) ?? answer, opts.secrets ?? SECRETS, opts.fresh === "proven" ? { freshSince: since } : {});
 }
 
 async function refusal(work: Promise<unknown>): Promise<OidcReason | "nothing"> {
@@ -116,7 +116,7 @@ describe("a trip that goes well", () => {
     for (const [slash, spelled] of [["/", ISSUER], ["", `${ISSUER}/`]] as const) {
       const provider = new OidcProvider(ISSUER, () => START);
       provider.slash = slash;
-      const client = new OidcClient({ issuer: spelled, clientId: "hoard", clientSecret: null, redirectUri: REDIRECT }, (url, request) => provider.fetch(url, request), () => START);
+      const client = new OidcClient({ issuer: spelled, clientId: "hoard", clientSecret: null, redirectUri: REDIRECT }, provider.way, () => START);
       await assert.rejects(client.authorizationUrl(SECRETS), (err: unknown) => err instanceof OidcRefused && err.reason === "wrong_discovery_issuer" && err.providerIssuer === ISSUER + slash);
     }
     for (const issuer of [undefined, 7, "a text with spaces", `https://${"a".repeat(600)}`, "https://auth.example.com/\nforged line"]) {
@@ -147,31 +147,83 @@ describe("a trip that goes well", () => {
 });
 
 describe("a fresh sign-in", () => {
-  test("asks with max_age=0 and takes a sign-in made since the trip began, within a minute of clock difference", async () => {
-    const r = rig();
-    const address = new URL(await r.client.authorizationUrl(SECRETS, { fresh: true }));
-    assert.equal(address.searchParams.get("max_age"), "0");
-    assert.equal((await trip(r, { fresh: "required" })).subject, "person-1");
-    const at = (auth_time: unknown) => refusal(trip(rig((p) => (p.lies = { claims: { auth_time } })), { fresh: "required" }));
+  test("to prove one, asks with max_age=60 and for its time by name, and takes one from a minute before the trip to a minute ahead of the clock", async () => {
+    // As Google does, this provider gives the time only to a client that asks for it by name.
+    const r = rig((p) => (p.authTimeByName = true));
+    const { searchParams } = new URL(await r.client.authorizationUrl(SECRETS, { fresh: "proven" }));
+    assert.equal(searchParams.get("max_age"), "60");
+    assert.deepEqual(JSON.parse(searchParams.get("claims") ?? ""), { id_token: { auth_time: { essential: true } } });
+    assert.equal((await trip(r, { fresh: "proven" })).subject, "person-1");
+    const at = (auth_time: unknown) => refusal(trip(rig((p) => (p.lies = { claims: { auth_time } })), { fresh: "proven" }));
     assert.equal(await at(seconds(START) - 60), "nothing");
     assert.equal(await at(seconds(START) - 61), "stale_auth_time");
     assert.equal(await at(seconds(START) + 60), "nothing");
-    assert.equal(await at(seconds(START) + 61), "token_in_future");
+    assert.equal(await at(seconds(START) + 61), "future_auth_time");
+  });
+
+  test("passes at every provider that counts the age its own way, also for a person who takes 70 seconds over a second factor and 70 over consent", async () => {
+    for (const ageRule of ["once", "to_request", "to_present"] satisfies AgeRule[]) {
+      const r = rig((p) => {
+        p.ageRule = ageRule;
+        p.takes = { factor: 70, consent: 70 };
+      });
+      const address = await r.client.authorizationUrl(SECRETS, { fresh: "proven" });
+      const answer = returnedBy(r.provider.authorize(address));
+      r.clock.now += 140_000;
+      assert.equal(await refusal(r.client.finish(answer, SECRETS, { freshSince: START })), "nothing", ageRule);
+      assert.equal(r.provider.signedInAt, seconds(START) + 70, `${ageRule}: one new sign-in`);
+    }
+    // What 0 would do, so nobody goes back to it.
+    const zero = async (ageRule: AgeRule) => {
+      const r = rig((p) => (p.ageRule = ageRule));
+      const address = new URL(await r.client.authorizationUrl(SECRETS, { fresh: "proven" }));
+      address.searchParams.set("max_age", "0");
+      const answer = returnedBy(r.provider.authorize(address.href));
+      return refusal(r.client.finish(answer, SECRETS, { freshSince: START }));
+    };
+    await assert.rejects(zero("to_request"), /without end/);
+    assert.equal(await zero("to_present"), "stale_auth_time");
+  });
+
+  test("takes the provider's session as it is when that is under a minute old", async () => {
+    const r = rig((p) => (p.signedInAt = seconds(START) - 59));
+    assert.equal(await refusal(trip(r, { fresh: "proven" })), "nothing");
+    assert.equal(r.provider.signedInAt, seconds(START) - 59);
   });
 
   test("refuses the session the provider already had, and an ID token that does not say when", async () => {
-    assert.equal(await refusal(trip(rig((p) => (p.lies = { staleSession: true })), { fresh: "required" })), "stale_auth_time");
+    assert.equal(await refusal(trip(rig((p) => (p.ageRule = "ignored")), { fresh: "proven" })), "stale_auth_time");
     for (const auth_time of [undefined, null, String(seconds(START)), Number.NaN]) {
-      assert.equal(await refusal(trip(rig((p) => (p.lies = { claims: { auth_time } })), { fresh: "required" })), "no_auth_time", String(auth_time));
+      assert.equal(await refusal(trip(rig((p) => (p.lies = { claims: { auth_time } })), { fresh: "proven" })), "no_auth_time", String(auth_time));
     }
   });
 
-  test("not required, takes a token that does not say when, and still refuses one that says it was before", async () => {
-    const at = (lies: Lies) => refusal(trip(rig((p) => (p.lies = lies)), { fresh: "when_sent" }));
-    assert.equal(await at({ claims: { auth_time: undefined } }), "nothing");
-    assert.equal(await at({}), "nothing");
-    assert.equal(await at({ staleSession: true }), "stale_auth_time");
-    assert.equal(await at({ claims: { auth_time: "soon" } }), "no_auth_time");
+  test("asked for alone, is a request the provider may ignore, and a trip that wants none does not ask", async () => {
+    const { searchParams } = new URL(await rig().client.authorizationUrl(SECRETS, { fresh: "asked" }));
+    assert.deepEqual([searchParams.get("max_age"), searchParams.get("claims")], ["60", null]);
+    assert.equal(await refusal(trip(rig((p) => (p.ageRule = "ignored")), { fresh: "asked" })), "nothing");
+    assert.equal(await refusal(trip(rig((p) => (p.lies = { claims: { auth_time: "soon" } })), { fresh: "asked" })), "nothing");
+    const plain = new URL(await rig().client.authorizationUrl(SECRETS)).searchParams;
+    assert.deepEqual([plain.get("max_age"), plain.get("claims"), plain.get("prompt")], [null, null, null]);
+  });
+
+  test("a trip for another account asks for a choice of them", async () => {
+    const { searchParams } = new URL(await rig().client.authorizationUrl(SECRETS, { fresh: "asked", choose: true }));
+    assert.deepEqual([searchParams.get("prompt"), searchParams.get("max_age")], ["select_account", "60"]);
+  });
+});
+
+describe("endpoints at other hosts", () => {
+  test("names every host the way would not ask at once, before it asks any, and never the page's own", async () => {
+    const r = rig((p) => {
+      for (const host of ["token.example.com", "keys.example.com", "pages.example.com"]) p.refused.add(host);
+      const userinfo_endpoint = "https://keys.example.com/userinfo";
+      p.lies = { discovery: { authorization_endpoint: "https://pages.example.com/authorize", token_endpoint: "https://token.example.com/token", jwks_uri: "https://keys.example.com/jwks", userinfo_endpoint } };
+    });
+    await assert.rejects(r.client.authorizationUrl(SECRETS), (err: unknown) => err instanceof OidcRefused && err.reason === "endpoint_refused" && err.hosts.join() === "token.example.com,keys.example.com");
+    r.provider.refused.clear();
+    r.provider.refused.add("pages.example.com");
+    assert.equal(new URL(await r.client.authorizationUrl(SECRETS)).host, "pages.example.com");
   });
 });
 
@@ -265,7 +317,7 @@ describe("a provider's lies", () => {
     assert.equal(await refusal(r.client.finish(answer, SECRETS)), "nothing");
     assert.equal(await refusal(r.client.finish(answer, SECRETS)), "code_refused");
     const down = new Error("connect ECONNREFUSED");
-    const client = new OidcClient({ issuer: ISSUER, clientId: "hoard", clientSecret: null, redirectUri: REDIRECT }, () => Promise.reject(down));
+    const client = new OidcClient({ issuer: ISSUER, clientId: "hoard", clientSecret: null, redirectUri: REDIRECT }, { fetch: () => Promise.reject(down), refusedHost: () => null });
     await assert.rejects(client.authorizationUrl(SECRETS), (err: unknown) => err instanceof OidcRefused && err.reason === "unreachable" && err.cause === down);
   });
 });

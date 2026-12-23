@@ -1,7 +1,7 @@
 import { constants, createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ProviderAnswer, ProviderRequest } from "../sso/oidc.ts";
+import type { ProviderAnswer, ProviderRequest, ProviderWay } from "../sso/oidc.ts";
 
 /**
  * A sign-in provider for the tests of single sign-on (docs/design/sso.md,
@@ -59,9 +59,16 @@ export type Lies = {
   tokenAnswer?: ProviderAnswer;
   /** Over what goes back through the browser. An undefined value takes one out. */
   returned?: Record<string, string | undefined>;
-  /** Keeps the session it has when asked for a fresh sign-in. */
-  staleSession?: boolean;
 };
+
+/**
+ * How the provider takes `max_age`, after the public source of common ones:
+ * - `once`: looks as the browser arrives, against the present, as Keycloak and Pocket ID do.
+ * - `to_request`: counts the age up to the request, looks again after the sign-in and after the consent page, and finds every sign-in too old for 0, as Authelia does.
+ * - `to_present`: looks again as the browser comes back from the sign-in, against the present, and takes 0 for not sent, as older authentik does.
+ * - `ignored`: keeps the session it has, as Google does.
+ */
+export type AgeRule = "once" | "to_request" | "to_present" | "ignored";
 
 const json = (status: number, value: unknown): ProviderAnswer => ({ status, text: JSON.stringify(value) });
 const b64 = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -83,14 +90,25 @@ export class OidcProvider {
   alg: SigningAlg = "RS256";
   /** Gives names and the address from userinfo alone, as Authelia does. */
   namesFromUserinfo = false;
+  /** Says when the person signed in only to a client that names the claim, as Google does. */
+  authTimeByName = false;
+  /** The hosts the way to this provider refuses. */
+  readonly refused = new Set<string>();
+  readonly way: ProviderWay = {
+    fetch: (url, request) => this.fetch(url, request),
+    refusedHost: (url) => (this.refused.has(new URL(url).host) ? new URL(url).host : null),
+  };
   person: Person = { sub: "person-1", name: "Bree Tealeaf", preferred_username: "bree", email: "bree@example.com", email_verified: true };
   lies: Lies = {};
   /** When the person last signed in at the provider, in seconds. */
   signedInAt: number;
+  ageRule: AgeRule = "once";
+  /** How long the person takes over a new sign-in's second factor, and over the consent page after it, in seconds. */
+  takes = { factor: 0, consent: 0 };
   /** Each request the server made, by path. */
   readonly requests: string[] = [];
   readonly #now: () => number;
-  readonly #grants = new Map<string, { challenge: string; nonce: string; redirect: string; person: Person; authTime: number; fresh: boolean }>();
+  readonly #grants = new Map<string, { challenge: string; nonce: string; redirect: string; person: Person; authTime: number | null }>();
   readonly #access = new Map<string, Person>();
 
   constructor(at: string, now: () => number = Date.now) {
@@ -135,14 +153,33 @@ export class OidcProvider {
     };
     if (need("response_type") !== "code" || need("client_id") !== this.clientId || need("code_challenge_method") !== "S256") throw new Error("a wrong authorization request");
     const back = new URL(need("redirect_uri"));
-    const fresh = asked.get("max_age") === "0";
-    if (fresh && !this.lies.staleSession) this.signedInAt = this.#seconds();
+    const maxAge = asked.get("max_age");
+    if (maxAge !== null) this.#ask(Number(maxAge));
+    const saysWhen = this.authTimeByName ? asked.get("claims")?.includes("auth_time") === true : maxAge !== null;
     const code = randomUUID();
-    this.#grants.set(code, { challenge: need("code_challenge"), nonce: need("nonce"), redirect: back.href, person: this.person, authTime: this.signedInAt, fresh });
+    this.#grants.set(code, { challenge: need("code_challenge"), nonce: need("nonce"), redirect: back.href, person: this.person, authTime: saysWhen ? this.signedInAt : null });
     const answer = opts.cancel ? { error: "access_denied", error_description: "The person said no." } : { code };
     const returned = over({ ...answer, state: need("state"), iss: this.issuer }, this.lies.returned);
     for (const [name, value] of Object.entries(returned)) back.searchParams.set(name, String(value));
     return back.href;
+  }
+
+  /** Has the person sign in again as long as the rule finds the last sign-in too old, and fails when no sign-in would ever do. */
+  #ask(maxAge: number): void {
+    const requested = this.#seconds();
+    const tooOld = (now: number): boolean => {
+      if (this.ageRule === "ignored" || (this.ageRule === "to_present" && maxAge === 0)) return false;
+      if (this.ageRule === "to_request") return maxAge === 0 || this.signedInAt + maxAge < requested;
+      return this.signedInAt + maxAge < now;
+    };
+    let now = requested;
+    for (let signIns = 0; tooOld(now); signIns++) {
+      if (signIns === 3) throw new Error("the provider asks for a new sign-in without end");
+      now += this.takes.factor;
+      this.signedInAt = now;
+      if (this.ageRule === "once") return;
+      if (this.ageRule === "to_request") now += this.takes.consent;
+    }
   }
 
   /** One of the server's own requests. */
@@ -182,7 +219,7 @@ export class OidcProvider {
     this.#access.set(access, grant.person);
     const { sub, ...names } = grant.person;
     const claims = over(
-      { iss: this.issuer, sub, aud: this.clientId, exp: now + 300, iat: now, nonce: grant.nonce, ...(grant.fresh ? { auth_time: grant.authTime } : {}), ...(this.namesFromUserinfo ? {} : names) },
+      { iss: this.issuer, sub, aud: this.clientId, exp: now + 300, iat: now, nonce: grant.nonce, ...(grant.authTime === null ? {} : { auth_time: grant.authTime }), ...(this.namesFromUserinfo ? {} : names) },
       this.lies.claims,
     );
     return json(200, { access_token: access, token_type: "Bearer", id_token: this.signed(claims) });

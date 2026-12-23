@@ -28,11 +28,18 @@ export type ProviderAnswer = { status: number; text: string };
 /** One request to the provider. It follows no redirect, bounds the time and the size itself, and throws when no whole answer came. */
 export type ProviderFetch = (url: string, request: ProviderRequest) => Promise<ProviderAnswer>;
 
+/**
+ * The server's way to the provider. `refusedHost` names the host of an
+ * address `fetch` would refuse to ask, and is null for one it would ask, so
+ * every host the settings lack is known at once, before any is asked.
+ */
+export type ProviderWay = { fetch: ProviderFetch; refusedHost(url: string): string | null };
+
 /** What ties one trip to the browser that began it: 43 or more characters each, of the base64url alphabet, never used twice. */
 export type TripSecrets = { state: string; nonce: string; verifier: string };
 
-/** A trip that asked for a fresh sign-in: since when, in milliseconds, and whether a token that does not say when is refused. */
-export type Fresh = { since: number; required: boolean };
+/** A trip that wants a sign-in at most a minute old, whatever session the provider holds: `asked` as a request alone, `proven` with the time of it as well, which `finish()` then checks. */
+export type Fresh = "asked" | "proven";
 
 /** What the provider sent back through the browser. */
 export type ProviderReturn = { code?: string | undefined; iss?: string | undefined; error?: string | undefined };
@@ -50,6 +57,7 @@ export const OIDC_REASONS = [
   "unreachable",
   "bad_discovery",
   "wrong_discovery_issuer",
+  "endpoint_refused",
   "no_pkce",
   "no_client_auth",
   "wrong_return_issuer",
@@ -69,6 +77,7 @@ export const OIDC_REASONS = [
   "bad_subject",
   "no_auth_time",
   "stale_auth_time",
+  "future_auth_time",
   "wrong_userinfo",
 ] as const;
 export type OidcReason = (typeof OIDC_REASONS)[number];
@@ -82,16 +91,27 @@ export class OidcRefused extends Error {
    * by a slash at the end, which only this shows the person who set it.
    */
   readonly providerIssuer: string | null;
-  constructor(reason: OidcReason, opts: { cause?: unknown; providerIssuer?: string | null } = {}) {
+  /** With `endpoint_refused`, each host the way to the provider would not ask. */
+  readonly hosts: readonly string[];
+  constructor(reason: OidcReason, opts: { cause?: unknown; providerIssuer?: string | null; hosts?: readonly string[] } = {}) {
     super(`single sign-on refused: ${reason}`, opts.cause === undefined ? undefined : { cause: opts.cause });
     this.name = "OidcRefused";
     this.reason = reason;
     this.providerIssuer = opts.providerIssuer ?? null;
+    this.hosts = opts.hosts ?? [];
   }
 }
 
 /** `profile` and `email` give a new account its name and its address. The sign-in itself needs only `openid`. */
 const SCOPE = "openid profile email";
+/** Asks for the time of the sign-in, which some providers, Google among them, send only to a client that names it. */
+const AUTH_TIME_CLAIM = JSON.stringify({ id_token: { auth_time: { essential: true } } });
+/**
+ * How old a sign-in may be, in seconds before the trip, for one that wants a
+ * new one. Never 0: Authelia answers that with a new sign-in each time, even
+ * right after one, and older versions of authentik take it for not sent.
+ */
+const FRESH_SECONDS = 60;
 /** How far the provider's clock may be from this one. */
 const SKEW_SECONDS = 60;
 /** How long discovery and the keys are kept. */
@@ -134,25 +154,21 @@ const ALGORITHMS: ReadonlyMap<string, Algorithm> = new Map<string, Algorithm>([
 
 export class OidcClient {
   readonly #settings: OidcSettings;
-  readonly #fetch: ProviderFetch;
+  readonly #way: ProviderWay;
   readonly #now: () => number;
   readonly #provider: Kept<Provider>;
   readonly #keys: Kept<Jwk[]>;
 
-  constructor(settings: OidcSettings, fetch: ProviderFetch, now: () => number = Date.now) {
+  constructor(settings: OidcSettings, way: ProviderWay, now: () => number = Date.now) {
     this.#settings = settings;
-    this.#fetch = fetch;
+    this.#way = way;
     this.#now = now;
     this.#provider = new Kept(now, () => this.#discover());
     this.#keys = new Kept(now, async () => this.#fetchKeys(await this.#provider.get(CACHE_MS)));
   }
 
-  /**
-   * The address the browser goes to. `fresh` asks the provider to sign the
-   * person in again, whatever session it holds for them, which
-   * `finish()`'s own `fresh` then checks it did.
-   */
-  async authorizationUrl(secrets: TripSecrets, opts: { fresh?: boolean } = {}): Promise<string> {
+  /** The address the browser goes to. With `choose`, it asks the provider to let the person pick an account there, which some of them ignore. */
+  async authorizationUrl(secrets: TripSecrets, opts: { fresh?: Fresh; choose?: boolean } = {}): Promise<string> {
     const provider = await this.#provider.get(CACHE_MS);
     const url = new URL(provider.authorizationEndpoint);
     const query: Record<string, string> = {
@@ -164,7 +180,9 @@ export class OidcClient {
       nonce: secrets.nonce,
       code_challenge: createHash("sha256").update(secrets.verifier).digest("base64url"),
       code_challenge_method: "S256",
-      ...(opts.fresh ? { max_age: "0" } : {}),
+      ...(opts.choose === true ? { prompt: "select_account" } : {}),
+      ...(opts.fresh === undefined ? {} : { max_age: String(FRESH_SECONDS) }),
+      ...(opts.fresh === "proven" ? { claims: AUTH_TIME_CLAIM } : {}),
     };
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     return url.href;
@@ -173,11 +191,11 @@ export class OidcClient {
   /**
    * Exchanges the code and says who signed in. The caller has already
    * matched `state` to the browser, before it reads anything else of the
-   * return, and uses the secrets once. With `fresh`, the person must not
-   * have signed in at the provider before `since`, a time in milliseconds,
-   * and with `required` the token must say when they did.
+   * return, and uses the secrets once. With `freshSince`, the trip's start
+   * in milliseconds, the token must say that the person signed in at the
+   * provider at most a minute before it.
    */
-  async finish(answer: ProviderReturn, secrets: TripSecrets, opts: { fresh?: Fresh } = {}): Promise<SignedIn> {
+  async finish(answer: ProviderReturn, secrets: TripSecrets, opts: { freshSince?: number } = {}): Promise<SignedIn> {
     const provider = await this.#provider.get(CACHE_MS);
     const { issuer } = this.#settings;
     if (answer.iss !== undefined && answer.iss !== issuer) throw new OidcRefused("wrong_return_issuer");
@@ -187,7 +205,7 @@ export class OidcClient {
     if (!answer.code) throw new OidcRefused("no_code");
 
     const tokens = await this.#redeem(provider, answer.code, secrets.verifier);
-    const claims = await this.#checkIdToken(tokens.idToken, secrets.nonce, opts.fresh);
+    const claims = await this.#checkIdToken(tokens.idToken, secrets.nonce, opts.freshSince);
     return { issuer, subject: claims.sub, profile: () => this.#profile(provider, claims, tokens.accessToken) };
   }
 
@@ -204,6 +222,9 @@ export class OidcClient {
       if (!this.#isEndpoint(value)) throw new OidcRefused("bad_discovery");
       return value;
     };
+    const asked = ["token_endpoint", "jwks_uri", ...(found.userinfo_endpoint === undefined ? [] : ["userinfo_endpoint"])].map(endpoint);
+    const refused = new Set(asked.map((url) => this.#way.refusedHost(url)).filter((host) => host !== null));
+    if (refused.size > 0) throw new OidcRefused("endpoint_refused", { hosts: [...refused] });
     return {
       authorizationEndpoint: endpoint("authorization_endpoint"),
       tokenEndpoint: endpoint("token_endpoint"),
@@ -244,8 +265,8 @@ export class OidcClient {
     return { idToken: tokens.id_token, accessToken: typeof tokens.access_token === "string" ? tokens.access_token : null };
   }
 
-  /** The signature by the provider's published keys, then who issued the token, for whom, until when, for which trip, and for a fresh sign-in, since when. */
-  async #checkIdToken(token: string, nonce: string, fresh: Fresh | undefined): Promise<Json & { sub: string }> {
+  /** The signature by the provider's published keys, then who issued the token, for whom, until when, for which trip, and for a trip that wants a new sign-in, when that was. */
+  async #checkIdToken(token: string, nonce: string, freshSince: number | undefined): Promise<Json & { sub: string }> {
     const pieces = token.split(".");
     if (pieces.length !== 3 || !pieces.every((piece) => /^[A-Za-z0-9_-]+$/.test(piece))) throw new OidcRefused("bad_id_token");
     const [head = "", body = "", signature = ""] = pieces;
@@ -270,10 +291,10 @@ export class OidcClient {
     if (typeof claims.nonce !== "string" || !sameText(claims.nonce, nonce)) throw new OidcRefused("wrong_nonce");
     const { sub } = claims;
     if (typeof sub !== "string" || sub.length < 1 || sub.length > SUBJECT_MAX || !sub.isWellFormed() || /\p{Cc}/u.test(sub)) throw new OidcRefused("bad_subject");
-    if (fresh !== undefined && (fresh.required || claims.auth_time !== undefined)) {
+    if (freshSince !== undefined) {
       if (!isTime(claims.auth_time)) throw new OidcRefused("no_auth_time");
-      if (claims.auth_time - SKEW_SECONDS > now) throw new OidcRefused("token_in_future");
-      if (claims.auth_time + SKEW_SECONDS < Math.floor(fresh.since / 1_000)) throw new OidcRefused("stale_auth_time");
+      if (claims.auth_time - SKEW_SECONDS > now) throw new OidcRefused("future_auth_time");
+      if (claims.auth_time + FRESH_SECONDS < Math.floor(freshSince / 1_000)) throw new OidcRefused("stale_auth_time");
     }
     return { ...claims, sub };
   }
@@ -341,7 +362,7 @@ export class OidcClient {
 
   async #ask(url: string, request: ProviderRequest): Promise<ProviderAnswer> {
     try {
-      return await this.#fetch(url, request);
+      return await this.#way.fetch(url, request);
     } catch (err) {
       throw new OidcRefused("unreachable", { cause: err });
     }

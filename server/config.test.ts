@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { DEVELOPMENT_IMAGE_DIR, DEVELOPMENT_ORIGIN, DEVELOPMENT_SECRET_KEY, hasEmail, isSmtpHost, loadConfig } from "./config.ts";
+import { DEVELOPMENT_IMAGE_DIR, DEVELOPMENT_ORIGIN, DEVELOPMENT_SECRET_KEY, hasEmail, loadConfig } from "./config.ts";
+import { isHostName } from "./hostName.ts";
 
 const base = { NODE_ENV: "test", DATABASE_URL: "postgres://x@localhost/x" };
 const key = Buffer.alloc(32, 7).toString("base64");
@@ -239,7 +240,7 @@ describe("email settings", () => {
     const longest = `${label63}.${label63}.${label63}.${"b".repeat(58)}.io`;
     assert.equal(longest.length, 253);
     for (const host of ["smtp.example.com", "mail-1.relay.example.co.uk", "x.io", "123.example.com", `${label63}.example.com`, longest, "xn--bcher-kva.example", "smtp.example.c0m"]) {
-      assert.equal(isSmtpHost(host), true, host);
+      assert.equal(isHostName(host), true, host);
       assert.equal(loadConfig({ ...smtp, SMTP_HOST: host }).SMTP_HOST, host, host);
     }
   });
@@ -279,7 +280,7 @@ describe("email settings", () => {
       `${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(63)}.${"b".repeat(59)}.io`,
     ];
     for (const host of refused) {
-      assert.equal(isSmtpHost(host), false, JSON.stringify(host));
+      assert.equal(isHostName(host), false, JSON.stringify(host));
       assert.throws(() => loadConfig({ ...smtp, SMTP_HOST: host }), /SMTP_HOST/, JSON.stringify(host));
     }
   });

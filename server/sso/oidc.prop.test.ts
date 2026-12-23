@@ -54,7 +54,7 @@ test("any one part changed refuses the whole trip, with a reason of its own list
       const trip: TripSecrets = { state, nonce, verifier };
       const provider = new OidcProvider(ISSUER, () => START);
       provider.alg = signing;
-      const client = new OidcClient({ issuer: ISSUER, clientId: "hoard", clientSecret: provider.clientSecret, redirectUri: "https://hoard.example.com/api/sso/callback" }, (url, request) => provider.fetch(url, request), () => START);
+      const client = new OidcClient({ issuer: ISSUER, clientId: "hoard", clientSecret: provider.clientSecret, redirectUri: "https://hoard.example.com/api/sso/callback" }, provider.way, () => START);
       const once = async (): Promise<string> => {
         const back = new URL(provider.authorize(await client.authorizationUrl(trip))).searchParams;
         const answer: ProviderReturn = { code: back.get("code") ?? undefined, iss: back.get("iss") ?? undefined, error: back.get("error") ?? undefined };
