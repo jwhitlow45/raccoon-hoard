@@ -2303,6 +2303,9 @@ describe("the bar in view", () => {
           await tapped.tap();
           await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
           const after = await tapped.boundingBox();
+          // A focus ring reaches 4 px past its button, and the window's edge would cut it.
+          const rows = await Promise.all((await bar.locator("> div:first-child > :is(button, select)").all()).map((l) => l.boundingBox()));
+          assert.ok(rows.every((b) => b!.x >= 4 && b!.x + b!.width <= size.width - 4), `the floating bar leaves room for a focus ring at ${size.width} px (PS-06): ${JSON.stringify(rows.map((b) => b!.x))}`);
           assert.ok(before && after && Math.abs(after.y - before.y) <= 1, `the tapped text stays put at ${size.width} px (${before?.y} then ${after?.y})`);
         } else {
           await text.getByText("Paragraph 60.").click();

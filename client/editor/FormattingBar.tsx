@@ -190,7 +190,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
           flexDirection: floating ? "column-reverse" : "column",
         }}
       >
-        <div style={iconRow(narrow)}>
+        <div style={iconRow(narrow, floating)}>
           <BarButton icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
           <BarButton icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
           <select
@@ -250,10 +250,12 @@ const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
  * as few rows as it can: one in a page's whole column (`layout.textWidth`),
  * and two in the column beside the panel at 1,280 px. For the same reason
  * it has no room at its sides, but for the 3 px a phone of 390 px has left
- * beside the 8 icons of its second row.
+ * beside the 8 icons of its second row. Floating above the keyboard it is
+ * as wide as the window, whose edge would cut a focus ring that reaches
+ * 4 px past its button, so there it has those 4.
  */
-function iconRow(narrow: boolean): CSSProperties {
-  return { ...buttonRow, gap: 0, padding: narrow ? `${space(1)}px 3px` : `${space(1)}px 0` };
+function iconRow(narrow: boolean, floating: boolean): CSSProperties {
+  return { ...buttonRow, gap: 0, padding: floating ? space(1) : narrow ? `${space(1)}px 3px` : `${space(1)}px 0` };
 }
 
 /**
