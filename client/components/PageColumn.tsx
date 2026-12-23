@@ -39,22 +39,27 @@ export function PageColumn({ narrow, width = "reading", as: Column = "div", asid
   const asideBasis = asideFrom === undefined ? `${own}px` : `clamp(${own}px, calc((${asideFrom + between + own}px - 100%) * 999), 100%)`;
   return (
     <div style={{ ...frame, alignItems: "flex-start", flexWrap: asideFrom === undefined ? "nowrap" : "wrap", gap: between, padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <Column style={{ boxSizing: "border-box", flex: `1 1 min(${asideFrom ?? 0}px, 100%)`, minWidth: 0, maxWidth: widest, display: "flex", flexDirection: "column", gap: gap.field }}>{children}</Column>
+      <Column style={{ boxSizing: "border-box", flex: `1 1 min(${asideFrom ?? 0}px, 100%)`, minWidth: 0, maxWidth: widest, display: "flex", flexDirection: "column", gap: gap.between }}>{children}</Column>
       {aside !== undefined && <div style={{ flex: `0 0 ${asideBasis}`, minWidth: 0, maxWidth: widest }}>{aside}</div>}
     </div>
   );
 }
 
-/** A page's title at the top of its column, with the line that explains the page under it and the page's one primary action at its end. */
-export function PageTitle({ children, line, action }: { children: ReactNode; line?: ReactNode; action?: ReactNode }) {
+/**
+ * A page's title at the top of its column, with the line that explains the
+ * page under it and the page's one primary action at its end. The action is
+ * taller than the title's line, which it would push down from where every
+ * other page's title stands, so there it takes the line's height. On a
+ * phone (`narrow`) it can wrap onto a line of its own, and keeps its height.
+ */
+export function PageTitle({ children, line, action, narrow = false }: { children: ReactNode; line?: ReactNode; action?: ReactNode; narrow?: boolean }) {
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: `${gap.field}px ${gap.block}px`, marginBottom: gap.section - gap.field }}>
-      <div style={{ display: "flex", flexDirection: "column", gap: gap.tight, minWidth: 0 }}>
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: `${gap.between}px ${gap.within}px`, marginBottom: gap.section - gap.between }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
         <h1 style={titleStyle}>{children}</h1>
         {line !== undefined && <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{line}</p>}
       </div>
-      {/* A button is taller than the title's line, so it rises to stand level with it. */}
-      {action && <div style={{ marginBlock: (font.pageTitle * leading.tight - touch) / 2 }}>{action}</div>}
+      {action && <div style={{ marginBlock: narrow ? 0 : (font.pageTitle * leading.tight - touch) / 2 }}>{action}</div>}
     </div>
   );
 }
@@ -76,7 +81,7 @@ export function Banner({ label, narrow, children }: { label: string; narrow: boo
   const card = (
     <section
       aria-label={label}
-      style={{ boxSizing: "border-box", flex: "1 1 0", minWidth: 0, maxWidth: widest, padding: space(4), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.block }}
+      style={{ boxSizing: "border-box", flex: "1 1 0", minWidth: 0, maxWidth: widest, padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between }}
     >
       {children}
     </section>

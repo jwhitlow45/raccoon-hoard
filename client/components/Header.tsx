@@ -1,14 +1,17 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 
 /**
  * The header over the main column: where you are, as a breadcrumb that ends
  * in an ellipsis when it does not fit, such as the campaign and its
  * section, on a phone in a campaign the Menu button that opens the index,
- * and at the end the account's menu.
+ * and at the end the account's menu. On a phone a page's trail starts at
+ * its section, since three crumbs leave the page's own name a few letters,
+ * and the index names the campaign.
  */
-export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly string[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
+export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: readonly string[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
+  const crumbs = narrow ? trail.slice(-2) : trail;
   const here = crumbs.at(-1) ?? "";
   // The width of the page's own crumb, whole, which the breadcrumb asks room for.
   const hereRef = useRef<HTMLLIElement>(null);
@@ -25,7 +28,7 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly s
       style={{
         display: "flex",
         alignItems: "center",
-        gap: space(3),
+        gap: gap.within,
         minHeight: 56,
         padding: `${space(2)}px ${narrow ? space(3) : space(6)}px`,
         borderBottom: `1px solid ${color.border}`,

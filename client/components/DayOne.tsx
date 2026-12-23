@@ -13,11 +13,11 @@ import { dayOneHint, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
 import { sessionGeneration } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
-import { Field, fieldStyle } from "./Field.tsx";
-import { breaksAnywhere, StatusLine, TextField, type FormError } from "./Form.tsx";
+import { Field, fieldStyle, selectStyle } from "./Field.tsx";
+import { breaksAnywhere, card, type FormError, formFields, linkTarget, linkTargetPull, StatusLine, TextField } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
 import { Link } from "./Link.tsx";
@@ -46,12 +46,12 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
       asideFrom={480}
       aside={
         <aside aria-labelledby="who-sees-what">
-          <section style={card()}>
-            <h2 id="who-sees-what" style={{ margin: 0, fontSize: font.input, fontWeight: weight.bold }}>
+          <section style={stepCard()}>
+            <h2 id="who-sees-what" style={{ margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.input, fontWeight: weight.bold }}>
               Who sees what
             </h2>
             {/* One grid for the three, so their words start in one column whatever each chip's width. */}
-            <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", justifyItems: "start", gap: `${space(3)}px ${space(2.5)}px`, alignItems: "start" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", justifyItems: "start", gap: `${gap.between}px ${gap.within}px`, alignItems: "start" }}>
               <Audience chip={<AudienceChip kind="only">Only you</AudienceChip>}>New pages, and secrets inside shared pages.</Audience>
               <Audience chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
               <Audience chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
@@ -62,7 +62,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
       }
     >
       <PageTitle line={<>D&D 2024 rules · {createdWords(campaign.createdAt)}</>}>{campaign.name}</PageTitle>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3) }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
         <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
         <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 3 done</span>
       </div>
@@ -76,29 +76,26 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
       </Step>
 
       <Step n={3} title="Plan session 1">
-        <Row align="flex-end">
-          <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px" }}>
-            <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
-          </Field>
-          <Button disabled={archived}>Plan session 1</Button>
-        </Row>
-        <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
+        <div style={stepParts}>
+          <Row align="flex-end">
+            <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: WHEN_WIDTH }}>
+              <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
+            </Field>
+            <Button disabled={archived}>Plan session 1</Button>
+          </Row>
+          <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
+        </div>
       </Step>
     </PageColumn>
   );
 }
 
-function card(current = false): CSSProperties {
-  return {
-    padding: space(4.5),
-    borderRadius: radius.lg,
-    background: color.surface,
-    border: `1px solid ${current ? color.crest : color.border}`,
-    display: "flex",
-    flexDirection: "column",
-    gap: space(3),
-    minWidth: 0,
-  };
+/** Room for a day and a time, so the button stands beside them rather than at the card's far edge. */
+const WHEN_WIDTH = 280;
+
+/** A step's card, with the crest's outline on the step to do next. */
+function stepCard(current = false): CSSProperties {
+  return { ...card(), border: `1px solid ${current ? color.crest : color.border}` };
 }
 
 /**
@@ -143,7 +140,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
   }
 
   return (
-    <>
+    <div style={stepParts}>
       {shown ? (
         <InviteLink
           made={shown}
@@ -161,10 +158,10 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
       <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
       {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
       <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
-      <Link href={sectionPath(campaign.id, MEMBERS)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", minHeight: touch }}>
+      <Link href={sectionPath(campaign.id, MEMBERS)} style={{ ...linkTarget, alignSelf: "flex-start", marginBlock: linkTargetPull }}>
         {INVITE_WORDS.moreChoices}
       </Link>
-    </>
+    </div>
   );
 }
 
@@ -217,7 +214,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
 
   if (stopped || binding.status === "stopped") {
     return (
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <div style={formFields}>
         <p role="status" style={{ margin: 0, lineHeight: leading.body }}>
           {PAGE_WORDS.sessionChanged}
         </p>
@@ -230,7 +227,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
   // An archived campaign's form is read only, so it needs no session.
   if (!archived && binding.status !== "bound") {
     return (
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <div style={formFields}>
         <p role="status" style={{ margin: 0, lineHeight: leading.body }}>
           {binding.status === "failed" ? pageReadWords(binding.error) : PAGE_WORDS.loadingForm}
         </p>
@@ -243,13 +240,13 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
     );
   }
   return (
-    <form onSubmit={(e) => void add(e)} noValidate style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+    <form onSubmit={(e) => void add(e)} noValidate style={stepParts}>
       <Row align="flex-end">
         <div style={{ flex: "1 1 200px", minWidth: 0 }}>
           <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
         </div>
         <Field id="day-one-type" label="Type" style={{ flex: "0 1 160px" }}>
-          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} style={fieldStyle}>
+          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} style={selectStyle}>
             {PAGE_TYPE_KEYS.map((t) => (
               <option key={t} value={t}>
                 {PAGE_TYPES[t].label}
@@ -265,7 +262,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
         {error !== null && error.field === null ? error.text : added !== null ? `${added.title} is added.` : ""}
       </p>
       {added !== null && error === null && (
-        <Link href={pagePath(campaign.id, added.id)} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", minHeight: touch }}>
+        <Link href={pagePath(campaign.id, added.id)} style={{ ...linkTarget, alignSelf: "flex-start", marginBlock: linkTargetPull }}>
           Open
         </Link>
       )}
@@ -276,8 +273,8 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
 
 function Step({ n, title, current = false, done = false, children }: { n: number; title: string; current?: boolean; done?: boolean; children: ReactNode }) {
   return (
-    <section aria-label={`Step ${n}: ${title}${done ? ", done" : ""}`} style={card(current)}>
-      <div style={{ display: "flex", alignItems: "center", gap: space(2.5) }}>
+    <section aria-label={`Step ${n}: ${title}${done ? ", done" : ""}`} style={stepCard(current)}>
+      <div style={{ display: "flex", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
         <span
           aria-hidden="true"
           style={{
@@ -302,8 +299,11 @@ function Step({ n, title, current = false, done = false, children }: { n: number
   );
 }
 
+/** What a step asks for and the words about it, one group under the step's name. */
+const stepParts: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 };
+
 function Row({ align = "center", children }: { align?: CSSProperties["alignItems"]; children: ReactNode }) {
-  return <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: align }}>{children}</div>;
+  return <div style={{ display: "flex", flexWrap: "wrap", gap: `${gap.between}px ${gap.within}px`, alignItems: align }}>{children}</div>;
 }
 
 function Hint({ children }: { children: ReactNode }) {

@@ -390,7 +390,7 @@ describe("screens", () => {
         // Linked from: a row with a cover and one without, their names lined up.
         await page.goto(`${server.origin}/c/${campaign.id}/pages/${people[0]!.id}`);
         await page.getByText(/Linked from 2 pages/i).first().waitFor();
-        const linkedEdges = await nameEdges(page, "li > span > a:has(> [data-cover], > [data-cover-slot]) > :nth-child(2)");
+        const linkedEdges = await nameEdges(page, "aside li > a:has(> :first-child > [data-cover], > :first-child > [data-cover-slot]) > :nth-child(2)");
         assert.equal(linkedEdges.length, 2);
         assert.equal(new Set(linkedEdges).size, 1, `Linked from's names line up at ${size.width}: ${linkedEdges.join(", ")}`);
         await layoutOk(page, size, "linked-from", { shot: size.width === 390 });

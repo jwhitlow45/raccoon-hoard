@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { color, font, layout, space, weight } from "../lib/theme.ts";
+import { color, font, gap, layout, space, weight } from "../lib/theme.ts";
 
 /**
  * The frame of every page a device sees before it signs in, and of sign-up
@@ -20,7 +20,7 @@ export function SignedOutShell({ children }: { children: ReactNode }) {
         padding: `calc(${space(8)}px + env(safe-area-inset-top, 0px)) ${space(4)}px calc(${space(8)}px + env(safe-area-inset-bottom, 0px))`,
       }}
     >
-      <div style={{ width: "100%", maxWidth: layout.signedOutWidth, minWidth: 0, display: "flex", flexDirection: "column", gap: space(5) }}>
+      <div style={{ width: "100%", maxWidth: layout.signedOutWidth, minWidth: 0, display: "flex", flexDirection: "column", gap: gap.section }}>
         <div style={{ display: "flex", alignItems: "center", gap: space(2.5) }}>
           <span
             aria-hidden="true"
@@ -30,7 +30,7 @@ export function SignedOutShell({ children }: { children: ReactNode }) {
           </span>
           <span style={{ fontSize: font.input, fontWeight: weight.bold }}>Raccoon Hoard</span>
         </div>
-        <main style={{ display: "flex", flexDirection: "column", gap: space(4), minWidth: 0 }}>{children}</main>
+        <main style={{ display: "flex", flexDirection: "column", gap: gap.between, minWidth: 0 }}>{children}</main>
       </div>
     </div>
   );

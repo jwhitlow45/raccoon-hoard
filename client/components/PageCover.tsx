@@ -12,7 +12,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, font, layout, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 
 /*
@@ -163,7 +163,7 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
     );
   if (!lost) return shown;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), ...(frame.kind === "side" ? { flex: "0 0 auto", maxWidth: Math.max(frame.side, 160) } : {}) }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.within, ...(frame.kind === "side" ? { flex: "0 0 auto", maxWidth: Math.max(frame.side, 160) } : {}) }}>
       {shown}
       <span role="status" style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body }}>
         {COVER_WORDS.unavailable}
@@ -219,7 +219,7 @@ export function CoverActions({ act, online, busy }: { act: (action: CoverAction)
 }
 
 /** The cover's menu, opened under the header, as the page's own menu is. */
-const panel: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
+const panel: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between };
 
 /**
  * The header's line for the cover (Appendix A): "Cover removed." with
@@ -250,7 +250,7 @@ export function CoverLine({ covers, state, sheetOpen, refocus }: { covers: Cover
   if (notice === null) return null;
   const undo = notice.undo;
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{notice.words}</p>
       {undo !== null && (
         <Button ref={undoButton} aria-busy={state.busy || undefined} onClick={() => void covers.undo()}>

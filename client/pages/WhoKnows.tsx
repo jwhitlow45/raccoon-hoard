@@ -1,22 +1,19 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
-import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { PARTY, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import { Button } from "../components/Button.tsx";
-import { CoverAvatar } from "../components/coverAvatar.ts";
 import { StatusLine } from "../components/Form.tsx";
-import { Link } from "../components/Link.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { PageEntry } from "../components/PageEntry.tsx";
 import { SharingNotice } from "../components/Sharing.tsx";
 import { ApiError, changeAudience, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
-import { pagePath } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { idsOf, Sharing, type SharingState } from "../lib/sharing.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { appendEntries, itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
 import { emptyWords, entryWords, itemWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
 
@@ -302,7 +299,7 @@ function MemberList({ members, open, again }: { members: Members; open: (who: Kn
   return (
     <>
       {members.members.length === 0 && <p style={muted}>{KNOWS_WORDS.noPlayers}</p>}
-      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(2) }}>
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
         {members.members.map((m) => (
           <li key={m.id}>
             <RowButton onClick={() => open({ kind: "player", id: m.id, displayName: m.displayName })}>{memberRowWords(m)}</RowButton>
@@ -387,7 +384,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
   if (entries.length === 0) return <p style={muted}>{emptyWords(who, false)}</p>;
   return (
     <>
-      <section aria-label={KNOWS_WORDS.readsNow} style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
+      <section aria-label={KNOWS_WORDS.readsNow} style={{ display: "flex", flexDirection: "column", gap: gap.within }}>
         <h3 style={sub}>{KNOWS_WORDS.readsNow}</h3>
         {now.length === 0 ? (
           <p style={muted}>{emptyWords(who, true)}</p>
@@ -400,7 +397,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
         )}
       </section>
       {before.length > 0 && (
-        <section aria-label={KNOWS_WORDS.noLonger} style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
+        <section aria-label={KNOWS_WORDS.noLonger} style={{ display: "flex", flexDirection: "column", gap: gap.within, marginTop: gap.section - gap.between }}>
           <h3 style={sub}>{KNOWS_WORDS.noLonger}</h3>
           <ul style={list}>
             {before.map((e) => (
@@ -423,16 +420,23 @@ function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; 
   // A secret, a real name or a value says what it is under its page's title (docs/design/m4-audiences.md, section 5.12).
   const item = itemWords(entry);
   return (
-    <li style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
-      <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-        <Link href={pagePath(campaignId, entry.pageId)} style={{ display: "flex", alignItems: "center", gap: space(2), minHeight: touch, minWidth: 0, color: color.text, fontWeight: weight.strong, textDecoration: "none" }}>
-          <CoverAvatar campaignId={campaignId} type={entry.type} cover={entry.cover} size={AVATAR.whoKnows} />
-          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.title}</span>
-          <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small, fontWeight: weight.regular }}>{PAGE_TYPES[entry.type].label}</span>
-        </Link>
-        {item !== null && <span style={{ fontSize: font.small, color: color.text, lineHeight: leading.body, overflowWrap: "anywhere" }}>{item}</span>}
-        <span style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" }}>{entryWords(entry, who)}</span>
-      </div>
+    <li style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
+      <PageEntry
+        campaignId={campaignId}
+        pageId={entry.pageId}
+        type={entry.type}
+        cover={entry.cover}
+        size={AVATAR.whoKnows}
+        style={{ flex: "1 1 200px" }}
+        lines={
+          <>
+            {item !== null && <span style={{ color: color.text }}>{item}</span>}
+            <span>{entryWords(entry, who)}</span>
+          </>
+        }
+      >
+        {entry.title}
+      </PageEntry>
       {share !== null && (
         <Button aria-label={shareAgainName(entry.title, item)} aria-busy={busy || undefined} onClick={() => !busy && share()}>
           {KNOWS_WORDS.shareAgain}
@@ -444,4 +448,4 @@ function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; 
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 const sub: CSSProperties = { margin: 0, fontSize: font.body14, fontWeight: weight.bold, color: color.textMuted, lineHeight: leading.tight };
-const list: CSSProperties = { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(2) };
+const list: CSSProperties = { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within };

@@ -1,5 +1,11 @@
-import { audience, type Audience, font, radius, space, weight } from "../lib/theme.ts";
+import { audience, type Audience, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
+
+/** A chip's height. */
+const CHIP = 28;
+
+/** What a 44 px target drawn as a chip takes back, so its line is as tall as a chip and no taller. */
+export const chipTargetPull = (CHIP - touch) / 2;
 
 /**
  * An audience in words, with its color and its icon (docs/design/ux-pass.md,
@@ -20,7 +26,7 @@ export function AudienceChip({ kind, children }: { kind: Audience; children: str
         display: "inline-flex",
         alignItems: "center",
         gap: space(1.5),
-        height: 28,
+        height: CHIP,
         padding: `0 ${space(2.5)}px`,
         borderRadius: radius.pill,
         border: `1px ${look.line} ${look.border}`,

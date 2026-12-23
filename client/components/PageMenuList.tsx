@@ -5,10 +5,10 @@ import { AVATAR } from "../lib/coverView.ts";
 import { alsoWords, createWords, LINK_WORDS } from "../lib/linkWords.ts";
 import type { PageMenu } from "../lib/pageMenu.ts";
 import { chipWords, markOf } from "../lib/pageWords.ts";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { CoverAvatar } from "./coverAvatar.ts";
-import { fieldStyle } from "./Field.tsx";
+import { selectStyle } from "./Field.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 
 /**
@@ -51,7 +51,7 @@ export function PageMenuList({
   const words = state.status === "offline" ? LINK_WORDS.offline : state.status === "failed" ? LINK_WORDS.failed : null;
   const shownTypes = types ?? PAGE_TYPE_KEYS;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1) }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.line }}>
       {state.recent && state.rows.length > 0 && <p style={heading}>{LINK_WORDS.recent}</p>}
       <div role="listbox" id={id} aria-label={label} style={{ display: "flex", flexDirection: "column" }}>
         {state.rows.map((row, i) => (
@@ -87,7 +87,7 @@ export function PageMenuList({
             menu.setType(e.target.value as PageType);
             typeChosen?.();
           }}
-          style={{ ...fieldStyle, minHeight: touch }}
+          style={{ ...selectStyle, minHeight: touch }}
         >
           {shownTypes.map((t) => (
             <option key={t} value={t}>

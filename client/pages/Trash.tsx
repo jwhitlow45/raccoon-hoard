@@ -1,20 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { TrashRow } from "#shared/pages.ts";
-import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
-import { CoverAvatar } from "../components/coverAvatar.ts";
 import { StatusLine } from "../components/Form.tsx";
-import { Link } from "../components/Link.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { PageEntry } from "../components/PageEntry.tsx";
 import { ApiError, deletePageForGood, listTrash, restorePage } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { PAGE_WORDS, pageReadWords, pageRefusal } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
-import { pagePath } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, gap, leading, radius, space } from "../lib/theme.ts";
 import { deletedForGoodWords, deleteNowWords, notInTrashWords, restoredWords, TRASH_WORDS, trashRowWords } from "../lib/trashWords.ts";
 
 type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; rows: TrashRow[] } | { status: "stopped" };
@@ -172,18 +169,13 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
       ) : listed.rows.length === 0 ? (
         <p style={muted}>{TRASH_WORDS.empty}</p>
       ) : (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(2) }}>
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
           {listed.rows.map((row) => (
-            <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px` }}>
-                <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                  <Link href={pagePath(campaign.id, row.id)} style={{ display: "flex", alignItems: "center", gap: space(2), minHeight: touch, minWidth: 0, color: color.text, fontWeight: weight.strong, textDecoration: "none" }}>
-                    <CoverAvatar campaignId={campaign.id} type={row.type} cover={row.cover} size={AVATAR.trash} />
-                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.title}</span>
-                    <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small, fontWeight: weight.regular }}>{PAGE_TYPES[row.type].label}</span>
-                  </Link>
-                  <span style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" }}>{trashRowWords(row)}</span>
-                </div>
+            <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
+                <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} lines={trashRowWords(row)} style={{ flex: "1 1 200px" }}>
+                  {row.title}
+                </PageEntry>
                 {acts && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), flex: "0 0 auto" }}>
                     <Button aria-busy={busy.get(row.id) === "restore" || undefined} onClick={() => void act(row, "restore")}>
@@ -196,7 +188,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                 )}
               </div>
               {acts && step === row.id && (
-                <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: space(3), borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
                   <p ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", overflowWrap: "anywhere" }}>
                     {deleteNowWords(row.title)}
                   </p>

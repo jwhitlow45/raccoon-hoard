@@ -3,7 +3,7 @@ import { AddressField } from "../components/AddressField.tsx";
 import { Button } from "../components/Button.tsx";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 
 /*
  * **Add an image** (docs/design/m4b-images.md, sections 5.5, 5.6 and 8,
@@ -132,7 +132,7 @@ function Sheet({ close, children }: { close: () => void; children: ReactNode }) 
         color: color.text,
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>{children}</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>{children}</div>
     </dialog>
   );
 }

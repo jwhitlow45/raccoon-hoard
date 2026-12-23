@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SignInBody, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, emailInput, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { card, emailInput, type FormError, linkTarget, linkTargetPull, muted, pageHeading, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, PASSWORD_REASONS, slowedWords, WORDS } from "../lib/accountWords.ts";
@@ -135,7 +135,7 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
           Sign in
         </Button>
       </form>
-      <div style={{ display: "flex", flexWrap: "wrap", columnGap: space(4), alignItems: "center" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", columnGap: space(4), alignItems: "center", marginBlock: linkTargetPull }}>
         <Link href="/forgot" style={linkTarget}>
           Forgot password?
         </Link>

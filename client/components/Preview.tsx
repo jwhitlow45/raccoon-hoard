@@ -5,7 +5,7 @@ import { ApiError, getMembers } from "../lib/api.ts";
 import { endPreview, startPreview, type PreviewAs } from "../lib/preview.ts";
 import { bannerWords, PREVIEW_WORDS, rowName } from "../lib/previewWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
@@ -34,7 +34,7 @@ export function PreviewBanner({ as }: { as: PreviewAs }) {
         display: "flex",
         flexWrap: "wrap",
         alignItems: "center",
-        gap: space(3),
+        gap: gap.within,
         padding: narrow ? `${space(3)}px ${space(4)}px` : `${space(3)}px ${space(9)}px`,
         background: color.surfaceRaised,
         borderBottom: `1px solid ${color.crest}`,
@@ -109,7 +109,7 @@ function PreviewAsList({ campaignId, chosen }: { campaignId: string; chosen: () 
     window.scrollTo(0, 0);
   };
   return (
-    <div id="preview-as" role="group" aria-labelledby="preview-as-title" style={{ display: "flex", flexDirection: "column", gap: space(1), minWidth: 0 }}>
+    <div id="preview-as" role="group" aria-labelledby="preview-as-title" style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
       <h2 id="preview-as-title" style={{ margin: 0, fontSize: font.small, fontWeight: weight.strong, color: color.textMuted }}>
         {PREVIEW_WORDS.list}
       </h2>

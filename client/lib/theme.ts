@@ -91,22 +91,22 @@ export const layout = {
 } as const;
 
 /**
- * The spaces between things, by how much they belong together
- * (docs/design/ux-pass.md, section 5). client/body.css holds the rhythm of
- * a page's own text.
+ * The spaces between things, in three steps by how much they belong
+ * together (docs/design/ux-pass.md, section 5), and `line` for the parts of
+ * one thing. No other size stands between two things, but inside a control,
+ * where it is the control's look. client/body.css holds the rhythm of a
+ * page's own text.
  */
 export const gap = {
-  /** Parts of one thing: a label and its field, a title and the line under it. */
-  tight: space(1.5),
-  /** Neighbors of one kind: buttons in a row, the rows of a list. */
-  near: space(2),
-  /** One card's heading, words and actions. */
-  block: space(3),
-  /** The fields of a form, and the cards of a page. */
-  field: space(4),
-  /** The parts of a page: its title and what it holds, one section and the next. */
+  /** Lines that read as one thing: a label over its field, a title over the line that explains it. */
+  line: space(1),
+  /** Within a group: a heading and what it heads, buttons in a row, chips, the rows of a list. */
+  within: space(2),
+  /** Between groups: the fields of a form, words and their buttons, the cards of a page. */
+  between: space(4),
+  /** Between sections: a page's title and what it holds, one part of the page and the next. */
   section: space(6),
 } as const;
 
-/** The room between a card's edge and what it holds. */
+/** The room between a card's edge and what it holds. A box inside a card or among a page's text, as a step that asks first, takes `gap.between`. */
 export const cardPadding = space(5);

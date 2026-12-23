@@ -7,7 +7,7 @@ import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
-import { fieldStyle } from "../components/Field.tsx";
+import { fieldStyle, selectStyle } from "../components/Field.tsx";
 import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
@@ -16,7 +16,7 @@ import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { AddImage } from "./AddImage.tsx";
@@ -164,7 +164,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, se
               const item = TEXT_STYLES.find((b) => b.key === e.target.value);
               if (item) makeBlock(editor, item);
             }}
-            style={{ ...fieldStyle, width: "auto", flex: "0 0 auto", minHeight: touch, marginInline: space(1) }}
+            style={{ ...selectStyle, width: "auto", flex: "0 0 auto", minHeight: touch, marginInline: space(1) }}
           >
             {TEXT_STYLES.map((b) => (
               <option key={b.key} value={b.key}>
@@ -496,7 +496,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit }: { editor
         save();
       }}
     >
-      <label style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: space(1), fontSize: font.small, color: color.textMuted }}>
+      <label style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexDirection: "column", gap: gap.line, fontSize: font.small, color: color.textMuted }}>
         {links === null ? "Address" : LINK_WORDS.addressOrPage}
         <input
           type="text"

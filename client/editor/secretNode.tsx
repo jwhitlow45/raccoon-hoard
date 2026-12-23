@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon.tsx";
 import { secretBox } from "../components/secretBox.ts";
 import { SecretHead, SecretLine } from "../components/SecretFrame.tsx";
 import { pastPageWords, SECRET_WORDS, secretLabel } from "../lib/secretWords.ts";
-import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import type { SecretFacts } from "./secretFacts.ts";
 
 /*
@@ -126,15 +126,15 @@ const menuButton: CSSProperties = {
   cursor: "pointer",
 };
 
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(2), marginTop: space(2) };
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: gap.within, marginTop: gap.within };
 
 const step: CSSProperties = {
   display: "flex",
   flexWrap: "wrap",
   alignItems: "center",
-  gap: space(3),
-  marginTop: space(2),
-  padding: space(3),
+  gap: gap.within,
+  marginTop: gap.within,
+  padding: gap.between,
   borderRadius: radius.md,
   border: `1px solid ${color.controlBorder}`,
   background: color.surfaceRaised,

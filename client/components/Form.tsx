@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject } from "react";
 import { generatePassphrase } from "#shared/passphrase.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { cardPadding, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 import { visuallyHidden } from "./Index.tsx";
@@ -18,16 +18,30 @@ export type FormError = { field: string | null; text: string; action?: ReactNode
 
 export function card(): CSSProperties {
   return {
-    padding: space(4.5),
+    padding: cardPadding,
     borderRadius: radius.lg,
     background: color.surface,
     border: `1px solid ${color.border}`,
     display: "flex",
     flexDirection: "column",
-    gap: space(4),
+    gap: gap.between,
     minWidth: 0,
   };
 }
+
+/** A card's heading, which stands closer to what it heads than the card's other parts stand to each other. */
+export const cardHeading: CSSProperties = { margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight };
+
+/** The room of a card's row `i` of `count`, with a line between two rows and none of its own at the card's edges, which the card's padding already gives. */
+export function cardRow(i: number, count: number): CSSProperties {
+  return { padding: `${i === 0 ? 0 : gap.within}px 0 ${i === count - 1 ? 0 : gap.within}px`, borderTop: i === 0 ? 0 : `1px solid ${color.border}` };
+}
+
+/** A form's fields, its words and its button. */
+export const formFields: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.between, minWidth: 0 };
+
+/** The buttons of one step, which wrap together. */
+export const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within };
 
 export const pageHeading: CSSProperties = { margin: 0, fontSize: font.display, fontWeight: weight.bold, lineHeight: leading.tight };
 
@@ -35,6 +49,9 @@ export const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHei
 
 /** A link beside a form's words, as tall as a button so a thumb can hit it (docs/design/ux-pass.md, rule 10). */
 export const linkTarget: CSSProperties = { display: "inline-flex", alignItems: "center", minHeight: touch, minWidth: touch, whiteSpace: "nowrap" };
+
+/** What a line of its own of such links takes back, so its words stand as far from their neighbors, and from a card's edge, as any other line. */
+export const linkTargetPull = (20 - touch) / 2;
 
 /** Addresses, names and device labels break anywhere on a narrow screen rather than overflow it (section 7). */
 export const breaksAnywhere: CSSProperties = { overflowWrap: "anywhere", minWidth: 0 };
@@ -58,7 +75,7 @@ export function TextField({ id, label, error, after, inputRef, ...input }: Input
       />
       {after}
       {mine && (
-        <div id={errorId} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2) }}>
+        <div id={errorId} style={buttonRow}>
           <p style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, minWidth: 0 }}>{mine.text}</p>
           {mine.action}
         </div>
@@ -90,7 +107,7 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
       error={error}
       inputRef={inputRef}
       after={
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2) }}>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, marginTop: gap.within - gap.line }}>
           <Button
             onClick={() => {
               const words = generatePassphrase();

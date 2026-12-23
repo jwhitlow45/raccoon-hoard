@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
-import { Field, fieldStyle } from "../components/Field.tsx";
-import { breaksAnywhere, card, Checkbox, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { Field, selectStyle } from "../components/Field.tsx";
+import { breaksAnywhere, buttonRow, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
@@ -15,7 +15,7 @@ import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { parseRoute } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, space, weight } from "../lib/theme.ts";
+import { color, leading } from "../lib/theme.ts";
 
 type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
 
@@ -66,7 +66,7 @@ export function CampaignSettings({ campaign, role, onlyMePages, narrow, change, 
 function Card({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section aria-labelledby={id} style={card()}>
-      <h2 id={id} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>
+      <h2 id={id} style={cardHeading}>
         {title}
       </h2>
       {children}
@@ -124,7 +124,7 @@ function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) 
 
   return (
     <Card id="settings-name" title="Name">
-      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="campaignName" label="Name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (savedShows ? CAMPAIGN_WORDS.nameSaved : null)} drawn={error ? error.field === null : savedShows} tone={error ? "error" : "info"} statusRef={statusRef} />
         <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
@@ -369,7 +369,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
               {MEMBER_WORDS.leaveTitle}
             </Button>
           ) : (
-            <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+            <form noValidate onSubmit={submit} style={formFields}>
               {lastDm && (
                 <>
                   <p style={{ margin: 0, lineHeight: leading.body }}>{MEMBER_WORDS.lastDmLeave}</p>
@@ -384,7 +384,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
                         setHeir(e.target.value);
                         setError(null);
                       }}
-                      style={{ ...fieldStyle, borderColor: error?.field === "leaveHeir" ? color.dangerText : color.controlBorder }}
+                      style={{ ...selectStyle, borderColor: error?.field === "leaveHeir" ? color.dangerText : color.controlBorder }}
                     >
                       <option value="" disabled>
                         {MEMBER_WORDS.heirPlaceholder}
@@ -428,7 +428,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
                 </>
               )}
               <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
-              <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+              <div style={buttonRow}>
                 <Button ref={actRef} kind="danger" armed type="submit" aria-busy={busy || undefined}>
                   {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
                 </Button>
@@ -526,10 +526,10 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
           Delete campaign
         </Button>
       ) : (
-        <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+        <form noValidate onSubmit={submit} style={formFields}>
           <TextField id="deleteName" label={CAMPAIGN_WORDS.confirmName} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} error={error} inputRef={typedRef} />
           <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-          <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+          <div style={buttonRow}>
             <Button kind="danger" armed type="submit" aria-busy={busy || undefined}>
               Delete for everyone
             </Button>

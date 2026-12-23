@@ -3,7 +3,7 @@ import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type 
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
-import { breaksAnywhere, card, emailInput, muted, NewPasswordField, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
@@ -12,7 +12,7 @@ import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
-import { color, font, leading, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 
 /**
  * The Account page, `/account` (docs/design/m1-accounts.md, sections 4.4,
@@ -72,7 +72,7 @@ function reauthError(err: unknown, passwordField: string, email: boolean): FormE
 function Card({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section aria-labelledby={id} style={card()}>
-      <h2 id={id} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>
+      <h2 id={id} style={cardHeading}>
         {title}
       </h2>
       {children}
@@ -174,10 +174,12 @@ function EmailCard({ account, email, onChanged, passwordChanges }: { account: Ac
 
   return (
     <Card id="account-email" title="Email">
-      <p style={{ margin: 0, ...breaksAnywhere }}>{account.email}</p>
-      <p style={muted}>{WORDS.emailPrivate}</p>
+      <div>
+        <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{account.email}</p>
+        <p style={muted}>{WORDS.emailPrivate}</p>
+      </div>
       {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
-      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
         <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
@@ -236,7 +238,7 @@ function NameCard({ account }: { account: AccountData }) {
 
   return (
     <Card id="account-name" title="Display name">
-      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (saved ? WORDS.nameSaved : null)} drawn={error ? error.field === null : saved} tone={error ? "error" : "info"} statusRef={statusRef} />
         <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
@@ -325,7 +327,7 @@ function PasswordCard({ onChanged, email }: { onChanged: () => void; email: bool
 
   return (
     <Card id="account-password" title="Password">
-      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="currentPassword" label="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={error} inputRef={currentRef} />
         <NewPasswordField id="newPassword" label="New password" value={next} onChange={setNext} error={error} inputRef={nextRef} />
         <StatusLine message={error?.text ?? (changed ? WORDS.passwordChanged : null)} drawn={error ? error.field === null : changed} tone={error ? "error" : "info"} statusRef={statusRef} />
@@ -390,8 +392,8 @@ function DevicesCard({ version }: { version: number }) {
       {devices && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
           {devices.map((d, i) => (
-            <li key={d.id} style={{ display: "flex", alignItems: "center", gap: space(3), padding: `${space(2.5)}px 0`, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
-              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+            <li key={d.id} style={{ display: "flex", alignItems: "center", gap: gap.within, ...cardRow(i, devices.length) }}>
+              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
                 <span style={{ fontWeight: weight.strong, ...breaksAnywhere }}>{d.device}</span>
                 <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
               </div>
@@ -472,11 +474,11 @@ function DeleteCard({ email }: { email: boolean }) {
           Delete account
         </Button>
       ) : (
-        <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+        <form noValidate onSubmit={submit} style={formFields}>
           <TextField id="deletePassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
           <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
           {onlyDm && <OnlyDmWords campaigns={onlyDm} wordsRef={onlyDmRef} />}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+          <div style={buttonRow}>
             <Button kind="danger" armed type="submit" aria-busy={busy || undefined}>
               Delete my account
             </Button>

@@ -239,7 +239,7 @@ describe("a DM's pages, end to end", () => {
       await page.getByRole("link", { name: "Open", exact: true }).tap();
       await page.getByRole("textbox", { name: "Title" }).waitFor();
       assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "Maren Vosk");
-      assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^Lanterns of Vel\s\/\sPeople\s\/\sMaren Vosk$/);
+      assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^People\s\/\sMaren Vosk$/, "a phone's trail starts at the page's section, which leaves room for its name");
       await page.getByText("Only you see this page.", { exact: true }).waitFor();
       // The panel follows the body on a phone.
       await editorShown(page);

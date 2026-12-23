@@ -9,10 +9,11 @@ import { pagesEntries, type PagesEntry } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { MentionCover } from "./coverAvatar.ts";
 import { fieldStyle } from "./Field.tsx";
+import { linkTargetPull } from "./Form.tsx";
 import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
@@ -165,17 +166,18 @@ export function PagesField({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
       {named.length > 0 && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1), width: "100%" }}>
+        // With no button beside them the names are lines of text, which stand as far from their label as any value does.
+        <ul style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {named.map((n) => {
             const target = n.target;
             // An entry the reader cannot read, or whose page is gone, shows and goes by its stored text.
             const shown = target?.title ?? n.text;
             return (
-              <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
+              <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch }}>
                 {/* A live entry names its target and holds its stored text, which a copy or a drag of it carries in place of the name drawn (`copyStored()`). */}
-                <span style={{ flex: 1, minWidth: 0, display: "flex", lineHeight: leading.body }} {...(target === null ? {} : { "data-type": "pageMention", "data-hoard-page": target.pageId, "data-text": n.text })}>
+                <span style={{ flex: 1, minWidth: 0, display: "flex" }} {...(target === null ? {} : { "data-type": "pageMention", "data-hoard-page": target.pageId, "data-text": n.text })}>
                   {target !== null ? (
                     <Link href={pagePath(calls.campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(1.5), color: color.link }}>
                       {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}

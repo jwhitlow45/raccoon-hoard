@@ -6,12 +6,12 @@ import type { LinkCalls } from "../lib/linkCalls.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, leading, space } from "../lib/theme.ts";
+import { color, font, gap, leading } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
-import { fieldStyle } from "./Field.tsx";
+import { fieldStyle, selectStyle } from "./Field.tsx";
 import { PagesField } from "./PagesField.tsx";
 
 /*
@@ -81,7 +81,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
   if (open === "set") {
     return (
       <div role="group" aria-label={valueWords.useAnAlias} style={column}>
-        <label htmlFor="alias-title" style={{ color: color.textMuted }}>
+        <label htmlFor="alias-title" style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted }}>
           {valueWords.aliasLabel}
         </label>
         <input id="alias-title" type="text" autoComplete="off" autoFocus value={typed} placeholder={valueWords.aliasPlaceholder} onChange={(e) => setTyped(e.target.value)} style={fieldStyle} />
@@ -228,7 +228,7 @@ export function OnlyYouPages({
   const named = { ...field, label: `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}` };
   return (
     <div style={{ ...column, width: "100%" }}>
-      <label htmlFor={writes && adding ? id : undefined} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap" }}>
+      <label htmlFor={writes && adding ? id : undefined} style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
         {named.label}
       </label>
       <PagesField
@@ -356,7 +356,7 @@ export function OnlyYouValue({
   const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
   return (
     <div style={{ ...column, width: "100%" }}>
-      <label htmlFor={id} style={{ fontSize: 14, color: color.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
+      <label htmlFor={id} style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
         {`${field.label}, ${whom}`}
       </label>
       <div style={row}>
@@ -370,7 +370,7 @@ export function OnlyYouValue({
               setText(e.target.value);
               send(e.target.value);
             }}
-            style={{ ...fieldStyle, flex: 1 }}
+            style={{ ...selectStyle, flex: 1 }}
           >
             <option value="">None</option>
             {field.choices.map((c) => (
@@ -456,6 +456,6 @@ export function shown(field: TypeField, value: FieldValue): string {
   return String(value);
 }
 
-const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2), minWidth: 0 };
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2), width: "100%" };
+const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 };
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, width: "100%" };
 const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" };

@@ -9,7 +9,7 @@ import { ItemReveals, itemKey, storeReveals } from "../lib/reveals.ts";
 import { itemAudience, itemChips, itemName, itemSubject, REVEAL_WORDS, revealHeading } from "../lib/revealWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { idsOf, namesFrom, sharesPage, type Sharing, type SharingState } from "../lib/sharing.ts";
-import { color, leading, space } from "../lib/theme.ts";
+import { color, gap, leading } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { AudiencePicker, SharingNotice } from "./Sharing.tsx";
@@ -204,6 +204,6 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
   );
 }
 
-const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2), minWidth: 0 };
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2) };
+const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 };
+const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within };
 const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere", color: color.text };

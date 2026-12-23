@@ -9,8 +9,8 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetWords } from "../lib/revealWords.ts";
 import { historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
-import { AudienceChip } from "./AudienceChip.tsx";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
 
@@ -125,7 +125,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
           void sharing.readPlayers();
           setOpen(true);
         }}
-        style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", minHeight: touch, minWidth: touch, maxWidth: "100%", padding: 0, border: 0, borderRadius: radius.pill, background: "transparent", color: "inherit", font: "inherit" }}
+        style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", marginBlock: chipTargetPull, minHeight: touch, minWidth: touch, maxWidth: "100%", padding: 0, border: 0, borderRadius: radius.pill, background: "transparent", color: "inherit", font: "inherit" }}
       >
         {chip}
       </button>
@@ -160,7 +160,7 @@ export function SharingNotice({ sharing, state }: { sharing: Sharing | null; sta
   }
   if (state.notice === null) return null;
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 200px", minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{state.notice.words}</p>
       {state.notice.undo !== null && (
         <Button aria-busy={state.busy || undefined} onClick={() => void sharing.undo()}>
@@ -191,7 +191,7 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
   const shown = all ? changes : changes.slice(0, HISTORY_SHOWN);
   return (
     <>
-      <ul aria-label="History" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+      <ul aria-label="History" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
         {shown.map((c) => (
           <li key={c.id} style={{ ...muted, fontSize: font.small, overflowWrap: "anywhere" }}>
             {historyLine(c)}
@@ -322,11 +322,11 @@ export function AudiencePicker({
       }}
       style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", ...sheet }}
     >
-      <div ref={content} style={{ display: "flex", flexDirection: "column", gap: space(4), padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + env(safe-area-inset-bottom, 0px))` }}>
+      <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + env(safe-area-inset-bottom, 0px))` }}>
         <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere" }}>
           {heading}
         </h2>
-        <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: space(3), minWidth: 0 }}>
+        <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
           <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
             {AUDIENCE_WORDS.onlyYou}
           </Choice>
@@ -337,7 +337,7 @@ export function AudiencePicker({
             {AUDIENCE_WORDS.chosenPlayers}
           </Choice>
           {kind === "chosen" && listed.length > 0 && (
-            <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: space(1), paddingLeft: space(6), minWidth: 0 }}>
+            <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, paddingLeft: space(6), minWidth: 0 }}>
               {listed.map((p) => (
                 <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={stillPicked.includes(p.accountId)} onChange={(on) => setPicked((now) => (on ? [...now.filter((id) => id !== p.accountId), p.accountId] : now.filter((id) => id !== p.accountId)))}>
                   {p.displayName}
@@ -355,13 +355,13 @@ export function AudiencePicker({
             {state.error}
           </p>
         )}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: space(3) }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: gap.within }}>
           <Button kind="primary" disabled={what === null} aria-busy={state.busy || undefined} onClick={() => void share()}>
             {what === "hide" ? AUDIENCE_WORDS.hideAgain : primary}
           </Button>
           <Button onClick={onClose}>Cancel</Button>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2), borderTop: `1px solid ${color.border}`, paddingTop: space(3), minWidth: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, borderTop: `1px solid ${color.border}`, paddingTop: gap.between, minWidth: 0 }}>
           <HistoryList state={state} item={item} audience={shown.kind} />
         </div>
       </div>
@@ -395,7 +395,7 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
           style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "inherit", fontSize: font.input }}
         />
       </span>
-      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(1), minWidth: 0, paddingTop: (touch - 28) / 2 }}>
+      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.line, minWidth: 0, paddingTop: (touch - 28) / 2 }}>
         <AudienceChip kind={kind === "dms" ? "only" : kind === "party" ? "party" : "chosen"}>{children}</AudienceChip>
         {line !== undefined && <span style={{ ...muted, fontSize: font.small }}>{line}</span>}
       </span>

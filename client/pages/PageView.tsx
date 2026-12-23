@@ -5,7 +5,7 @@ import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, typ
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
-import { fieldStyle } from "../components/Field.tsx";
+import { selectStyle } from "../components/Field.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
@@ -18,7 +18,7 @@ import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
-import { AudienceChip } from "../components/AudienceChip.tsx";
+import { AudienceChip, chipTargetPull } from "../components/AudienceChip.tsx";
 import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
@@ -46,7 +46,7 @@ import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
-import { color, font, layout, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
 
 /**
  * The editor, in a chunk of its own that loads when a page opens, so the
@@ -77,8 +77,8 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
   override render(): ReactNode {
     if (!this.state.failed) return this.props.children;
     return (
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
-        <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
+        <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
           <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
@@ -425,9 +425,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           {previewAs}
         </div>
       )}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
+      {/* Its lines are as tall as a chip, so chips that wrap stand as close above each other as beside each other. A target
+          in it reaches past its line. */}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
         {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
-        <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
+        <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), marginBlock: chipTargetPull, minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
           {PAGE_TYPES[page.type].label}
         </Link>
@@ -509,7 +511,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           />
         </Suspense>
       </EditorBoundary>
-      {!wide && panel}
+      {!wide && <div style={{ marginTop: gap.section - gap.between }}>{panel}</div>}
     </PageColumn>
   );
 }
@@ -571,7 +573,7 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
  */
 function TrashedLine({ words, restore, busy }: { words: string; restore: (() => void) | null; busy: boolean }) {
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{words}</p>
       {restore !== null && (
         <Button kind="primary" aria-busy={busy || undefined} onClick={restore}>
@@ -644,12 +646,12 @@ function PageActions({
   return (
     <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
       {/* Apart from the page's own changes, so the list's highlighted row and Duplicate each lead an area of their own. */}
-      {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>{previewAs}</div>}
+      {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>{previewAs}</div>}
       {addCover !== null && (
         // **Add a cover** for a writer while the page has none (docs/design/m4b-covers.md, section 8), off offline but not
         // `disabled`, so a tap still says why. While a cover write is out, as a save the sheet left behind, it opens
         // nothing, as the cover's menu does, so no second sheet waits on the first one's answer.
-        <div style={{ display: "flex", flexDirection: "column", gap: space(3), borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.within, borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>
           <Button aria-disabled={!addCover.online || copying || undefined} aria-busy={addCover.busy || undefined} onClick={() => (copying || addCover.busy ? undefined : addCover.online ? addCover.open() : setCoverOffline(true))} style={{ alignSelf: "flex-start" }}>
             {COVER_WORDS.add}
           </Button>
@@ -660,7 +662,7 @@ function PageActions({
           )}
         </div>
       )}
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3), borderBottom: `1px solid ${color.border}`, paddingBottom: space(3) }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.within, borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>
         {/* Not `disabled`, so the button keeps the focus while it copies and the refusal is read beside it. */}
         <Button aria-busy={copying || undefined} aria-disabled={copying || undefined} onClick={copy} style={{ alignSelf: "flex-start" }}>
           {copying ? DUPLICATING : "Duplicate"}
@@ -671,7 +673,7 @@ function PageActions({
           </p>
         )}
       </div>
-          <label htmlFor="change-type" style={{ fontSize: font.small, color: color.textMuted }}>
+          <label htmlFor="change-type" style={{ marginBottom: gap.line - gap.between, fontSize: font.small, color: color.textMuted }}>
             Change type
           </label>
           <select
@@ -681,7 +683,7 @@ function PageActions({
               const next = e.target.value as PageType;
               setTo(next === page.type ? null : next);
             }}
-            style={fieldStyle}
+            style={selectStyle}
           >
             {PAGE_TYPE_KEYS.map((t) => (
               <option key={t} value={t}>
@@ -698,7 +700,7 @@ function PageActions({
       <Button kind="primary" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
         Change type
       </Button>
-      <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: space(3) }}>
+      <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: gap.between }}>
         <Button
           disabled={copying}
           onClick={() => {
@@ -717,7 +719,7 @@ function PageActions({
 }
 
 /** The page's menu, opened under the title. */
-const actions: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
+const actions: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between };
 
 const menuButton: CSSProperties = {
   cursor: "pointer",

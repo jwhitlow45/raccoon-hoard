@@ -23,11 +23,11 @@ import {
   seatFreedWords,
 } from "../lib/memberWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { shortDayWords } from "../lib/trashWords.ts";
 import { Button } from "./Button.tsx";
-import { fieldStyle } from "./Field.tsx";
-import { breaksAnywhere, card, Checkbox, muted, StatusLine } from "./Form.tsx";
+import { selectStyle } from "./Field.tsx";
+import { breaksAnywhere, card, cardRow, Checkbox, muted, StatusLine } from "./Form.tsx";
 
 /** The invite list as Members holds it, which a DM's Remove counts the shared invites from. */
 export type InvitesState = { status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown };
@@ -232,8 +232,8 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
           {members.map((m, i) => {
             const mine = step !== null && step.accountId === m.accountId ? step : null;
             return (
-              <li key={m.accountId} style={{ display: "flex", flexDirection: "column", gap: space(2), padding: dm ? `${space(2)}px 0` : 0, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, minHeight: touch }}>
+              <li key={m.accountId} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, members.length) }}>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: dm ? touch : undefined }}>
                   <span style={{ flex: "1 1 160px", minWidth: 0, fontWeight: weight.strong, ...breaksAnywhere }}>
                     {m.displayName}
                     {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
@@ -249,7 +249,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                           if (to === m.role) setStep(null);
                           else open({ accountId: m.accountId, kind: "role", to }, e.currentTarget);
                         }}
-                        style={{ ...fieldStyle, width: "auto" }}
+                        style={{ ...selectStyle, width: "auto" }}
                       >
                         {ROLES.map((r) => (
                           <option key={r} value={r}>
@@ -286,21 +286,21 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
         </ul>
       )}
       {heldSeats.length > 0 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: space(2), paddingTop: space(3), borderTop: `1px solid ${color.border}` }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.between, paddingTop: gap.between, borderTop: `1px solid ${color.border}` }}>
           <p style={{ ...muted, ...breaksAnywhere }}>{heldSeatsWords(heldSeats.length)}</p>
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
             {heldSeats.map((seat, i) => {
               const opened = freeing === seat.id;
               return (
-                <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px 0`, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
-                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${space(2)}px ${space(3)}px`, minHeight: touch }}>
+                <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, heldSeats.length) }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: touch }}>
                     <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
                     <Button kind="danger" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
                       {MEMBER_WORDS.freeSeatNow}
                     </Button>
                   </div>
                   {opened && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: space(3), borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
                       <p id={questionId(seat.id)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
                         {freeSeatWords(seat.displayName)}
                       </p>
@@ -360,7 +360,7 @@ function ConfirmStep({
   const boxId = `end-shared-${member.accountId}`;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: space(3), borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
       <p id={questionId(member.accountId)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
         {question}
       </p>

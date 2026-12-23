@@ -7,7 +7,7 @@ import { fieldStyle } from "../components/Field.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
 import type { ImageFacts } from "./imageFacts.ts";
 import type { PastedImages } from "./pastedImages.ts";
 
@@ -188,6 +188,6 @@ const chip: CSSProperties = {
   cursor: "pointer",
 };
 
-const describe: CSSProperties = { display: "flex", flexDirection: "column", gap: space(1.5), marginTop: space(2), whiteSpace: "normal" };
+const describe: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.line, marginTop: gap.within, whiteSpace: "normal" };
 
 const muted: CSSProperties = { fontSize: font.body14, color: color.textMuted };

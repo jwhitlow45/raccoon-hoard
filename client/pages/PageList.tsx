@@ -15,7 +15,7 @@ import { screenSession } from "../lib/pageSession.ts";
 import { newPagePath, pagePath } from "../lib/router.ts";
 import type { Section } from "../lib/sections.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { undoDelete, useTrashing, type Trashing } from "../lib/trashing.ts";
 import { backWords, inTrashWords, movingWords, TRASH_WORDS } from "../lib/trashWords.ts";
 
@@ -171,6 +171,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
   return (
     <PageColumn narrow={narrow}>
       <PageTitle
+        narrow={narrow}
         line={pageCountWords(count)}
         action={
           writer &&
@@ -222,7 +223,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
         <p style={muted}>{writer ? section.empty : PAGE_WORDS.nothingShared}</p>
       ) : (
         <>
-          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
             {listed.rows.map((row) => (
               <li key={row.id}>
                 <Row campaignId={campaign.id} row={row} />
@@ -264,7 +265,7 @@ function TrashNotice({ trashing, undo }: { trashing: Trashing; undo: () => void 
   const words = status === "sending" ? movingWords(title) : status === "back" ? backWords(title) : status === "failed" ? pageRefusal(trashing.error, { change: true }) : inTrashWords(title);
   const refused = status === "undoFailed" ? pageRefusal(trashing.error, { change: true }) : null;
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere", ...(status === "failed" ? { color: color.dangerText } : {}) }}>
         {words}
         {refused !== null && <span style={{ display: "block", color: color.dangerText }}>{refused}</span>}
@@ -290,12 +291,12 @@ function Row({ campaignId, row }: { campaignId: string; row: PageListRow }) {
   return (
     <Link
       href={pagePath(campaignId, row.id)}
-      style={{ display: "flex", alignItems: "center", gap: space(3), minHeight: touch, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, color: color.text, textDecoration: "none", minWidth: 0 }}
+      style={{ display: "flex", alignItems: "center", gap: gap.within, minHeight: touch, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, color: color.text, textDecoration: "none", minWidth: 0 }}
     >
       <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={AVATAR.list} />
-      <span style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", justifyContent: "center", gap: 2, minWidth: 0 }}>
+      <span style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", justifyContent: "center", minWidth: 0 }}>
         <MarkedName title={row.title} mark={markOf(row.type, row.status)} style={{ fontWeight: weight.strong }} />
-        <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, color: color.textMuted, minWidth: 0 }}>
+        <span style={{ display: "flex", flexWrap: "wrap", columnGap: gap.between, fontSize: font.small, color: color.textMuted, minWidth: 0 }}>
           {details.length > 0 && <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{details.join(" · ")}</span>}
           <span style={{ whiteSpace: "nowrap" }}>{changedWords(row.updatedAt)}</span>
         </span>

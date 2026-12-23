@@ -7,7 +7,7 @@ import type { LinkPreviews } from "../lib/linkPreview.ts";
 import { LINK_WORDS, previewNamesWords } from "../lib/linkWords.ts";
 import { markOf } from "../lib/pageWords.ts";
 import { sectionOfType } from "../lib/sections.ts";
-import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { MarkedName } from "./MarkedName.tsx";
 
@@ -78,7 +78,7 @@ export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPrevie
         boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
-        gap: space(1.5),
+        gap: gap.within,
         padding: space(3),
         borderRadius: radius.md,
         border: `1px solid ${color.border}`,

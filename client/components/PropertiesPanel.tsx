@@ -13,9 +13,9 @@ import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
 import { itemName, partWords } from "../lib/revealWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
-import { fieldStyle } from "./Field.tsx";
+import { fieldStyle, selectStyle } from "./Field.tsx";
 import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
@@ -79,7 +79,7 @@ export function PropertiesPanel({
   const listed = page.fields[OTHER_NAMES];
   const trueNames = truePart !== null && Array.isArray(listed) ? listed.filter((n): n is string => typeof n === "string") : [];
   return (
-    <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: space(5), minWidth: 0 }}>
+    <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: gap.section, minWidth: 0 }}>
       {[state.notice, state.readError].map(
         (words) =>
           words !== null && (
@@ -93,19 +93,21 @@ export function PropertiesPanel({
           {shown.length === 0 ? (
             <p style={muted}>{PAGE_WORDS.noFields}</p>
           ) : (
-            shown.map((f) => (
-              <div key={`${page.type}-${f.key}`} style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
-                <FieldRow field={f} store={store} state={state} canEdit={canEdit} links={links} />
-                {onlyYou &&
-                  takesOnlyYou(f) &&
-                  (f.kind === "pages" ? (
-                    <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={removalHistory(page, sharing)} />
-                  ) : (
-                    <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} history={removalHistory(page, sharing)} />
-                  ))}
-                {onlyYou && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
-              </div>
-            ))
+            <div style={{ display: "flex", flexDirection: "column", gap: gap.between, width: "100%", minWidth: 0 }}>
+              {shown.map((f) => (
+                <div key={`${page.type}-${f.key}`} style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
+                  <FieldRow field={f} store={store} state={state} canEdit={canEdit} links={links} />
+                  {onlyYou &&
+                    takesOnlyYou(f) &&
+                    (f.kind === "pages" ? (
+                      <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={removalHistory(page, sharing)} />
+                    ) : (
+                      <OnlyYouValue field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} history={removalHistory(page, sharing)} />
+                    ))}
+                  {onlyYou && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
+                </div>
+              ))}
+            </div>
           )}
         </Group>
       )}
@@ -116,9 +118,9 @@ export function PropertiesPanel({
           {canEdit && namesLocked(state) && <NamesWaiting store={store} state={state} />}
           {truePart !== null && (
             // The list only some read, with **Reveal…**, **Hide again** and its history as any value's row (section 5.12).
-            <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
               <p id="other-names-only" style={{ margin: 0, fontSize: font.small, color: color.textMuted, overflowWrap: "anywhere" }}>{`${itemName({ kind: "field", key: OTHER_NAMES }, page)}, ${partWords(truePart)}`}</p>
-              <ul aria-labelledby="other-names-only" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1), width: "100%" }}>
+              <ul aria-labelledby="other-names-only" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
                 {trueNames.map((name, i) => (
                   <li key={`${i}-${name}`} style={{ minWidth: 0, overflowWrap: "anywhere", lineHeight: leading.body }}>
                     {name}
@@ -132,8 +134,12 @@ export function PropertiesPanel({
       )}
       <Group title="Who sees this">
         <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
-        {canEdit && values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
-        {canEdit && reveals !== null && page.values?.alias != null && <ValueReveal item={{ kind: "title" }} page={page} reveals={reveals} open={openReveal} />}
+        {canEdit && ((values !== null && valuesState !== null) || (reveals !== null && page.values?.alias != null)) && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, marginTop: gap.between - gap.within, minWidth: 0 }}>
+            {values !== null && valuesState !== null && <AliasControl page={page} values={values} state={valuesState} />}
+            {reveals !== null && page.values?.alias != null && <ValueReveal item={{ kind: "title" }} page={page} reveals={reveals} open={openReveal} />}
+          </div>
+        )}
         {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
       </Group>
       <Group title={linkedTitle}>
@@ -145,7 +151,7 @@ export function PropertiesPanel({
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: space(2.5), minWidth: 0 }}>
+    <section style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 }}>
       <h2 style={{ margin: 0, fontSize: font.small, fontWeight: weight.bold, color: color.textMuted, textTransform: "uppercase", letterSpacing: "0.06em" }}>{title}</h2>
       {children}
     </section>
@@ -165,7 +171,7 @@ function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; s
     if (stored === undefined && draft === undefined) setAdding(false);
   }, [stored, draft]);
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), width: "100%", minWidth: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: space(2), minWidth: 0 }}>
         <label id={`${id}-label`} htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
           {field.label}
@@ -221,7 +227,7 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
 
   if (field.kind === "choice") {
     return (
-      <select id={id} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} style={fieldStyle}>
+      <select id={id} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} style={selectStyle}>
         <option value="">None</option>
         {field.choices.map((c) => (
           <option key={c.key} value={c.key}>
@@ -268,10 +274,10 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
   return (
     <>
       {names.length > 0 && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1), width: "100%" }}>
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {names.map((name, i) => (
             <li key={`${i}-${name}`} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
-              <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere", lineHeight: leading.body }}>{name}</span>
+              <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{name}</span>
               {canEdit && (
                 <button type="button" aria-label={`Remove ${name}`} onClick={() => store.dispatch({ type: "removeName", name })} style={iconButton}>
                   <Icon name="close" size={16} />

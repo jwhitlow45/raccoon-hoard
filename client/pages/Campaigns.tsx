@@ -11,7 +11,7 @@ import { campaignNotice, campaignNoticeShown } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
 
 /**
  * **Your campaigns**, `/campaigns` (docs/design/m2-campaigns.md, section
@@ -50,6 +50,7 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
   return (
     <PageColumn narrow={narrow} width="form">
       <PageTitle
+        narrow={narrow}
         action={
           <Link href="/campaigns/new" style={primaryLink}>
             New campaign
@@ -81,7 +82,7 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
       {state.status === "ready" && state.campaigns.length === 0 && <p style={muted}>{CAMPAIGN_WORDS.empty}</p>}
       {open.length > 0 && <CampaignList campaigns={open} label="Your campaigns" />}
       {archived.length > 0 && (
-        <section aria-labelledby="campaigns-archived" style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
+        <section aria-labelledby="campaigns-archived" style={{ display: "flex", flexDirection: "column", gap: gap.within, marginTop: gap.section - gap.between }}>
           <h2 id="campaigns-archived" style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold }}>
             {CAMPAIGN_WORDS.archived}
           </h2>
@@ -99,7 +100,7 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
 
 function CampaignList({ campaigns, label }: { campaigns: CampaignListing[]; label: string }) {
   return (
-    <ul aria-label={label} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: space(1.5) }}>
+    <ul aria-label={label} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
       {campaigns.map((c) => (
         <li key={c.id}>
           <Link href={`/c/${c.id}`} style={row}>
@@ -116,7 +117,7 @@ function CampaignList({ campaigns, label }: { campaigns: CampaignListing[]; labe
 const row: CSSProperties = {
   display: "flex",
   alignItems: "center",
-  gap: space(3),
+  gap: gap.within,
   minHeight: touch + space(2),
   padding: `0 ${space(3.5)}px`,
   borderRadius: radius.lg,

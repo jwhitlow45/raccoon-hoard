@@ -35,7 +35,7 @@ import { sizeNote } from "../lib/pageSize.ts";
 import { unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
@@ -972,7 +972,7 @@ const noView = (): SessionView | null => null;
 /** A line above the body, with what can be done about it. */
 function Line({ children, actions, tone = "warning" }: { children: ReactNode; actions?: ReactNode; tone?: "warning" | "quiet" }) {
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), padding: space(3), borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{children}</p>
       {actions && <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>{actions}</div>}
     </div>
@@ -1445,7 +1445,7 @@ function EditorSurface({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
       {notice}
       {haltLine}
       {lines.map((line, i) => (
@@ -1472,8 +1472,8 @@ function EditorSurface({
         <EditorContent editor={editor} />
       </div>
       {editable && (
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
-          <span style={{ flex: "1 1 200px", lineHeight: leading.body }}>{EDITOR_WORDS.hint(touchScreen)}</span>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, color: color.textMuted, fontSize: font.small }}>
+          <span style={{ flex: "1 1 200px" }}>{EDITOR_WORDS.hint(touchScreen)}</span>
           {/* Each keeps the editor's focus as it is pressed. On a phone the editor losing it moves the bar from above the
               keyboard into the page, and this row with it, so the press's click would land where the button no longer is. */}
           <Button onMouseDown={keepFocus} onClick={() => addTextAtEnd(editor)} style={{ minHeight: touch }}>

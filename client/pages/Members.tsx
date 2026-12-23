@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { normalizeEmail } from "#shared/accounts.ts";
 import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
-import { Field, fieldStyle } from "../components/Field.tsx";
-import { breaksAnywhere, card, emailInput, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { Field, fieldStyle, selectStyle } from "../components/Field.tsx";
+import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
 import { MemberList, type InvitesState } from "../components/MemberList.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
@@ -14,7 +14,7 @@ import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteC
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
-import { color, font, leading, space, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, weight } from "../lib/theme.ts";
 
 /**
  * A campaign's **Members**, `/c/<id>/members` (docs/design/m2-campaigns.md,
@@ -84,7 +84,7 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
 function Card({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section aria-labelledby={id} style={card()}>
-      <h2 id={id} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>
+      <h2 id={id} style={cardHeading}>
         {title}
       </h2>
       {children}
@@ -148,13 +148,13 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
 
   return (
     <>
-      <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
+      <form noValidate onSubmit={submit} style={formFields}>
         {/* Toggle buttons rather than radios, so each choice is a whole 44 px target with its name on it. */}
-        <div role="group" aria-labelledby="invite-role-label" style={{ display: "flex", flexDirection: "column", gap: space(1.5), minWidth: 0 }}>
+        <div role="group" aria-labelledby="invite-role-label" style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
           <span id="invite-role-label" style={{ fontSize: font.small, color: color.textMuted }}>
             {INVITE_WORDS.roleLabel}
           </span>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+          <div style={buttonRow}>
             {ROLE_CHOICES.map((r) => (
               <Button
                 key={r}
@@ -169,7 +169,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
           </div>
           <p style={{ ...muted, fontSize: font.small }}>{roleHint(role)}</p>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: space(3), alignItems: "flex-start" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: gap.between, alignItems: "flex-start" }}>
           <Field id="invite-uses" label={INVITE_WORDS.usesLabel} style={{ flex: "1 1 140px" }}>
             <input
               id="invite-uses"
@@ -192,7 +192,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
             )}
           </Field>
           <Field id="invite-days" label={INVITE_WORDS.daysLabel} style={{ flex: "1 1 140px" }}>
-            <select id="invite-days" value={days} onChange={(e) => setDays(Number(e.target.value))} style={fieldStyle}>
+            <select id="invite-days" value={days} onChange={(e) => setDays(Number(e.target.value))} style={selectStyle}>
               {DAY_CHOICES.map((d) => (
                 <option key={d} value={d}>
                   {d === 1 ? "1 day" : `${d} days`}
@@ -207,7 +207,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
         </Button>
       </form>
       {held && (
-        <div style={{ display: "flex", flexDirection: "column", gap: space(3), paddingTop: space(4), borderTop: `1px solid ${color.border}` }}>
+        <div style={{ ...formFields, paddingTop: gap.between, borderTop: `1px solid ${color.border}` }}>
           <p ref={madeRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none" }}>
             {madeWords(held.invite, code !== null)}
           </p>
@@ -281,8 +281,8 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
   }
 
   return (
-    <form noValidate onSubmit={submit} aria-labelledby="invite-email-title" style={{ display: "flex", flexDirection: "column", gap: space(3), paddingTop: space(4), borderTop: `1px solid ${color.border}` }}>
-      <h3 id="invite-email-title" style={{ margin: 0, fontSize: font.body, fontWeight: weight.bold, lineHeight: leading.tight }}>
+    <form noValidate onSubmit={submit} aria-labelledby="invite-email-title" style={{ ...formFields, paddingTop: gap.between, borderTop: `1px solid ${color.border}` }}>
+      <h3 id="invite-email-title" style={{ ...cardHeading, fontSize: font.body }}>
         {INVITE_WORDS.emailTitle}
       </h3>
       <p style={{ ...muted, fontSize: font.small }}>{emailHint(role, EMAIL_INVITE_DAYS)}</p>
@@ -367,12 +367,14 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
             const fresh = codes.get(invite.id);
             const canCode = invite.role !== "dm" && !invite.byEmail && !campaign.archived;
             return (
-              <li key={invite.id} style={{ display: "flex", flexDirection: "column", gap: space(2), padding: `${space(3)}px 0`, borderTop: i === 0 ? 0 : `1px solid ${color.border}` }}>
-                <span style={{ fontWeight: weight.strong }}>{inviteSummary(invite)}</span>
-                <span style={{ ...muted, ...breaksAnywhere }}>{inviteMadeBy(invite)}</span>
-                <span style={muted}>{inviteCodeWords(invite)}</span>
+              <li key={invite.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, state.invites.length) }}>
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  <span style={{ fontWeight: weight.strong, lineHeight: leading.body }}>{inviteSummary(invite)}</span>
+                  <span style={{ ...muted, ...breaksAnywhere }}>{inviteMadeBy(invite)}</span>
+                  <span style={muted}>{inviteCodeWords(invite)}</span>
+                </div>
                 {fresh !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{newCodeWords(fresh)}</p>}
-                <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+                <div style={buttonRow}>
                   {canCode && (
                     <Button aria-busy={busy === `${invite.id} code` || undefined} onClick={() => void act(invite, "code")}>
                       New code

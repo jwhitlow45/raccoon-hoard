@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
-import { color, font, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, radius, space, touch } from "../lib/theme.ts";
 
 /**
  * Every text field and select: 44 px tall and 16 px text, so iOS never zooms
@@ -24,10 +24,27 @@ export const fieldStyle: CSSProperties = {
   fontSize: font.input,
 };
 
+/**
+ * The browser's own arrow stands against a select's border, with no way to
+ * move it, so a select draws its own: Lucide's `chevron-down`, in the
+ * text's color, as far from the edge as the words are from theirs. It is a
+ * data address, since a select holds no element of its own to draw it in.
+ */
+const ARROW = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color.text}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`)}")`;
+
+/** A select, a field with room for its arrow. */
+export const selectStyle: CSSProperties = {
+  ...fieldStyle,
+  appearance: "none",
+  WebkitAppearance: "none",
+  padding: `0 ${space(7)}px 0 ${space(3)}px`,
+  background: `${color.bg} ${ARROW} no-repeat right ${space(2)}px center / 18px 18px`,
+};
+
 /** A label above its control. */
 export function Field({ id, label, children, style }: { id: string; label: string; children: ReactNode; style?: CSSProperties }) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5), minWidth: 0, ...style }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0, ...style }}>
       <label htmlFor={id} style={{ fontSize: font.small, color: color.textMuted }}>
         {label}
       </label>

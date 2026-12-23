@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import type { MadeInvite } from "#shared/campaigns.ts";
 import { INVITE_WORDS } from "../lib/inviteWords.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
-import { font, space } from "../lib/theme.ts";
+import { font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 import { StatusLine } from "./Form.tsx";
@@ -48,7 +48,7 @@ export function InviteLink({ made, code, label, campaignName, primaryCopy, below
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(3), minWidth: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
       <Field id={id} label={label}>
         <input id={id} ref={field} type="text" readOnly value={made.link} onFocus={(e) => e.currentTarget.select()} style={{ ...fieldStyle, fontFamily: font.mono }} />
       </Field>

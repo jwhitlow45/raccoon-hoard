@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { checkImageUrl, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, leading, space } from "../lib/theme.ts";
+import { color, font, gap, leading, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
 
@@ -36,7 +36,7 @@ export function AddressField({ add }: { add: (address: string) => string | null 
         e.preventDefault();
         submit();
       }}
-      style={{ display: "flex", flexDirection: "column", gap: space(1.5), minWidth: 0 }}
+      style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}
     >
       <label htmlFor={id} style={{ fontSize: font.small, color: color.textMuted }}>
         {IMAGE_WORDS.addressLabel}

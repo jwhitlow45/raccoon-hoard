@@ -1,7 +1,7 @@
 import type { PageCounts } from "#shared/pages.ts";
 import { initials, memberCountWords } from "../lib/campaignWords.ts";
 import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, TRASH, WHO_KNOWS, type Section } from "../lib/sections.ts";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Link } from "./Link.tsx";
 
 /** What the index shows of its campaign. */
@@ -30,7 +30,7 @@ export function Index({ campaign, current, rowHeight, counts, trash = false, who
         <Crest name={campaign.name} />
         <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
           <span style={{ fontWeight: weight.strong, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{campaign.name}</span>
-          <span style={{ fontSize: font.tiny, color: color.textMuted }}>{memberCountWords(campaign.memberCount)}</span>
+          <span style={{ fontSize: font.tiny, color: color.textMuted, lineHeight: leading.body }}>{memberCountWords(campaign.memberCount)}</span>
         </span>
       </Link>
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2 }}>

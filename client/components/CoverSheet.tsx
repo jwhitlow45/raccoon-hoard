@@ -9,7 +9,7 @@ import { CoverSheetFlow, point, type Picked, type SheetFacts, type SheetStep } f
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
@@ -155,7 +155,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
       style={popover ? dialogBox : sheetBox}
     >
       {/* The padding is the content's, so every press inside the sheet's box lands on its content, never on the dialog as the backdrop does. */}
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3), padding: popover ? space(5) : `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom, 0px))` }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: popover ? space(5) : `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom, 0px))` }}>
         <h2 ref={heading} id={titleId} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, outline: "none" }}>
           {title}
         </h2>
@@ -237,7 +237,7 @@ function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, a
   const hint = useId();
   if (uploading) {
     return (
-      <div style={{ display: "flex", flexDirection: "column", gap: space(3) }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
         <div style={{ position: "relative", alignSelf: "flex-start", minWidth: 160, minHeight: 96, maxWidth: "100%", borderRadius: radius.md, overflow: "hidden", background: color.bg }}>
           {blob !== null && <img src={blob} alt="" style={{ display: "block", maxWidth: "100%", maxHeight: 200, opacity: 0.45 }} />}
           <span role="status" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: weight.strong }}>
@@ -258,7 +258,7 @@ function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, a
         </Button>
         <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
       </div>
-      <p id={hint} role={error !== null ? "status" : undefined} style={{ ...muted, color: error !== null ? color.dangerText : color.textMuted, overflowWrap: "anywhere" }}>
+      <p id={hint} role={error !== null ? "status" : undefined} style={{ ...muted, margin: `${gap.within - gap.between}px 0 0`, color: error !== null ? color.dangerText : color.textMuted, overflowWrap: "anywhere" }}>
         {error ?? IMAGE_WORDS.kinds}
       </p>
       {address !== null && <AddressField add={address} />}
@@ -339,14 +339,14 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
   const headerShown = headerImage(campaignId, { ...picked }, page.type, wide, preview);
   return (
     <form
-      style={{ display: "flex", flexDirection: "column", gap: space(3) }}
+      style={{ display: "flex", flexDirection: "column", gap: gap.between }}
       onSubmit={(e) => {
         e.preventDefault();
         save();
       }}
     >
       <p style={muted}>{COVER_WORDS.moveHint}</p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: space(4), alignItems: "flex-start" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: gap.between, alignItems: "flex-start" }}>
         <div
           data-cover-move=""
           onPointerDown={(e) => {
@@ -383,7 +383,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
             <span aria-hidden="true" style={{ width: 22, height: 22, boxSizing: "border-box", borderRadius: "50%", border: "3px solid #ffffff", boxShadow: "0 0 0 2px rgb(0 0 0 / 0.65), inset 0 0 0 2px rgb(0 0 0 / 0.65)" }} />
           </button>
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: space(4), alignItems: "flex-start" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: gap.between, alignItems: "flex-start" }}>
           <figure style={figure}>
             <figcaption style={muted}>{COVER_WORDS.inHeader}</figcaption>
             <HeaderPreview campaignId={campaignId} page={page} picked={picked} wide={wide} />
@@ -414,7 +414,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
   );
 }
 
-const figure: CSSProperties = { margin: 0, display: "flex", flexDirection: "column", gap: space(1.5) };
+const figure: CSSProperties = { margin: 0, display: "flex", flexDirection: "column", gap: gap.within };
 
 /** The header's frame for the type, in its real mask, as the header draws it at this window's width. */
 function HeaderPreview({ campaignId, page, picked, wide }: { campaignId: string; page: Page; picked: Picked; wide: boolean }) {
@@ -445,7 +445,7 @@ function DescriptionField({ value, change, field }: { value: string; change: (ne
   const counted = useId();
   const count = descriptionCount(value);
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1.5) }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.line }}>
       <label htmlFor={id} style={{ fontSize: font.body14, color: color.textMuted }}>
         {IMAGE_WORDS.describe}
       </label>
@@ -464,7 +464,7 @@ function Describe({ first, initial, busy, error, save, cancel }: { first: (el: H
   const [text, setText] = useState(initial);
   return (
     <form
-      style={{ display: "flex", flexDirection: "column", gap: space(3) }}
+      style={{ display: "flex", flexDirection: "column", gap: gap.between }}
       onSubmit={(e) => {
         e.preventDefault();
         save(text);

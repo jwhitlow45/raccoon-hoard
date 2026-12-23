@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
-import { Field, fieldStyle } from "../components/Field.tsx";
+import { Field, selectStyle } from "../components/Field.tsx";
 import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { navigate } from "../lib/navigation.ts";
@@ -82,7 +82,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
           <>
             <TextField id="title" label="Name" placeholder="Mira Vell" autoComplete="off" value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
             <Field id="type" label="Type">
-              <select id="type" value={type} onChange={(e) => setType(e.target.value as PageType)} style={fieldStyle}>
+              <select id="type" value={type} onChange={(e) => setType(e.target.value as PageType)} style={selectStyle}>
                 {PAGE_TYPE_KEYS.map((t) => (
                   <option key={t} value={t}>
                     {PAGE_TYPES[t].label}

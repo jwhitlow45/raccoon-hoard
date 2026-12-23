@@ -221,9 +221,10 @@ async function lines(page: Page, name: "Reads now" | "No longer reads"): Promise
   const items = region(page, name).getByRole("listitem");
   const out: string[] = [];
   for (const item of await items.all()) {
-    // The link's second child, after the page's cover or its slot (docs/design/m4b-covers.md, section 5.3).
-    const title = (await item.getByRole("link").locator(":scope > :nth-child(2)").textContent()) ?? "";
-    const line = (await item.locator(":scope > div > span").textContent()) ?? "";
+    // The link's second child, after the page's cover or its slot (docs/design/m4b-covers.md, section 5.3): the name and the type, and the line under them.
+    const words = item.getByRole("link").locator(":scope > :nth-child(2)");
+    const title = (await words.locator(":scope > :first-child > :first-child").textContent()) ?? "";
+    const line = (await words.locator(":scope > :nth-child(2)").textContent()) ?? "";
     out.push(`${title} · ${line.replace(/[A-Z][a-z]{2} \d{1,2}(, \d{4})?/, "<day>")}`);
   }
   return out;
