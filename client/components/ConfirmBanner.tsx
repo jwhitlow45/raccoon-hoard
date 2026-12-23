@@ -48,7 +48,7 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
         {WORDS.unconfirmed} We'll send a link to {account.email}.
       </p>
       <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
-      <Button kind="primary" aria-busy={busy || undefined} onClick={() => void send()} style={{ alignSelf: "flex-start" }}>
+      <Button kind="main" aria-busy={busy || undefined} onClick={() => void send()} style={{ alignSelf: "flex-start" }}>
         Send link
       </Button>
     </Banner>

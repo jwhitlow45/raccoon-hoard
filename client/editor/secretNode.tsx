@@ -89,7 +89,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
               {SECRET_WORDS.reveal}
             </Button>
           )}
-          <Button kind="danger" onClick={() => setMenu("step")}>
+          <Button kind="remove" onClick={() => setMenu("step")}>
             {SECRET_WORDS.deleteSecret}
           </Button>
         </div>
@@ -98,7 +98,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
         <div contentEditable={false} suppressContentEditableWarning data-secret-control role="group" aria-label={SECRET_WORDS.deleteSecret} onMouseDown={keepFocus} style={step}>
           <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{SECRET_WORDS.deleteStep}</p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
-            <Button kind="danger" armed onClick={() => deps.remove(id)}>
+            <Button kind="remove" armed onClick={() => deps.remove(id)}>
               {SECRET_WORDS.deleteSecret}
             </Button>
             <Button onClick={() => setMenu("closed")}>{SECRET_WORDS.cancel}</Button>

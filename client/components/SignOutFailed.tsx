@@ -62,7 +62,7 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
       {asking ? (
         <SignOutStep titles={copies.map((c) => c.title)} busy={busy} onAnyway={() => void again(true)} onStay={() => setAsking(false)} />
       ) : (
-        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void again(false)} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" aria-busy={busy || undefined} onClick={() => void again(false)} style={{ alignSelf: "flex-start" }}>
           Sign out
         </Button>
       )}

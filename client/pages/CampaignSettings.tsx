@@ -127,7 +127,7 @@ function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) 
       <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="campaignName" label="Name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (savedShows ? CAMPAIGN_WORDS.nameSaved : null)} drawn={error ? error.field === null : savedShows} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Save
         </Button>
       </form>
@@ -190,11 +190,11 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
       {!campaign.archived && <p style={muted}>{CAMPAIGN_WORDS.archiveHint}</p>}
       <StatusLine message={shown?.text ?? null} drawn={shown !== null} tone={shown?.tone ?? "info"} statusRef={statusRef} />
       {campaign.archived ? (
-        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void act(false)} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(false)} style={{ alignSelf: "flex-start" }}>
           Reopen campaign
         </Button>
       ) : (
-        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void act(true)} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(true)} style={{ alignSelf: "flex-start" }}>
           Archive campaign
         </Button>
       )}
@@ -358,7 +358,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
           {!confirming ? (
             <Button
               ref={openRef}
-              kind="danger"
+              kind="remove"
               onClick={() => {
                 setConfirming(true);
                 // Whom a last DM can hand it to may have changed since the page read the members.
@@ -429,7 +429,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
               )}
               <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
               <div style={buttonRow}>
-                <Button ref={actRef} kind="danger" armed type="submit" aria-busy={busy || undefined}>
+                <Button ref={actRef} kind="remove" armed type="submit" aria-busy={busy || undefined}>
                   {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
                 </Button>
                 <Button
@@ -522,7 +522,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
     <Card id="settings-delete" title="Delete campaign">
       <p style={{ ...muted, ...breaksAnywhere }}>{deleteWarning(campaign.name)}</p>
       {!confirming ? (
-        <Button ref={openRef} kind="danger" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
+        <Button ref={openRef} kind="remove" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
           Delete campaign
         </Button>
       ) : (
@@ -530,7 +530,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
           <TextField id="deleteName" label={CAMPAIGN_WORDS.confirmName} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} error={error} inputRef={typedRef} />
           <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
           <div style={buttonRow}>
-            <Button kind="danger" armed type="submit" aria-busy={busy || undefined}>
+            <Button kind="remove" armed type="submit" aria-busy={busy || undefined}>
               Delete for everyone
             </Button>
             <Button

@@ -158,7 +158,7 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
             {count}
           </span>
         )}
-        <Button kind="primary" type="submit">
+        <Button kind="main" type="submit">
           {IMAGE_WORDS.save}
         </Button>
         <Button onClick={cancel}>{IMAGE_WORDS.cancel}</Button>

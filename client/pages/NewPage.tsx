@@ -92,7 +92,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
             </Field>
             <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{newPageAudienceWords(role === "dm" ? "dm" : "player", dmCount)}</p>
             <StatusLine message={error?.text ?? null} drawn={error !== null && error.field === null} statusRef={statusRef} />
-            <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+            <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
               Create page
             </Button>
           </>

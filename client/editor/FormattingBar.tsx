@@ -591,7 +591,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, line }: { 
           style={fieldStyle}
         />
       </label>
-      <Button kind="primary" type="submit" disabled={waiting}>
+      <Button kind="main" type="submit" disabled={waiting}>
         Save link
       </Button>
       <p id="link-hint" role={error ? "status" : undefined} style={{ flexBasis: "100%", margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>

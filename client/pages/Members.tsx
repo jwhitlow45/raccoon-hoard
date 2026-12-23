@@ -205,7 +205,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
           </Field>
         </div>
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button {...guard} kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Make invite
         </Button>
       </form>
@@ -292,7 +292,7 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
       <TextField id="invite-email" label={INVITE_WORDS.emailLabel} autoComplete="off" {...emailInput} value={address} onChange={(e) => setAddress(e.target.value)} error={error} inputRef={fieldRef} />
       {/* Every error reaches the status line, drawn there only when it belongs to no field, so a refusal is announced when focus is already in the field. */}
       <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-      <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+      <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
         Send invite
       </Button>
     </form>
@@ -382,7 +382,7 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
                 {fresh !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{newCodeWords(fresh)}</p>}
                 <div style={buttonRow}>
                   {canCode && <NewCode code={fresh} busy={busy === `${invite.id} code`} make={() => void act(invite, "code")} />}
-                  <Button kind="danger" aria-busy={busy === `${invite.id} revoke` || undefined} onClick={() => void act(invite, "revoke")}>
+                  <Button kind="remove" aria-busy={busy === `${invite.id} revoke` || undefined} onClick={() => void act(invite, "revoke")}>
                     Revoke
                   </Button>
                 </div>

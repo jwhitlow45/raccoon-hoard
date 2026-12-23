@@ -136,7 +136,7 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
         <NewPasswordField id="password" label="Password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Create account
         </Button>
       </form>

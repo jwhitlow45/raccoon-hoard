@@ -66,7 +66,7 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
               {formatInviteCode(code)}
             </p>
           )}
-          <Button kind="primary" onClick={onClose} style={{ alignSelf: "stretch" }}>
+          <Button kind="main" onClick={onClose} style={{ alignSelf: "stretch" }}>
             Done
           </Button>
         </div>

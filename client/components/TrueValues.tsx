@@ -96,7 +96,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
           </p>
         )}
         <div style={row}>
-          <Button kind="primary" disabled={!valid || state.busy} onClick={() => void values.setAlias(typed.trim()).then((done) => done && close())}>
+          <Button kind="main" disabled={!valid || state.busy} onClick={() => void values.setAlias(typed.trim()).then((done) => done && close())}>
             {valueWords.useAlias}
           </Button>
           <Button onClick={close}>{valueWords.cancel}</Button>
@@ -128,7 +128,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
             </p>
           )}
           <div style={row}>
-            <Button kind="primary" disabled={state.busy} onClick={() => void values.removeAlias().then((done) => done && close())}>
+            <Button kind="main" disabled={state.busy} onClick={() => void values.removeAlias().then((done) => done && close())}>
               {valueWords.removeAlias}
             </Button>
             <Button onClick={close}>{valueWords.cancel}</Button>
@@ -432,7 +432,7 @@ function RemoveStep({ name, go }: { name: string; go: (go: boolean) => void }) {
     <div role="group" aria-label={`${valueWords.remove} ${name}`} style={column}>
       <p style={line}>{valueWords.removeValueStep}</p>
       <div style={row}>
-        <Button kind="danger" armed onClick={() => go(true)}>
+        <Button kind="remove" armed onClick={() => go(true)}>
           {valueWords.remove}
         </Button>
         <Button onClick={() => go(false)}>{valueWords.cancel}</Button>

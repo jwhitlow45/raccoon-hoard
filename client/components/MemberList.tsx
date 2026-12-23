@@ -263,7 +263,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                         ))}
                       </select>
                       {!m.you && (
-                        <Button kind="danger" aria-expanded={mine?.kind === "remove"} onClick={(e) => open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget)}>
+                        <Button kind="remove" aria-expanded={mine?.kind === "remove"} onClick={(e) => open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget)}>
                           {MEMBER_WORDS.remove}
                         </Button>
                       )}
@@ -300,7 +300,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                 <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, heldSeats.length) }}>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: touch }}>
                     <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
-                    <Button kind="danger" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
+                    <Button kind="remove" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
                       {MEMBER_WORDS.freeSeatNow}
                     </Button>
                   </div>
@@ -310,7 +310,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                         {freeSeatWords(seat.displayName)}
                       </p>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
-                        <Button kind="danger" armed aria-busy={busy || undefined} onClick={() => void free(seat)}>
+                        <Button kind="remove" armed aria-busy={busy || undefined} onClick={() => void free(seat)}>
                           {MEMBER_WORDS.freeSeat}
                         </Button>
                         <Button onClick={cancel}>Cancel</Button>
@@ -379,13 +379,13 @@ function ConfirmStep({
       {step.kind === "remove" && <p style={{ ...muted, ...breaksAnywhere }}>{removePagesWords(name)}</p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
         {step.kind === "remove" ? (
-          <Button kind="danger" armed aria-busy={busy || undefined} onClick={onAct}>
+          <Button kind="remove" armed aria-busy={busy || undefined} onClick={onAct}>
             {MEMBER_WORDS.remove}
           </Button>
         ) : (
           !lastDm && (
             // A screen reader does not read the description the picker gained while it held focus, so the question describes the action too.
-            <Button kind="primary" aria-busy={busy || undefined} aria-describedby={questionId(member.accountId)} onClick={onAct}>
+            <Button kind="main" aria-busy={busy || undefined} aria-describedby={questionId(member.accountId)} onClick={onAct}>
               {roleChangeAction(step.to)}
             </Button>
           )

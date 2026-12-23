@@ -86,7 +86,7 @@ export function SignInWithProvider({ config, sso, from, next, alone = !config.pa
     <>
       {still && <StatusLine message={stillAtProvider(sso.name)} drawn tone="info" statusRef={stillRef} />}
       <SsoButton
-        kind={alone ? "primary" : "secondary"}
+        kind={alone ? "main" : "act"}
         aria-busy={trip.busy || undefined}
         onClick={() => trip.go(() => signInAtProvider(from, next))}
       >

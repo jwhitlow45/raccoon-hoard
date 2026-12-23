@@ -363,7 +363,7 @@ function Unreachable({ error }: { error: unknown }) {
         <p role="status" style={muted}>
           {commonWords(error)}
         </p>
-        <Button kind="primary" onClick={() => void loadSession()} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" onClick={() => void loadSession()} style={{ alignSelf: "flex-start" }}>
           Try again
         </Button>
       </section>

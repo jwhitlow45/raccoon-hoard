@@ -187,7 +187,7 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
           <p style={line}>{step}</p>
           <div style={row}>
             <Button
-              kind="primary"
+              kind="main"
               aria-busy={busy || undefined}
               onClick={() => {
                 const sharing = reveals.open(item);

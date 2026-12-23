@@ -150,7 +150,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
           below={held.code !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{codeLine(held.code)}</p>}
         />
       ) : (
-        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void makeLink()} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" aria-busy={busy || undefined} onClick={() => void makeLink()} style={{ alignSelf: "flex-start" }}>
           Make invite link
         </Button>
       )}
@@ -253,7 +253,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
             ))}
           </select>
         </Field>
-        <Button kind="primary" type="submit" disabled={archived} aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" disabled={archived} aria-busy={busy || undefined}>
           Add page
         </Button>
       </Row>

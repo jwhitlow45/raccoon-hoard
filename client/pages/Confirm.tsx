@@ -125,7 +125,7 @@ function ConfirmStep({
       </h1>
       <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
       <StatusLine message={error} drawn statusRef={statusRef} />
-      <Button ref={confirmRef} kind="primary" aria-busy={busy || undefined} onClick={() => void confirm()} style={{ alignSelf: "flex-start" }}>
+      <Button ref={confirmRef} kind="main" aria-busy={busy || undefined} onClick={() => void confirm()} style={{ alignSelf: "flex-start" }}>
         Confirm
       </Button>
     </section>

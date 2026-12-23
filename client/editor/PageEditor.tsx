@@ -866,7 +866,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         <Line
           actions={
             <>
-              <Button kind="danger" armed onClick={() => void discardAndEditHere()}>
+              <Button kind="remove" armed onClick={() => void discardAndEditHere()}>
                 {EDITOR_WORDS.editHereAnyway}
               </Button>
               <Button onClick={() => setConfirming(null)}>Cancel</Button>
@@ -1431,7 +1431,7 @@ function EditorSurface({
   const discard = discardMine === null ? null : <Button onClick={discardMine}>{EDITOR_WORDS.discardMine}</Button>;
   const restorePage =
     trashRestore === null ? null : (
-      <Button kind="primary" aria-busy={trashRestore.busy || undefined} onClick={trashRestore.run}>
+      <Button kind="main" aria-busy={trashRestore.busy || undefined} onClick={trashRestore.run}>
         {TRASH_WORDS.restorePage}
       </Button>
     );
@@ -1442,7 +1442,7 @@ function EditorSurface({
       <Line
         actions={
           <>
-            <Button kind="danger" armed onClick={useNewer}>
+            <Button kind="remove" armed onClick={useNewer}>
               {EDITOR_WORDS.deleteMine}
             </Button>
             <Button onClick={() => setConfirming(false)}>Cancel</Button>
@@ -1455,7 +1455,7 @@ function EditorSurface({
       <Line
         actions={
           <>
-            <Button kind="primary" onClick={() => session?.keepMine()}>
+            <Button kind="main" onClick={() => session?.keepMine()}>
               {EDITOR_WORDS.keepMine}
             </Button>
             <Button onClick={() => setConfirming(true)}>{EDITOR_WORDS.useNewer}</Button>

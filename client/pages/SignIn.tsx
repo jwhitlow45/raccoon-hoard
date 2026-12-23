@@ -158,7 +158,7 @@ function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }
         )}
         <StatusLine message={error?.text ?? hint?.notice ?? null} drawn={error ? error.field === null : hint !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
         {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
-        <Button kind="primary" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
           Sign in
         </Button>
       </form>

@@ -590,7 +590,7 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
     <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{words}</p>
       {restore !== null && (
-        <Button kind="primary" aria-busy={busy || undefined} onClick={restore}>
+        <Button kind="main" aria-busy={busy || undefined} onClick={restore}>
           {TRASH_WORDS.restore}
         </Button>
       )}
@@ -720,7 +720,7 @@ function PageActions({
               {error}
             </p>
           )}
-      <Button kind="primary" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
+      <Button kind="main" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
         Change type
       </Button>
       <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: gap.between }}>

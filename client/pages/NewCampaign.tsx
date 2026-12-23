@@ -80,7 +80,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
           }
         />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Create campaign
         </Button>
       </form>

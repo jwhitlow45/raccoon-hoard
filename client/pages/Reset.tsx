@@ -171,7 +171,7 @@ function ResetForm({
         <TextField id="email" label="Email" type="email" autoComplete="username" readOnly value={info.email} />
         <NewPasswordField id="password" label="New password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Save password
         </Button>
       </form>

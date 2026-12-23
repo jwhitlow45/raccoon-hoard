@@ -53,7 +53,7 @@ export function InviteLink({ made, code, label, campaignName, primaryCopy, below
         <input id={id} ref={field} type="text" readOnly value={made.link} onFocus={(e) => e.currentTarget.select()} style={{ ...fieldStyle, fontFamily: font.mono }} />
       </Field>
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-        <Button ref={copyRef} kind={primaryCopy ? "primary" : "secondary"} onClick={() => void copy()}>
+        <Button ref={copyRef} kind={primaryCopy ? "main" : "act"} onClick={() => void copy()}>
           Copy link
         </Button>
         {canShare && <Button onClick={() => void share()}>Share</Button>}

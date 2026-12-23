@@ -70,7 +70,7 @@ function Leaving({ config, title, name, from }: { config: ServerConfig; title: s
     <Notice title={title} text={onTheWay(name)} tone="info">
       {trip.status}
       <NoticeActions>
-        <Button kind="primary" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
+        <Button kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
           Try again
         </Button>
         <Button onClick={() => closeQuestion()}>Cancel</Button>
@@ -96,7 +96,7 @@ function Over({ config, title, name, view, account }: { config: ServerConfig; ti
       {trip.status}
       <NoticeActions>
         {again && (
-          <Button kind="primary" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
+          <Button kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
             Try again
           </Button>
         )}
@@ -288,7 +288,7 @@ function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBu
         </div>
       )}
       <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-      <Button kind="primary" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
+      <Button kind="main" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
         Make a new account
       </Button>
     </form>
@@ -355,7 +355,7 @@ function LinkPerson({ name, account, view }: { name: string; account: Account; v
       <p style={{ ...muted, ...breaksAnywhere }}>{someoneElse(name)}</p>
       <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} />
       <NoticeActions>
-        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void link()}>
+        <Button kind="main" aria-busy={busy || undefined} onClick={() => void link()}>
           Link
         </Button>
         <Button onClick={() => !busy && closeQuestion()}>Cancel</Button>

@@ -59,7 +59,7 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
           {role === "dm" && (
             <>
               <StatusLine message={failed} drawn={failed !== null} statusRef={statusRef} />
-              <Button kind="primary" aria-busy={busy || undefined} onClick={() => void reopen()} style={{ alignSelf: "flex-start" }}>
+              <Button kind="main" aria-busy={busy || undefined} onClick={() => void reopen()} style={{ alignSelf: "flex-start" }}>
                 Reopen
               </Button>
             </>

@@ -39,7 +39,7 @@ export function AddImage({ close, choose, address = null }: { close: () => void;
     <>
       <p style={{ margin: 0, fontWeight: weight.strong, fontSize: font.body14 }}>{IMAGE_WORDS.addTitle}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-        <Button kind="primary" onClick={() => input.current?.click()}>
+        <Button kind="main" onClick={() => input.current?.click()}>
           {IMAGE_WORDS.choose}
         </Button>
         <Button onClick={close}>{IMAGE_WORDS.cancel}</Button>

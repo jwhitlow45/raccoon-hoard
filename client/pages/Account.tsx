@@ -177,7 +177,7 @@ function ProveHere({ proving, lapsed, wordsRef }: { proving: Proving; lapsed: bo
       {atProvider && (
         <>
           {trip.status}
-          <SsoButton kind={proof === "either" ? "secondary" : "primary"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
+          <SsoButton kind={proof === "either" ? "act" : "main"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
             Confirm with {name}
           </SsoButton>
           {proof === "either" && <OrLine>{SSO_WORDS.orCurrentPassword}</OrLine>}
@@ -340,7 +340,7 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
           <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
           {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
           <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-          <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
             Change email
           </Button>
         </form>
@@ -401,7 +401,7 @@ function NameCard({ account, session }: { account: AccountData; session: ScreenS
       <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (saved ? WORDS.nameSaved : null)} drawn={error ? error.field === null : saved} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Save
         </Button>
       </form>
@@ -503,7 +503,7 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
           <StatusLine message={error?.text ?? changed} drawn={error ? error.field === null : changed !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
           {/* A thief's link outlasts the password change, so the change points at it. With passwords off only a reset removes one. */}
           {changed !== null && link !== null && config.passwordLogin && <p style={{ ...muted, ...breaksAnywhere }}>{staysLinked(link.label, config.sso?.name ?? "")}</p>}
-          <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
             {hasPassword ? "Change password" : "Set password"}
           </Button>
         </form>
@@ -636,7 +636,7 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
           {field}
           {status}
           {trip.status}
-          <SsoButton kind="primary" type="submit" aria-busy={trip.busy || undefined}>
+          <SsoButton kind="main" type="submit" aria-busy={trip.busy || undefined}>
             Link {name}
           </SsoButton>
         </form>
@@ -799,7 +799,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
       {!confirming ? (
         <Button
           ref={openRef}
-          kind="danger"
+          kind="remove"
           onClick={() => {
             pressed.current = true;
             setConfirming(true);
@@ -819,7 +819,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
             {onlyDm && <OnlyDmWords campaigns={onlyDm} wordsRef={onlyDmRef} />}
             <div style={buttonRow}>
               {formShows(proof) && (
-                <Button kind="danger" armed type="submit" aria-busy={busy || undefined}>
+                <Button kind="remove" armed type="submit" aria-busy={busy || undefined}>
                   Delete my account
                 </Button>
               )}

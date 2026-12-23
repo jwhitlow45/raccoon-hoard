@@ -253,7 +253,7 @@ function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, a
   return (
     <>
       <div style={row}>
-        <Button ref={first} kind="primary" onClick={() => input.current?.click()}>
+        <Button ref={first} kind="main" onClick={() => input.current?.click()}>
           {IMAGE_WORDS.choose}
         </Button>
         <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
@@ -410,7 +410,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
         </p>
       )}
       <div style={row}>
-        <Button kind="primary" type="submit" aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined}>
           {COVER_WORDS.save}
         </Button>
         <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
@@ -482,7 +482,7 @@ function Describe({ first, initial, busy, error, save, cancel }: { first: (el: H
         </p>
       )}
       <div style={row}>
-        <Button kind="primary" type="submit" aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined}>
           {COVER_WORDS.save}
         </Button>
         <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>

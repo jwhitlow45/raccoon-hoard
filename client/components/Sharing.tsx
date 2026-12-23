@@ -463,7 +463,7 @@ export function AudiencePicker({
             </p>
           )}
           <div style={{ display: "flex", flexWrap: "wrap", gap: gap.within }}>
-            <Button kind="primary" disabled={what === null || !ready} aria-busy={state.busy || undefined} onClick={() => void share()} style={{ maxWidth: "100%" }}>
+            <Button kind="main" disabled={what === null || !ready} aria-busy={state.busy || undefined} onClick={() => void share()} style={{ maxWidth: "100%" }}>
               <HeldRoom inline room={ready ? [primary, ...choiceRoom(from, widestFirst, labelFor)] : [primary]} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
                 {what === null ? primary : labelFor(to)}
               </HeldRoom>

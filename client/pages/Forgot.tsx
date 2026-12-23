@@ -86,7 +86,7 @@ function ForgotForm({ onSent }: { onSent: () => void }) {
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
         <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-          <Button kind="primary" type="submit" aria-busy={busy || undefined}>
+          <Button kind="main" type="submit" aria-busy={busy || undefined}>
             Send reset link
           </Button>
           <Link href="/signin" style={linkTarget}>

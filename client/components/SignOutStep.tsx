@@ -16,7 +16,7 @@ export function SignOutStep({ titles, busy, onAnyway, onStay }: { titles: readon
     <div role="group" aria-label="Sign out" style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
       <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signOutStepWords(titles)}</p>
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
-        <Button kind="danger" armed onClick={onAnyway} aria-busy={busy || undefined}>
+        <Button kind="remove" armed onClick={onAnyway} aria-busy={busy || undefined}>
           Sign out anyway
         </Button>
         <Button onClick={onStay}>Stay</Button>

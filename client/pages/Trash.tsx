@@ -186,7 +186,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                     <Button aria-busy={busy.get(row.id) === "restore" || undefined} onClick={() => void act(row, "restore")}>
                       {TRASH_WORDS.restore}
                     </Button>
-                    <Button kind="danger" aria-expanded={step === row.id} onClick={() => setStep(step === row.id ? null : row.id)}>
+                    <Button kind="remove" aria-expanded={step === row.id} onClick={() => setStep(step === row.id ? null : row.id)}>
                       {TRASH_WORDS.deleteNow}
                     </Button>
                   </div>
@@ -198,7 +198,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                     {deleteNowWords(row.title)}
                   </p>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
-                    <Button kind="danger" armed aria-busy={busy.get(row.id) === "delete" || undefined} onClick={() => void act(row, "delete")}>
+                    <Button kind="remove" armed aria-busy={busy.get(row.id) === "delete" || undefined} onClick={() => void act(row, "delete")}>
                       {TRASH_WORDS.deleteForGood}
                     </Button>
                     <Button onClick={() => setStep(null)}>Cancel</Button>

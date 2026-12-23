@@ -240,7 +240,7 @@ function EmailForm({ invite, config, siteKey, onGone, onSent }: { invite: string
         )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
         {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
-        <Button kind="primary" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
           Send sign-up link
         </Button>
       </form>
@@ -319,7 +319,7 @@ function InviteForm({ invite, config, onGone }: { invite: string; config: Server
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
         <NewPasswordField id="password" label="Password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Create account
         </Button>
       </form>
@@ -536,7 +536,7 @@ function CampaignForm({
         )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
         {/* Not disabled while waiting: a check that errors out must not leave the person stuck. */}
-        <Button kind="primary" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind="main" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
           {config.email ? "Send sign-up link" : "Create account"}
         </Button>
       </form>

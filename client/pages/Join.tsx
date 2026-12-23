@@ -283,7 +283,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
               <>
                 {source.kind === "code" && checkWidget}
                 {status}
-                <Button kind="primary" aria-busy={busy || flow.pending !== null || undefined} onClick={() => step(pressJoin(flowRef.current, turnstile))} style={{ alignSelf: "flex-start" }}>
+                <Button kind="main" aria-busy={busy || flow.pending !== null || undefined} onClick={() => step(pressJoin(flowRef.current, turnstile))} style={{ alignSelf: "flex-start" }}>
                   Join campaign
                 </Button>
               </>
@@ -361,7 +361,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
         />
         {checkWidget}
         {view.status !== "failed" && status}
-        <Button kind={view.status === "failed" ? "secondary" : "primary"} type="submit" aria-busy={busy || flow.pending !== null || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button kind={view.status === "failed" ? "act" : "main"} type="submit" aria-busy={busy || flow.pending !== null || undefined} style={{ alignSelf: "flex-start" }}>
           Continue
         </Button>
       </form>
