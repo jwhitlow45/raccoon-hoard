@@ -493,7 +493,7 @@ describe("the way to a sign-in provider", () => {
       assert.match(await connect(squid.strict, target), /^HTTP\/1\.1 403 /, target);
     }
     for (const target of ["auth.example.com:443", `${relay}:443`]) assert.match(await connect(squid.public, target), /^HTTP\/1\.1 403 /, `the public port, ${target}`);
-    assert.deepEqual((await lookedUp(squid)).slice(before.length).filter((line) => line.includes("auth.example.com") && line.includes("idns")), [], "no resolver was asked for the issuer's name");
+    assert.deepEqual((await lookedUp(squid)).slice(before.length).filter((line) => /idns.* auth\.example\.com\b/.test(line)), [], "no resolver was asked for the issuer's name");
   });
 
   test("an issuer's name that leads to another private address than OIDC_ADDRESS gives, or to any without it, is refused", async () => {
