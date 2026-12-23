@@ -1,6 +1,6 @@
 import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
 import { breaksAnywhere } from "./Form.tsx";
-import { color, font, gap, layout, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { cardPadding, color, font, gap, layout, leading, radius, space, touch, weight } from "../lib/theme.ts";
 
 /*
  * The one place a signed-in page takes its width and its place in the
@@ -99,7 +99,7 @@ export function Banner({ label, narrow, children }: { label: string; narrow: boo
   const card = (
     <section
       aria-label={label}
-      style={{ boxSizing: "border-box", flex: "1 1 0", minWidth: 0, maxWidth: widest, padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between }}
+      style={{ boxSizing: "border-box", flex: "1 1 0", minWidth: 0, maxWidth: widest, padding: cardPadding, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between }}
     >
       {children}
     </section>
