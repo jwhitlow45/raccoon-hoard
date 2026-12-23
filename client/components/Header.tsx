@@ -77,7 +77,7 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
                     {crumb.words}
                   </span>
                 ) : (
-                  <Link data-crumb="" href={crumb.href} style={{ ...crumbText, ...stepTarget(i === steps.length - 1) }}>
+                  <Link data-crumb="" data-hangs="" href={crumb.href} style={{ ...crumbText, ...stepTarget(i === steps.length - 1) }}>
                     {crumb.words}
                   </Link>
                 )}
