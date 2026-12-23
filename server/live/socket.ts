@@ -355,18 +355,27 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
 
     // Bytes received since the last whole message, counted as they arrive,
     // before ws reads them, so no fragment or control frame resets the
-    // count, and cut past the bound (D-261223-103). A whole message sets it
-    // to what ws holds behind it, which counts toward the next.
+    // count (D-261223-103). A whole message sets it to what ws holds behind
+    // it, which counts toward the next. The bound is judged once ws has read
+    // the chunk, since ws emits its messages as it reads, so whole messages
+    // that arrive together in one read never count toward it, as an honest
+    // tab's do when its network hands them over at once.
     const connection = req.raw.socket;
     let received = 0;
     const counted = (chunk: Buffer) => {
       received += chunk.length;
+    };
+    const judged = () => {
       if (received <= RECEIVED_BYTES || s.closing) return;
       log.warn({ ...ids(), bytes: received }, "socket received too much");
       cut(s, CLOSE.tooBig);
     };
     connection.prependListener("data", counted);
-    ws.once("close", () => connection.removeListener("data", counted));
+    connection.on("data", judged);
+    ws.once("close", () => {
+      connection.removeListener("data", counted);
+      connection.removeListener("data", judged);
+    });
 
     // Pings and pongs count in the frame rate as messages do, until the
     // socket closes. Fragments raise no event, so `maxFragments` holds them.

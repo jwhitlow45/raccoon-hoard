@@ -5,7 +5,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import WebSocket from "ws";
-import { CLOSE, HELLO_MS, livePath, MAX_FRAME_BYTES } from "#shared/live/limits.ts";
+import { CLOSE, HELLO_MS, livePath, MAX_FRAME_BYTES, RECEIVED_BYTES } from "#shared/live/limits.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, ORIGIN, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
@@ -158,7 +158,26 @@ describe("received bytes", () => {
     assert.ok(closed, "the socket is cut");
     await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
     const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
-    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: CLOSE.tooBig }, "cut with no close frame, the server's code in the log");
+    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: CLOSE.tooBig }, "cut with no close frame, the server's code kept apart");
+  });
+
+  test("whole messages that arrive together in one network read pass however many bytes they carry, and only what follows the last counts", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    clock += 60_000;
+    // Six pings, each padded to the frame's bound, 24 KiB in one write, so one read carries three times the bound.
+    // Then a message's first fragment and pongs to just under the bound, a margin left for pongs to the server's pings.
+    const ping = Buffer.from(`{"t":"ping"}${" ".repeat(MAX_FRAME_BYTES - 12 - 8)}`);
+    const first = frame(TEXT, Buffer.from("{"), false);
+    const pong = frame(PONG, Buffer.alloc(125, 0x70));
+    const pongs = Math.floor((RECEIVED_BYTES - 256 - first.length) / pong.length);
+    rawOf(s).write(Buffer.concat([...Array.from({ length: 6 }, () => frame(TEXT, ping)), first, ...Array.from({ length: pongs }, () => pong)]));
+    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length === 6);
+    await quiet();
+    assert.equal(s.ws.readyState, WebSocket.OPEN);
+    assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account), "no whole message counts toward the bound");
+    rawOf(s).write(Buffer.concat(Array.from({ length: 3 }, () => pong)));
+    assert.equal((await s.closed).code, 1006, "past the bound it is cut");
   });
 
   test("whole messages pass however many, and a message's second fragment closes 1008, ws's own", async () => {
