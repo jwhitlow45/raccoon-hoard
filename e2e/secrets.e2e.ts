@@ -524,7 +524,7 @@ describe("a former DM's copies, and a preview", () => {
       await sleep(500);
       const before = await records(page);
       await press(LAPTOP, page.getByRole("button", { name: "Page actions" }));
-      await press(LAPTOP, page.getByRole("button", { name: "Preview as…" }));
+      await press(LAPTOP, page.getByRole("button", { name: "Preview as", exact: true }));
       const list = page.getByRole("group", { name: "Preview as" });
       await press(LAPTOP, list.getByRole("button", { name: "Preview as Bree", exact: true }));
       await page.getByRole("region", { name: "Preview" }).waitFor();

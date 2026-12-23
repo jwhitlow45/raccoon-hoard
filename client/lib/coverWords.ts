@@ -12,6 +12,8 @@ import { pageRefusal } from "./pageWords.ts";
 export const COVER_WORDS = {
   cover: "Cover",
   add: "Add a cover",
+  /** In the page's menu, where the dots say that it asks for a picture first. */
+  addLine: "Add a cover…",
   change: "Change cover",
   move: "Move",
   description: "Description",

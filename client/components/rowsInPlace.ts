@@ -167,6 +167,25 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
     moved();
     presses.cameUp();
   }, [open, moved]);
+  useHeightMoves(open, content, moved);
+  return guard;
+}
+
+/**
+ * The guard of a menu that hangs over the page beside its button, as the
+ * props of its box. A menu comes up clear of the finger that opened it, so
+ * its lines count at once. Only a line that opens or shuts a step, a list
+ * that has loaded and a refusal that comes or goes move the lines under
+ * them, and each changes the height of `box`. What lies behind isn't
+ * guarded as it closes, since a press on the page is what closes it.
+ */
+export function useMenuGuard(open: boolean, box: RefObject<HTMLElement | null>): Guard {
+  const { guard, moved } = useMoves();
+  useHeightMoves(open, box, moved);
+  return guard;
+}
+
+function useHeightMoves(open: boolean, content: RefObject<HTMLElement | null> | undefined, moved: () => void): void {
   useLayoutEffect(() => {
     const box = content?.current;
     if (!open || !box) return;
@@ -179,7 +198,6 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
     sizes.observe(box);
     return () => sizes.disconnect();
   }, [open, content, moved]);
-  return guard;
 }
 
 const WINDOW = "window";

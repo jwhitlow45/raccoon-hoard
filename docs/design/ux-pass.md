@@ -280,6 +280,20 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **A link is a real link,** so it opens in a new tab when asked to, also
   where a whole row taps.
 
+**A menu is a list of lines.** The page's, a cover's and the account's are
+one part, `Menu.tsx`: lines 44 px tall that touch, each with its sign, its
+words on one shared edge and, where it opens more or goes elsewhere, its
+arrow at the end. One line in it sets apart what takes something away.
+
+- It hangs over the page, under what opened it, so opening it moves nothing.
+  What a line asks for opens right under that line. For half a second after
+  the lines under it have moved, none of them takes a tap (`useMenuGuard()`).
+- It closes on Escape, which gives the focus back, on a tap beside it, as the
+  focus leaves it, and on an Android phone's Back, which then stays on the
+  page. A browser without `CloseWatcher` leaves the page, as from anywhere.
+- It is plain buttons and links and no `role="menu"`, which would take the
+  arrow keys and leave Tab out.
+
 **Every kind has the same states.**
 
 - **Under a mouse** a box gets a brighter edge and a kind without a box the

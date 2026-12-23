@@ -460,7 +460,7 @@ describe("an open page and list follow the campaign", () => {
       assert.equal(await title.count(), 0);
       // An archived campaign stays readable, so its DM may still preview it, and the menu holds that read alone.
       await page.getByRole("button", { name: "Page actions" }).click();
-      await page.getByRole("button", { name: "Preview as…" }).waitFor();
+      await page.getByRole("button", { name: "Preview as", exact: true }).waitFor();
       assert.equal(await page.getByRole("group", { name: "Page actions" }).getByRole("button").count(), 1);
       await page.getByRole("button", { name: "Page actions" }).click();
       await shownAgain(list);

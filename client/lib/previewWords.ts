@@ -7,8 +7,8 @@ import type { PreviewAs } from "./preview.ts";
  */
 
 export const PREVIEW_WORDS = {
-  menu: "Preview as…",
-  list: "Preview as",
+  /** The page menu's line, and the name of the list it opens under itself. */
+  menu: "Preview as",
   viewer: "A Viewer",
   viewerDetail: "what the party sees",
   noPlayers: "No players yet. Preview as a Viewer to see what the party sees.",

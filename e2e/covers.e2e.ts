@@ -455,7 +455,7 @@ function markerAt(x: number, y: number): RegExp {
 /** The page's own menu's **Add a cover**. */
 async function addCover(page: Page, size: Size): Promise<Locator> {
   await press(size, page.getByRole("button", { name: "Page actions" }));
-  const add = page.getByRole("group", { name: "Page actions" }).getByRole("button", { name: "Add a cover", exact: true });
+  const add = page.getByRole("group", { name: "Page actions" }).getByRole("button", { name: "Add a cover…", exact: true });
   await add.waitFor();
   return add;
 }
@@ -778,7 +778,7 @@ describe("offline, a paste, a refusal and a preview", () => {
       await page.reload();
       await headerCover(page).waitFor();
       await page.getByRole("button", { name: "Page actions" }).click();
-      await page.getByRole("button", { name: "Preview as…" }).click();
+      await page.getByRole("button", { name: "Preview as", exact: true }).click();
       await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: "Preview as Bree", exact: true }).click();
       await waitFor("the previewed cover", async () => /[?&]preview=/.test((await headerCover(page).locator("img").getAttribute("src").catch(() => null)) ?? "") || null);
       const srcset = (await headerCover(page).locator("img").getAttribute("srcset")) ?? "";
@@ -1109,7 +1109,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
       };
       await page.getByRole("button", { name: "Page actions" }).focus();
       await page.keyboard.press("Enter");
-      await tabTo("BUTTON Add a cover");
+      await tabTo("BUTTON Add a cover…");
       await page.keyboard.press("Enter");
       await sheet(page, "Add a cover").waitFor();
       await tabTo("BUTTON The harbor at dusk");
@@ -1524,7 +1524,7 @@ describe("flows end to end", () => {
       // Previews as Bree and as a Viewer show the banner with the viewer in its address.
       for (const who of ["Preview as Bree", "Preview as a Viewer, what the party sees"]) {
         await page.getByRole("button", { name: "Page actions" }).click();
-        await page.getByRole("button", { name: "Preview as…" }).click();
+        await page.getByRole("button", { name: "Preview as", exact: true }).click();
         await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: who, exact: true }).click();
         await waitFor(`${who}'s banner`, async () => /[?&]preview=/.test((await headerCover(page).locator("img").getAttribute("src").catch(() => null)) ?? "") || null);
         assert.equal(await page.getByRole("button", { name: "Cover", exact: true }).count(), 0);

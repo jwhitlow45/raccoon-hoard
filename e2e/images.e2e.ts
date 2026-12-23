@@ -1119,7 +1119,7 @@ describe("flows end to end", () => {
       // Previews as Bree and as a Viewer name the viewer in each picture's address.
       for (const who of ["Preview as Bree", "Preview as a Viewer, what the party sees"]) {
         await page.getByRole("button", { name: "Page actions" }).click();
-        await page.getByRole("button", { name: "Preview as…" }).click();
+        await page.getByRole("button", { name: "Preview as", exact: true }).click();
         await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: who, exact: true }).click();
         await waitFor(`${who}'s pictures`, async () => {
           const srcs = await page.locator(".hoard-image-picture").evaluateAll((els) => els.map((el) => el.getAttribute("src") ?? ""));

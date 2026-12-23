@@ -1,19 +1,19 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { useCopies } from "../lib/device.ts";
 import { navigate } from "../lib/navigation.ts";
-import { inLayout, screenWidth } from "../lib/scale.ts";
+import { inLayout } from "../lib/scale.ts";
 import { signOutDevice } from "../lib/signOut.ts";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, space, touch, weight } from "../lib/theme.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
-import { Spinner } from "./Button.tsx";
 import { breaksAnywhere } from "./Form.tsx";
 import { FIRST_TO_SHRINK } from "./Header.tsx";
-import { Link } from "./Link.tsx";
+import { MENU_WORDS_EDGE, menuBox, MenuLine, MenuLink, MenuWords, UNDER_BUTTON, useClosesOutside } from "./Menu.tsx";
 import { OpenButton } from "./OpenButton.tsx";
+import { useMenuGuard } from "./rowsInPlace.ts";
 import { SignOutStep } from "./SignOutStep.tsx";
 
 /**
@@ -60,7 +60,7 @@ export function AccountMenu({ account }: { account: Account }) {
   /** Below the button, its right edge on the button's, at least 12 px inside the window. */
   function placeUnderButton() {
     const box = button.current?.getBoundingClientRect();
-    if (box) setPlace({ top: inLayout(box.bottom + window.scrollY) + space(1.5), right: Math.max(space(3), inLayout(document.documentElement.clientWidth - box.right)) });
+    if (box) setPlace({ top: inLayout(box.bottom + window.scrollY) + UNDER_BUTTON, right: Math.max(space(3), inLayout(document.documentElement.clientWidth - box.right)) });
   }
 
   useEffect(() => {
@@ -74,28 +74,12 @@ export function AccountMenu({ account }: { account: Account }) {
       width = window.innerWidth;
       placeUnderButton();
     };
-    const elsewhere = (target: EventTarget | null) => !panel.current?.contains(target as Node) && !button.current?.contains(target as Node);
-    // A tap elsewhere puts focus where it landed, so it closes without taking focus back.
-    const outside = (e: PointerEvent) => {
-      if (elsewhere(e.target)) setOpen(false);
-    };
-    const focusMoved = (e: FocusEvent) => {
-      if (elsewhere(e.target)) setOpen(false);
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close(true);
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", focusMoved);
-    document.addEventListener("keydown", escape);
     window.addEventListener("resize", resized);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", focusMoved);
-      document.removeEventListener("keydown", escape);
-      window.removeEventListener("resize", resized);
-    };
+    return () => window.removeEventListener("resize", resized);
   }, [open]);
+  // A tap elsewhere puts focus where it landed, so it closes without taking focus back.
+  useClosesOutside(open, panel, button, () => setOpen(false));
+  const guard = useMenuGuard(open, panel);
 
   function toggle() {
     if (open) {
@@ -157,49 +141,34 @@ export function AccountMenu({ account }: { account: Account }) {
         createPortal(
           <div
             ref={panel}
+            {...guard}
             id={id}
             onKeyDown={tabOut}
             style={{
-              position: "absolute",
+              ...menuBox,
               top: place.top,
               right: place.right,
-              zIndex: 10,
-              width: `min(280px, calc(${screenWidth(100)} - ${space(6)}px))`,
-              boxSizing: "border-box",
-              padding: space(2),
-              borderRadius: radius.md,
-              border: `1px solid ${color.border}`,
-              background: color.surfaceRaised,
-              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.4)",
-              display: "flex",
-              flexDirection: "column",
-              gap: space(1),
             }}
           >
-            <div style={{ padding: `${space(2)}px ${space(2.5)}px`, display: "flex", flexDirection: "column", gap: 2, ...breaksAnywhere }}>
+            <div style={{ padding: `${space(2)}px ${space(2.5)}px ${space(2)}px ${MENU_WORDS_EDGE}px`, display: "flex", flexDirection: "column", gap: 2, ...breaksAnywhere }}>
               <span style={{ fontWeight: weight.strong }}>{account.displayName}</span>
               <span style={{ color: color.textMuted, fontSize: font.small }}>{account.email}</span>
             </div>
-            <Link href="/campaigns" onClick={() => close(true)} style={menuItem}>
+            <MenuLink sign={null} href="/campaigns" onClick={() => close(true)}>
               Your campaigns
-            </Link>
-            <Link href="/account" onClick={() => close(true)} style={menuItem}>
+            </MenuLink>
+            <MenuLink sign={null} href="/account" onClick={() => close(true)}>
               Account
-            </Link>
-            <button ref={signOut} type="button" onClick={() => void signOutNow(false)} aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} style={menuItem}>
+            </MenuLink>
+            <MenuLine ref={signOut} sign="log-out" onClick={() => void signOutNow(false)} aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={(busy && !asking) || undefined} doing={DOING.signOut}>
               Sign out
-              {busy && !asking && <Spinner size={16} doing={DOING.signOut} />}
-            </button>
+            </MenuLine>
             {asking && (
               <div style={{ padding: `0 ${space(2.5)}px ${space(2)}px` }}>
                 <SignOutStep inside titles={copies.map((c) => c.title)} busy={busy} opener={signOut} onAnyway={() => void signOutNow(true)} onStay={() => setAsking(false)} />
               </div>
             )}
-            {failed && (
-              <p role="status" style={{ margin: 0, padding: `0 ${space(2.5)}px ${space(2)}px`, color: color.dangerText }}>
-                {failed}
-              </p>
-            )}
+            {failed && <MenuWords tone="refused">{failed}</MenuWords>}
           </div>,
           // Last in the app's root, which gives it the interface's size.
           document.getElementById("root") ?? document.body,
@@ -215,21 +184,3 @@ function focusableAfter(from: HTMLElement, skip: HTMLElement): HTMLElement | und
   const all = [...document.querySelectorAll<HTMLElement>(FOCUSABLE)];
   return all.slice(all.indexOf(from) + 1).find((el) => !skip.contains(el) && el.tabIndex >= 0);
 }
-
-const menuItem: CSSProperties = {
-  cursor: "pointer",
-  display: "flex",
-  alignItems: "center",
-  gap: space(2),
-  minHeight: touch,
-  padding: `0 ${space(2.5)}px`,
-  borderRadius: radius.sm,
-  border: 0,
-  background: "transparent",
-  color: color.text,
-  fontSize: font.body14,
-  fontWeight: weight.strong,
-  textAlign: "left",
-  textDecoration: "none",
-  whiteSpace: "nowrap",
-};

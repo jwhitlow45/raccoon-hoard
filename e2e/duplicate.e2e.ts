@@ -191,9 +191,9 @@ describe("Duplicate, end to end", () => {
       try {
         await editorReady(page);
         const group = await pageActions(page, size);
-        // Section 8's order for a DM: Preview as…, Add a cover while the page has none (docs/design/m4b-covers.md, section 8),
-        // Duplicate, Change type, Delete page.
-        assert.deepEqual(await group.getByRole("button").allTextContents(), ["Preview as…", "Add a cover", "Duplicate", "Change type", "Delete page"]);
+        // Section 8's order for a DM: Preview as, Add a cover while the page has none (docs/design/m4b-covers.md, section 8),
+        // Duplicate, Change type, whose button waits for another type, Delete page.
+        assert.deepEqual(await group.getByRole("button").allTextContents(), ["Preview as", "Add a cover…", "Duplicate", "Delete page"]);
         await layoutOk(page, size, "duplicate-menu");
 
         await press(size, group.getByRole("button", { name: "Duplicate", exact: true }));
@@ -280,8 +280,7 @@ describe("Duplicate, end to end", () => {
       assert.equal(await busy.getAttribute("aria-disabled"), null, "busy is not off");
       await page.locator("[data-hoard-working]").filter({ hasText: "Duplicating" }).waitFor({ state: "attached" });
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
-      assert.equal(await group.getByRole("button", { name: "Change type", exact: true }).isDisabled(), true);
-      assert.equal(await group.getByRole("button", { name: "Preview as…", exact: true }).isDisabled(), true, "no preview starts under a copy");
+      assert.equal(await group.getByRole("button", { name: "Preview as", exact: true }).isDisabled(), true, "no preview starts under a copy");
       // The menu closed and opened again still shows the copy busy, and a second tap asks for no second copy.
       await page.getByRole("button", { name: "Page actions" }).click();
       await group.waitFor({ state: "detached" });

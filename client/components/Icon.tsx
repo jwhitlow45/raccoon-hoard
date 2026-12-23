@@ -17,7 +17,7 @@ import { MARK_SHAPES, type Shape } from "./markIcons.ts";
  * on hover, on keyboard focus and on a long press (editor/useTooltip.tsx),
  * since a phone has no hover.
  */
-export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | "loader-circle" | SignName | BarIconName;
+export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | "loader-circle" | SignName | MenuSignName | BarIconName;
 
 /**
  * The signs that say what a control does before it is tapped
@@ -29,6 +29,9 @@ export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off
  * what opens here, right at what goes elsewhere and left at the way back.
  */
 export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "arrow-left";
+
+/** The signs of a menu's lines (Menu.tsx) beside those above: two sheets for a copy, three shapes for the type, arrows out for the part of a picture in view, and lines of words. */
+export type MenuSignName = "copy" | "shapes" | "move" | "text";
 
 /** The formatting bar's icons, one for each of its buttons. */
 export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus" | "lock";
@@ -129,6 +132,36 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <path d="m12 19-7-7 7-7" />
       <path d="M19 12H5" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </>
+  ),
+  shapes: (
+    <>
+      <path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <circle cx="17.5" cy="17.5" r="3.5" />
+    </>
+  ),
+  move: (
+    <>
+      <path d="M12 2v20" />
+      <path d="m15 19-3 3-3-3" />
+      <path d="m19 9 3 3-3 3" />
+      <path d="M2 12h20" />
+      <path d="m5 9-3 3 3 3" />
+      <path d="m9 5 3-3 3 3" />
+    </>
+  ),
+  text: (
+    <>
+      <path d="M15 18H3" />
+      <path d="M17 6H3" />
+      <path d="M21 12H3" />
     </>
   ),
   // Before the words of what is on its way (Button.tsx).

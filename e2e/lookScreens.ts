@@ -324,7 +324,7 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
     screen: "page",
     async open(page) {
       await press(page, "Page actions");
-      await page.getByRole("button", { name: "Preview as…" }).waitFor();
+      await page.getByRole("button", { name: "Preview as" }).waitFor();
     },
   },
   {
@@ -332,7 +332,7 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
     screen: "page",
     async open(page) {
       await press(page, "Page actions");
-      await press(page, "Preview as…");
+      await press(page, "Preview as");
       await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: /Viewer/ }).waitFor();
     },
   },

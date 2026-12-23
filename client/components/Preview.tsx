@@ -1,14 +1,15 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, getMembers } from "../lib/api.ts";
 import { endPreview, startPreview, type PreviewAs } from "../lib/preview.ts";
 import { bannerWords, PREVIEW_WORDS, rowName } from "../lib/previewWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, gap, leading, space, weight } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
+import { MenuLine, MenuWords } from "./Menu.tsx";
 import { PageNews } from "./PageColumn.tsx";
 
 /*
@@ -43,7 +44,7 @@ export function PreviewBanner({ as }: { as: PreviewAs }) {
       }}
     >
       <span aria-hidden="true" style={{ flex: "0 0 auto", display: "inline-flex", color: color.crest }}>
-        <Icon name="eye" size={18} />
+        <Icon name="user" size={18} />
       </span>
       <p role="status" data-words="" style={{ margin: 0, flex: "1 1 220px", minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
         {bannerWords(as)}
@@ -59,30 +60,29 @@ export function PreviewBanner({ as }: { as: PreviewAs }) {
 type Players = { status: "loading" } | { status: "ready"; players: CampaignMember[] } | { status: "failed"; error: unknown };
 
 /**
- * **Preview as…** in a DM's page menu, which opens the list: each Player
- * by display name, then **A Viewer** for what the party sees, the row under
- * the pointer or the keyboard's focus drawn as the area's primary action.
- * The Players come from the members route, read again each time the list
- * opens, as the audience picker reads them. Choosing one puts the tab in
- * preview, on the screen it shows. `disabled` holds it while a copy of the
- * page is under way, which would otherwise be made during the preview
- * (section 5.4).
+ * **Preview as** in a DM's page menu, a line that opens the list right
+ * under itself: each Player by display name, then **A Viewer** for what the
+ * party sees, all alike, since nobody is chosen yet. The Players come from
+ * the members route, read again each time the list opens, as the audience
+ * picker reads them. Choosing one puts the tab in preview, on the screen it
+ * shows. `disabled` holds it while a copy of the page is under way, which
+ * would otherwise be made during the preview (section 5.4).
  */
 export function PreviewAsMenu({ campaignId, chosen, disabled = false }: { campaignId: string; chosen: () => void; disabled?: boolean }) {
-  const [open, setOpen] = useState(false);
+  const [asked, setAsked] = useState(false);
+  const open = asked && !disabled;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
-      <Button aria-expanded={open && !disabled} aria-controls="preview-as" disabled={disabled} onClick={() => setOpen(!open)} style={{ alignSelf: "flex-start" }}>
+    <>
+      <MenuLine sign="user" end={<Icon name={open ? "chevron-up" : "chevron-down"} size={16} />} aria-expanded={open} aria-controls="preview-as" disabled={disabled} onClick={() => setAsked(!open)}>
         {PREVIEW_WORDS.menu}
-      </Button>
-      {open && !disabled && <PreviewAsList campaignId={campaignId} chosen={chosen} />}
-    </div>
+      </MenuLine>
+      {open && <PreviewAsList campaignId={campaignId} chosen={chosen} />}
+    </>
   );
 }
 
 function PreviewAsList({ campaignId, chosen }: { campaignId: string; chosen: () => void }) {
   const [players, setPlayers] = useState<Players>({ status: "loading" });
-  const [lit, setLit] = useState(0);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
@@ -110,72 +110,38 @@ function PreviewAsList({ campaignId, chosen }: { campaignId: string; chosen: () 
     window.scrollTo(0, 0);
   };
   return (
-    <div id="preview-as" role="group" aria-labelledby="preview-as-title" style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
-      <h2 id="preview-as-title" style={{ margin: 0, fontSize: font.small, fontWeight: weight.strong, color: color.textMuted }}>
-        {PREVIEW_WORDS.list}
-      </h2>
-      {players.status === "loading" && (
-        <p role="status" style={muted}>
-          {PREVIEW_WORDS.loading}
-        </p>
-      )}
+    <div id="preview-as" role="group" aria-label={PREVIEW_WORDS.menu} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+      {players.status === "loading" && <MenuWords>{PREVIEW_WORDS.loading}</MenuWords>}
       {players.status === "failed" && (
         <>
-          <p role="status" style={{ ...muted, color: color.dangerText }}>
-            {commonWords(players.error)}
-          </p>
-          <Button onClick={() => setAttempt((n) => n + 1)} style={{ alignSelf: "flex-start" }}>
+          <MenuWords tone="refused">{commonWords(players.error)}</MenuWords>
+          <MenuLine sign={null} onClick={() => setAttempt((n) => n + 1)}>
             Try again
-          </Button>
+          </MenuLine>
         </>
       )}
-      {players.status === "ready" && players.players.length === 0 && <p style={muted}>{PREVIEW_WORDS.noPlayers}</p>}
+      {players.status === "ready" && players.players.length === 0 && <MenuWords>{PREVIEW_WORDS.noPlayers}</MenuWords>}
       {players.status === "ready" && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          {rows.map((as, i) => (
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", minWidth: 0 }}>
+          {rows.map((as) => (
             <li key={as.kind === "party" ? "party" : as.id} style={{ minWidth: 0 }}>
-              <button type="button" aria-label={rowName(as)} onClick={() => choose(as)} onMouseEnter={() => setLit(i)} onFocus={() => setLit(i)} style={row(i === lit)}>
+              {/* A long name ends in an ellipsis, and the button's name keeps it whole. */}
+              <MenuLine sign={null} end={<Icon name="chevron-right" size={16} />} wraps={as.kind === "party"} aria-label={rowName(as)} onClick={() => choose(as)}>
                 {as.kind === "party" ? (
-                  <span style={label}>
+                  <>
                     {PREVIEW_WORDS.viewer}
-                    <span style={{ color: i === lit ? color.ink : color.textMuted }}> · {PREVIEW_WORDS.viewerDetail}</span>
-                  </span>
+                    <span style={{ color: color.textMuted, fontWeight: weight.regular }}> · {PREVIEW_WORDS.viewerDetail}</span>
+                  </>
                 ) : (
-                  <span style={label}>{as.name}</span>
+                  as.name
                 )}
-              </button>
+              </MenuLine>
             </li>
           ))}
         </ul>
       )}
     </div>
   );
-}
-
-const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" };
-
-/** A row's name keeps to one line, a long one ending in an ellipsis, and the button's name keeps it whole. */
-const label: CSSProperties = { display: "block", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
-
-function row(lit: boolean): CSSProperties {
-  return {
-    cursor: "pointer",
-    display: "flex",
-    alignItems: "center",
-    width: "100%",
-    boxSizing: "border-box",
-    minHeight: touch,
-    padding: `0 ${space(3)}px`,
-    borderRadius: radius.md,
-    border: `1px solid ${lit ? color.crest : color.border}`,
-    background: lit ? color.crest : color.surface,
-    color: lit ? color.ink : color.text,
-    fontFamily: "inherit",
-    fontSize: "inherit",
-    fontWeight: lit ? weight.strong : weight.regular,
-    textAlign: "left",
-    minWidth: 0,
-  };
 }
 
 /** The line over the DM's view once the server ended a preview, as when its Player left, until the page moves. */

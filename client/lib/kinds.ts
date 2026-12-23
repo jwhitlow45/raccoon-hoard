@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { KIND_SIZES, type KindColors, type KindLook, type KindName, type KindState, kindLooks } from "./kindLooks.ts";
-import { color, space } from "./theme.ts";
+import { color, space, weight } from "./theme.ts";
 
 /*
  * The app's own kinds of control (docs/design/ux-pass.md, section 6): the
@@ -38,7 +38,19 @@ const { open } = kindLooks(KIND_COLORS, { side: space(3) });
 
 export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open };
 
-const nameOf = new Map(Object.entries(kinds).map(([name, look]) => [look, name]));
+/** A menu's signs are drawn this large. */
+export const MENU_SIGN = 18;
+
+/**
+ * The lines of a menu, an Act or a Remove. A menu's box has the raised
+ * fill, on which the raised fill of a line under a mouse would not show, so
+ * the lines take the patch there. Their words are as strong as a button's.
+ */
+const inMenu = kindLooks({ ...KIND_COLORS, fill: color.patch }, { side: space(2.5) - 1 });
+const strong = (look: KindLook): KindLook => ({ ...look, box: { ...look.box, fontWeight: weight.strong } });
+export const menuLines = { actLine: strong(inMenu.actLine), removeLine: strong(inMenu.removeLine) } as const;
+
+const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines)].map(([name, look]) => [look, name]));
 
 /** A state of kindLooks.ts, or armed or chosen while a tap is on its way. */
 export type DrawnState = KindState | "busyArmed" | "busyChosen";

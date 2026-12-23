@@ -488,10 +488,12 @@ describe("a page", () => {
           }));
         };
         await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
-        const at = await places();
         const kinds = await type.locator("option").evaluateAll((options: Array<{ value: string }>) => options.map((o) => o.value));
         assert.ok(kinds.length > 5);
-        for (const kind of [...kinds, "person"]) {
+        // Another type opens the step, which then has the room of the longest one.
+        await type.selectOption("lore");
+        const at = await places();
+        for (const kind of kinds.filter((kind) => kind !== "person")) {
           await type.selectOption(kind);
           assert.deepEqual(await places(), at, kind);
         }
@@ -503,9 +505,42 @@ describe("a page", () => {
     });
   }
 
-  // On a laptop Change type stands at the left and Delete page at the right, so neither comes up under a tap on the other.
-  for (const size of [SMALL, PHONE]) {
-    test(`a double tap on Change type, whose first takes the line of a refusal away and brings Delete page up, deletes nothing, at ${size.width} px`, async () => {
+  test("a tap on Duplicate as the players of Preview as come in above it starts no preview and copies nothing, on a phone", async () => {
+    const w = await table();
+    await addMember(w.id, (await signedUpAccount(server, { displayName: "Bree" })).email, "player");
+    const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const { context, page, asked } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await context.route("**/members", (route) => void held.then(() => route.continue()));
+      await press(PHONE, page.getByRole("button", { name: "Page actions" }));
+      const actions = page.getByRole("group", { name: "Page actions" });
+      await press(PHONE, actions.getByRole("button", { name: "Preview as", exact: true }));
+      const copy = actions.getByRole("button", { name: "Duplicate", exact: true });
+      await copy.tap({ trial: true });
+      const spot = await spotOf(copy);
+      const player = actions.getByRole("button", { name: "Bree", exact: true });
+      await holdClock(page);
+      release();
+      await player.waitFor();
+      const box = (await player.boundingBox())!;
+      const next = (await actions.getByRole("button", { name: /^A Viewer/ }).boundingBox())!;
+      assert.ok(spot.y > box.y && spot.y < next.y + next.height, `the players come in under the finger (${JSON.stringify({ spot, box, next })})`);
+      await pressSpot(page, PHONE, spot);
+      await sleep(300);
+      assert.equal(await page.getByRole("region", { name: "Preview" }).count(), 0);
+      assert.deepEqual(asked, []);
+      await pastDoubleTap(page);
+      await pressSpot(page, PHONE, spot);
+      await page.getByRole("region", { name: "Preview" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on Change type, whose first takes the line of a refusal away and brings Delete page up, sends one and deletes nothing, at ${size.width} px`, async () => {
       const w = await table();
       const made = await newPage(w.dm, w.id, "person", "Mira Vell");
       const { context, page, asked } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
@@ -521,15 +556,13 @@ describe("a page", () => {
         await press(size, change);
         await line.waitFor();
         await change.click({ trial: true });
-        const [at, below] = [(await change.boundingBox())!, (await remove.boundingBox())!];
-        // Change type is as wide as the menu, and Delete page only as its words, at the right end.
-        assert.ok(Math.abs(below.x + below.width - at.x - at.width) < 1, `Delete page stands at the right end (${JSON.stringify([at, below])})`);
-        const spot = { x: below.x + below.width / 2, y: at.y + at.height - 1 };
+        const at = (await change.boundingBox())!;
+        const spot = { x: at.x + at.width / 2, y: at.y + at.height - 1 };
         await holdClock(page);
         await pressSpot(page, size, spot);
         await line.waitFor({ state: "hidden" });
         const up = (await remove.boundingBox())!;
-        assert.ok(spot.x > up.x && spot.x < up.x + up.width && spot.y > up.y && spot.y < up.y + up.height, `Delete page came up under the finger (${JSON.stringify({ spot, up })})`);
+        assert.ok(up.y > at.y + at.height, `Delete page stays under Change type (${JSON.stringify({ spot, up })})`);
         await pressSpot(page, size, spot);
         await sleep(300);
         assert.deepEqual(asked, Array.from({ length: 2 }, () => `POST /api/campaigns/${w.id}/pages/${made.id}/type`));

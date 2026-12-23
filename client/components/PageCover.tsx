@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { Page } from "#shared/pages.ts";
 import { setPageCover } from "../lib/api.ts";
 import { retryBusy } from "../lib/busyRetry.ts";
@@ -13,9 +13,10 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { steadyHeight, useLayoutFrom } from "../lib/scale.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
+import { Menu, MenuDivider, MenuLine, MenuWords } from "./Menu.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 
 /*
@@ -94,13 +95,14 @@ function noState(): null {
  * at 3:1, or 4:1 from 768 px, and a Map's or a Handout's picture whole, at
  * most the column's width and 70% of the window's height, its height kept
  * from its facts before it loads. For a writer it is a button that opens
- * its menu, with a pencil on its corner and a light ring while open, named
+ * its menu under itself, over the page, on the side of a banner's pencil,
+ * with a pencil on its corner and a light ring while open, named
  * "Cover" and described by the cover's description, and a
  * picture whole that is smaller than a touch target sits in the middle of
  * a button that is not, its pencil beside it when there is no room for both. A picture that cannot load shows the type's mark
  * in the frame and says so.
  */
-export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: string; page: Page; wide: boolean; menu: { open: boolean; toggle: () => void; button: Ref<HTMLButtonElement> } | null }): ReactNode {
+export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: string; page: Page; wide: boolean; menu: { open: boolean; toggle: () => void; close: () => void; button: RefObject<HTMLButtonElement | null>; lines: ReactNode } | null }): ReactNode {
   const cover = page.cover;
   const [failed, setFailed] = useState<string | null>(null);
   const described = useId();
@@ -154,7 +156,7 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
         {picture}
       </span>
     ) : (
-      <>
+      <div style={{ position: "relative", minWidth: 0, ...(frame.kind === "side" ? { flex: "0 0 auto" } : {}) }}>
         {/* The name says what the button opens. The picture inside a button is not read, so the description describes it. */}
         <button ref={menu.button} type="button" aria-label={COVER_WORDS.cover} aria-describedby={description === null ? undefined : described} aria-expanded={menu.open} aria-controls="cover-actions" data-cover-frame={frame.kind} onClick={menu.toggle} style={frame.kind === "whole" ? touchFrame : { ...frameStyle, ...button, ...ring }}>
           {frame.kind === "whole" ? (
@@ -171,7 +173,12 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
           )}
         </button>
         {description}
-      </>
+        {menu.open && (
+          <Menu id="cover-actions" label={COVER_WORDS.cover} edge={frame.kind === "across" ? "right" : "left"} button={menu.button} close={menu.close}>
+            {menu.lines}
+          </Menu>
+        )}
+      </div>
     );
   if (!lost) return shown;
   return (
@@ -199,9 +206,10 @@ function PencilBadge({ inset }: { inset: number | null }) {
 export type CoverAction = "change" | "move" | "description" | "remove";
 
 /**
- * The cover's menu (section 8, Appendix A): **Change cover**, **Move**,
- * **Description** and **Remove cover**, no primary among them. Offline
- * each is off, though not `disabled`, so a tap still says why.
+ * The lines of the cover's menu (section 8, Appendix A): **Change
+ * cover**, **Move**, **Description** and, set apart, **Remove cover**, no
+ * primary among them. Offline each is off, though not `disabled`, so a tap
+ * still says why.
  */
 export function CoverActions({ act, online, busy }: { act: (action: CoverAction) => void; online: boolean; busy: boolean }): ReactNode {
   const [said, setSaid] = useState(false);
@@ -217,32 +225,24 @@ export function CoverActions({ act, online, busy }: { act: (action: CoverAction)
   };
   const off = !online || undefined;
   return (
-    <div id="cover-actions" role="group" aria-label={COVER_WORDS.cover} style={panel}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
-        <Button aria-disabled={off} onClick={press("change")}>
-          {COVER_WORDS.change}
-        </Button>
-        <Button aria-disabled={off} onClick={press("move")}>
-          {COVER_WORDS.move}
-        </Button>
-        <Button aria-disabled={off} onClick={press("description")}>
-          {COVER_WORDS.description}
-        </Button>
-        <Button kind="remove" sign="trash-2" aria-disabled={off} aria-busy={busy || undefined} onClick={press("remove")} style={{ marginLeft: "auto" }}>
-          {COVER_WORDS.remove}
-        </Button>
-      </div>
-      {said && !online && (
-        <p role="status" style={{ margin: 0, lineHeight: leading.body, color: color.textMuted, overflowWrap: "anywhere" }}>
-          {COVER_WORDS.offline}
-        </p>
-      )}
-    </div>
+    <>
+      <MenuLine sign="image" aria-disabled={off} onClick={press("change")}>
+        {COVER_WORDS.change}
+      </MenuLine>
+      <MenuLine sign="move" aria-disabled={off} onClick={press("move")}>
+        {COVER_WORDS.move}
+      </MenuLine>
+      <MenuLine sign="text" aria-disabled={off} onClick={press("description")}>
+        {COVER_WORDS.description}
+      </MenuLine>
+      <MenuDivider />
+      <MenuLine kind="remove" sign="trash-2" aria-disabled={off} aria-busy={busy || undefined} onClick={press("remove")}>
+        {COVER_WORDS.remove}
+      </MenuLine>
+      {said && !online && <MenuWords>{COVER_WORDS.offline}</MenuWords>}
+    </>
   );
 }
-
-/** The cover's menu, opened under the header, as the page's own menu is. */
-const panel: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between };
 
 /**
  * The header's line for the cover (Appendix A): "Cover removed." with

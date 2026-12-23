@@ -1,24 +1,23 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn, TakenOver } from "../components/CampaignHome.tsx";
-import { selectStyle } from "../components/Field.tsx";
 import { linkAlone } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
+import { Menu, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords } from "../components/Menu.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
-import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
@@ -54,7 +53,7 @@ import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
-import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { useWide } from "../lib/useWide.ts";
 import { DOING } from "../lib/working.ts";
@@ -114,7 +113,7 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
  * (M3B-SEC-01, M3B-ASTRA-09). The editor's body saves and reads go through
  * the same store, in the same queue (section 5.5).
  *
- * A DM's menu offers **Preview as…** (docs/design/m4-audiences.md,
+ * A DM's menu offers **Preview as** (docs/design/m4-audiences.md,
  * section 5.4). While the tab previews, `preview` is set and `role` is the
  * viewer's: the page reads as that Player or the party and draws as their
  * device draws it, read only, with no menu, and the screen neither takes
@@ -149,6 +148,12 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // copy busy and its refusal, and offers no second copy (hoard-m4-build6's OPUS-5).
   const copying = useCopying(campaignId, pageId);
   const [copyError, setCopyError] = useState<string | null>(null);
+  // A tap beside the menu closes it while its request is still out, so a refusal opens it again, with the words beside
+  // the line they are about, rather than going unsaid.
+  const refused = copyError ?? state?.typeError ?? null;
+  useEffect(() => {
+    if (refused !== null) setMenuOpen(true);
+  }, [refused]);
   const page = state === null ? null : shownPage(state);
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
@@ -342,13 +347,20 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} reveals={revealing} openReveal={openReveal} />;
-  // A DM's menu holds **Preview as…** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
+  // A DM's menu holds **Preview as** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
   const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
   // The cover in its type's shape: a portrait or a square above the title under 768 px and beside it from there, a banner
   // above it and a Map's or a Handout's picture under the title's row (docs/design/m4b-covers.md, section 5.3).
   const coverFrame = headerFrame(page.type, coverWide).kind;
   const coverMenuShown = covers !== null && page.cover !== null && coverMenu;
+  const coverAct = (action: "change" | "move" | "description" | "remove") => {
+    setCoverMenu(false);
+    if (covers === null) return;
+    covers.dismiss();
+    if (action === "remove") void covers.remove();
+    else setSheet(action === "change" ? { step: "choose", mode: "change" } : action === "move" ? { step: "move" } : { step: "describe" });
+  };
   const headerCover = (
     <HeaderCover
       campaignId={campaignId}
@@ -359,6 +371,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           ? null
           : {
               open: coverMenuShown,
+              close: () => setCoverMenu(false),
+              lines: <CoverActions act={coverAct} online={online} busy={coverState?.busy ?? false} />,
               toggle: () => {
                 covers.dismiss();
                 setCoverMenu(!coverMenuShown);
@@ -368,13 +382,6 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       }
     />
   );
-  const coverAct = (action: "change" | "move" | "description" | "remove") => {
-    setCoverMenu(false);
-    if (covers === null) return;
-    covers.dismiss();
-    if (action === "remove") void covers.remove();
-    else setSheet(action === "change" ? { step: "choose", mode: "change" } : action === "move" ? { step: "move" } : { step: "describe" });
-  };
   // The budget a copied image's paste names, as the editor's does: the DMs' for a DM page, the writer's own for an only-me one.
   const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
@@ -384,45 +391,50 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
         <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
         {(canEdit || dmMenu) && (
-          <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
+          <div style={{ position: "relative", flex: "0 0 auto" }}>
+            <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
+            {menuOpen && (
+              <Menu id="page-actions" label="Page actions" button={actionsButton} close={() => setMenuOpen(false)}>
+                {canEdit && session !== null ? (
+                  <PageActions
+                    page={page}
+                    store={store}
+                    state={state}
+                    session={session}
+                    campaignId={campaignId}
+                    moved={retry}
+                    changed={() => {
+                      setMenuOpen(false);
+                      actionsButton.current?.focus();
+                    }}
+                    previewAs={previewAs}
+                    copy={() => void copy()}
+                    copying={copying}
+                    copyError={copyError}
+                    history={removalHistory(page, shared)}
+                    addCover={
+                      covers !== null && page.cover === null
+                        ? {
+                            online,
+                            busy: coverState?.busy ?? false,
+                            open: () => {
+                              setMenuOpen(false);
+                              covers.dismiss();
+                              setSheet({ step: "choose", mode: "add" });
+                            },
+                          }
+                        : null
+                    }
+                  />
+                ) : (
+                  previewAs
+                )}
+              </Menu>
+            )}
+          </div>
         )}
       </div>
       {page.cover !== null && coverFrame === "whole" && headerCover}
-      {coverMenuShown && <CoverActions act={coverAct} online={online} busy={coverState?.busy ?? false} />}
-      {canEdit && menuOpen && session !== null && (
-        <PageActions
-          page={page}
-          store={store}
-          state={state}
-          session={session}
-          campaignId={campaignId}
-          moved={retry}
-          changed={() => setMenuOpen(false)}
-          previewAs={previewAs}
-          copy={() => void copy()}
-          copying={copying}
-          copyError={copyError}
-          history={removalHistory(page, shared)}
-          addCover={
-            covers !== null && page.cover === null
-              ? {
-                  online,
-                  busy: coverState?.busy ?? false,
-                  open: () => {
-                    setMenuOpen(false);
-                    covers.dismiss();
-                    setSheet({ step: "choose", mode: "add" });
-                  },
-                }
-              : null
-          }
-        />
-      )}
-      {!canEdit && dmMenu && menuOpen && (
-        <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
-          {previewAs}
-        </div>
-      )}
       {/* Its lines are as tall as a chip, and a target in it reaches 8 px past its line on each side, so lines that hold
           targets stand far enough apart that no two overlap. What only tells stands as its own group, in closer lines. */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.between}px ${gap.within}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
@@ -615,18 +627,21 @@ function TrashedLine({ words, restore, busy }: { words: string; restore: (() => 
 }
 
 /**
- * The page's menu (⋯, "Page actions"), opened under the title:
- * a DM's **Preview as…** (`previewAs`, section 5.4), disabled while a copy
- * is under way (D-261208-1), **Add a cover** while the page has none
+ * The lines of the page's menu (⋯, "Page actions"), which hangs under its
+ * button over the page:
+ * a DM's **Preview as** (`previewAs`, section 5.4), disabled while a copy
+ * is under way (D-261208-1), **Add a cover…** while the page has none
  * (docs/design/m4b-covers.md, section 8), then **Duplicate**, which sends the page's
  * last writes, copies it and opens the copy
- * (docs/design/m4-audiences.md, section 5.6), **Change type**,
- * which asks first when fields would go (section 5.3, D-261202-17), and
+ * (docs/design/m4-audiences.md, section 5.6), **Change type** with its
+ * list on the line, whose step shows once another type is picked and says
+ * which fields would go (section 5.3, D-261202-17) in the room of the
+ * longest, so no other choice moves a button, and set apart
  * **Delete page**, which moves the page to the trash at once and opens its
  * type's list, which offers **Undo** (section 5.10). The page's store
  * closes first, so the page's last writes go before it moves
  * (D-261202-33). The page's screen makes the copy (`copy`), and while it
- * does the menu's buttons do nothing.
+ * does the menu's other lines do nothing.
  */
 function PageActions({
   page,
@@ -669,8 +684,6 @@ function PageActions({
     const sharedDropped = (page.values?.parts ?? []).filter((p) => p.part !== "title" && dropped.includes(p.part) && everShared(p, history)).map((p) => p.part);
     return changeTypeWords(page.title, type, dropped, page.type, sharedDropped);
   };
-  // A refusal that comes or goes moves **Delete page**, which acts on one tap, to where **Change type** was.
-  const guard = usePressGuard([error ?? "", copyError ?? ""]);
   const change = async (type: PageType) => {
     if (busy) return;
     if (await store.changeType(type)) {
@@ -680,89 +693,68 @@ function PageActions({
   };
 
   return (
-    <div id="page-actions" role="group" aria-label="Page actions" {...guard} style={actions}>
-      {/* Apart from the page's own changes, so the list's highlighted row and Duplicate each lead an area of their own. */}
-      {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>{previewAs}</div>}
+    <>
+      {previewAs}
       {addCover !== null && (
         // **Add a cover** for a writer while the page has none (docs/design/m4b-covers.md, section 8), off offline but not
         // `disabled`, so a tap still says why. While a cover write is out, as a save the sheet left behind, it opens
         // nothing, as the cover's menu does, so no second sheet waits on the first one's answer.
-        <div style={{ display: "flex", flexDirection: "column", gap: gap.within, borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>
-          <Button aria-disabled={!addCover.online || copying || undefined} aria-busy={addCover.busy || undefined} onClick={() => (copying || addCover.busy ? undefined : addCover.online ? addCover.open() : setCoverOffline(true))} style={{ alignSelf: "flex-start" }}>
-            {COVER_WORDS.add}
-          </Button>
-          {coverOffline && !addCover.online && (
-            <p role="status" style={{ margin: 0, color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-              {COVER_WORDS.offline}
-            </p>
-          )}
+        <>
+          <MenuLine sign="image" aria-disabled={!addCover.online || copying || undefined} aria-busy={addCover.busy || undefined} onClick={() => (copying ? undefined : addCover.online ? addCover.open() : setCoverOffline(true))}>
+            {COVER_WORDS.addLine}
+          </MenuLine>
+          {coverOffline && !addCover.online && <MenuWords>{COVER_WORDS.offline}</MenuWords>}
+        </>
+      )}
+      <MenuLine sign="copy" aria-busy={copying || undefined} doing={DOING.duplicate} onClick={copy}>
+        Duplicate
+      </MenuLine>
+      {copyError !== null && <MenuWords tone="refused">{copyError}</MenuWords>}
+      <MenuPick
+        sign="shapes"
+        id="change-type"
+        label="Change type"
+        value={to ?? page.type}
+        onChange={(e) => {
+          const next = e.target.value as PageType;
+          setTo(next === page.type ? null : next);
+        }}
+        options={PAGE_TYPE_KEYS.map((t) => (
+          <option key={t} value={t}>
+            {PAGE_TYPES[t].label}
+          </option>
+        ))}
+      />
+      {to !== null && (
+        // Only once another type is picked: the step that changes it, under what the page would lose. The words hold the
+        // room of the longest step any type has, so another choice moves nothing.
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${gap.within}px ${space(2.5)}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
+          <HeldRoom id="type-step" room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {stepWords(to)}
+          </HeldRoom>
+          <Foot>
+            <Button kind="main" disabled={copying} aria-describedby="type-step" aria-busy={busy || undefined} doing="Changing the type" onClick={() => void change(to)}>
+              Change type
+            </Button>
+          </Foot>
         </div>
       )}
-      <div style={{ display: "flex", flexDirection: "column", gap: gap.within, borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>
-        <Button aria-busy={copying || undefined} doing={DOING.duplicate} onClick={copy} style={{ alignSelf: "flex-start" }}>
-          Duplicate
-        </Button>
-        {copyError !== null && (
-          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-            {copyError}
-          </p>
-        )}
-      </div>
-          <label htmlFor="change-type" style={{ marginBottom: gap.line - gap.between, fontSize: font.small, color: color.textMuted }}>
-            Change type
-          </label>
-          <select
-            id="change-type"
-            value={to ?? page.type}
-            onChange={(e) => {
-              const next = e.target.value as PageType;
-              setTo(next === page.type ? null : next);
-            }}
-            style={selectStyle}
-          >
-            {PAGE_TYPE_KEYS.map((t) => (
-              <option key={t} value={t}>
-                {PAGE_TYPES[t].label}
-              </option>
-            ))}
-          </select>
-          {/* The room of the longest step any type has, so no choice puts **Delete page** where **Change type** stood. */}
-          <HeldRoom id="type-step" room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: to === null ? color.textMuted : undefined }}>
-            {to === null ? PAGE_WORDS.typeUnchanged : stepWords(to)}
-          </HeldRoom>
-          {error !== null && (
-            <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
-              {error}
-            </p>
-          )}
-      <Foot>
-        <Button kind="main" disabled={to === null || copying} aria-describedby="type-step" aria-busy={busy || undefined} onClick={() => to !== null && void change(to)}>
-          Change type
-        </Button>
-      </Foot>
-      <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: gap.between }}>
-        <Foot
-          far={
-            <Button
-              kind="remove"
-              sign="trash-2"
-              disabled={copying}
-              onClick={() => {
-                // A title typed and not yet answered goes before the page moves, so the list names the page by it.
-                const title = pageTitle(textOf(state, TITLE)) ?? page.title;
-                void deletePage({ session, campaignId, pageId: page.id, title, type: page.type, drained: closeNow(campaignId, page.id, store), moved });
-                navigate(sectionPath(campaignId, sectionOfType(page.type)));
-                window.scrollTo(0, 0);
-              }}
-            >
-              {TRASH_WORDS.deletePage}
-            </Button>
-          }
-        />
-      </div>
-    </div>
+      {error !== null && <MenuWords tone="refused">{error}</MenuWords>}
+      <MenuDivider />
+      <MenuLine
+        kind="remove"
+        sign="trash-2"
+        disabled={copying}
+        onClick={() => {
+          // A title typed and not yet answered goes before the page moves, so the list names the page by it.
+          const title = pageTitle(textOf(state, TITLE)) ?? page.title;
+          void deletePage({ session, campaignId, pageId: page.id, title, type: page.type, drained: closeNow(campaignId, page.id, store), moved });
+          navigate(sectionPath(campaignId, sectionOfType(page.type)));
+          window.scrollTo(0, 0);
+        }}
+      >
+        {TRASH_WORDS.deletePage}
+      </MenuLine>
+    </>
   );
 }
-
-/** The page's menu, opened under the title. */
-const actions: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between };

@@ -13,7 +13,7 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * **Preview as** in the browser (docs/design/m4-audiences.md, sections 5.4
  * and 8, Appendix C, and section 12's Preview row's browser part, the
  * Device copies row's preview case, and Flows end to end and Narrow
- * screens for commit 5). A DM opens **Preview as…** from a page's menu,
+ * screens for commit 5). A DM opens **Preview as** from a page's menu,
  * picks Bree among five Players, one with a 40-character name, and the
  * campaign then reads as Bree's device reads it under the banner: her
  * page counts, the party's page with an 80-character title read only, the
@@ -214,10 +214,10 @@ async function indexRows(page: Page, size: Size): Promise<string[]> {
   return rows;
 }
 
-/** Opens the page's menu and its **Preview as…** list. */
+/** Opens the page's menu and its **Preview as** list. */
 async function previewList(page: Page, size: Size): Promise<Locator> {
   await press(size, page.getByRole("button", { name: "Page actions" }));
-  await press(size, page.getByRole("button", { name: "Preview as…" }));
+  await press(size, page.getByRole("button", { name: "Preview as", exact: true }));
   const list = page.getByRole("group", { name: "Preview as" });
   await list.getByRole("button", { name: "Preview as Bree", exact: true }).waitFor();
   return list;

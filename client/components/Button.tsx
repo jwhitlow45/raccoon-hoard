@@ -143,6 +143,18 @@ function StillCircle({ size }: { size: number }) {
   );
 }
 
+/** A sign, whose place the spinner takes once the tap has waited. */
+export function Sign({ name, size, busy, doing }: { name: IconName; size: number; busy: boolean; doing?: string | undefined }) {
+  return (
+    <span style={{ position: "relative", display: "inline-flex" }}>
+      <span style={{ display: "inline-flex", ...(busy ? { animation: `hoard-appear ${AFTER} reverse` } : {}) }}>
+        <Icon name={name} size={size} />
+      </span>
+      {busy && <Spinner size={size} doing={doing} style={{ position: "absolute", inset: 0 }} />}
+    </span>
+  );
+}
+
 /**
  * A button's sign and words. While busy the spinner takes the sign's place,
  * or stands before the words in the room the button has at its sides
@@ -154,12 +166,7 @@ function Label({ sign, busy, doing, cuts = false, children }: { sign?: IconName 
   if (sign !== undefined) {
     return (
       <>
-        <span style={{ position: "relative", display: "inline-flex" }}>
-          <span style={{ display: "inline-flex", ...(busy ? { animation: `hoard-appear ${AFTER} reverse` } : {}) }}>
-            <Icon name={sign} size={SIGN} />
-          </span>
-          {busy && <Spinner size={SIGN} doing={doing} style={{ position: "absolute", inset: 0 }} />}
-        </span>
+        <Sign name={sign} size={SIGN} busy={busy} doing={doing} />
         <Words style={cut}>{children}</Words>
       </>
     );
