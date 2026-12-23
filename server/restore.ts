@@ -193,6 +193,16 @@ export const RESTORE_RECORD_GONE =
   "The image volume has no deleted-accounts file, which the restore writes before it changes the database, so it was lost since and nothing changed. " +
   "Run the restore again, then finish-restore (docs/operations.md, Restoring a backup).";
 
+/**
+ * And for a run whose connection holding the serving lock was lost while it
+ * worked: a server could start meanwhile, so it stops at once. Its open
+ * transaction rolls back as the process ends, and the restore's marks keep
+ * every server from starting until a run gets to its end.
+ */
+export const RESTORE_LOCK_LOST =
+  "finish-restore lost the database connection that keeps a server from starting, so it stopped before it was done. " +
+  "Run finish-restore again (docs/operations.md, Restoring a backup).";
+
 /** A refusal of the operator's choices, a mistake in the command rather than in the restore. */
 export class ChoiceRefused extends RestoreRefused {}
 
@@ -229,6 +239,12 @@ export type FinishRestoreOptions = {
   cleanup: Pick<ImageCleanup, "afterDeletion" | "missingFiles">;
   /** --images-missing: finish a restore whose database is back though its image files are not (D-261212-17). */
   imagesMissing?: boolean;
+  /**
+   * Called once both marks are gone, the row and the file, before the
+   * image files move. From then on a server may start, and the hourly
+   * cleanup moves any file the queue still holds.
+   */
+  marksGone?: () => void;
 };
 
 export type FinishedRestore = {
@@ -334,6 +350,7 @@ export async function finishRestore(opts: FinishRestoreOptions): Promise<Finishe
   } catch (err) {
     if (codeOf(err) !== "ENOENT") throw err;
   }
+  opts.marksGone?.();
   const queued = await opts.pool.query<{ id: string }>("select distinct campaign_id as id from public.image_files_gone order by 1");
   await opts.cleanup.afterDeletion(queued.rows.map((r) => r.id));
   return opts.imagesMissing ? { ...done, missingImages: await opts.cleanup.missingFiles() } : done;

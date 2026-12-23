@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
 import pg from "pg";
 import { asOneRequest, noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
-import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, CLOSE_MS, clientLimitedTo, closeClient, endPool, guardPoolWaits, HARMLESS_SETTINGS, ownerPoolConfig, PINNED_SETTINGS, PoolBusy, prepareDatabase, provisionLogin, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
+import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, CLOSE_MS, clientLimitedTo, closeClient, endPool, guardPoolWaits, HARMLESS_SETTINGS, onConnectionLost, ownerPoolConfig, PINNED_SETTINGS, PoolBusy, prepareDatabase, provisionLogin, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 import { schemaKey } from "./schemaRun.ts";
 
 /** An owner's connection that answers the version check as `version`, finds the run's lock free and records every other query. */
@@ -611,4 +611,28 @@ describe("db/schema.sql", () => {
       assert.ok(dropped.test(sql) || (kind?.toLowerCase() === "trigger" && once.test(sql)), `${kind} ${name}`);
     }
   });
+});
+
+describe("onConnectionLost", () => {
+  for (const event of ["error", "end"] as const) {
+    test(`a connection's ${event} calls it once, and once stopped nothing does`, () => {
+      const client = new EventEmitter();
+      // pg's own listener, which a client always has, so an error after the stop is never unhandled.
+      client.on("error", () => undefined);
+      let lost = 0;
+      const stop = onConnectionLost(client as unknown as pg.ClientBase, () => lost++);
+      client.emit(event, new Error("terminated"));
+      client.emit("end");
+      assert.equal(lost, 1);
+      const again = new EventEmitter();
+      again.on("error", () => undefined);
+      let after = 0;
+      const stopAgain = onConnectionLost(again as unknown as pg.ClientBase, () => after++);
+      stopAgain();
+      again.emit(event, new Error("terminated"));
+      assert.equal(after, 0, "the command's own release, after the stop, is no loss");
+      assert.equal(again.listenerCount("end"), 0, "the stop takes its listeners off");
+      stop();
+    });
+  }
 });

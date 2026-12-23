@@ -27,6 +27,7 @@ import {
   recordDeletedAccount,
   RESTORE_IMAGES_ALL_BACK,
   RESTORE_IMAGES_INCOMPLETE,
+  RESTORE_LOCK_LOST,
   RESTORE_NOT_AT_END,
   RESTORE_RECORD_GONE,
   RESTORE_UNFINISHED,
@@ -160,6 +161,17 @@ async function clearRecords(): Promise<void> {
   rmSync(restorePendingFile(dir), { force: true });
   await owner.query("delete from deleted_accounts");
   await owner.query("delete from restore_pending");
+}
+
+/** `read`'s first answer that is not null, asked every 50 ms for up to 30 seconds. */
+async function waitForValue<T>(read: () => Promise<T | null>): Promise<T> {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const value = await read();
+    if (value !== null) return value;
+    if (Date.now() > deadline) throw new Error("no value within 30 seconds");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 const moved: string[][] = [];
@@ -702,6 +714,71 @@ describe("finish-restore (Appendix J)", () => {
     } finally {
       await check.end();
     }
+  });
+
+  test("ends at once when the connection holding the serving lock is lost while it works, keeping both marks, and a second run finishes (M5A1-ASTRA-17)", async () => {
+    await clearRecords();
+    const who = await signedIn();
+    const gone = await insertAccount(owner);
+    writeFileSync(deletedAccountsFile(dir), `${gone}\n`);
+    await markPending();
+    // A transaction that holds the sessions' table, so the run's steps wait on it while the run holds the serving lock.
+    const blocker = new pg.Client({ connectionString: db.url });
+    await blocker.connect();
+    await blocker.query("begin");
+    await blocker.query("lock table auth_sessions in access exclusive mode");
+    const run = admin(["finish-restore"]);
+    let ended: Run | null = null;
+    try {
+      const holder = await waitForValue(async () => {
+        const waiting = await count("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()");
+        if (waiting === 0) return null;
+        const { rows } = await owner.query<{ pid: number }>(
+          "select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid where l.locktype = 'advisory' and l.granted and a.datname = current_database()",
+        );
+        return rows.length === 1 ? rows[0]!.pid : null;
+      });
+      await owner.query("select pg_terminate_backend($1)", [holder]);
+      // Still blocked, the run can end only by itself, so one that went on waiting is seen here, not as a hang.
+      ended = await Promise.race([run, new Promise<null>((resolve) => setTimeout(() => resolve(null), 20_000))]);
+    } finally {
+      await blocker.query("rollback");
+      await blocker.end();
+    }
+    const out = ended ?? (await run);
+    assert.ok(ended !== null, `the run went on without its lock: ${out.code} ${out.stderr}`);
+    assert.equal(out.code, 1, out.stderr);
+    assert.ok(out.stderr.split("\n").includes(RESTORE_LOCK_LOST), out.stderr);
+    assert.deepEqual(await pendingNow(), { row: true, file: true }, "no server starts while the marks stand");
+    assert.equal(await exists(gone), true, "its open transaction rolled back");
+    assert.equal(await count("select 1 from auth_sessions where user_id = $1", [who.id]), 1);
+    const again = await admin(["finish-restore"]);
+    assert.equal(again.code, 0, again.stderr);
+    assert.equal(await exists(gone), false);
+    assert.deepEqual(await pendingNow(), { row: false, file: false });
+  });
+
+  test("says both marks are gone before it moves the image files the deletions queued, so the lock's watch ends there", async () => {
+    await clearRecords();
+    const gone = await insertAccount(owner);
+    writeFileSync(deletedAccountsFile(dir), `${gone}\n`);
+    await markPending();
+    const order: string[] = [];
+    const done = await finishRestore({
+      pool: owner,
+      dir,
+      schema: () => runSchemaOn(owner, TEST_APP_ROLE),
+      choices: new Map(),
+      ask: null,
+      cleanup: { afterDeletion: async () => void order.push("files"), missingFiles: async () => 0 },
+      marksGone: () => {
+        order.push("marks");
+        assert.equal(existsSync(restorePendingFile(dir)), false, "the file mark is gone");
+      },
+    });
+    assert.ok(done);
+    assert.deepEqual(order, ["marks", "files"]);
+    assert.deepEqual(await pendingNow(), { row: false, file: false });
   });
 
   test("refuses a restore that did not write its end into its file mark, the mark empty or gone, changing nothing (D-261212-12)", async () => {

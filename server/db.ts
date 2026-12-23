@@ -827,6 +827,28 @@ export async function tryServingLock(client: pg.ClientBase): Promise<boolean> {
   return rows[0]?.got === true;
 }
 
+/**
+ * Calls `lost` once if `client`'s connection fails or ends before the
+ * answered stop is called. Postgres lets a session's advisory locks go
+ * with the session, so for a client that holds one this is the moment the
+ * lock is gone.
+ */
+export function onConnectionLost(client: Pick<pg.ClientBase, "on" | "off">, lost: () => void): () => void {
+  let watching = true;
+  const fire = (): void => {
+    if (!watching) return;
+    watching = false;
+    lost();
+  };
+  client.on("error", fire);
+  client.on("end", fire);
+  return () => {
+    watching = false;
+    client.off("error", fire);
+    client.off("end", fire);
+  };
+}
+
 /** Polls for a session-level advisory lock until it is taken, or refuses once `deadline` has passed. */
 async function waitForLock(client: pg.ClientBase, name: string, deadline: number, pollMs: number): Promise<void> {
   for (;;) {

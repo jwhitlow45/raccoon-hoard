@@ -1,3 +1,4 @@
+import { writeSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import type pg from "pg";
 import { SIGNUP_MODES, normalizeEmail, type SignupMode } from "#shared/accounts.ts";
@@ -17,12 +18,12 @@ import { HttpError } from "./auth/http.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { ImageCleanup, type CleanupLog } from "./images/cleanup.ts";
-import { closePool, getOwnerPool, runSchemaOn, STARTUP_LOCK_HELD, tryServingLock } from "./db.ts";
+import { closePool, getOwnerPool, onConnectionLost, runSchemaOn, STARTUP_LOCK_HELD, tryServingLock } from "./db.ts";
 import { scrubLine, scrubText, serializeError } from "./log.ts";
 import { testEmail } from "./mail/texts.ts";
 import { createMailTransport, describeSendFailure, responseCodeOf } from "./mail/transport.ts";
 import { printable } from "./printable.ts";
-import { ChoiceRefused, ChoicesNeeded, finishRestore, noteDeletedAccount, RestoreRefused, type OrphanedCampaign, type RestoreChoice } from "./restore.ts";
+import { ChoiceRefused, ChoicesNeeded, finishRestore, noteDeletedAccount, RESTORE_LOCK_LOST, RestoreRefused, type OrphanedCampaign, type RestoreChoice } from "./restore.ts";
 
 /**
  * The admin command (docs/design/m1-accounts.md, section 4.7). It runs in
@@ -585,19 +586,32 @@ async function askRestoreChoice(c: OrphanedCampaign): Promise<RestoreChoice> {
  * campaign whose only DMs were deleted since the backup and which has other
  * members, at a terminal. With no terminal it prints them and changes
  * nothing, and the owner runs it again with a choice for each.
+ *
+ * The steps run on the pool's other connections, so a lost lock would let
+ * a server start under them. The run then ends the process at once, which
+ * rolls back its open transaction, and the restore's marks keep every
+ * server from starting until a run gets to its end. Once both marks are
+ * gone a server may start, so the watch ends there, before the image files
+ * move (M5A1-ASTRA-17, H-M5A1-09).
  */
 async function runFinishRestore(pool: pg.Pool, config: Config, args: FinishArgs): Promise<void> {
   // A server that serves holds the serving lock. Held here to the end, so none starts meanwhile, and let go with the connection's session.
   const lock = await pool.connect();
+  const unwatch = onConnectionLost(lock, () => {
+    // Written synchronously, since the process ends in the same tick.
+    writeSync(2, `${RESTORE_LOCK_LOST}\n`);
+    process.exit(1);
+  });
   try {
     if (!(await tryServingLock(lock))) throw new CommandFailed(STARTUP_LOCK_HELD);
-    await finishRestoreHeld(pool, config, args);
+    await finishRestoreHeld(pool, config, args, unwatch);
   } finally {
+    unwatch();
     lock.release(true);
   }
 }
 
-async function finishRestoreHeld(pool: pg.Pool, config: Config, { choices, imagesMissing }: FinishArgs): Promise<void> {
+async function finishRestoreHeld(pool: pg.Pool, config: Config, { choices, imagesMissing }: FinishArgs, marksGone: () => void): Promise<void> {
   let done;
   try {
     done = await finishRestore({
@@ -608,6 +622,7 @@ async function finishRestoreHeld(pool: pg.Pool, config: Config, { choices, image
       ask: process.stdin.isTTY ? askRestoreChoice : null,
       cleanup: new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }),
       imagesMissing,
+      marksGone,
     });
   } catch (err) {
     if (err instanceof ChoicesNeeded) {
