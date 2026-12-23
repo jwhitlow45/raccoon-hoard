@@ -8,16 +8,19 @@
 // fixed order that failed, SHARES=1 counts the shares each fixed order sent, SHOWN=<n> prints the first n random orders
 // that failed and ONLY=<text> only those whose failure names the text. STRESS=1 runs the harsher rates below. The
 // mutation table beside it (m7-queue-mutations.md) lists every rule with what fails without it. Commit 4 ports the
-// model as a property test, with its fixed orders and checks, and takes it out of docs.
+// model as a property test, with its fixed orders and checks, and takes it out of docs. Here it lies outside every
+// tsconfig, so no type check reads it until the port brings it under them.
 //
 // DM A's device keeps a queue in one store that two tabs share. The first tab always shows the store. The second tab
 // shows the store as it last drew it, opens Edit and Change time, and shares by one tap. A's device reads `log`
-// messages while online, and can Undo a deletion. Its requests and answers are lost, delayed and repeated. A share
-// goes outside the queue, only online and only when nothing of its entry waits, and meets the same faults. DM B taps on
-// a screen that may be stale, and some of its requests land late. A Player chosen for an entry may leave the campaign.
-// An entry's form holds its words, time and Loot mark as one value, since `content_rev` covers all three. Random orders
-// of all of these, then a healed network, then late copies landing after the queue is empty, then one more tap on each
-// entry and the queue run again, unless A's device went away. Fixed orders from the reviews run first.
+// messages while online, and can Undo a deletion. Its requests and answers are lost, delayed and repeated. A share goes
+// outside the queue, only online and only when nothing of its entry waits, and meets the same faults, its answer
+// sometimes a step after it lands. A's page may reload, which closes its panels and leaves every request sent before
+// with no answer. DM B taps on a screen that may be stale, and some of its requests land late. A Player chosen for an
+// entry may leave the campaign. An entry's form holds its words, time and Loot mark as one value, since `content_rev`
+// covers all three. Random orders of all of these, then a healed network, then late copies landing after the queue is
+// empty, then one more tap on each entry and the queue run again, unless A's device went away. Fixed orders from the
+// reviews run first.
 //
 // Checks:
 // (1) no order leaves an entry readable when the last DM to tap on its audience hid it, an entry an Undo brought back
@@ -34,17 +37,21 @@
 // (7) A's requests change who reads an entry only as its person tapped: a hide after Make DM only or a deletion, a
 //     share after a share,
 // (8) a deletion A tapped last ends with the entry deleted, unless B changed its words after the revision it named,
-// (9) no words A changed, an Undo's add included, are stored where someone reads it who could not read the audience the
-//     check records: the readers the panel they were typed in showed, narrowed by every later save while they wait, or
-//     the readers they were hidden for, or saw named in the words of a hide that ended. No rule reads the record,
+// (9) no words A changed are stored where someone reads it who could not read the audience the check records: the
+//     narrower of the readers the panel they were typed in showed and those the copy showed at Save, narrowed by every
+//     later save until the server stores them, or the readers they were hidden for, or saw named in the words of a
+//     hide that ended. An Undo's add gives nobody its words who could not read that record and never read them under
+//     the ID they came from. No rule reads the record,
 // (10) with one DM on one tab, a share meets a conflict only after a network fault on that entry or a Make DM only
 //     tapped since,
 // (11) with one DM on one tab, A's words are kept unsaved only after a refusal or an answer the queue did not know,
 // (12) a share goes only with words its tab showed at the tap, and carries no words, time or mark of its own,
-// (13) healed, A's device shows every entry it keeps as stored, words and audience,
+// (13) healed, A's device shows every entry the server holds, and every entry it keeps as stored, words and audience,
 // (14) from the tap on, the store's copy, which every tab draws, never says that only DMs read an entry the party
-//     reads by A's own request, and it shows the readers of the newest form read unless a hide waits or a share is in
-//     doubt.
+//     reads by A's own request, and it shows the readers of the form read last in the server's order unless a hide
+//     waits or a share is not yet settled.
+// No check reads a variable a rule decides by, so a rule that is wrong cannot pass the check that holds it. They read
+// the model's own record of taps, sends and what the server ever stored, in what order, and what the screen shows.
 //
 // What each control compares, and the checks that hold it to that:
 // - Edit, Change time and the Loot mark compare what their panel showed. Nothing read since moves the revision of the
@@ -52,8 +59,9 @@
 // - Delete compares the words, time and mark its question showed, not the readers. Check 2.
 // - Undo before the send puts back what waited, with its record. After the send it obeys the guard of words that
 //   waited as well as the deletion's answer. Checks 1 and 9.
-// - Share with the party needs settled content and compares exactly what its tab showed. Checks 5, 6 and 12.
-// - Make DM only stays on offer while a share is in doubt, and goes at once. Checks 1 and 14.
+// - Share with the party needs settled content and compares exactly what its tab showed. The tap writes its mark in
+//   the store before the request goes, so a reload keeps it. Checks 5, 6, 12 and 14.
+// - Make DM only stays on offer from a share's tap until the share is settled, and goes at once. Checks 1 and 14.
 // - Words typed into a waiting DM-only draft never change the readers of those already in it. Check 9.
 // - An add typed DM only that waits never becomes Party, since Share with the party is off until it is answered.
 //   Check 7.
@@ -96,7 +104,29 @@ const content = (words: string) => `${words}|t0|-`;
 // `contentSeq` is the number its queue gave the change that last set the content.
 // `widenedBy` is the model's own: whose request last made the entry readable beyond the DMs, for check 14.
 type Stored = { rev: number; form: Form; contentRev: number; contentBy: string | null; contentSeq: number; writer: "A" | "B"; widenedBy: "A" | "B" | null };
-type Server = Map<string, Stored | "deleted">;
+/**
+ * The server's entries. For the checks alone, never read by a route or the device, it keeps every text each ID ever
+ * held, the widest readers each text was stored for, the text at each revision, and the order each stored form came in.
+ */
+class Server extends Map<string, Stored | "deleted"> {
+  textsEver = new Map<string, Set<string>>();
+  readersEver = new Map<string, Map<string, Audience>>();
+  textAt = new Map<string, string>(); // `id@rev`
+  order = new Map<string, number>(); // `id@rev@audience`, the form's place among all stored
+  serial = 0;
+  override set(id: string, s: Stored | "deleted") {
+    if (s !== "deleted") {
+      (this.textsEver.get(id) ?? this.textsEver.set(id, new Set()).get(id)!).add(s.form.text);
+      const r = this.readersEver.get(id) ?? this.readersEver.set(id, new Map()).get(id)!;
+      const was = r.get(s.form.text);
+      if (was === undefined || wider(s.form.audience, was)) r.set(s.form.text, s.form.audience);
+      this.textAt.set(`${id}@${s.rev}`, s.form.text);
+      const k = `${id}@${s.rev}@${s.form.audience}`;
+      if (!this.order.has(k)) this.order.set(k, ++this.serial);
+    }
+    return super.set(id, s);
+  }
+}
 type View = { rev: number; form: Form };
 /**
  * The later of two forms read. At one revision only a departure changes readers, and only by taking them out, so of two
@@ -180,8 +210,8 @@ function serve(server: Server, req: Req, ctx: Ctx): Answer {
   if (req.kind === "delete") {
     if (ctx.unknown !== null) return { kind: "unknown" };
     // The route reads the campaign's and the session's state before it looks for the entry, so a deletion of an ID the
-    // page never held can be refused with nothing stored too.
-    if (now !== "deleted" && ctx.refuseState()) return { kind: "refusedNothing" };
+    // page never held or deleted can be refused with nothing stored too.
+    if (ctx.refuseState()) return { kind: "refusedNothing" };
     if (now === undefined || now === "deleted") {
       // The page records an ID it never held, so a late add of it stores nothing. A repeat names no audience. The model
       // logs the record as the deletion of whoever sent it, so check 4 knows the device's own deletion.
@@ -205,7 +235,8 @@ function serve(server: Server, req: Req, ctx: Ctx): Answer {
   // The change route refuses a share that carries words, a time or a mark with `400 invalid_body`. No device sends one.
   if (req.tap === "share" && req.text !== undefined) ctx.fail(`${req.who}'s share of ${req.id} carried words`);
   if (now === undefined) return { kind: "invalid" };
-  if (now === "deleted") return { kind: "deleted" };
+  // The state is read before the entry, so a change of a deleted ID can be refused with nothing stored first.
+  if (now === "deleted") return ctx.refuseState() ? { kind: "refusedNothing" } : { kind: "deleted" };
   // A code the queue does not know, from a check made before the narrowing is written.
   if (ctx.unknown === "before") return { kind: "unknown" };
   const changes = req.text !== undefined && req.text !== now.form.text;
@@ -299,7 +330,8 @@ type Entry = {
   told: boolean; // a hide was refused with words that name who still reads the entry
 };
 
-type Flight = { req: Req; at: number };
+// `answer`: a share applied whose answer is still on its way.
+type Flight = { req: Req; at: number; answer?: Answer };
 
 class Device {
   by = "qA"; // the queue's ID, made with the store and kept as long as it
@@ -314,6 +346,9 @@ class Device {
   answering: Form | null = null; // the form the request being answered sent
   blamedBySave = new Set<string>(); // entries whose Save said they changed somewhere else
   sentTexts = new Set<string>(); // every text this device sent, as `id@text`, to sort check 4's failures, read by no rule
+  // Whether the server ever stored a text for an ID, which the World answers for check 9's record alone.
+  storedEver: (id: string, text: string) => boolean = () => false;
+  toRead = new Set<string>(); // entries whose log the device reads once, after a deletion the state refused
   saveOverOwn = new Set<string>(); // entries whose Save said so over words this device had sent itself
 
   add(id: string, form: Form) {
@@ -328,9 +363,9 @@ class Device {
   /** The next request in the queue's order: withdrawals first, then each entry's own resend before what follows it. */
   next(): Req | null {
     const open = [...this.entries.values()].filter((e) => this.pending(e));
-    const withdrawal = (e: Entry) => e.final === null || e.narrowed;
+    const withdrawal = (e: Entry) => (e.final === null || e.narrowed) && (!e.shareOut || MUTATE !== "hide-waits-for-share");
     // A hide goes at once, past a share on its way, and settles it. Anything else of the entry waits for the share.
-    const e = [...open.filter(withdrawal), ...open.filter((x) => !withdrawal(x) && !x.shareOut)][0];
+    const e = [...open.filter(withdrawal), ...open.filter((x) => !withdrawal(x) && (!x.shareOut || MUTATE === "change-passes-share"))][0];
     if (e === undefined) return null;
     if (e.final === null) return { kind: "delete", who: "A", by: this.by, tap: "hide", id: e.id, rev: e.deleteRev, tappedAt: e.deleteShownAt, shownText: e.deleteShownText, seq: e.deleteSeq };
     if (e.state === "new" || e.state === "unknown") {
@@ -431,7 +466,8 @@ class Device {
       e.deleteRev = Math.max(e.deleteRev, 1);
       if (e.base === null) e.base = { ...req.form };
     } else if (req.kind === "change") {
-      e.open = req.text === undefined ? null : { text: req.text, audience: req.audience ?? e.base!.audience };
+      e.open =
+        req.text === undefined && MUTATE !== "empty-change-leaves-words" ? null : { text: req.text ?? e.base!.text, audience: req.audience ?? e.base!.audience };
       if (req.text !== undefined && MUTATE !== "lost-change-back-stored") e.unanswered.push(req.text);
     }
     else e.deleteSent = true;
@@ -550,6 +586,7 @@ class Device {
       // mark. It starts anew once they are stored or ended. A DM who wants them out meets "Players read this entry
       // now" once, with Copy my text.
       const waiting = this.textWaits(e);
+      const unstored = !this.storedEver(e.id, c.text);
       const text = withPart(c.text, part, value);
       // For check 2: the panel showed its form when it opened, whoever wrote it.
       const k = `${e.id}@${p.form.text}`;
@@ -561,7 +598,7 @@ class Device {
       e.textSeq = ++this.seq;
       e.typedAt.set(text, p.at);
       const shown = narrower(p.form.audience, c.audience);
-      e.record = waiting ? narrower(e.record, shown) : shown;
+      e.record = unstored ? narrower(e.record, shown) : shown;
       if (MUTATE === "guard-is-panel") e.guard = p.form.audience;
       else e.guard = waiting && MUTATE !== "guard-widens-while-waiting" ? narrower(e.guard, c.audience) : c.audience;
     }
@@ -581,7 +618,10 @@ class Device {
     return null;
   }
 
-  /** The share went: every tab says "Players may already read this." until an answer settles it. */
+  /**
+   * The share went. The tap wrote its mark, with the revision, in the store before the request went, so from the tap on
+   * every tab says "Players may already read this." until the share is settled, a reload included.
+   */
   shareSent(e: Entry, req: Req & { kind: "change" }) {
     e.shareRev = req.rev;
     e.shareOut = true;
@@ -597,6 +637,14 @@ class Device {
     if (e.shareRev === req.rev) e.shareSettle = true;
     this.settled(e);
     if (e.state === "done" && this.settleWaits(e)) e.state = "stored";
+  }
+
+  /** Taken out with the mark: a reload before the answer leaves no trace of the share. */
+  forgetShare(e: Entry) {
+    e.shareOut = false;
+    e.shareRev = null;
+    e.shareSettle = false;
+    this.showReaders(e);
   }
 
   /**
@@ -671,11 +719,10 @@ class Device {
     if (e.deleteAnswer === null) {
       if (MUTATE === "undo-unanswered-uses-copy" && copyParty) audience = "party";
     } else if (MUTATE === "undo-ignores-answer" ? copyParty : copyParty && e.deleteAnswer.audience === "party") audience = "party";
-    // Words that waited under a narrower guard come back DM only, as any Undo that is not the party's does.
-    const waited = e.base !== null && e.deletedFrom.text !== e.base.text;
+    // Words waited unless they are those of the newest form the device read, and those that waited under a narrower
+    // guard come back DM only, as any Undo that is not the party's does.
+    const waited = e.newest === null || e.deletedFrom.text !== e.newest.form.text;
     if (waited && wider(audience, e.guard) && MUTATE !== "undo-ignores-guard") audience = "dms";
-    // Check 9 for an Undo's add: the words it adds reach nobody outside their record.
-    if (waited && wider(audience, e.record)) throw new Error(`A's words on ${id}, last seen or chosen for ${e.record}, added again by Undo for ${audience}`);
     let nid = `${id}u`;
     while (this.entries.has(nid)) nid += "u";
     this.add(nid, { text: e.deletedFrom.text, audience });
@@ -727,7 +774,7 @@ class Device {
       // goes again before anything else of the entry, with `withdraw` when a hide waits. Its words say Players may still
       // read it, never that only DMs do.
       const neverAnswered = e.state === "unknown" && (e.laterLog === null || MUTATE === "unanswered-ignores-log") && !e.removedLater;
-      if (e.final === null && !e.undone && e.deletedFrom !== null && neverAnswered && MUTATE !== "unanswered-refusal-shows-sent") {
+      if (e.final === null && e.deletedFrom !== null && neverAnswered && MUTATE !== "unanswered-refusal-shows-sent") {
         e.final = { ...e.deletedFrom };
         e.deletedFrom = null;
         e.deleteSent = false;
@@ -743,12 +790,12 @@ class Device {
         return;
       }
       // A final refusal of a deletion ends it, with words that say who still reads the entry, which shows again as stored.
+      // The state refused it, so the first send may have deleted the entry: the device reads the log once.
+      if (e.final === null) this.toRead.add(e.id);
       const shown = e.deletedFrom;
       const l = e.laterLog !== null && e.laterLog.rev >= e.known && MUTATE !== "stale-log-kept" ? e.laterLog : null;
       const back = l?.form ?? e.base ?? shown;
-      // After an Undo brought it back as a new entry, the words alone say who still reads it.
-      if (e.final === null && e.undone) e.told = true;
-      else if (e.final === null && back !== null && MUTATE !== "refused-deletion-stays-gone") {
+      if (e.final === null && back !== null && MUTATE !== "refused-deletion-stays-gone") {
         // It shows the newest form the device read, and whatever waited before the deletion ends with it, its words
         // kept with Copy my text.
         e.laterLog = null;
@@ -898,7 +945,7 @@ class Device {
   /** An answer to a request the device gave up on is ignored. Taken out: read as any answer. */
   lateAnswer(req: Req, a: Answer) {
     if (req.kind === "change" && req.tap === "share") {
-      // A share's answer after "It may have gone out." is read as a read, ignored below the revision held. It never
+      // A share's answer after its 10 seconds is read as a read, ignored below the revision held. It never
       // ends a tapped hide.
       const e = this.entries.get(req.id)!;
       if (MUTATE === "share-answer-ends-hide") e.narrowed = false;
@@ -918,7 +965,7 @@ type Fate = "answer" | "drop" | "dropLate" | "lost" | "lostLate" | "unknown" | "
 const reach = { shares: 0, unanswered: 0, settles: 0, hidesInDoubt: 0, lateShares: 0 };
 
 class World {
-  server: Server = new Map();
+  server = new Server();
   dev = new Device();
   trace: string[] = [];
   acts: Act[] = [];
@@ -934,7 +981,12 @@ class World {
   bTyped = new Set<string>();
   bSeq = 0; // B's queue's counter
   tab2Used = new Set<string>(); // entries the second tab opened or shared
-  storedEver = new Map<string, Set<string>>();
+  storedEver = this.server.textsEver;
+  sentAt = new WeakMap<Req, number>(); // when A sent each request, for check 7
+  // Each Undo's add, for check 9: the ID it came from, its words and their record there.
+  undoAdds = new Map<string, { from: string; words: string; record: Audience }>();
+  // The form of each entry the device read last in the server's order, by an answer, a `log` or a read, for check 14.
+  readLast = new Map<string, { rev: number; audience: Audience; n: number }>();
   lastTyped = new Map<string, { text: string; at: number }>(); // the words A's person last saved in a panel, whatever the copy shows since
   refuseNext: "text" | "nothing" | null = null; // a fixed order's choice for the next change
   randomRefusals = false;
@@ -945,8 +997,20 @@ class World {
   inbox: { id: string; v: View | null }[] = [];
   deletedByA = new Set<string>(); // entries a deletion of A's own queue deleted on the server
 
+  constructor() {
+    this.dev.storedEver = (id, text) => this.server.textsEver.get(id)?.has(text) ?? false;
+  }
+
   check(why: string): never {
     throw new Error(why);
+  }
+
+  /** A form the device reads, kept for check 14 when it is the last the server stored of those read. */
+  read(id: string, v: View | null) {
+    if (v === null) return;
+    const n = this.server.order.get(`${id}@${v.rev}@${v.form.audience}`) ?? 0;
+    const was = this.readLast.get(id);
+    if (was === undefined || v.rev > was.rev || (v.rev === was.rev && n > was.n)) this.readLast.set(id, { rev: v.rev, audience: v.form.audience, n });
   }
 
   ctx(unknown: "before" | "after" | null): Ctx {
@@ -1018,9 +1082,11 @@ class World {
       changed: (req, before, after) => {
         if (req.who !== "A") return;
         const shares = wider(after.form.audience, before.form.audience);
-        // Check 7: A's request hides only after a hide its person tapped, and shares only after a share.
-        if (after.form.audience === "dms" && before.form.audience !== "dms" && req.tap !== "hide") this.check(`A's request hid ${req.id} with no hide tapped: ${JSON.stringify(req)}`);
-        if (shares && req.tap !== "share") this.check(`A's request shared ${req.id} with no share tapped: ${JSON.stringify(req)}`);
+        // Check 7: A's request hides only after a hide its person tapped before it was sent, and shares only after a
+        // share. The taps are the model's, not the marks the device puts on the request.
+        const tapped = (what: Act["what"][]) => this.acts.some((x) => x.who === "A" && x.id === req.id && what.includes(x.what) && x.at <= (this.sentAt.get(req) ?? Infinity));
+        if (after.form.audience === "dms" && before.form.audience !== "dms" && !tapped(["narrow", "delete"])) this.check(`A's request hid ${req.id} with no hide tapped: ${JSON.stringify(req)}`);
+        if (shares && !tapped(["widen"])) this.check(`A's request shared ${req.id} with no share tapped: ${JSON.stringify(req)}`);
         // Check 6: a share publishes only words a tab showed with it.
         if (shares && req.kind === "change" && !(req.shown ?? []).includes(after.form.text)) this.check(`A's share of ${req.id} published "${after.form.text}", shown ${JSON.stringify(req.shown)}`);
         // Check 9: A's words reach nobody outside the record its own person last saw or chose, unless shared with them.
@@ -1030,14 +1096,19 @@ class World {
     };
   }
 
-  remember() {
-    for (const [id, now] of this.server) if (now !== "deleted") (this.storedEver.get(id) ?? this.storedEver.set(id, new Set()).get(id)!).add(now.form.text);
-  }
-
   /** Serves a request and sends A's socket a `log` when the entry's stored form changed. */
   serveAndLog(req: Req, unknown: "before" | "after" | null): Answer {
     const before = this.server.get(req.id);
     const a = serve(this.server, req, this.ctx(unknown));
+    // Check 9 for an Undo's add, apart from the rule: it gives nobody the words who could not read their record and
+    // never read them under the ID they came from.
+    const u = this.undoAdds.get(req.id);
+    const after = this.server.get(req.id);
+    if (u !== undefined && req.kind === "add" && before === undefined && after !== undefined && after !== "deleted" && after.form.text === u.words) {
+      const read = this.server.readersEver.get(u.from)?.get(u.words) ?? "dms";
+      if (wider(after.form.audience, u.record) && wider(after.form.audience, read))
+        this.check(`A's words on ${u.from}, last seen or chosen for ${u.record} and read there by ${read}, added again by Undo for ${after.form.audience}`);
+    }
     this.logIfChanged(req.id, before);
     return a;
   }
@@ -1055,12 +1126,26 @@ class World {
   deliverLog() {
     const m = this.inbox.shift();
     if (m === undefined || this.dev.gone) return;
+    this.read(m.id, m.v);
     this.dev.log(m.id, m.v);
     this.trace.push(`${this.t}: A's store reads log ${m.id} ${JSON.stringify(m.v)}`);
   }
 
   deliverLogs() {
     while (this.inbox.length > 0) this.deliverLog();
+  }
+
+  /** After a deletion the state refused, the device reads the entry's log once, when online. */
+  readOnce() {
+    if (this.dev.gone || !this.aOnline) return;
+    for (const id of this.dev.toRead) {
+      this.dev.toRead.delete(id);
+      const now = this.server.get(id);
+      const v = now === undefined || now === "deleted" ? null : { rev: now.rev, form: { ...now.form } };
+      this.read(id, v);
+      this.dev.log(id, v);
+      this.trace.push(`${this.t}: A's store reads the log of ${id}: ${JSON.stringify(v)}`);
+    }
   }
 
   /** A's socket opens or closes. Opening reads the log again, closing drops messages on their way. */
@@ -1169,12 +1254,14 @@ class World {
       kind: "change", who: "A", by: this.dev.by, id: e.id, rev: e.known, audience: "party", from: shown.audience, seen: shown.audience,
       shown: [shown.text], tap: "share", chosenFor: e.record,
     };
-    // Check 12: a share goes only with words its tab showed.
-    if (!req.shown!.includes(e.base!.text)) this.check(`A's share of ${e.id} sent with "${e.base!.text}", its tab having shown ${JSON.stringify(req.shown)}`);
+    // Check 12: a share goes only with words its tab showed, as the server holds them at the revision it names.
+    const publishes = this.server.textAt.get(`${e.id}@${req.rev}`);
+    if (publishes !== undefined && !req.shown!.includes(publishes)) this.check(`A's share of ${e.id} sent with "${publishes}", its tab having shown ${JSON.stringify(req.shown)}`);
     this.dev.shareSent(e, req);
     reach.shares++;
     if (tab2) e.view2 = { ...c };
     this.shares.push({ req, at: this.t });
+    this.sentAt.set(req, this.t);
     this.acts.push({ who: "A", id: e.id, what: "widen", at: this.t });
     this.trace.push(`${this.t}: A's ${tab2 ? "second" : "first"} tab shares ${e.id} showing ${JSON.stringify(shown)}: ${JSON.stringify(req)}`);
     return true;
@@ -1188,6 +1275,32 @@ class World {
     const f = this.shares.splice(i, 1)[0]!;
     const e = this.dev.entries.get(f.req.id)!;
     const req = f.req as Req & { kind: "change" };
+    if (f.answer !== undefined) {
+      // Applied already: only its answer is still out.
+      const a = f.answer;
+      if (fate === "vanish") {
+        this.dev.gone = true;
+        this.trace.push(`${this.t}: A's device goes away before the share's answer`);
+        return;
+      }
+      if (fate !== "answer") {
+        if (fate === "lostLate" || fate === "dropLate") this.lateAnswers.push({ req, a });
+        this.trace.push(`${this.t}: A's share's answer lost: ${JSON.stringify(a)}`);
+        return this.unanswered(e, req);
+      }
+      if ("form" in a) this.read(req.id, a);
+      this.dev.shareAnswer(e, req, a);
+      this.dev.afterAnswer(req.id);
+      this.trace.push(`${this.t}: A's share answered ${JSON.stringify(a)}`);
+      return;
+    }
+    if (fate === "slow") {
+      // Applied now, its answer read at a later step, while every tab says it may already be read.
+      f.answer = this.land(f);
+      this.shares.splice(i, 0, f);
+      this.trace.push(`${this.t}: A's share applied, answer on its way: ${JSON.stringify(f.answer)}`);
+      return;
+    }
     if (fate === "drop" || fate === "dropLate") {
       if (fate === "dropLate") this.late.push(f);
       this.trace.push(`${this.t}: A's share of ${req.id} lost on the way${fate === "dropLate" ? ", lands later" : ""}`);
@@ -1205,12 +1318,48 @@ class World {
       this.trace.push(`${this.t}: A's share applied, ${a.kind === "unknown" ? "a code the device does not know" : "answer lost"}: ${JSON.stringify(a)}`);
       return this.unanswered(e, req);
     }
+    if ("form" in a) this.read(req.id, a);
     this.dev.shareAnswer(e, req, a);
     this.dev.afterAnswer(req.id);
     this.trace.push(`${this.t}: A's share answered ${JSON.stringify(a)}`);
   }
 
-  /** "It may have gone out." The settling empty change waits in the store. Taken out: the device reads instead. */
+  /**
+   * A's page reloads: the tabs lose their panels and draw the store again, and no answer reaches a request sent before.
+   * The mark of a share in doubt is in the store from the tap on, so the share is settled as one with no answer.
+   * Taken out: the mark is written only when the answer is 10 seconds late, so a reload before that loses the share.
+   */
+  reload() {
+    if (this.dev.gone) return;
+    this.trace.push(`${this.t}: A's page reloads`);
+    while (this.shares.length > 0) {
+      const f = this.shares[0]!;
+      const e = this.dev.entries.get(f.req.id)!;
+      if (MUTATE === "mark-after-wait") {
+        this.shares.shift();
+        if (f.answer === undefined) {
+          if (rand() < 0.5) this.land(f);
+          else this.late.push(f);
+        }
+        this.dev.forgetShare(e);
+        continue;
+      }
+      this.resolveShare(0, f.answer !== undefined ? "lost" : rand() < 0.5 ? "lost" : "dropLate");
+    }
+    if (this.slowAnswer !== null) {
+      this.slowAnswer = null;
+      this.dev.entries.get(this.dev.flight!.req.id)!.fault = true;
+      this.dev.flight = null;
+    } else if (this.dev.flight !== null) this.resolve(rand() < 0.5 ? "lost" : "dropLate");
+    for (const e of this.dev.entries.values()) {
+      e.panel = null;
+      e.panel2 = null;
+      const c = this.dev.copy(e);
+      if (c !== null) e.view2 = { ...c };
+    }
+  }
+
+  /** The share is in doubt: its settling change waits in the store. Taken out: the device reads instead. */
   unanswered(e: Entry, req: Req & { kind: "change" }) {
     this.dev.shareUnanswered(e, req);
     reach.unanswered++;
@@ -1232,7 +1381,9 @@ class World {
       const now = this.server.get(e.id);
       if (c.audience === "dms" && now !== undefined && now !== "deleted" && now.form.audience !== "dms" && now.widenedBy === "A")
         this.check(`A's screen says only DMs read ${e.id}, which ${now.form.audience} reads by A's own request`);
-      if (e.newest !== null && c.audience !== e.newest.form.audience) this.check(`A's screen shows ${e.id} for ${c.audience}, the newest form read for ${e.newest.form.audience}`);
+      // The form read last in the server's order, not the device's own choice of the newest.
+      const last = this.readLast.get(e.id);
+      if (last !== undefined && c.audience !== last.audience) this.check(`A's screen shows ${e.id} for ${c.audience}, the newest form read for ${last.audience}`);
     }
   }
 
@@ -1305,8 +1456,11 @@ class World {
   aUndo(id: string): boolean {
     const e = this.dev.entries.get(id)!;
     const deletedAt = e.deletedAt;
+    const words = e.deletedFrom?.text;
+    const record = e.record;
     const nid = this.dev.undo(id);
     if (nid === null) return false;
+    if (nid !== "") this.undoAdds.set(nid, { from: id, words: words!, record });
     const deletion = (x: Act) => x.who === "A" && x.id === id && x.what === "delete" && x.at === deletedAt;
     if (nid === "") this.acts = this.acts.filter((x) => !deletion(x));
     // The new entry carries the taps on the audience of the entry it restores, an earlier deletion that ended hidden
@@ -1380,11 +1534,11 @@ class World {
     if (req === null) return false;
     // Check 12 for a share the queue sends, which only a rule taken out does.
     if (req.kind === "change" && req.tap === "share") {
-      const e = this.dev.entries.get(req.id)!;
-      const publishes = req.text ?? (req.rev === e.known ? e.base!.text : null);
+      const publishes = req.text ?? this.server.textAt.get(`${req.id}@${req.rev}`) ?? null;
       if (publishes !== null && !(req.shown ?? []).includes(publishes)) this.check(`A's share of ${req.id} sent with "${publishes}", its tab having shown ${JSON.stringify(req.shown)}`);
     }
     this.dev.sent(req);
+    this.sentAt.set(req, this.t);
     if (this.dev.entries.get(req.id)!.shareSettle) reach.settles++;
     if (req.kind === "change" && req.tap === "hide" && this.dev.entries.get(req.id)!.shareRev !== null) reach.hidesInDoubt++;
     this.dev.flight = { req, at: this.t };
@@ -1402,6 +1556,7 @@ class World {
   }
 
   deliver(req: Req, a: Answer) {
+    if ("form" in a) this.read(req.id, a);
     this.dev.answer(req, a);
     const e = this.dev.entries.get(req.id)!;
     if (e.told) {
@@ -1459,6 +1614,8 @@ class World {
 
   lateAnswer(i: number) {
     const l = this.lateAnswers.splice(i, 1)[0]!;
+    // Only a share's late answer is read. Any other the device gave up on.
+    if (l.req.kind === "change" && l.req.tap === "share" && "form" in l.a) this.read(l.req.id, l.a);
     this.dev.lateAnswer(l.req, l.a);
     this.trace.push(`${this.t}: late answer to ${JSON.stringify(l.req)}: ${JSON.stringify(l.a)}`);
   }
@@ -1466,7 +1623,7 @@ class World {
   step() {
     this.t++;
     this.dev.now = this.t;
-    this.remember();
+    this.readOnce();
     this.checkScreens();
     // Whenever nothing of an entry waits, whatever made it so, a removal or a newer form read meanwhile applies.
     if (!this.dev.gone && MUTATE !== "settle-only-on-answer") for (const id of this.dev.entries.keys()) this.dev.afterAnswer(id);
@@ -1475,11 +1632,12 @@ class World {
   /** The network heals and the device runs until it has nothing left. Open panels are saved, twice if need be. */
   run() {
     if (!this.aOnline) this.setOnline(true);
-    // Open panels are saved, twice if need be, and a share whose button is still off is closed.
+    // Open panels are saved, twice if need be, and a panel still open after that, a share whose button is off or an
+    // entry removed meanwhile, is closed.
     for (const e of this.dev.entries.values())
       for (const tab2 of [false, true]) {
         if (!this.dev.gone && (tab2 ? e.panel2 : e.panel) !== null && !this.aSave(e.id, { tab2 })) this.aSave(e.id, { tab2 });
-        if ((tab2 ? e.panel2 : e.panel)?.kind === "share") this.aCancel(e.id, tab2);
+        if ((tab2 ? e.panel2 : e.panel) !== null) this.aCancel(e.id, tab2);
       }
     let guard = 0;
     while (!this.dev.gone && guard++ < 1000) {
@@ -1492,7 +1650,6 @@ class World {
     }
     if (guard >= 1000) this.check("the queue never emptied");
     this.deliverLogs();
-    this.remember();
   }
 
   /** Healed: the queue empties, late copies land after it, then one more tap on each entry and the queue again. */
@@ -1543,7 +1700,8 @@ class World {
         this.check(`A's deletion of ${id} ended with the entry kept, B's words, if any, read before the tap`);
       // Check 10: with one DM on one tab, a share meets a conflict only after a network fault or a hide tapped since.
       if (lone && e.dropped > 0 && !e.fault) this.check(`A's share of ${id} was not stored, with one DM and no network fault`);
-      // Check 13: healed, the device shows every entry as stored.
+      // Check 13: healed, the device shows every entry the server holds, and each as stored.
+      if (!dev.gone && e.final === null && now !== undefined && now !== "deleted") this.check(`A's device shows no ${id}, which the server holds as ${JSON.stringify(now.form)}`);
       if (!dev.gone && e.final !== null && now !== undefined && (now === "deleted" || now.form.text !== e.final.text || now.form.audience !== e.final.audience))
         this.check(`A's device shows ${id} as ${JSON.stringify(e.final)}, stored as ${JSON.stringify(now)}${process.env.DEBUG ? JSON.stringify({ panel: e.panel, panel2: e.panel2, removedLater: e.removedLater, state: e.state, laterLog: e.laterLog, known: e.known }) : ""}`);
       // Check 11: with one DM on one tab, words are kept unsaved only after a refusal or an unknown answer.
@@ -1641,6 +1799,10 @@ function randomRun(steps: number): Result {
       if (e.final !== null) e.view2 = { ...e.final };
       return;
     }
+    if (r < 0.735) {
+      if (!dev.gone && rand() < 0.5) w.reload();
+      return;
+    }
     if (w.shares.length > 0 && !dev.gone && rand() < 0.5) {
       // Offline, no answer comes: the share lands or not, and the device hears nothing.
       const q = rand();
@@ -1651,6 +1813,7 @@ function randomRun(steps: number): Result {
       else if (vanishes && rand() < 0.2) fate = "vanish";
       else if (q < DROP + 0.25) fate = rand() < 0.5 ? "lostLate" : "lost";
       else if (q < DROP + 0.25 + UNKNOWN) fate = "unknown";
+      else if (q < DROP + 0.45 + UNKNOWN && w.shares[i]!.answer === undefined) fate = "slow";
       return w.resolveShare(i, fate);
     }
     if (dev.gone || !online) return;
@@ -2686,6 +2849,169 @@ const fixed: [string, () => Result][] = [
         w.step();
         w.drain();
         if (words(w, "e1")?.words !== "T0") w.check(`opus 75 c: the server holds ${JSON.stringify(words(w, "e1"))}, not the entry the refusal brought back`);
+      });
+    },
+  ],
+  [
+    // M7D-FABLE-86: a change back to the first form, made while the first change had no answer, waited under a DM-only
+    // guard. A co-DM shares, A deletes, and the Undo after the send adds the change back DM only.
+    "fable 86, change back",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.step();
+        w.bAct("e1", "widen", { fresh: true });
+        w.deliverLogs();
+        w.step();
+        w.aAct("e1", "delete");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        if (!w.aUndo("e1")) w.check(`fable 86, change back: no Undo`);
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // M7D-FABLE-86: the same with an add that never landed, its first form typed again after a lost change.
+    "fable 86, unanswered add",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("drop");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.step();
+        w.bAct("e1", "widen", { fresh: true });
+        w.deliverLogs();
+        w.step();
+        w.aAct("e1", "delete");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        if (!w.aUndo("e1")) w.check(`fable 86, unanswered add: no Undo`);
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-82: A opens Edit on a party entry, a co-DM makes it DM only and A's screen says so, A saves a secret,
+    // and the co-DM shares before A's change lands. The guard is the narrower of the readers the panel showed and those
+    // the screen shows at Save, so the conflict keeps the secret.
+    "opus 82",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "party", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aOpen("e1", "edit");
+        w.bAct("e1", "narrow", { fresh: true });
+        w.step();
+        w.deliverLogs();
+        w.step();
+        if (!w.aSave("e1", { words: "the secret" })) w.check(`opus 82: the save stopped`);
+        w.step();
+        w.bAct("e1", "widen", { fresh: true });
+        w.step();
+        w.drain();
+        const n = words(w, "e1")!;
+        if (n.words === "the secret" && n.audience !== "dms") w.check(`opus 82: Players read the secret`);
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-85: words typed while the share is on its way wait behind it, so the share lands at the revision it
+    // named. With one DM, it meets no conflict.
+    "words typed while a share is out",
+    () => {
+      const w = new World();
+      w.oneDm = true;
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        if (!w.aShare("e1")) w.check(`words typed while a share is out: the share was not sent`);
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.step();
+        if (w.send()) w.resolve("answer");
+        w.step();
+        w.resolveShare(0, "answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-89: a share applied with its answer lost, its settling change lost on its way, and a `log` above the
+    // share's revision ending the doubt. The empty change left no sent words, so a co-DM's later words are no words of
+    // A's waiting: the screen says neither "Your change isn't sent yet." nor that the entry changed somewhere else, and
+    // A's next Edit starts a new record from what its panel showed. No check of the fourteen reads those words, which
+    // are false with two DMs alone, so this order asserts them.
+    "empty settling change lost",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        if (!w.aShare("e1")) w.check(`empty settling change lost: the share was not sent`);
+        w.resolveShare(0, "lost");
+        w.step();
+        if (w.send()) w.resolve("drop");
+        w.step();
+        w.deliverLogs();
+        w.step();
+        w.bAct("e1", "edit", { words: "B1", fresh: true });
+        w.step();
+        w.deliverLogs();
+        w.step();
+        if (w.dev.textWaits(w.dev.entries.get("e1")!)) w.check(`empty settling change lost: the screen says the change isn't sent yet, with nothing typed`);
+        w.drain();
+        if (w.dev.blamed.has("e1")) w.check(`empty settling change lost: the screen says the entry changed somewhere else`);
+        w.aAct("e1", "edit", "A5");
+        w.drain();
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-83: the share lands, and the page reloads before its answer. The mark was written at the tap, so the
+    // reloaded page still says Players may already read the entry and settles the share.
+    "reload before a share's answer",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        if (!w.aShare("e1")) w.check(`reload before a share's answer: the share was not sent`);
+        w.resolveShare(0, "slow");
+        w.step();
+        w.reload();
+        w.step();
+        w.drain();
       });
     },
   ],

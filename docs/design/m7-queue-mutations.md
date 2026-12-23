@@ -17,7 +17,18 @@ Round 5 took eight rules out:
 - the number of each tap of **Make DM only**, which only the queued share needed, since the menu offers no second one while one waits,
 - an add's answer kept as a form of its own, which the newest form read covers, and which no order failed without.
 
-"A share never moves up on a conflict" became "a share is never sent again". Sixteen rules came in with the round's rulings, and two with orders the model found: words sent with no answer may be stored, a change back lost on its way included, and of two forms read at one revision the device keeps the narrower readers. So 54 rules became 64.
+"A share never moves up on a conflict" became "a share is never sent again". Twenty-two rules came in:
+
+- sixteen with the round's rulings,
+- two with orders the model's runs found: words sent with no answer may be stored, a change back lost on its way included, and of two forms read at one revision the device keeps the narrower readers,
+- four with round 6's findings: the tap writes a share's mark before the request goes, other changes of the entry wait behind a share on its way, **Make DM only** goes past a share on its way, and a change with no words leaves no sent words.
+
+Fixed orders alone hold two rules:
+
+- **Make DM only** going past a share on its way: taken out, a hide that waits for the share's answer ends DM only all the same, only later.
+- a change with no words leaving no sent words: taken out, words already stored read as waiting, which shows two DMs "Your change isn't sent yet." on them. No check reads words, so the fixed order "empty settling change lost" asserts them.
+
+So 54 rules became 68.
 
 | Rule taken out | `MUTATE` | Orders failed | Fixed orders failed | Checks failed |
 | --- | --- | --- | --- | --- |
@@ -27,6 +38,7 @@ Round 5 took eight rules out:
 | an add without `withdraw` never changes a stored entry | `any-dms-add-withdraws` | pending | pending | pending |
 | a change back to the words held goes when a `log` showed others | `change-back-stays` | pending | pending | pending |
 | a waiting change names the revision held, never the newest form's | `change-names-newest` | pending | pending | pending |
+| every other change of the entry but a hide or a deletion waits behind a share on its way | `change-passes-share` | pending | pending | pending |
 | a change back made while the first change was out goes after a conflict | `conflict-drops-change-back` | pending | pending | pending |
 | a deletion takes only what its person had read or sent before the tap, else hides | `delete-any-rev` | pending | pending | pending |
 | the same, and deletes only at its own revision instead | `delete-at-rev-only` | pending | pending | pending |
@@ -35,16 +47,19 @@ Round 5 took eight rules out:
 | a deletion names the revision held, never the newest form's | `delete-names-newest` | pending | pending | pending |
 | the deletion's question compares the words, time and mark with the store at **Delete** | `delete-question-skips-compare` | pending | pending | pending |
 | a read at the revision a share named settles nothing | `doubt-ends-at-same-rev` | pending | pending | pending |
+| a change with no words leaves no sent words | `empty-change-leaves-words` | pending | pending | pending |
 | the audience text would land in counts a hide still waiting | `guard-ignores-queued-hide` | pending | pending | pending |
-| the guard is the readers the copy showed at the save, not the panel's alone | `guard-is-panel` | pending | pending | pending |
+| the guard is the narrower of the readers the panel showed and those every tab shows at **Save** | `guard-is-panel` | pending | pending | pending |
 | while words wait, their guard only narrows, whatever is saved | `guard-widens-while-waiting` | pending | pending | pending |
 | a hide sets the guard to the DMs alone | `hide-leaves-guard` | pending | pending | pending |
+| **Make DM only** goes at once, past a share on its way, held by fixed orders alone | `hide-waits-for-share` | pending | pending | pending |
 | a late answer is ignored | `late-answer-whole` | pending | pending | pending |
 | a `log` below the revision held is ignored | `log-goes-back` | pending | pending | pending |
 | a `log` moves the readers shown while something waits | `log-leaves-readers` | pending | pending | pending |
 | nothing moves the revision while a request waits | `log-moves-while-waiting` | pending | pending | pending |
 | the end of a refused lone hide ends the words that waited under it | `lone-hide-end-keeps-words` | pending | pending | pending |
 | words sent with no answer may be stored, so a change back sent and lost in its turn still waits | `lost-change-back-stored` | pending | pending | pending |
+| the tap writes a share's mark in the store before the request goes | `mark-after-wait` | pending | pending | pending |
 | a change at the current revision raises `rev` even when it alters nothing | `no-bump` | pending | pending | pending |
 | every tab says "Players may already read this." while a share is in doubt | `no-doubt-shown` | pending | pending | pending |
 | a share's `from` is checked | `no-from-check` | pending | pending | pending |
@@ -68,8 +83,8 @@ Round 5 took eight rules out:
 | **Save** compares with the store | `save-skips-compare` | pending | pending | pending |
 | a removal or a newer form applies whenever nothing waits, not only at an answer | `settle-only-on-answer` | pending | pending | pending |
 | a share's answer never ends a tapped **Make DM only** | `share-answer-ends-hide` | pending | pending | pending |
-| a share is never sent again, only the empty change that settles it | `share-sent-again` | pending | pending | pending |
-| a share with no answer is settled by an empty change at its revision, not by a read | `share-settled-by-read` | pending | pending | pending |
+| a share is never sent again, only the change that settles it | `share-sent-again` | pending | pending | pending |
+| a share with no answer is settled by a change at its revision, not by a read | `share-settled-by-read` | pending | pending | pending |
 | a share compares exactly what its tab showed with the store | `share-skips-compare` | pending | pending | pending |
 | **Share with the party** is off while anything of the entry waits | `share-while-waiting` | pending | pending | pending |
 | a `log` taken at once outdates one kept while something waited | `stale-log-kept` | pending | pending | pending |
@@ -80,7 +95,7 @@ Round 5 took eight rules out:
 | answers change the copy a deletion not yet sent keeps for **Undo** | `undo-copy-frozen` | pending | pending | pending |
 | **Undo** before the send puts back what waited | `undo-drops-waiting` | pending | pending | pending |
 | **Undo** after the send takes the deletion's answer's audience | `undo-ignores-answer` | pending | pending | pending |
-| **Undo** after the send obeys the guard of words that waited | `undo-ignores-guard` | pending | pending | pending |
+| **Undo** after the send obeys the guard of words that waited, which are any but those of the newest form read | `undo-ignores-guard` | pending | pending | pending |
 | **Undo** before the deletion's answer brings the entry back DM only | `undo-unanswered-uses-copy` | pending | pending | pending |
 | an answer the queue does not know keeps a hide or a deletion queued | `unknown-ends-hide` | pending | pending | pending |
 | `unseen` reads `content_by` | `unseen-ignores-by` | pending | pending | pending |
