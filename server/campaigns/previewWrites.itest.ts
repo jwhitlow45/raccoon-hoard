@@ -7,14 +7,17 @@ import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, 
 import { type Scope, withScope } from "./scope.ts";
 
 /**
- * The database refuses a write in a preview (docs/design/m4-audiences.md,
- * Follow-ups after milestone 4c, PREVIEW-WRITE-POLICIES). The routes refuse
- * one already: the preview hook answers a write route `400 previewing`, and a
- * previewed read runs in a transaction begun read only. These tests set
- * `hoard.preview` in a transaction that can write, as no route does, so they
- * show that the policies and the definers refuse it on their own. Each write
- * is tried once with no preview too, where it must pass, so a refusal in a
- * preview is the preview's and not a seed the policies never let through.
+ * The database refuses a write to a campaign's rows in a preview
+ * (docs/design/m4-audiences.md, Follow-ups after milestone 4c,
+ * PREVIEW-WRITE-POLICIES): every write through a policy, a definer or an
+ * account's deletion. The routes refuse one already: the preview hook
+ * answers a write route `400 previewing`, and a previewed read runs in a
+ * transaction begun read only. These tests set `hoard.preview` in a
+ * transaction that can write, as no route does, so they show that the
+ * database refuses it on its own. Each write is tried once with no preview
+ * too, where it must pass, so a refusal in a preview is the preview's and
+ * not a seed the policies never let through. They read the `public` schema
+ * alone.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -24,11 +27,13 @@ let app: pg.Pool;
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest();
 
 /**
- * The tables the app's role writes without row-level security, which no
- * preview's policy can reach. They hold accounts, sessions and the
- * server's own rows, never a campaign's. A previewed request's session
- * refresh writes `auth_sessions` before its read-only transaction begins,
- * with no preview set.
+ * The tables the app's role writes without row-level security. No policy
+ * binds them, so they take writes in a preview, the named exception to the
+ * rule. They hold accounts, sessions and the server's own rows. Only `users`
+ * reaches a campaign's rows, through its foreign keys' actions when an
+ * account is deleted, which hoard_account_gone() refuses in a preview. A
+ * previewed request's session refresh writes `auth_sessions` before its
+ * read-only transaction begins, with no preview set.
  */
 const ACCOUNT_TABLES = ["auth_sessions", "email_tokens", "rate_events", "server_settings", "signup_invites", "users"];
 
@@ -39,24 +44,44 @@ const FIRST = "(( SELECT hoard_no_preview() AS hoard_no_preview) AND ";
 const POLICIES_WITHOUT: Readonly<Record<string, string>> = {};
 
 /**
- * Every definer whose body writes, locks rows for a write or calls one that
- * does. Each must refuse in a preview. A trigger function writes only in
- * the wake of a write a policy or one of these let through, and the app's
- * role cannot call one, so none is here.
+ * Every definer in `public` but the trigger functions, by its full signature,
+ * on one of two lists, so a new one fails here until it is placed. Those
+ * that write, lock rows for a write or call one that does must refuse in a
+ * preview. Those that only read need not. The app's role cannot call a
+ * trigger function, and a row trigger on a campaign table runs only for a
+ * row that a policy, a definer or an account's deletion let through.
  */
 const WRITING_DEFINERS = [
-  "hoard_files_moved",
-  "hoard_free_seat",
-  "hoard_join_campaign",
-  "hoard_keep_image",
-  "hoard_lock_images",
-  "hoard_prune_campaign_invites",
-  "hoard_purge_campaign",
-  "hoard_redeem_invite",
-  "hoard_redeem_signup_invite",
-  "hoard_sweep_images",
+  "hoard_files_moved(uuid,uuid[])",
+  "hoard_free_seat(uuid)",
+  "hoard_join_campaign(uuid,uuid,integer)",
+  "hoard_keep_image(uuid)",
+  "hoard_lock_images(uuid[])",
+  "hoard_prune_campaign_invites()",
+  "hoard_purge_campaign(uuid)",
+  "hoard_redeem_invite(bytea,boolean,uuid,integer)",
+  "hoard_redeem_signup_invite(bytea,integer)",
+  "hoard_sweep_images(uuid)",
 ];
-const WRITES = /\b(insert\s+into|update\s+[\w.]+(\s+\w+)?\s+set|delete\s+from|merge\s+into|truncate|for\s+(no\s+key\s+)?update|for\s+share)\b/i;
+const READING_DEFINERS = [
+  "hoard_campaign_rows(uuid[])",
+  "hoard_campaign_unclaimed(uuid)",
+  "hoard_can_write()",
+  "hoard_files_gone(uuid)",
+  "hoard_held_seats()",
+  "hoard_history_trimmed()",
+  "hoard_image_in_budget(uuid,uuid)",
+  "hoard_image_rows(uuid,uuid[])",
+  "hoard_invite_live(uuid)",
+  "hoard_invite_preview(bytea,boolean)",
+  "hoard_named_campaigns(uuid)",
+  "hoard_owns_only_me()",
+  "hoard_purge_due()",
+  "hoard_role(uuid)",
+  "hoard_signup_invite_preview(bytea)",
+  "hoard_viewer_id()",
+  "hoard_viewer_role()",
+];
 
 type World = {
   dm: string;
@@ -169,8 +194,8 @@ async function as<T>(scope: Scope | null, preview: string, fn: (tx: pg.PoolClien
   return scope ? withScope(app, scope, run) : withTx(app, run);
 }
 
-describe("a preview writes nothing, whatever path a statement takes", () => {
-  test("every write policy starts with hoard_no_preview(), a function the app's role executes with its own rights, and every definer that writes, or calls one that does, names it", async () => {
+describe("in a preview the database writes no campaign row, through a policy, a definer or an account's deletion", () => {
+  test("every write policy starts with hoard_no_preview(), a function the app's role executes with its own rights, and every definer is listed as one that writes, which names it, or as one that only reads", async () => {
     const { rows } = await owner.query<{ table: string; policy: string; cmd: string; qual: string | null; check: string | null }>(
       "select tablename as table, policyname as policy, cmd, qual, with_check as check from pg_policies where schemaname = 'public' and cmd <> 'SELECT' order by 1, 2",
     );
@@ -188,34 +213,83 @@ describe("a preview writes nothing, whatever path a statement takes", () => {
     const helper = await owner.query<{ definer: boolean; app: boolean }>("select prosecdef as definer, has_function_privilege($1, oid, 'EXECUTE') as app from pg_proc where proname = 'hoard_no_preview'", [TEST_APP_ROLE]);
     assert.deepEqual(helper.rows, [{ definer: false, app: true }], "it reads a setting alone, so it needs no owner's rights");
 
-    const definers = await owner.query<{ name: string; source: string }>(
-      "select p.proname as name, p.prosrc as source from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype order by 1",
+    // An aggregate has no text pg_get_functiondef() can give.
+    const { rows: functions } = await owner.query<{ signature: string; name: string; definer: boolean; volatile: boolean; text: string }>(
+      `select p.oid::regprocedure::text as signature, p.proname as name, p.prosecdef as definer, p.provolatile = 'v' as volatile,
+              pg_get_functiondef(p.oid) as text
+         from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind <> 'a' and p.prorettype <> 'trigger'::regtype order by 1`,
     );
-    const writers = new Set(definers.rows.filter((f) => WRITES.test(f.source)).map((f) => f.name));
+    const definers = functions.filter((f) => f.definer);
+    assert.deepEqual(definers.map((f) => f.signature).sort(), [...WRITING_DEFINERS, ...READING_DEFINERS].sort(), "every definer on one list, once");
+    for (const f of definers) if (WRITING_DEFINERS.includes(f.signature)) assert.ok(f.text.includes("public.hoard_no_preview()"), `${f.signature} refuses in a preview`);
+
+    // A second check, from Postgres's own marks. A function not marked volatile cannot write itself, only through a
+    // volatile function it calls, so no definer on the read list may be volatile or call a volatile function in `public`.
+    // The calls are found in each function's text, which proves nothing alone: the lists above are the check, and this
+    // catches only a read list that is plainly wrong.
+    const calls = (f: { text: string }, name: string) => new RegExp(`\\b${name}\\s*\\(`).test(f.text);
+    const writes = new Set(functions.filter((f) => f.volatile).map((f) => f.name));
     for (let grew = true; grew; ) {
       grew = false;
-      for (const f of definers.rows) {
-        if (writers.has(f.name) || ![...writers].some((name) => f.source.includes(`${name}(`))) continue;
-        writers.add(f.name);
+      for (const f of functions) {
+        if (writes.has(f.name) || ![...writes].some((name) => calls(f, name))) continue;
+        writes.add(f.name);
         grew = true;
       }
     }
-    assert.deepEqual([...writers].sort(), WRITING_DEFINERS, "the definers that write, or call one that does");
-    for (const f of definers.rows) if (writers.has(f.name)) assert.ok(f.source.includes("public.hoard_no_preview()"), `${f.name} refuses in a preview`);
+    for (const f of definers) if (READING_DEFINERS.includes(f.signature)) assert.ok(!writes.has(f.name), `${f.signature} is volatile or calls a volatile function`);
+  });
+
+  test("no trigger, rule or key's action can write a campaign row around the policies, but an account's deletion, which refuses in a preview", async () => {
+    const rows = async (sql: string, values: unknown[] = []) => (await owner.query(sql, values)).rows;
+    assert.deepEqual(
+      await rows(
+        `select c.relname as table, t.tgname as trigger from pg_trigger t join pg_class c on c.oid = t.tgrelid
+          where not t.tgisinternal and c.relnamespace = 'public'::regnamespace and c.relname = any($1::text[]) order by 1, 2`,
+        [ACCOUNT_TABLES],
+      ),
+      [{ table: "users", trigger: "account_gone" }],
+      "the triggers on the account tables, which no policy binds",
+    );
+    // A statement trigger runs even when the policies hide every row its statement names.
+    assert.deepEqual(
+      await rows(
+        `select c.relname as table, t.tgname as trigger from pg_trigger t join pg_class c on c.oid = t.tgrelid
+          where not t.tgisinternal and c.relnamespace = 'public'::regnamespace and t.tgtype & 1 = 0 order by 1, 2`,
+      ),
+      [{ table: "reveals", trigger: "reveals_gone" }],
+      "the statement triggers: one, after a delete the app's role may not run",
+    );
+    assert.deepEqual(
+      await rows(`select c.relname as table, r.rulename as rule from pg_rewrite r join pg_class c on c.oid = r.ev_class where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`),
+      [],
+      "no rule on a table",
+    );
+    assert.deepEqual(
+      await rows(
+        `select distinct f.relname as table from pg_constraint k join pg_class r on r.oid = k.conrelid join pg_class f on f.oid = k.confrelid
+          where k.contype = 'f' and r.relnamespace = 'public'::regnamespace and r.relrowsecurity and f.relname = any($1::text[])
+            and (k.confdeltype in ('c', 'n', 'd') or k.confupdtype in ('c', 'n', 'd'))`,
+        [ACCOUNT_TABLES],
+      ),
+      [{ table: "users" }],
+      "the account tables whose rows' deletion or change acts on a campaign's",
+    );
   });
 
   test("as the app's role in a preview of the party or of a Player, every table with row-level security refuses an insert and touches no row by an update or a delete, each of which passes with no preview", async () => {
-    type Grants = { table: string; rls: boolean; columns: string[]; insert: string[]; update: string[]; delete: boolean };
+    type Grants = { table: string; rls: boolean; columns: string[]; insert: string[]; update: string[]; delete: boolean; truncate: boolean };
     const { rows } = await owner.query<Grants>(
       `select c.relname as table, c.relrowsecurity as rls, array_agg(a.attname::text order by a.attnum) as columns,
               coalesce(array_agg(a.attname::text order by a.attnum) filter (where has_column_privilege($1, c.oid, a.attnum, 'INSERT')), '{}') as insert,
               coalesce(array_agg(a.attname::text order by a.attnum) filter (where has_column_privilege($1, c.oid, a.attnum, 'UPDATE')), '{}') as update,
-              has_table_privilege($1, c.oid, 'DELETE') as delete
+              has_table_privilege($1, c.oid, 'DELETE') as delete, has_table_privilege($1, c.oid, 'TRUNCATE') as truncate
          from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
         where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
         group by c.oid, c.relname, c.relrowsecurity order by 1`,
       [TEST_APP_ROLE],
     );
+    assert.deepEqual(rows.filter((t) => t.truncate).map((t) => t.table), [], "truncate passes every policy, so no table grants it");
     const writes = (t: Grants) => t.insert.length > 0 || t.update.length > 0 || t.delete;
     assert.deepEqual(rows.filter((t) => writes(t) && !t.rls).map((t) => t.table), ACCOUNT_TABLES, "the tables written outside row-level security");
     const tables = rows.filter((t) => t.rls);
@@ -271,32 +345,41 @@ describe("a preview writes nothing, whatever path a statement takes", () => {
     assert.ok(tried.includes("campaign_members insert") && tried.includes("asset_uses delete") && tried.includes("reveals insert"), tried.join(", "));
   });
 
-  test("in a preview every definer that writes does nothing, and with no preview each does its work", async () => {
+  test("in a preview every definer that writes answers its refusal and is given no transaction ID, so it wrote and locked nothing, and with no preview each does its work", async () => {
     const one: Scope = { account: w.dm, campaign: w.one };
     const joiner: Scope = { account: w.joiner };
-    const joined = (rows: Array<Record<string, unknown>>) => rows.length === 1 && rows[0]?.joined === true;
-    const calls: Array<{ name: string; scope: Scope | null; sql: string; values: unknown[]; did: (rows: Array<Record<string, unknown>>) => boolean }> = [
-      { name: "hoard_free_seat", scope: one, sql: "select hoard_free_seat($1) as v", values: [w.departure], did: (r) => r[0]?.v === w.departed },
-      { name: "hoard_keep_image", scope: one, sql: "select hoard_keep_image($1) as v", values: [w.unused], did: (r) => r[0]?.v === true },
-      { name: "hoard_lock_images", scope: one, sql: "select hoard_lock_images($1::uuid[]) as v", values: [[w.image, w.unused]], did: (r) => r[0]?.v === 2 },
-      { name: "hoard_redeem_invite", scope: joiner, sql: "select * from hoard_redeem_invite($1, false, $2, 50)", values: [sha256(w.link), w.one], did: joined },
-      { name: "hoard_redeem_signup_invite", scope: joiner, sql: "select * from hoard_redeem_signup_invite($1, 50)", values: [sha256(w.signupLink)], did: joined },
-      { name: "hoard_prune_campaign_invites", scope: null, sql: "select hoard_prune_campaign_invites() as v", values: [], did: (r) => Number(r[0]?.v) === 1 },
-      { name: "hoard_sweep_images", scope: null, sql: "select * from hoard_sweep_images($1)", values: [w.one], did: (r) => r.length === 1 },
-      { name: "hoard_files_moved", scope: null, sql: "select hoard_files_moved($1, null) as v", values: [w.one], did: (r) => r[0]?.v === 1 },
-      { name: "hoard_purge_campaign", scope: null, sql: "select * from hoard_purge_campaign($1)", values: [w.one], did: (r) => r.length === 1 && Number(r[0]?.pages_deleted) === 1 },
+    type Rows = Array<Record<string, unknown>>;
+    const joined = (rows: Rows) => rows.length === 1 && rows[0]?.joined === true;
+    const calls: Array<{ name: string; scope: Scope | null; sql: string; values: unknown[]; did: (rows: Rows) => boolean; refusal: Rows }> = [
+      { name: "hoard_free_seat", scope: one, sql: "select hoard_free_seat($1) as v", values: [w.departure], did: (r) => r[0]?.v === w.departed, refusal: [{ v: null }] },
+      { name: "hoard_keep_image", scope: one, sql: "select hoard_keep_image($1) as v", values: [w.unused], did: (r) => r[0]?.v === true, refusal: [{ v: false }] },
+      { name: "hoard_lock_images", scope: one, sql: "select hoard_lock_images($1::uuid[]) as v", values: [[w.image, w.unused]], did: (r) => r[0]?.v === 2, refusal: [{ v: 0 }] },
+      { name: "hoard_redeem_invite", scope: joiner, sql: "select * from hoard_redeem_invite($1, false, $2, 50)", values: [sha256(w.link), w.one], did: joined, refusal: [] },
+      { name: "hoard_redeem_signup_invite", scope: joiner, sql: "select * from hoard_redeem_signup_invite($1, 50)", values: [sha256(w.signupLink)], did: joined, refusal: [] },
+      { name: "hoard_prune_campaign_invites", scope: null, sql: "select hoard_prune_campaign_invites() as v", values: [], did: (r) => r[0]?.v === "1", refusal: [{ v: "0" }] },
+      { name: "hoard_sweep_images", scope: null, sql: "select * from hoard_sweep_images($1)", values: [w.one], did: (r) => r.length === 1, refusal: [] },
+      { name: "hoard_files_moved", scope: null, sql: "select hoard_files_moved($1, null) as v", values: [w.one], did: (r) => r[0]?.v === 1, refusal: [{ v: 0 }] },
+      { name: "hoard_purge_campaign", scope: null, sql: "select * from hoard_purge_campaign($1)", values: [w.one], did: (r) => r.length === 1 && r[0]?.pages_deleted === "1", refusal: [] },
     ];
-    const rowsOf = async (tx: pg.PoolClient, sql: string, values: unknown[]) => {
+    /** What a call answers, and the transaction's ID, which Postgres gives it at the first row it writes or locks. */
+    const answer = async (tx: pg.ClientBase, sql: string, values: unknown[]) => {
+      const rows = (await tx.query<Record<string, unknown>>(sql, values)).rows;
+      const { xid } = (await tx.query<{ xid: string | null }>("select pg_current_xact_id_if_assigned()::text as xid")).rows[0]!;
+      return { rows, xid };
+    };
+    const inSavepoint = async (tx: pg.PoolClient, sql: string, values: unknown[]) => {
       await tx.query("savepoint attempt");
       try {
-        return (await tx.query<Record<string, unknown>>(sql, values)).rows;
+        return await answer(tx, sql, values);
       } finally {
         await tx.query("rollback to savepoint attempt");
       }
     };
     for (const c of calls) {
-      assert.ok(c.did(await as(c.scope, "", (tx) => rowsOf(tx, c.sql, c.values))), `${c.name} with no preview`);
-      for (const preview of ["party", w.player]) assert.ok(!c.did(await as(c.scope, preview, (tx) => rowsOf(tx, c.sql, c.values))), `${c.name} in a preview of ${preview}`);
+      assert.ok(c.did((await as(c.scope, "", (tx) => inSavepoint(tx, c.sql, c.values))).rows), `${c.name} with no preview`);
+      for (const preview of ["party", w.player]) {
+        assert.deepEqual(await as(c.scope, preview, (tx) => inSavepoint(tx, c.sql, c.values)), { rows: c.refusal, xid: null }, `${c.name} in a preview of ${preview}`);
+      }
     }
 
     // The app's role cannot call hoard_join_campaign(), so its own guard is read as the owner, as the redeems call it.
@@ -306,17 +389,46 @@ describe("a preview writes nothing, whatever path a statement takes", () => {
         await client.query("begin");
         try {
           await client.query("select set_config('hoard.account_id', $1, true), set_config('hoard.preview', $2, true)", [w.joiner, preview]);
-          return (await client.query<Record<string, unknown>>("select * from hoard_join_campaign($1, $2, 50)", [w.invite, w.one])).rows;
+          return await answer(client, "select * from hoard_join_campaign($1, $2, 50)", [w.invite, w.one]);
         } finally {
           await client.query("rollback");
         }
       };
-      assert.ok(joined(await join("")), "hoard_join_campaign with no preview");
-      for (const preview of ["party", w.player]) assert.deepEqual(await join(preview), [], `hoard_join_campaign in a preview of ${preview}`);
+      assert.ok(joined((await join("")).rows), "hoard_join_campaign with no preview");
+      for (const preview of ["party", w.player]) assert.deepEqual(await join(preview), { rows: [], xid: null }, `hoard_join_campaign in a preview of ${preview}`);
     } finally {
       client.release();
     }
 
-    assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign"].sort(), WRITING_DEFINERS, "every definer that writes");
+    const names = WRITING_DEFINERS.map((signature) => signature.slice(0, signature.indexOf("(")));
+    assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign"].sort(), names, "every definer that writes");
+  });
+
+  test("deleting a Player's account in a preview is refused, leaving every campaign row and the record of deleted accounts as they were, and with no preview it goes through", async () => {
+    const tables = (await owner.query<{ table: string }>("select relname as table from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relrowsecurity order by 1")).rows.map(
+      (r) => r.table,
+    );
+    assert.ok(tables.includes("deleted_accounts") && tables.includes("campaign_members") && tables.includes("pages"), tables.join(", "));
+    /** Each table's rows as the owner reads them, past every policy, as one digest. */
+    const digests = async () =>
+      Object.fromEntries(
+        await Promise.all(
+          tables.map(async (t) => [t, (await owner.query<{ digest: string }>(`select md5(coalesce(string_agg(t::text, ',' order by t::text), '')) as digest from ${t} t`)).rows[0]!.digest]),
+        ),
+      );
+    const before = await digests();
+    // A Player, since a campaign's only DM meets another refusal first: a campaign keeps a DM.
+    const self: Scope = { account: w.player };
+    const remove = "delete from users where id = $1";
+    assert.equal(await as(self, "", (tx) => attempt(tx, remove, [w.player])), 1, "with no preview");
+    for (const preview of ["party", w.player]) {
+      // Committed unless refused, so a deletion let through would show in the digests.
+      await assert.rejects(
+        as(self, preview, (tx) => tx.query(remove, [w.player])),
+        (err: { code?: string; message?: string }) => err.code === "42501" && err.message === "an account is not deleted in a preview",
+        `in a preview of ${preview}`,
+      );
+      assert.deepEqual(await digests(), before, `every campaign row after a preview of ${preview}`);
+    }
   });
 });

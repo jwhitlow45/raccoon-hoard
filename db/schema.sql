@@ -619,7 +619,8 @@ create unique index if not exists asset_uses_true_cover on asset_uses (page_id) 
 -- runs this file, so a run without it stops at the first current_setting().
 -- Policies name no role: they bind every role but the owner, and only the
 -- app's role holds a grant. Every insert, update and delete policy starts
--- with `(select hoard_no_preview())`, so no write runs in a preview.
+-- with `(select hoard_no_preview())`, so no write through a policy runs in
+-- a preview.
 -- `create policy` has no `if not exists`, so each is dropped and made
 -- again, which the run's one transaction keeps atomic.
 
@@ -697,9 +698,11 @@ create or replace function hoard_campaign_id() returns uuid language sql stable
 -- reaches a read (OPUS-12).
 create or replace function hoard_preview() returns text language sql stable
   as $$ select coalesce(current_setting('hoard.preview', true), '') $$;
--- Whether no preview is set: the first condition of every write policy and of every definer that writes, so the
--- database itself refuses a write in a preview, whatever path the statement took (PREVIEW-WRITE-POLICIES). The
--- routes refuse one first, and a previewed read runs read only. Never null.
+-- Whether no preview is set: the first condition of every write policy and of every definer that writes, and read by
+-- hoard_account_gone() before an account's deletion is kept, so the database itself refuses a write to a campaign's
+-- rows in a preview (PREVIEW-WRITE-POLICIES). The account and server tables have no policy and take other writes in
+-- a preview, which reach no campaign row. The routes refuse a write in a preview first, and a previewed read runs
+-- read only. Never null.
 create or replace function hoard_no_preview() returns boolean language sql stable
   as $$ select public.hoard_preview() = '' $$;
 create or replace function hoard_campaign_lock(c uuid) returns bigint language sql immutable
@@ -1811,11 +1814,17 @@ alter table restore_pending enable row level security;
 
 -- Records each deleted account's ID, from Delete account and the admin command alike, so a restore of an older dump
 -- deletes it again. It runs as the owner, so it refuses any table but users, and the app's role may not execute it.
+-- It refuses in a preview too, which undoes the deletion with its foreign keys' cascade into the account's campaign
+-- rows: users has no policy to refuse it, and the cascade runs past every policy (PWP-ASTRA-01). The restore and the
+-- admin command delete with no preview set.
 create or replace function hoard_account_gone() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid is distinct from 'public.users'::regclass then
     raise exception 'hoard_account_gone() runs only as the trigger on users' using errcode = 'insufficient_privilege';
+  end if;
+  if not public.hoard_no_preview() then
+    raise exception 'an account is not deleted in a preview' using errcode = 'insufficient_privilege';
   end if;
   insert into public.deleted_accounts (id) values (old.id) on conflict (id) do nothing;
   return null;

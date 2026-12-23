@@ -1313,9 +1313,11 @@ itself, these must not leak:
   meets `403 dm_only`, an account that is no Player now `409
   not_a_player`, a write inside the transaction fails, and a DM demoted
   between two of its statements reads nothing from the next on. The
-  database refuses a write in a preview on its own too, in any
-  transaction: every insert, update and delete policy, and every definer
-  that writes, first checks that no preview is set
+  database refuses a write to a campaign's rows in a preview on its own
+  too, in any transaction: every insert, update and delete policy, every
+  definer that writes and the trigger on an account's deletion first check
+  that no preview is set. The account and server tables have no policy and
+  take other writes in a preview, which reach no campaign row
   ([schema.sql](../db/schema.sql),
   [tests](../server/campaigns/previewWrites.itest.ts)). A
   previewed answer changes only the preview's view: the tab's role, its
