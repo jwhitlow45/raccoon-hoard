@@ -40,8 +40,8 @@
 // (9) no words A changed are stored where someone reads it who could not read the audience the check records: the
 //     narrower of the readers the panel they were typed in showed and those the copy showed at Save, narrowed by every
 //     later save until the server stores them, or the readers they were hidden for, or saw named in the words of a
-//     hide that ended. An Undo's add gives nobody its words who could not read that record and never read them under
-//     the ID they came from. No rule reads the record,
+//     hide that ended, unless those who read them now read them under that ID before. An Undo's add gives nobody its
+//     words who could not read that record and never read them under the ID they came from. No rule reads the record,
 // (10) with one DM on one tab, a share meets a conflict only after a network fault on that entry or a Make DM only
 //     tapped since,
 // (11) with one DM on one tab, A's words are kept unsaved only after a refusal or an answer the queue did not know,
@@ -186,8 +186,9 @@ function serve(server: Server, req: Req, ctx: Ctx): Answer {
   const view = (s: Stored): View => ({ rev: s.rev, form: { ...s.form } });
   const put = (s: Stored) => {
     const before = server.get(req.id);
-    server.set(req.id, s);
+    // The checks see the write before the store records it, so they know who had read its words already.
     if (before !== undefined && before !== "deleted") ctx.changed(req, before, s);
+    server.set(req.id, s);
     return s;
   };
   // A withdrawal is stored at any revision and raises it whether it changes the entry or not, so a share tapped
@@ -290,10 +291,11 @@ type Entry = {
   // The words last sent while their answer is missing. A change with no words leaves none: a late copy of it stores
   // no words, so a newer form read once nothing waits must not count as words waiting against it.
   open: Form | null;
-  // The words of every send of the entry still with no answer, any of which may be stored. Until an answer of the
-  // entry comes, the copy's words still go whenever they differ from one of them: a change back after a send with no
-  // answer, sent and lost in its turn, must not count as stored.
-  unanswered: string[];
+  // The words of the sends of the entry still with no answer, any of which may be stored. Until an answer of the entry
+  // comes, the copy's words still go whenever they differ from one of them: a change back after a send with no answer,
+  // sent and lost in its turn, must not count as stored. One text and whether another differed from it are enough to
+  // tell, so an identical resend adds nothing and the store's bound holds.
+  unanswered: { text: string; several: boolean } | null;
   panel: Panel | null; // a panel open in the first tab
   panel2: Panel | null; // a panel open in the second tab
   view2: Form; // the store as the second tab last drew it
@@ -353,7 +355,7 @@ class Device {
 
   add(id: string, form: Form) {
     this.entries.set(id, {
-      id, final: { ...form }, state: "new", known: 0, base: null, open: null, unanswered: [], panel: null, panel2: null, view2: { ...form },
+      id, final: { ...form }, state: "new", known: 0, base: null, open: null, unanswered: null, panel: null, panel2: null, view2: { ...form },
       shareRev: null, shareOut: false, shareSettle: false, shareHides: 0, newest: null, narrowed: false, narrowTap: 0, deleteRev: 0, textSeq: ++this.seq, deleteSeq: 0, deletedAt: 0, deleteShownAt: 0, deleteShownText: "",
       deletedFrom: null, deleteSent: false, deleteAnswer: null, undone: false, laterLog: null, record: form.audience, guard: form.audience,
       guardKept: 0, removedLater: false, kept: [], typedAt: new Map([[form.text, this.now]]), prov: new Map(), fault: false, dropped: 0, refused: false, saveRefused: 0, told: false,
@@ -405,7 +407,7 @@ class Device {
     if (e.final === null || e.base === null) return false;
     // A change back to the words held still goes when a `log` read meanwhile showed others.
     const later = e.laterLog !== null && e.laterLog.rev > e.known && e.final.text !== e.laterLog.form.text && MUTATE !== "change-back-stays";
-    return e.final.text !== e.base.text || (e.open !== null && e.final.text !== e.open.text) || e.unanswered.some((t) => t !== e.final!.text) || later;
+    return e.final.text !== e.base.text || (e.open !== null && e.final.text !== e.open.text) || (e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== e.final.text)) || later;
   }
 
   pending(e: Entry): boolean {
@@ -468,7 +470,10 @@ class Device {
     } else if (req.kind === "change") {
       e.open =
         req.text === undefined && MUTATE !== "empty-change-leaves-words" ? null : { text: req.text ?? e.base!.text, audience: req.audience ?? e.base!.audience };
-      if (req.text !== undefined && MUTATE !== "lost-change-back-stored") e.unanswered.push(req.text);
+      if (req.text !== undefined && MUTATE !== "lost-change-back-stored") {
+        if (e.unanswered === null) e.unanswered = { text: req.text, several: false };
+        else if (e.unanswered.text !== req.text) e.unanswered.several = true;
+      }
     }
     else e.deleteSent = true;
   }
@@ -536,7 +541,7 @@ class Device {
       return;
     }
     // A `log` taken at once outdates one kept while something waited.
-    if (e.laterLog !== null && e.laterLog.rev <= v.rev && MUTATE !== "stale-log-kept") e.laterLog = null;
+    if (e.laterLog !== null && e.laterLog.rev <= v.rev) e.laterLog = null;
     this.hold(e, v);
   }
 
@@ -733,7 +738,7 @@ class Device {
     const e = this.entries.get(req.id)!;
     this.answering = req.kind === "add" ? req.form : e.open;
     e.open = null;
-    e.unanswered = [];
+    e.unanswered = null;
     if ("form" in a) this.settleShare(e, a);
     else if (a.kind === "deleted") this.settleShare(e, null);
     try {
@@ -793,8 +798,9 @@ class Device {
       // The state refused it, so the first send may have deleted the entry: the device reads the log once.
       if (e.final === null) this.toRead.add(e.id);
       const shown = e.deletedFrom;
-      const l = e.laterLog !== null && e.laterLog.rev >= e.known && MUTATE !== "stale-log-kept" ? e.laterLog : null;
-      const back = l?.form ?? e.base ?? shown;
+      const l = e.laterLog !== null && e.laterLog.rev >= e.known ? e.laterLog : null;
+      // A `log` or read that showed the entry deleted is the newest form read, so the entry stays gone.
+      const back = e.removedLater && MUTATE !== "refused-deletion-ignores-removal" ? null : (l?.form ?? e.base ?? shown);
       if (e.final === null && back !== null && MUTATE !== "refused-deletion-stays-gone") {
         // It shows the newest form the device read, and whatever waited before the deletion ends with it, its words
         // kept with Copy my text.
@@ -1089,9 +1095,11 @@ class World {
         if (shares && !tapped(["widen"])) this.check(`A's request shared ${req.id} with no share tapped: ${JSON.stringify(req)}`);
         // Check 6: a share publishes only words a tab showed with it.
         if (shares && req.kind === "change" && !(req.shown ?? []).includes(after.form.text)) this.check(`A's share of ${req.id} published "${after.form.text}", shown ${JSON.stringify(req.shown)}`);
-        // Check 9: A's words reach nobody outside the record its own person last saw or chose, unless shared with them.
-        if (req.kind === "change" && req.text !== undefined && req.text !== before.form.text && req.tap !== "share" && req.chosenFor !== undefined && wider(after.form.audience, req.chosenFor))
-          this.check(`A's words on ${req.id}, last seen or chosen for ${req.chosenFor}, stored for ${after.form.audience}`);
+        // Check 9: A's words reach nobody outside the record its own person last saw or chose, unless shared with them
+        // or read by them under this ID before.
+        const readBefore = this.server.readersEver.get(req.id)?.get(req.text ?? "") ?? "dms";
+        if (req.kind === "change" && req.text !== undefined && req.text !== before.form.text && req.tap !== "share" && req.chosenFor !== undefined && wider(after.form.audience, req.chosenFor) && wider(after.form.audience, readBefore))
+          this.check(`A's words on ${req.id}, last seen or chosen for ${req.chosenFor} and read there by ${readBefore}, stored for ${after.form.audience}`);
       },
     };
   }
@@ -1135,16 +1143,17 @@ class World {
     while (this.inbox.length > 0) this.deliverLog();
   }
 
-  /** After a deletion the state refused, the device reads the entry's log once, when online. */
+  /**
+   * After a deletion the state refused, the device reads the log once, when online, with the entry as its cursor. A
+   * cursor that is gone removes the entry. One that is there says nothing of its form.
+   */
   readOnce() {
     if (this.dev.gone || !this.aOnline) return;
     for (const id of this.dev.toRead) {
       this.dev.toRead.delete(id);
-      const now = this.server.get(id);
-      const v = now === undefined || now === "deleted" ? null : { rev: now.rev, form: { ...now.form } };
-      this.read(id, v);
-      this.dev.log(id, v);
-      this.trace.push(`${this.t}: A's store reads the log of ${id}: ${JSON.stringify(v)}`);
+      const gone = this.server.get(id) === "deleted";
+      if (gone) this.dev.log(id, null);
+      this.trace.push(`${this.t}: A's store reads the log from ${id}: ${gone ? "the cursor is gone" : "the cursor is there"}`);
     }
   }
 
@@ -1351,11 +1360,14 @@ class World {
       this.dev.entries.get(this.dev.flight!.req.id)!.fault = true;
       this.dev.flight = null;
     } else if (this.dev.flight !== null) this.resolve(rand() < 0.5 ? "lost" : "dropLate");
+    // The store keeps each entry's guard and the words of its sends with no answer. Taken out: the guard is lost, and
+    // the device takes the readers it now shows.
     for (const e of this.dev.entries.values()) {
       e.panel = null;
       e.panel2 = null;
       const c = this.dev.copy(e);
       if (c !== null) e.view2 = { ...c };
+      if (MUTATE === "reload-drops-guard" && c !== null) e.guard = c.audience;
     }
   }
 
@@ -2849,6 +2861,78 @@ const fixed: [string, () => Result][] = [
         w.step();
         w.drain();
         if (words(w, "e1")?.words !== "T0") w.check(`opus 75 c: the server holds ${JSON.stringify(words(w, "e1"))}, not the entry the refusal brought back`);
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-92: A types a secret in a DM-only entry, which waits, a co-DM shares the entry, A's store reads it and
+    // the page reloads. The store kept the guard, so the secret stays DM only.
+    "opus 92, reload keeps the guard",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "the secret");
+        w.step();
+        w.bAct("e1", "widen", { fresh: true });
+        w.deliverLogs();
+        w.step();
+        w.reload();
+        w.step();
+        w.drain();
+        const n = words(w, "e1")!;
+        if (n.words === "the secret" && n.audience !== "dms") w.check(`opus 92: Players read the secret`);
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-95: an edit of a party entry goes out, Make DM only is tapped while it is out, and the text is refused.
+    // The refusal ends the text alone, and the hide goes on.
+    "opus 95, refused text leaves the hide",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "party", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.refuseNext = "text";
+        w.send();
+        w.aAct("e1", "narrow");
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // From the model's runs: an add applied with its answer lost, a co-DM's deletion read by a `log` while A's own
+    // deletion waits, and A's deletion refused by the state, with an Edit open in the second tab that would keep a
+    // removed entry on screen. The `log` was the newest form read, so the entry stays gone, and no share is offered at a
+    // revision whose words the device only guessed from its add.
+    "refused deletion of a removed entry",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aOpen("e1", "edit", true);
+        w.bAct("e1", "delete", { fresh: true });
+        w.aAct("e1", "delete");
+        w.deliverLogs();
+        w.step();
+        w.refuseNext = "nothing";
+        w.send();
+        w.resolve("answer");
+        if (w.dev.entries.get("e1")!.final !== null) w.check(`refused deletion of a removed entry: the entry shows again, deleted on the server`);
+        w.step();
+        w.drain();
       });
     },
   ],

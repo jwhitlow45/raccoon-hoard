@@ -17,18 +17,21 @@ Round 5 took eight rules out:
 - the number of each tap of **Make DM only**, which only the queued share needed, since the menu offers no second one while one waits,
 - an add's answer kept as a form of its own, which the newest form read covers, and which no order failed without.
 
-"A share never moves up on a conflict" became "a share is never sent again". Twenty-two rules came in:
+Round 7 took one out: a `log` taken at once outdating one kept while something waited. Every reader of the kept `log` compares its revision with the one held, and no order failed without it in 300,000.
+
+"A share never moves up on a conflict" became "a share is never sent again". Twenty-four rules came in:
 
 - sixteen with the round's rulings,
 - two with orders the model's runs found: words sent with no answer may be stored, a change back lost on its way included, and of two forms read at one revision the device keeps the narrower readers,
-- four with round 6's findings: the tap writes a share's mark before the request goes, other changes of the entry wait behind a share on its way, **Make DM only** goes past a share on its way, and a change with no words leaves no sent words.
+- four with round 6's findings: the tap writes a share's mark before the request goes, other changes of the entry wait behind a share on its way, **Make DM only** goes past a share on its way, and a change with no words leaves no sent words,
+- two in round 7: the store keeps the guard of waiting words over a reload, and a refused deletion of an entry a `log` or read showed deleted leaves it gone, which the model's runs found.
 
 Fixed orders alone hold two rules:
 
 - **Make DM only** going past a share on its way: taken out, a hide that waits for the share's answer ends DM only all the same, only later.
 - a change with no words leaving no sent words: taken out, words already stored read as waiting, which shows two DMs "Your change isn't sent yet." on them. No check reads words, so the fixed order "empty settling change lost" asserts them.
 
-So 54 rules became 68.
+So 54 rules became 69.
 
 | Rule taken out | `MUTATE` | Orders failed | Fixed orders failed | Checks failed |
 | --- | --- | --- | --- | --- |
@@ -74,8 +77,10 @@ So 54 rules became 68.
 | a refusal of the rest leaves a tapped **Make DM only** or deletion to go on | `refusal-ends-entry` | pending | pending | pending |
 | after a refusal of its own words, an open panel compares with the stored words | `refusal-keeps-panel` | pending | pending | pending |
 | a refusal of the rest commits the narrowing | `refusal-rolls-back-narrowing` | pending | pending | pending |
+| a refused deletion of an entry a `log` or read showed deleted leaves it gone | `refused-deletion-ignores-removal` | pending | pending | pending |
 | a refused deletion shows the newest form read meanwhile | `refused-deletion-shows-old` | pending | pending | pending |
 | a refused deletion shows the entry again | `refused-deletion-stays-gone` | pending | pending | pending |
+| the store keeps the guard of waiting words over a reload | `reload-drops-guard` | pending | pending | pending |
 | a removal applies once nothing waits and no panel is open | `removal-forgotten` | pending | pending | pending |
 | of two forms read at one revision, the device keeps the narrower readers | `same-rev-takes-last` | pending | pending | pending |
 | **Save** compares the audience | `save-ignores-audience` | pending | pending | pending |
@@ -87,7 +92,6 @@ So 54 rules became 68.
 | a share with no answer is settled by a change at its revision, not by a read | `share-settled-by-read` | pending | pending | pending |
 | a share compares exactly what its tab showed with the store | `share-skips-compare` | pending | pending | pending |
 | **Share with the party** is off while anything of the entry waits | `share-while-waiting` | pending | pending | pending |
-| a `log` taken at once outdates one kept while something waited | `stale-log-kept` | pending | pending | pending |
 | an entry's add counts as answered once a `log` or read showed the entry | `unanswered-ignores-log` | pending | pending | pending |
 | a refused deletion of an entry whose add was never answered brings back what waited before the deletion | `unanswered-refusal-drops-waiting` | pending | pending | pending |
 | a refused deletion of an entry whose add was never answered brings it back as it was before the deletion, not as the add sent it | `unanswered-refusal-shows-sent` | pending | pending | pending |
