@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 import { runSchema, runSchemaOn } from "./db.ts";
-import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE } from "./itesting.ts";
+import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, Throwaways } from "./itesting.ts";
 import { schemaKey, schemaRunCurrent } from "./schemaRun.ts";
 
 type RunRecord = { file_key: string; state: string; at: Date };
@@ -323,6 +323,41 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         assert.ok(await current(pool), `${what}: and the next start skips`);
       }
     });
+  });
+
+  test("a setting stored for the app's role in another database is a change the check sees, since the run removes the role's settings from every database", { timeout: 120_000 }, async () => {
+    // A role of the test's own, since the run removes the settings of the role it names wherever they are stored.
+    const throwaways = new Throwaways();
+    const role = throwaways.role();
+    try {
+      const here = await throwaways.database();
+      const there = await throwaways.database();
+      const pool = ownerPool(here.url);
+      try {
+        const key = schemaKey(role, await schemaFile());
+        const check = async () => {
+          const client = await pool.connect();
+          try {
+            return await schemaRunCurrent(client, key, role);
+          } finally {
+            client.release();
+          }
+        };
+        await runSchemaOn(pool, role);
+        assert.ok(await check(), "the first run recorded its state");
+        await pool.query(`alter role ${role} in database ${new URL(there.url).pathname.slice(1)} set work_mem = '1MB'`);
+        assert.equal(await check(), false, "the check sees the other database's setting");
+        const warnings: string[] = [];
+        await runSchemaOn(pool, role, (w) => warnings.push(w));
+        assert.deepEqual(warnings, [`Removed the settings stored for the database role ${role}.`]);
+        assert.equal(await one(pool, "select count(*)::int from pg_db_role_setting where setrole = $1::regrole", [role]), 0, "the run removed it");
+        assert.ok(await check(), "and the next start skips");
+      } finally {
+        await pool.end();
+      }
+    } finally {
+      await throwaways.cleanup();
+    }
   });
 
   test("a column's storage or compression changed by hand is a change the check sees, so a schema that sets one puts it back at the next start", async () => {

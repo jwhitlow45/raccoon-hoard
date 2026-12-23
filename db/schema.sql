@@ -2448,11 +2448,11 @@ create table if not exists schema_last_run (
 -- What a run of this file sets up, hashed: the objects in public with their columns, keys, checks, indexes, triggers,
 -- policies, functions and grants, server_facts, whose flags some migrations above wait on, the count of
 -- server_settings rows, since the app's role may delete the row and only a run puts it back, and what the role block
--- above checks of the app's role: its attributes, memberships both ways, the settings stored for it that reach this
--- database and the objects it owns, counted as that block counts them. The sign-up mode changes in use, so only the
--- row's count goes in. It reads the catalog's own columns, stored expressions included, rather than pg_get_expr(),
--- which locks the table it describes. Those columns hold this database's OIDs, so a state compares only with the same
--- database's.
+-- above checks of the app's role: its attributes, memberships both ways, the settings stored for it in any database,
+-- which that block removes from every database, and the objects it owns, counted as that block counts them. The
+-- sign-up mode changes in use, so only the row's count goes in. It reads the catalog's own columns, stored
+-- expressions included, rather than pg_get_expr(), which locks the table it describes. Those columns hold this
+-- database's OIDs, so a state compares only with the same database's.
 create or replace function hoard_schema_state(app_role text) returns text language sql stable
   set search_path = pg_catalog, pg_temp
   as $$
@@ -2503,8 +2503,7 @@ create or replace function hoard_schema_state(app_role text) returns text langua
        from pg_auth_members m, pg_roles r where r.rolname = app_role and r.oid in (m.roleid, m.member)),
     (select string_agg(format('%L %L', s.setdatabase, s.setconfig), E'\n' order by s.setdatabase)
        from pg_db_role_setting s, pg_roles r
-      where r.rolname = app_role and s.setrole = r.oid
-        and s.setdatabase in (0, (select x.oid from pg_database x where x.datname = current_database()))),
+      where r.rolname = app_role and s.setrole = r.oid),
     (select format('%L', count(*))
        from pg_shdepend s, pg_roles r, lateral pg_identify_object(s.classid, s.objid, s.objsubid) o
       where r.rolname = app_role and s.refclassid = 'pg_authid'::regclass and s.refobjid = r.oid and s.deptype = 'o'
