@@ -24,6 +24,7 @@ import { startCopySender } from "./lib/sendCopies.ts";
 import { HOME, MEMBERS, SETTINGS, sectionOfType, TRASH, WHO_KNOWS, type Section } from "./lib/sections.ts";
 import { endedSeen, endPreview, usePreviewState } from "./lib/preview.ts";
 import { loadSession, onNewSignIn, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
+import { useTripInvitesDropped } from "./lib/ssoTrip.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
 import { Account } from "./pages/Account.tsx";
 import { CampaignSettings } from "./pages/CampaignSettings.tsx";
@@ -67,6 +68,8 @@ export function App() {
   // A preview is the sign-in's that started it, and ends with it (docs/design/m4-audiences.md, section 5.4).
   useEffect(() => onNewSignIn(() => endPreview()), []);
   const { preview, generation } = usePreviewState();
+  // Join and Sign up open anew once a sign-out took the invite they may show (docs/design/sso.md, section 3).
+  const invitesDropped = useTripInvitesDropped();
 
   const route = parseRoute(pathname, search);
   const account = session.status === "ready" ? session.account : null;
@@ -102,7 +105,7 @@ export function App() {
   if (route.name === "join" && !account) {
     return (
       <SignedOutShell>
-        <Join config={session.config} account={null} />
+        <Join key={invitesDropped} config={session.config} account={null} />
       </SignedOutShell>
     );
   }
@@ -115,7 +118,7 @@ export function App() {
   }
   const signedOutPage =
     route.name === "signUp" ? (
-      <SignUp config={session.config} account={account} />
+      <SignUp key={invitesDropped} config={session.config} account={account} />
     ) : route.name === "welcome" ? (
       <Welcome config={session.config} account={account} />
     ) : route.name === "forgot" ? (
@@ -170,7 +173,7 @@ export function App() {
     case "join":
       return outside(["Your campaigns", "Join a campaign"], (narrow) => (
         <PageColumn narrow={narrow} width="form">
-          <Join config={session.config} account={account} />
+          <Join key={invitesDropped} config={session.config} account={account} />
         </PageColumn>
       ));
     case "campaign":

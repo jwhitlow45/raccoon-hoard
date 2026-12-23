@@ -4,8 +4,9 @@ import type { InvitePreview } from "#shared/campaigns.ts";
 import { safeNext } from "#shared/safeNext.ts";
 import { answerSso, ApiError, finishSso, startSso } from "./api.ts";
 import { device } from "./device.ts";
-import { dropHeldInvite, heldInvite, holdCode, inviteFields, rememberPreview } from "./heldInvite.ts";
-import { forgetLinkSecret, linkSecret, restoreLink } from "./linkFragment.ts";
+import { endedBetween } from "./deviceStore.ts";
+import { dropHeldInvite, heldCode, heldInvite, holdCode, inviteFields, rememberPreview } from "./heldInvite.ts";
+import { forgetLinkSecret, linkSecret, linkStillOpen, restoreLink, type LinkSecret } from "./linkFragment.ts";
 import { navigate } from "./navigation.ts";
 import { outcomeReplacesControl } from "./outcomeFocus.ts";
 import { accountId, onNewSignIn, onSignedOutElsewhere, signedIn, signInTicket } from "./session.ts";
@@ -35,6 +36,8 @@ type Trip = {
   state: string | null;
   /** When it began. The server keeps a trip, and its question, for 10 minutes. */
   at: number;
+  /** The device's mark of its last sign-out as it began (deviceStore.ts). Once that moved, everything here is another person's. */
+  ended: string | null;
   what: TripFor;
   /** The path a sign-in goes on to, and the page the trip began on. */
   next: string;
@@ -42,8 +45,8 @@ type Trip = {
   invite: KeptInvite | null;
   /** Whom **Use another account** was pressed for, to say so when the provider names them again. */
   not: { label: string; email: string | null } | null;
-  /** The question that waits, with the account a link's asks about, and the device's mark of its last sign-out as it was asked (deviceStore.ts). */
-  question: { asks: Question; account: string | null; ended: string | null } | null;
+  /** The question that waits, with the account a link's asks about. */
+  question: { asks: Question; account: string | null } | null;
 };
 
 export type SsoView =
@@ -101,7 +104,7 @@ function kept(): Trip | null {
     const trip = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Trip | null;
     if (trip === null) return null;
     const age = Date.now() - trip.at;
-    if (age >= 0 && age < LASTS_MS) return { ...trip, next: safeNext(trip.next), from: safeNext(trip.from) };
+    if (age >= 0 && age < LASTS_MS && !endedBetween(trip.ended, device().store.endedRaw())) return { ...trip, next: safeNext(trip.next), from: safeNext(trip.from) };
   } catch {
     // Not ours to read.
   }
@@ -117,22 +120,48 @@ function inviteNow(): KeptInvite | null {
   return link?.kind === "invite" ? { kind: "signup", token: link.token } : null;
 }
 
+/** The invite the tab holds because a trip kept it, its link or its code. */
+let given: LinkSecret | { code: string } | null = null;
+
 /** Gives the tab its invite back, unless the page opened with a link of its own, which is the newer ask. */
 function giveBack(invite: KeptInvite | null): void {
   if (invite === null || linkSecret() !== null) return;
   if (invite.kind === "signup") {
-    restoreLink({ kind: "invite", token: invite.token });
+    given = restoreLink({ kind: "invite", token: invite.token });
   } else if ("token" in invite.by) {
     const link = restoreLink({ kind: "campaign_invite", token: invite.by.token });
+    given = link;
     if (link !== null) rememberPreview({ kind: "link", link }, invite.preview);
   } else {
+    given = invite.by;
     holdCode(invite.by.code);
     rememberPreview({ kind: "code", code: invite.by.code }, invite.preview);
   }
 }
 
+let dropped = 0;
+/**
+ * Forgets the invite a trip gave back, if the tab still holds it, for a
+ * sign-out: the person it was for has left the browser, and whoever is
+ * next must not meet it. One the tab opened itself stays, as at any
+ * sign-out.
+ */
+export function dropTripInvite(): void {
+  if (given === null) return;
+  if (!("code" in given)) {
+    if (linkStillOpen(given)) forgetLinkSecret();
+  } else if (heldCode() === given.code) holdCode(null);
+  given = null;
+  dropped++;
+  for (const listener of listeners) listener();
+}
+/** Changes when a sign-out took a trip's invite, so a page that shows it opens anew (App.tsx). */
+export function useTripInvitesDropped(): number {
+  return useSyncExternalStore(subscribe, () => dropped);
+}
+
 /** What a trip nothing was kept for goes by. */
-const UNKNOWN: Omit<Trip, "at"> = { state: null, what: { kind: "sign_in" }, next: "/", from: "/signin", invite: null, not: null, question: null };
+const UNKNOWN: Omit<Trip, "at" | "ended"> = { state: null, what: { kind: "sign_in" }, next: "/", from: "/signin", invite: null, not: null, question: null };
 
 /** What the provider sent, out of `/sso`'s fragment, or null when the page opened without it. */
 export function parseReturn(hash: string): SsoFinishInput | null {
@@ -179,16 +208,13 @@ export function openTrip(loc: Address, replace: (url: string) => void): void {
     giveBack(own?.invite ?? null);
     // The press that began the trip was on a page the browser left, so what the trip ends in takes the focus here.
     outcomeReplacesControl();
-    show({ status: "returned", returned, trip: own ?? { ...UNKNOWN, at: Date.now() } });
-  } else if (trip?.question && trip.question.ended === device().store.endedRaw()) {
+    show({ status: "returned", returned, trip: own ?? { ...UNKNOWN, at: Date.now(), ended: device().store.endedRaw() } });
+  } else if (trip?.question) {
     if (!here) return;
     giveBack(trip.invite);
     show({ status: "asking", asks: trip.question.asks, trip });
   } else if (trip !== null) {
-    // A sign-out in another tab ended the question while this one was not loaded, so its words, which can name whoever
-    // signed out, go. A trip under way is kept until its return or its 10 minutes, since Forward from the page that Back
-    // went to can still bring that.
-    if (trip.question) forget();
+    // Kept until its return or its 10 minutes, since Forward from the page that Back went to can still bring that.
     giveBack(trip.invite);
     if (here) show({ status: "failed", error: new ApiError(400, "sso_expired", null), email: null, resend: null, trip });
   }
@@ -222,12 +248,12 @@ export function useDeparturesEnded(): number {
  * person stopped that load, gives it up first, since the server has only
  * the newest.
  */
-async function leave(start: SsoStartInput, trip: Omit<Trip, "at" | "question" | "state">): Promise<void> {
+async function leave(start: SsoStartInput, trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not">): Promise<void> {
   if (left) stay();
   const since = stays;
   const url = await startSso(start);
   if (since !== stays) return;
-  keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), question: null });
+  keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), ended: device().store.endedRaw(), question: null });
   left = true;
   location.assign(url);
 }
@@ -275,7 +301,10 @@ function tripOver(): void {
   show({ status: "none" });
 }
 onNewSignIn(tripOver);
-onSignedOutElsewhere(tripOver);
+onSignedOutElsewhere(() => {
+  tripOver();
+  dropTripInvite();
+});
 
 /** The person left `/sso`. A trip that failed is over then, so Back never shows its words again, which can name an address. */
 export function pageLeft(): void {
@@ -337,7 +366,7 @@ export async function finishTrip(): Promise<void> {
   } else {
     const again = trip.not !== null && trip.not.label === finished.label && trip.not.email === finished.email;
     const asks: Question = { ...finished, state: returned.state ?? "", again };
-    const asking = { ...trip, question: { asks, account: finished.kind === "ask_link" ? accountId() : null, ended: device().store.endedRaw() } };
+    const asking = { ...trip, question: { asks, account: finished.kind === "ask_link" ? accountId() : null } };
     keep(asking);
     show({ status: "asking", asks, trip: asking });
   }

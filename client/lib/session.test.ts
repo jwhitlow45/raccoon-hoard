@@ -4,7 +4,7 @@ import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
 import { device } from "./device.ts";
 import { accountChanged, accountFieldsChanged, addressConfirmed, loadSession, onSignInMoved, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
-import { accountDeleted, maybeAtProvider, signOutDevice, signOutRotated } from "./signOut.ts";
+import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
 
 /**
  * The session store and late answers (docs/design/m1-accounts.md,
@@ -267,7 +267,12 @@ test("a sign-out whose success is answered after a newer sign-in here still show
   }
 });
 
+let pages = 0;
+/** The sign-outs of a page that has just loaded, so nothing earlier has marked it. */
+const fresh = async () => (await import(`./signOut.ts?load=${++pages}`)) as { maybeAtProvider: () => boolean; signOutDevice: (beforeShown?: () => void) => Promise<void> };
+
 test("a sign-out sends one request, whose own answer says whether the provider may still have the person signed in", async () => {
+  const { maybeAtProvider, signOutDevice } = await fresh();
   for (const [answer, says] of [[() => new Response(null, { status: 204 }), false], [json({ error: "internal" }, 500), false], [json({ linked: true }), true]] as const) {
     await ready(BREE);
     const asked: string[] = [];
@@ -290,9 +295,6 @@ test("a sign-out sends one request, whose own answer says whether the provider m
 });
 
 test("a sign-out in another tab, whether or not this one shows an account, and one whose answer was lost may leave the person at the provider", async () => {
-  let loads = 0;
-  /** The mark of a page that has just loaded. */
-  const fresh = async () => (await import(`./signOut.ts?load=${++loads}`)) as { maybeAtProvider: () => boolean; signOutDevice: () => Promise<void> };
   const { store, epochs } = device();
   let stored: string | null = null;
   let ended = "end 0";
@@ -307,7 +309,7 @@ test("a sign-out in another tab, whether or not this one shows an account, and o
       epochs.heard();
       const since = sessionGeneration();
       assert.equal(page.maybeAtProvider(), false, "a sign-in there says nothing");
-      [stored, ended] = [null, `end ${loads}`];
+      [stored, ended] = [null, `end ${pages}`];
       epochs.heard();
       const now = snapshot();
       // With no account there is no sign-in to end, so what the page asked goes on, such as Join's check of an invite.

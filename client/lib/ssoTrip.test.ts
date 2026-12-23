@@ -5,7 +5,8 @@ import type { Account, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInpu
 import type { InvitePreview } from "#shared/campaigns.ts";
 import type { ApiError } from "./api.ts";
 import { device } from "./device.ts";
-import { heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
+import type { EpochKeeper } from "./epoch.ts";
+import { heldCode, heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
 import { captureLinkFragment, forgetLinkSecret, linkSecret } from "./linkFragment.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
 import type * as Trips from "./ssoTrip.ts";
@@ -318,41 +319,137 @@ test("a press after its load was stopped begins a new trip, once the old load is
   assert.deepEqual([stopped, asked.leftForProvider()], [1, false]);
 });
 
-test("a question ends with a sign-out in another tab, heard or not, and leaves its invite and its way", async () => {
+/** Runs `work` on a device whose sign-ins other tabs make and end. */
+async function shared(work: (tabs: { signsIn: () => void; signsOut: () => void; epochs: EpochKeeper }) => Promise<void>): Promise<void> {
   const { store: kept, epochs } = device();
-  let ended: string | null = "before";
+  let [stored, ended, ends]: [string | null, string | null, number] = [null, "before", 0];
   kept.endedRaw = () => ended;
-  const epoch = JSON.stringify({ account: BREE.id, session: "11111111-1111-4111-8111-111111111111", mark: "m1" });
-  let stored: string | null = null;
   kept.epochRaw = () => stored;
   try {
-    for (const heard of [true, false]) {
-      epochs.heard();
-      await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/campaigns");
-      let trips = await back(row!.state);
-      await trips.finishTrip();
-      assert.equal(trips.ssoView().status, "asking");
-      // Another tab signs in, which this one hears and which ends nothing here, then out.
-      stored = epoch;
-      epochs.heard();
-      assert.equal(trips.ssoView().status, "asking");
-      [stored, ended] = [null, `after ${heard}`];
-      row = null;
-      if (heard) {
-        epochs.heard();
-        assert.deepEqual([trips.ssoView().status, store.size, linkSecret()?.token], ["none", 0, TOKEN]);
-      } else {
-        // The phone had dropped the tab, and loads it anew.
-        trips = await load("/sso");
-        const view = trips.ssoView();
-        assert.ok(view.status === "failed" && view.email === null && (view.error as ApiError).code === "sso_expired");
-        assert.deepEqual([view.trip.from, view.trip.next, linkSecret()?.token, store.size], ["/signup", "/campaigns", TOKEN, 0]);
-      }
-    }
+    epochs.heard();
+    await work({
+      signsIn: () => void (stored = JSON.stringify({ account: BREE.id, session: "11111111-1111-4111-8111-111111111111", mark: `m${ends}` })),
+      signsOut: () => {
+        [stored, ended] = [null, `end ${++ends}`];
+        row = null;
+      },
+      epochs,
+    });
   } finally {
     delete (kept as { epochRaw?: unknown }).epochRaw;
     delete (kept as { endedRaw?: unknown }).endedRaw;
     epochs.heard();
+  }
+}
+
+/** Begins a trip with an invite of each kind a tab can hold, and says whether the tab holds one. */
+const INVITES: Array<[string, () => Promise<typeof Trips>, () => boolean]> = [
+  ["a sign-up invite", () => load(`/signup#invite=${TOKEN}`), () => linkSecret() !== null],
+  ["a campaign's link", () => joining("link"), () => heldInvite() !== null || linkSecret() !== null],
+  ["a campaign's code", () => joining("code"), () => heldInvite() !== null || heldCode() !== null],
+];
+
+test("a sign-out in another tab ends the question and takes the trip's invite, whether this tab heard it, slept or loads anew (SSO-08, SSO-11)", async () => {
+  await shared(async ({ signsIn, signsOut, epochs }) => {
+    for (const [what, open, holds] of INVITES) {
+      for (const how of ["heard", "slept", "slept through the sign-in too", "loaded"]) {
+        // A page reads the mark as it loads, which this file's one keeper of it does by hearing.
+        epochs.heard();
+        await (await open()).signInAtProvider("/signup", "/campaigns");
+        let trips = await back(row!.state);
+        await trips.finishTrip();
+        // Another tab signs in, which ends nothing here, and signs out.
+        signsIn();
+        if (how !== "slept through the sign-in too") epochs.heard();
+        assert.deepEqual([trips.ssoView().status, holds()], ["asking", true], what);
+        signsOut();
+        if (how === "loaded") trips = await load("/sso");
+        else if (how === "heard") epochs.heard();
+        else epochs.woken();
+        assert.deepEqual([trips.ssoView().status, store.size, holds()], ["none", 0, false], `${what}, ${how}`);
+      }
+    }
+  });
+});
+
+test("a sign-out in another tab also ends a trip that has no question yet, with whom it was not for (SOS-OPUS-10)", async () => {
+  await shared(async ({ signsIn, signsOut }) => {
+    await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/campaigns");
+    let trips = await back(row!.state);
+    await trips.finishTrip();
+    await trips.useAnotherPerson();
+    const { state } = row!;
+    assert.match(store.get(KEY)!, /bree@example\.com/);
+    signsIn();
+    signsOut();
+    // Back brings the tab to its page, and Forward to the return.
+    trips = await load("/sso");
+    assert.deepEqual([trips.ssoView().status, store.size, linkSecret()], ["none", 0, null]);
+    trips = await back(state);
+    await trips.finishTrip();
+    const view = trips.ssoView();
+    assert.ok(view.status === "failed" && (view.error as ApiError).code === "sso_expired");
+    assert.deepEqual([view.trip.from, view.trip.next, view.trip.not, linkSecret()], ["/signin", "/", null, null]);
+  });
+});
+
+test("an invite the tab opened itself outlives a sign-out in another tab, over the one a trip gave back too", async () => {
+  await shared(async ({ signsIn, signsOut, epochs }) => {
+    let trips = await load(`/signup#invite=${TOKEN}`);
+    signsIn();
+    signsOut();
+    epochs.heard();
+    assert.equal(linkSecret()?.token, TOKEN);
+    assert.equal(trips.ssoView().status, "none");
+
+    await trips.signInAtProvider("/signup", "/");
+    trips = await back(row!.state);
+    await trips.finishTrip();
+    // The same link once more, by its person's own hand.
+    captureLinkFragment(new URL(`/signup#invite=${TOKEN}`, ORIGIN), () => undefined);
+    signsIn();
+    signsOut();
+    epochs.heard();
+    assert.deepEqual([trips.ssoView().status, linkSecret()?.token], ["none", TOKEN]);
+
+    // Another code, typed over the one that came back.
+    await (await joining("code")).signInAtProvider("/signup", "/join");
+    trips = await load("/join");
+    assert.equal(heldCode(), "ABCD-EFGH");
+    holdCode("WXYZ-2345");
+    signsIn();
+    signsOut();
+    epochs.heard();
+    assert.equal(heldCode(), "WXYZ-2345");
+  });
+});
+
+test("each way to leave this browser takes the invite its trip kept, and one the server refused does not (SSO-11)", async () => {
+  const { accountDeleted, signOutDevice, signOutRotated } = await import("./signOut.ts");
+  // The sign-outs' own copy of the module is the one that must hold the invite.
+  const trips = await import("./ssoTrip.ts");
+  const serve = globalThis.fetch;
+  for (const [how, leave, answer] of [
+    ["Sign out", signOutDevice, 204],
+    ["Delete account", accountDeleted, 204],
+    ["the sign-out after a password change", signOutRotated, 204],
+    ["a refused Sign out", () => signOutDevice().catch(() => undefined), 500],
+  ] as const) {
+    for (const [what, open, holds] of INVITES) {
+      await (await open()).signInAtProvider("/signup", "/join");
+      forgetLinkSecret();
+      holdCode(null);
+      page = new URL("/signup", ORIGIN);
+      trips.openTrip(page as unknown as Location, () => undefined);
+      assert.ok(holds());
+      signedIn(BREE);
+      assert.ok(holds(), "a sign-in keeps it, for Join");
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => (String(input) === "/api/session" ? json(answer, answer === 204 ? null : { error: "internal" }) : serve(input, init))) as typeof fetch;
+      await leave();
+      globalThis.fetch = serve;
+      assert.equal(holds(), answer === 500, `${how}, ${what}`);
+      signedOut();
+    }
   }
 });
 

@@ -4,6 +4,7 @@ import { device } from "./device.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { adoptAgain, onSignedOutElsewhere, sessionGeneration, signedOut } from "./session.ts";
 import { clearSignInHint, leaveSignInHint } from "./signInHint.ts";
+import { dropTripInvite } from "./ssoTrip.ts";
 
 /*
  * Leaving this device's sign-in (docs/design/m3-pages.md, section 5.6):
@@ -14,6 +15,12 @@ import { clearSignInHint, leaveSignInHint } from "./signInHint.ts";
  * page such as Sign up shows a device already signed in, and the screen
  * after a sign-out failed (SignOutStep.tsx).
  */
+
+/** The person at this browser left it, so what a trip to the sign-in provider kept for them goes, its invite too. */
+function showSignedOut(): void {
+  dropTripInvite();
+  signedOut();
+}
 
 /**
  * **Sign out**. Throws the server's refusal, after which this tab is still
@@ -35,7 +42,7 @@ export async function signOutDevice(beforeShown?: () => void): Promise<void> {
   }
   await device().epochs.retire();
   beforeShown?.();
-  signedOut();
+  showSignedOut();
 }
 
 /**
@@ -89,7 +96,7 @@ export function useMaybeAtProvider(): boolean {
  */
 export async function accountDeleted(): Promise<void> {
   await device().epochs.retire();
-  signedOut();
+  showSignedOut();
 }
 
 /**
@@ -113,5 +120,5 @@ export async function signOutRotated(): Promise<void> {
   }
   // Device-wide, as account deletion is: whatever sign-in holds the tab now, the cookie went with this answer (M3D-SEC-11).
   await device().epochs.retire();
-  signedOut();
+  showSignedOut();
 }

@@ -641,8 +641,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   That holds while the server still waits for the provider's answer, and
   a session the trip has just made ends with it
   ([tests](../server/http/sso.itest.ts)). And every open tab forgets
-  the trip and the address its question named, as one that loads again
-  after the sign-out does
+  the trip, the address its question named and the invite it kept, as one
+  that slept through the sign-out does when it is shown again, and one
+  that loads later
   ([ssoTrip.ts](../client/lib/ssoTrip.ts),
   [tests](../client/lib/ssoTrip.test.ts)).
 - Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,

@@ -542,6 +542,113 @@ served("with passwords on", {}, () => {
     });
   });
 
+  test("a sign-out in another tab while the server still finishes this one's trip leaves nobody signed in", async () => {
+    const who = person();
+    await linked((await signedUpAccount(server)).email, who);
+    const sessions = async () => (await db.query("select s.id from auth_sessions s join sso_identities i using (user_id) where i.subject = $1", [who.sub])).rows;
+    const before = await sessions();
+    const other = await signedUpAccount(server);
+    await on(PHONE, "/signin", other, async (tab, context) => {
+      const coming = await context.newPage();
+      // Sign in sends somebody signed in on, so the trip begins without them.
+      await context.clearCookies({ name: "hoard" });
+      await coming.goto(`${server.origin}/signin`);
+      await button(coming, "Sign in with Example ID").tap();
+      await coming.getByRole("heading", { name: "Test provider" }).waitFor();
+      await useSession(context, server, other);
+      await tab.goto(`${server.origin}/campaigns`);
+      await button(tab, /^Account: /).tap();
+      await provider.whileAsked(
+        "/token",
+        async () => {
+          const finished = coming.waitForResponse("**/api/sso/finish");
+          await coming.locator("#agree").click();
+          return finished;
+        },
+        async () => {
+          await button(tab, "Sign out").tap();
+          await tab.waitForURL(`${server.origin}/signin`);
+        },
+      );
+      await said(coming, EXPIRED);
+      await coming.waitForTimeout(300);
+      for (const page of [tab, coming]) {
+        await page.goto(`${server.origin}/campaigns`);
+        await button(page, "Sign in with Example ID").waitFor();
+      }
+      assert.deepEqual(await sessions(), before);
+    });
+  });
+
+  test("a tab that slept through a sign-out shows neither the question's person nor the trip's invite once it wakes", async () => {
+    const dm = await signedUpAccount(server);
+    const { link } = await newInvite(server, dm, (await newCampaign(server, dm, "Lanterns of Vel")).id);
+    type Tab = { localStorage: { setItem(key: string, value: string): void }; document: { dispatchEvent(event: unknown): void }; dispatchEvent(event: unknown): void; Event: new (type: string) => unknown };
+    for (const wakes of ["visibilitychange", "pageshow"]) {
+      const who = person();
+      await on(PHONE, link.slice(server.origin.length), undefined, async (page) => {
+        await page.getByRole("link", { name: "Sign up to join" }).tap();
+        await button(page, "Sign in with Example ID").tap();
+        await atProvider(page);
+        await said(page, `No account here is linked to ${who.label}.`);
+        // What another tab's sign-out leaves in storage. A tab hears nothing of its own writes, as one asleep hears nothing of others'.
+        await page.evaluate(() => (globalThis as unknown as Tab).localStorage.setItem("hoard.ended", "another tab's"));
+        await said(page, `No account here is linked to ${who.label}.`);
+        await page.evaluate((type) => {
+          const tab = globalThis as unknown as Tab;
+          (type === "pageshow" ? tab : tab.document).dispatchEvent(new tab.Event(type));
+        }, wakes);
+        await said(page, EXPIRED);
+        assert.equal(await page.getByText(who.label).count(), 0);
+        await page.getByRole("link", { name: "Back to Sign in" }).tap();
+        await page.getByText("You may still be signed in to Example ID.").waitFor();
+        // Within the same page load, as the app's own links go.
+        await page.evaluate(() => {
+          const tab = globalThis as unknown as Tab & { history: { pushState(state: null, title: string, url: string): void } };
+          tab.history.pushState(null, "", "/join");
+          tab.dispatchEvent(new tab.Event("popstate"));
+        });
+        await page.getByLabel("Invite code").waitFor();
+        assert.equal(await page.getByText("Lanterns of Vel").count(), 0);
+      });
+    }
+  });
+
+  test("a sign-out in another tab takes the invite that a trip gave back from Sign up and from Join, and leaves one the tab opened itself", async () => {
+    const [dm, account] = [await signedUpAccount(server), await signedUpAccount(server)];
+    const { link } = await newInvite(server, dm, (await newCampaign(server, dm, "Lanterns of Vel")).id);
+    const invite = link.slice(server.origin.length);
+    await on(PHONE, "/signin", undefined, async (other, context) => {
+      const pages: Page[] = [];
+      for (const [way, came] of [["Sign up to join", true], ["Sign in to join", true], ["", false]] as const) {
+        const page = await context.newPage();
+        pages.push(page);
+        await page.goto(server.origin + invite);
+        if (!came) continue;
+        await page.getByRole("link", { name: way }).tap();
+        await button(page, "Sign in with Example ID").tap();
+        await page.getByRole("heading", { name: "Test provider" }).waitFor();
+        await page.goBack();
+        await button(page, "Sign in with Example ID").waitFor();
+        if (way === "Sign in to join") await page.goBack();
+      }
+      const [signUp, join, own] = pages as [Page, Page, Page];
+      for (const page of pages) await page.getByText("Lanterns of Vel").first().waitFor();
+      await other.getByLabel("Email").fill(account.email);
+      await other.getByLabel("Password").fill(account.password);
+      await button(other, "Sign in").tap();
+      await button(other, /^Account: /).waitFor();
+      for (const page of pages) assert.notEqual(await page.getByText("Lanterns of Vel").count(), 0, "a sign-in takes nothing");
+      await button(other, /^Account: /).tap();
+      await button(other, "Sign out").tap();
+      await other.waitForURL(`${server.origin}/signin`);
+      await join.getByLabel("Invite code").waitFor();
+      await said(signUp, "You need an invite to sign up here.");
+      assert.deepEqual([await signUp.getByText("Lanterns of Vel").count(), await join.getByText("Lanterns of Vel").count()], [0, 0]);
+      assert.notEqual(await own.getByText("Lanterns of Vel").count(), 0);
+    });
+  });
+
   test("an older tab's question answers nothing once another tab began a trip", async () => {
     const invite = (await makeInvite(server)).slice(server.origin.length);
     const who = person();
@@ -626,7 +733,8 @@ served("with passwords on", {}, () => {
       await layoutOk(page, PHONE, "question-signed-in");
       await button(page, "Sign out").tap();
       await page.waitForURL(`${server.origin}/signup`);
-      await page.getByRole("heading", { name: "Sign up" }).waitFor();
+      // Without the invite, which was for whoever the question was about.
+      await said(page, "You need an invite to sign up here.");
       assert.notEqual(await focused(page), undefined);
       await page.goto(`${server.origin}/sso`);
       await said(page, EXPIRED);

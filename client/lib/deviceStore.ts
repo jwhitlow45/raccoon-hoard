@@ -36,6 +36,14 @@ export const EPOCH_KEY = "hoard.epoch";
  */
 export const ENDED_KEY = "hoard.ended";
 
+/** Begins the mark a sign-in writes where there is none, so whoever read none before it can tell it from the mark of a later sign-out. */
+const FIRST = "first-";
+
+/** Whether a sign-in on this device ended between two reads of its end mark, `before` and `now`. A first mark over none is a sign-in's own. */
+export function endedBetween(before: string | null, now: string | null): boolean {
+  return now !== before && !(before === null && now?.startsWith(FIRST) === true);
+}
+
 /** Told the end mark a write left, read under `hoard.storage` with the epoch it saw, so the two are one state. */
 export type Seen = (ended: string | null) => void;
 export const COPY_PREFIX = "hoard.draft.";
@@ -621,7 +629,8 @@ export class DeviceStore {
       // A new end mark when another account's epoch ends here, but not the same account's other session, which may be
       // this sign-in's own, and when the slot is empty with no mark, as a sign-out whose mark the device refused leaves
       // it, so that end is not lost (SOL-04).
-      if ((stored !== null && was?.account !== account) || (stored === null && this.#get(ENDED_KEY) === null)) this.#ended();
+      if (stored !== null && was?.account !== account) this.#ended();
+      else if (stored === null && this.#get(ENDED_KEY) === null) this.#ended(FIRST);
       this.#removeRecords((owner) => owner !== account);
       const next = JSON.stringify({ account, session, mark: this.#deps.mark() } satisfies Epoch);
       seen?.(this.#get(ENDED_KEY));
@@ -680,8 +689,8 @@ export class DeviceStore {
   }
 
   /** Writes a new end mark. A device that refuses the write still loses the old mark, which moves it as well. */
-  #ended(): void {
-    if (!this.#set(ENDED_KEY, this.#deps.mark())) this.#remove(ENDED_KEY);
+  #ended(first = ""): void {
+    if (!this.#set(ENDED_KEY, first + this.#deps.mark())) this.#remove(ENDED_KEY);
   }
 
   /**

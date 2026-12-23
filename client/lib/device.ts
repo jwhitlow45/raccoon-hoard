@@ -53,6 +53,11 @@ export function device(): Device {
       if (event.key === null || event.key === EPOCH_KEY || event.key === ENDED_KEY) epochs.heard();
       if (event.key === null || event.key.startsWith(COPY_PREFIX)) copiesChanged();
     });
+    // A tab that was asleep, or that Back brings from the browser's cache, may have missed both.
+    addEventListener("pageshow", () => epochs.woken());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") epochs.woken();
+    });
   }
   return made;
 }

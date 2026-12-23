@@ -1,4 +1,4 @@
-import { parseEpoch, type DeviceStore, type Seen, type Ticket } from "./deviceStore.ts";
+import { endedBetween, parseEpoch, type DeviceStore, type Seen, type Ticket } from "./deviceStore.ts";
 
 /*
  * This tab's side of the sign-in epoch (docs/design/m3-pages.md, section
@@ -67,6 +67,7 @@ export class EpochKeeper {
   #ended: string | null;
   #count = 0;
   readonly #listeners = new Set<(lost: Lost) => void>();
+  readonly #endListeners = new Set<() => void>();
 
   constructor(deps: EpochDeps) {
     this.#deps = deps;
@@ -179,13 +180,16 @@ export class EpochKeeper {
     const { ended: endedNow, epoch: now } = read;
     // No mark at all while the slot is empty may be a sign-out whose mark the device refused, so it counts as one: a
     // false loss drops a held name with words, a missed one keeps it past a sign-out (SOL-04).
-    const ended = endedNow !== this.#ended || (endedNow === null && now === null);
+    const unmarked = endedNow === null && now === null;
+    const ended = endedNow !== this.#ended || unmarked;
+    const over = endedBetween(this.#ended, endedNow) || unmarked;
     this.#ended = endedNow;
     const holding = this.#mine !== null;
     const lost = this.#mine ?? this.#known;
     // A moved mark over the very epoch a tab with none read means that read was torn, as a start that never read a
     // settled state: no write moves the mark while an epoch stays stored, so it counts as a loss.
     const why = lost === null || (now === lost && (holding || !ended)) ? null : lossOf(lost, now, holding, ended);
+    if (over || why === "gone") for (const listener of [...this.#endListeners]) listener();
     if (why === null) {
       if (now !== null && now !== this.#left) this.#known = now;
       return;
@@ -193,6 +197,26 @@ export class EpochKeeper {
     this.#known = now;
     this.#mine = null;
     this.#tell({ why, local: false });
+  }
+
+  /**
+   * The tab shows again, after it was hidden or came back from the
+   * browser's cache, where signals may not have reached it. Only a moved
+   * end mark is worth a signal, so nothing it has under way goes stale for
+   * a look at another tab.
+   */
+  woken(): void {
+    if (this.#deps.store.endedRaw() !== this.#ended) this.heard();
+  }
+
+  /**
+   * Tells `listener` each time another tab ended the device's sign-in,
+   * whether or not this tab held its epoch or ever read it, just before
+   * those of `onLost()`. Answers how to stop.
+   */
+  onEnded(listener: () => void): () => void {
+    this.#endListeners.add(listener);
+    return () => this.#endListeners.delete(listener);
   }
 
   /** Tells `listener` each time this tab's epoch goes, or while it holds none, the stored one it last read. Answers how to stop. */

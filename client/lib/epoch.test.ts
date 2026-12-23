@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DeviceStore, type Guard } from "./deviceStore.ts";
+import { DeviceStore, endedBetween, type Guard } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper, type Lost } from "./epoch.ts";
 
@@ -488,4 +488,94 @@ test("a sign-out in another tab just after this tab's own cleanup kept the epoch
   a.heard();
   a.heard();
   assert.deepEqual(lost, [{ why: "gone", local: false }]);
+});
+
+/** A tab that counts the ends it hears of, and one that makes them, whose signals reach the first only while it is `awake`. */
+function watcher(): { store: DeviceStore; tab: EpochKeeper; other: EpochKeeper; state: { awake: boolean; ends: number } } {
+  const store = new DeviceStore({ storage: ((storage) => () => storage)(new MemoryStorage()), lock: new QueueLock().lock, mark: testMark });
+  const state = { awake: true, ends: 0 };
+  const tab = new EpochKeeper({ store, post: () => undefined });
+  tab.onEnded(() => state.ends++);
+  const other = new EpochKeeper({
+    store,
+    post: () => {
+      if (state.awake) tab.heard();
+    },
+  });
+  return { store, tab, other, state };
+}
+
+test("a tab hears once of each sign-in another tab ends, whether or not it read one, and never of one that begins (SSO-08)", async () => {
+  const { store, tab, other, state } = watcher();
+  const steps: Array<[string, () => Promise<unknown>, number]> = [
+    ["the first sign-in of all, which writes the first mark", () => other.adopt(other.ticket(), BREE, S1), 0],
+    ["the same account's new session", () => other.adopt(other.ticket(), BREE, S2), 0],
+    ["a sign-out", () => other.retire(), 1],
+    ["the next sign-in", () => other.adopt(other.ticket(), CORIN, S1), 0],
+    ["another account's over it", () => other.adopt(other.ticket(), ESK, S2), 1],
+    ["a failed binding that ends that one", () => other.leave(other.ticket(), BREE), 1],
+    ["this tab's own sign-out", () => tab.retire(), 0],
+  ];
+  for (const [what, run, ends] of steps) {
+    state.ends = 0;
+    await run();
+    // By the channel, and again by storage.
+    tab.heard();
+    assert.equal(state.ends, ends, what);
+  }
+  assert.notEqual(store.endedRaw(), null);
+});
+
+test("a tab that slept through a sign-in and its end hears of it as it shows again, and a look at another tab costs its requests nothing (SSO-08)", async () => {
+  for (const then of ["nobody", "the same person again", "somebody else"]) {
+    const { tab, other, state } = watcher();
+    state.awake = false;
+    const ticket = tab.ticket();
+    tab.woken();
+    assert.deepEqual([tab.fresh(ticket), state.ends], [true, 0]);
+    await other.adopt(other.ticket(), BREE, S1);
+    if (then === "nobody") {
+      tab.woken();
+      assert.equal(state.ends, 0, "the first sign-in on the device ends nothing");
+    }
+    await other.retire();
+    if (then !== "nobody") await other.adopt(other.ticket(), then === "somebody else" ? CORIN : BREE, S2);
+    tab.woken();
+    tab.woken();
+    assert.equal(state.ends, 1, then);
+  }
+});
+
+test("an end that left no moved mark is heard too: on a device that refuses every mark, and of an epoch that is gone from storage (SSO-08)", async () => {
+  const { storage, a, b } = twoTabs();
+  let ends = 0;
+  a.onEnded(() => ends++);
+  storage.full = true;
+  await b.retire();
+  assert.equal(ends, 1);
+  storage.full = false;
+  await b.retire();
+  ends = 0;
+  await a.adopt(a.ticket(), BREE, S1);
+  storage.removeItem("hoard.epoch");
+  a.heard();
+  assert.equal(ends, 1);
+});
+
+test("a mark says that a sign-in ended unless it is the first one's own", async () => {
+  const { store, other } = watcher();
+  await other.adopt(other.ticket(), BREE, S1);
+  const first = store.endedRaw();
+  await other.retire();
+  const second = store.endedRaw();
+  const read = [null, first, second];
+  assert.equal(new Set(read).size, 3);
+  assert.deepEqual(
+    read.map((before) => read.map((now) => endedBetween(before, now))),
+    [
+      [false, false, true],
+      [true, false, true],
+      [true, true, false],
+    ],
+  );
 });
