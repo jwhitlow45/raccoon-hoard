@@ -618,8 +618,10 @@ create unique index if not exists asset_uses_true_cover on asset_uses (page_id) 
 -- of the same note). server/db.ts sets hoard.app_role for the session that
 -- runs this file, so a run without it stops at the first current_setting().
 -- Policies name no role: they bind every role but the owner, and only the
--- app's role holds a grant. `create policy` has no `if not exists`, so each
--- is dropped and made again, which the run's one transaction keeps atomic.
+-- app's role holds a grant. Every insert, update and delete policy starts
+-- with `(select hoard_no_preview())`, so no write runs in a preview.
+-- `create policy` has no `if not exists`, so each is dropped and made
+-- again, which the run's one transaction keeps atomic.
 
 -- The app's login. Roles belong to the cluster, so two databases running this at once race to make it.
 do $$
@@ -690,6 +692,16 @@ create or replace function hoard_account_id() returns uuid language sql stable
   as $$ select nullif(current_setting('hoard.account_id', true), '')::uuid $$;
 create or replace function hoard_campaign_id() returns uuid language sql stable
   as $$ select nullif(current_setting('hoard.campaign_id', true), '')::uuid $$;
+-- The preview a DM set for this transaction (docs/design/m4-audiences.md, section 5.4), '' when none.
+-- setScope() sets it to '' at the start of every transaction, so a value stored on the app's role never
+-- reaches a read (OPUS-12).
+create or replace function hoard_preview() returns text language sql stable
+  as $$ select coalesce(current_setting('hoard.preview', true), '') $$;
+-- Whether no preview is set: the first condition of every write policy and of every definer that writes, so the
+-- database itself refuses a write in a preview, whatever path the statement took (PREVIEW-WRITE-POLICIES). The
+-- routes refuse one first, and a previewed read runs read only. Never null.
+create or replace function hoard_no_preview() returns boolean language sql stable
+  as $$ select public.hoard_preview() = '' $$;
 create or replace function hoard_campaign_lock(c uuid) returns bigint language sql immutable
   as $$ select ('x' || encode(substr(sha256(convert_to('raccoon-hoard campaign ' || c::text, 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint $$;
 
@@ -727,13 +739,13 @@ create policy campaigns_read on campaigns for select
   using (hoard_role(id) is not null and (hoard_campaign_id() is null or id = hoard_campaign_id()));
 drop policy if exists campaigns_create on campaigns;
 create policy campaigns_create on campaigns for insert
-  with check (id = hoard_campaign_id() and created_by = hoard_account_id());
+  with check ((select hoard_no_preview()) and id = hoard_campaign_id() and created_by = hoard_account_id());
 drop policy if exists campaigns_change on campaigns;
 create policy campaigns_change on campaigns for update
-  using (id = hoard_campaign_id() and hoard_role(id) = 'dm') with check (id = hoard_campaign_id() and hoard_role(id) = 'dm');
+  using ((select hoard_no_preview()) and id = hoard_campaign_id() and hoard_role(id) = 'dm') with check ((select hoard_no_preview()) and id = hoard_campaign_id() and hoard_role(id) = 'dm');
 drop policy if exists campaigns_delete on campaigns;
 create policy campaigns_delete on campaigns for delete
-  using (id = hoard_campaign_id() and hoard_role(id) = 'dm');
+  using ((select hoard_no_preview()) and id = hoard_campaign_id() and hoard_role(id) = 'dm');
 
 alter table campaign_members enable row level security;
 drop policy if exists members_read on campaign_members;
@@ -741,14 +753,14 @@ create policy members_read on campaign_members for select
   using (hoard_role(campaign_id) is not null and (hoard_campaign_id() is null or campaign_id = hoard_campaign_id()));
 drop policy if exists members_first_dm on campaign_members;
 create policy members_first_dm on campaign_members for insert
-  with check (campaign_id = hoard_campaign_id() and account_id = hoard_account_id() and role = 'dm' and hoard_campaign_unclaimed(campaign_id));
+  with check ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and account_id = hoard_account_id() and role = 'dm' and hoard_campaign_unclaimed(campaign_id));
 drop policy if exists members_role on campaign_members;
 create policy members_role on campaign_members for update
-  using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
-  with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
+  using ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
+  with check ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
 drop policy if exists members_remove on campaign_members;
 create policy members_remove on campaign_members for delete
-  using (campaign_id = hoard_campaign_id() and (hoard_role(campaign_id) = 'dm' or account_id = hoard_account_id()));
+  using ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and (hoard_role(campaign_id) = 'dm' or account_id = hoard_account_id()));
 
 alter table campaign_invites enable row level security;
 drop policy if exists invites_read on campaign_invites;
@@ -756,14 +768,14 @@ create policy invites_read on campaign_invites for select
   using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
 drop policy if exists invites_make on campaign_invites;
 create policy invites_make on campaign_invites for insert
-  with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm' and created_by = hoard_account_id());
+  with check ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm' and created_by = hoard_account_id());
 drop policy if exists invites_change on campaign_invites;
 create policy invites_change on campaign_invites for update
-  using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
-  with check (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
+  using ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm')
+  with check ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
 drop policy if exists invites_delete on campaign_invites;
 create policy invites_delete on campaign_invites for delete
-  using (campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
+  using ((select hoard_no_preview()) and campaign_id = hoard_campaign_id() and hoard_role(campaign_id) = 'dm');
 
 -- Joining moves an account from outside a campaign to inside it, which no
 -- policy on the campaign's rows can allow, so these functions do it for
@@ -820,16 +832,16 @@ create or replace function hoard_signup_invite_preview(link_hash bytea)
 -- The app's role cannot call it: its execute is revoked from PUBLIC and
 -- granted to nobody. Volatile, so each read after the lock takes a fresh
 -- snapshot, and a use is spent with `uses < max_uses` read under the lock
--- (section 5.8, rules 2 and 4). It refuses missing input first and joins
--- only when its check is true, never null. Since milestone 3 a departed
--- member holds a seat (docs/design/m3-pages.md, section 5.11, Appendix D):
--- a join is refused at cap members and other accounts' departures not
--- freed, and at twice cap counting the freed ones too, whose pages wait for
--- the purge, with one error for both (D-261202-29, M3-ASTRA-18). Before its
--- insert it ends the joiner's own departure, deleting its only-me pages
--- and its own images here first when that departure was freed, so they
--- never come back, and keeping them when it was not (OPUS-31,
--- docs/design/m4b-images.md, section 5.9).
+-- (section 5.8, rules 2 and 4). It refuses missing input and a preview
+-- first and joins only when its check is true, never null. Since
+-- milestone 3 a departed member holds a seat (docs/design/m3-pages.md,
+-- section 5.11, Appendix D): a join is refused at cap members and other
+-- accounts' departures not freed, and at twice cap counting the freed ones
+-- too, whose pages wait for the purge, with one error for both
+-- (D-261202-29, M3-ASTRA-18). Before its insert it ends the joiner's own
+-- departure, deleting its only-me pages and its own images here first
+-- when that departure was freed, so they never come back, and keeping
+-- them when it was not (OPUS-31, docs/design/m4b-images.md, section 5.9).
 create or replace function hoard_join_campaign(invite uuid, c uuid, cap int)
   returns table (invite_id uuid, member_role text, joined boolean)
   language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -841,7 +853,7 @@ declare
   held bigint;
   departed bigint;
 begin
-  if actor is null or invite is null or c is null or cap is null then
+  if actor is null or invite is null or c is null or cap is null or not public.hoard_no_preview() then
     return;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
@@ -882,7 +894,7 @@ create or replace function hoard_redeem_invite(hash bytea, by_code boolean, c uu
 declare
   invite uuid;
 begin
-  if public.hoard_account_id() is null then
+  if public.hoard_account_id() is null or not public.hoard_no_preview() then
     return;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
@@ -904,7 +916,7 @@ declare
   invite uuid;
   c uuid;
 begin
-  if public.hoard_account_id() is null then
+  if public.hoard_account_id() is null or not public.hoard_no_preview() then
     return;
   end if;
   select t.campaign_invite_id, i.campaign_id into invite, c
@@ -920,7 +932,8 @@ end $$;
 create or replace function hoard_prune_campaign_invites() returns bigint
   language sql security definer set search_path = pg_catalog, public, pg_temp
   as $$ with gone as (delete from public.campaign_invites
-                       where revoked_at < now() - interval '7 days' or expires_at < now() - interval '7 days' returning 1)
+                       where public.hoard_no_preview()
+                         and (revoked_at < now() - interval '7 days' or expires_at < now() - interval '7 days') returning 1)
         select count(*) from gone $$;
 
 -- Pages' row-level security (docs/design/m3-pages.md, section 2 and
@@ -946,11 +959,6 @@ create or replace function hoard_can_write() returns boolean language sql stable
   as $$ select exists (select 1 from public.campaign_members m join public.campaigns c on c.id = m.campaign_id
                         where m.campaign_id = public.hoard_campaign_id() and m.account_id = public.hoard_account_id()
                           and m.role in ('dm', 'player') and c.archived_at is null) $$;
--- The preview a DM set for this transaction (docs/design/m4-audiences.md, section 5.4), '' when none.
--- setScope() sets it to '' at the start of every transaction, so a value stored on the app's role never
--- reaches a read (OPUS-12).
-create or replace function hoard_preview() returns text language sql stable
-  as $$ select coalesce(current_setting('hoard.preview', true), '') $$;
 -- The account the content policies read for: the actor, or the Player a DM of the scope's campaign previews.
 -- Null for the party's preview, and for a preview anyone else set or of anyone who is no Player there, so every
 -- guard reads a null as no one. The server sends the ID in lower case, and the match here takes either case, so
@@ -1056,21 +1064,21 @@ create or replace function hoard_owns_only_me() returns boolean language sql sta
 -- one there, so no other DM makes one (OPUS-17, D-261206-45).
 drop policy if exists pages_make on pages;
 create policy pages_make on pages for insert with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and created_by = (select hoard_account_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and created_by = (select hoard_account_id())
   and ((audience = 'dms' and owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
     or (audience = 'author' and owner_id = (select hoard_account_id())
         and ((select hoard_role(hoard_campaign_id())) = 'player' or (select hoard_owns_only_me())))));
 drop policy if exists pages_change on pages;
 create policy pages_change on pages for update
-  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
          and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
            or owner_id = (select hoard_account_id())))
-  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
               and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                 or owner_id = (select hoard_account_id())));
 drop policy if exists pages_delete on pages;
 create policy pages_delete on pages for delete
-  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
          and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
            or owner_id = (select hoard_account_id())));
 
@@ -1083,26 +1091,26 @@ create policy fields_read on page_fields for select using (
   and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id));
 drop policy if exists fields_make on page_fields;
 create policy fields_make on page_fields for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
                 and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))));
 drop policy if exists fields_change on page_fields;
 create policy fields_change on page_fields for update
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
                        and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))))
-  with check (campaign_id = (select hoard_campaign_id())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
               and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
                             and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                             and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                               or p.owner_id = (select hoard_account_id()))));
 drop policy if exists fields_delete on page_fields;
 create policy fields_delete on page_fields for delete
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_fields.campaign_id and p.id = page_fields.page_id
                        and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1131,26 +1139,26 @@ create policy links_read on page_links for select using (
                                         where v.page_id = page_links.source_page_id and v.id = page_links.source_value)));
 drop policy if exists links_make on page_links;
 create policy links_make on page_links for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
                 and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))));
 drop policy if exists links_change on page_links;
 create policy links_change on page_links for update
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
                        and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))))
-  with check (campaign_id = (select hoard_campaign_id())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
               and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
                             and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                             and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                               or p.owner_id = (select hoard_account_id()))));
 drop policy if exists links_delete on page_links;
 create policy links_delete on page_links for delete
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
                        and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1181,7 +1189,7 @@ create policy reveals_read on reveals for select using (
   campaign_id = (select hoard_campaign_id()) and (select hoard_viewer_role()) = 'dm');
 drop policy if exists reveals_make on reveals;
 create policy reveals_make on reveals for insert with check (
-  campaign_id = (select hoard_campaign_id()) and by_id = (select hoard_account_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and by_id = (select hoard_account_id())
   and exists (select 1 from pages p where p.campaign_id = reveals.campaign_id and p.id = reveals.page_id
                 and p.owner_id is null and (select hoard_can_write())
                 and (select hoard_role(hoard_campaign_id())) = 'dm'));
@@ -1402,26 +1410,26 @@ create policy secrets_read on page_secrets for select using (
     or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))));
 drop policy if exists secrets_make on page_secrets;
 create policy secrets_make on page_secrets for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
                 and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))));
 drop policy if exists secrets_change on page_secrets;
 create policy secrets_change on page_secrets for update
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))))
-  with check (campaign_id = (select hoard_campaign_id())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
               and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
                               and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                               and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                                 or p.owner_id = (select hoard_account_id()))));
 drop policy if exists secrets_delete on page_secrets;
 create policy secrets_delete on page_secrets for delete
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_secrets.campaign_id and p.id = page_secrets.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1437,26 +1445,26 @@ create policy true_values_read on page_true_values for select using (
     or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))));
 drop policy if exists true_values_make on page_true_values;
 create policy true_values_make on page_true_values for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
                 and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))));
 drop policy if exists true_values_change on page_true_values;
 create policy true_values_change on page_true_values for update
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))))
-  with check (campaign_id = (select hoard_campaign_id())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
               and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
                               and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                               and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                                 or p.owner_id = (select hoard_account_id()))));
 drop policy if exists true_values_delete on page_true_values;
 create policy true_values_delete on page_true_values for delete
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = page_true_values.campaign_id and p.id = page_true_values.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1472,26 +1480,26 @@ create policy order_changes_read on secret_order_changes for select using (
   and exists (select 1 from page_secrets s where s.page_id = secret_order_changes.page_id and s.id = secret_order_changes.second_id));
 drop policy if exists order_changes_make on secret_order_changes;
 create policy order_changes_make on secret_order_changes for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
                 and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))));
 drop policy if exists order_changes_change on secret_order_changes;
 create policy order_changes_change on secret_order_changes for update
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))))
-  with check (campaign_id = (select hoard_campaign_id())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
               and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
                               and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                               and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                                 or p.owner_id = (select hoard_account_id()))));
 drop policy if exists order_changes_delete on secret_order_changes;
 create policy order_changes_delete on secret_order_changes for delete
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = secret_order_changes.campaign_id and p.id = secret_order_changes.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1510,26 +1518,26 @@ create policy stamps_read on secret_stamps for select using (
     or (reader is not null and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = reader)));
 drop policy if exists stamps_make on secret_stamps;
 create policy stamps_make on secret_stamps for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
                 and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or p.owner_id = (select hoard_account_id()))));
 drop policy if exists stamps_change on secret_stamps;
 create policy stamps_change on secret_stamps for update
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))))
-  with check (campaign_id = (select hoard_campaign_id())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
               and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
                               and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                               and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                                 or p.owner_id = (select hoard_account_id()))));
 drop policy if exists stamps_delete on secret_stamps;
 create policy stamps_delete on secret_stamps for delete
-  using (campaign_id = (select hoard_campaign_id())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
          and exists (select 1 from pages p where p.campaign_id = secret_stamps.campaign_id and p.id = secret_stamps.page_id
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1556,7 +1564,7 @@ create policy assets_read on assets for select using (
 -- page here, so a Player and a promoted DM add to their own pages and a Viewer to none.
 drop policy if exists assets_make on assets;
 create policy assets_make on assets for insert with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and created_by = (select hoard_account_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and created_by = (select hoard_account_id())
   and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
     or (owner_id = (select hoard_account_id()) and (select hoard_owns_only_me()))));
 
@@ -1565,7 +1573,7 @@ create policy assets_make on assets for insert with check (
 -- writer of that budget in the scope's open campaign with no preview, and false for everything else.
 create or replace function hoard_image_in_budget(image uuid, page_owner uuid) returns boolean language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  as $$ select coalesce(public.hoard_can_write() and public.hoard_preview() = ''
+  as $$ select coalesce(public.hoard_can_write() and public.hoard_no_preview()
            and ((page_owner is null and public.hoard_role(public.hoard_campaign_id()) = 'dm')
              or page_owner = public.hoard_account_id())
            and exists (select 1 from public.assets a where a.id = image and a.campaign_id = public.hoard_campaign_id()
@@ -1590,7 +1598,7 @@ create policy uses_read on asset_uses for select using (
 -- owner, the only page that holds a real name, as a secret and a true value do.
 drop policy if exists uses_make on asset_uses;
 create policy uses_make on asset_uses for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id
                 and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1599,7 +1607,7 @@ create policy uses_make on asset_uses for insert with check (
                 and hoard_image_in_budget(asset_uses.asset_id, p.owner_id)));
 drop policy if exists uses_delete on asset_uses;
 create policy uses_delete on asset_uses for delete using (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = asset_uses.campaign_id and p.id = asset_uses.page_id
                 and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                 and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -1721,7 +1729,7 @@ create or replace function hoard_lock_images(images uuid[]) returns int language
 declare
   n int;
 begin
-  if public.hoard_preview() <> '' or not public.hoard_can_write() then
+  if not public.hoard_no_preview() or not public.hoard_can_write() then
     return 0;
   end if;
   perform 1 from public.assets a
@@ -1740,13 +1748,13 @@ end $$;
 create or replace function hoard_keep_image(image uuid) returns boolean language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.hoard_preview() <> '' or not public.hoard_can_write() then
+  if not public.hoard_no_preview() or not public.hoard_can_write() then
     return false;
   end if;
   perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(public.hoard_campaign_id()));
   update public.assets a set unused_since = now()
    where a.id = image and a.campaign_id = public.hoard_campaign_id() and a.uses = 0
-     and public.hoard_can_write() and public.hoard_preview() = ''
+     and public.hoard_can_write() and public.hoard_no_preview()
      and ((a.owner_id is null and public.hoard_role(a.campaign_id) = 'dm') or a.owner_id = public.hoard_account_id());
   return found;
 end $$;
@@ -1754,13 +1762,13 @@ end $$;
 -- One campaign's sweep (section 5.10), with no scope, under the campaign's lock taken exclusively before any row:
 -- at most 1,000 images unused for 48 hours, and the budgets of departed owners left at 0. It answers each image it
 -- deleted with what names its files, which its trigger also queued, and its counted bytes for the log line. A null
--- campaign, or a caller in a scope, touches nothing. The delete reads its conditions again on the row it locks: a
--- row another transaction changed meanwhile is read again against the outer conditions alone, never the
+-- campaign, or a caller in a scope or a preview, touches nothing. The delete reads its conditions again on the row
+-- it locks: a row another transaction changed meanwhile is read again against the outer conditions alone, never the
 -- subquery's, so a use or a reuse that committed first keeps its image (OPUS-2).
 create or replace function hoard_sweep_images(c uuid) returns table (image_id uuid, pipeline int, phone boolean, bytes int)
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if c is null or public.hoard_account_id() is not null then
+  if c is null or public.hoard_account_id() is not null or not public.hoard_no_preview() then
     return;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
@@ -1787,7 +1795,7 @@ create or replace function hoard_files_moved(c uuid, images uuid[]) returns int 
 declare
   n int;
 begin
-  if c is null or public.hoard_account_id() is not null then
+  if c is null or public.hoard_account_id() is not null or not public.hoard_no_preview() then
     return 0;
   end if;
   delete from public.image_files_gone g where g.campaign_id = c and (g.id = any(images) or (g.id is null and images is null));
@@ -1859,9 +1867,9 @@ create trigger campaign_member_departs after delete on campaign_members
   for each row execute function hoard_record_departure();
 -- Free this seat now, by a DM, and Leave's box, by the account itself once it is out (D-261202-30). It marks one
 -- departure freed, in the same time whatever the account owns, and the next purge deletes the pages (OPUS-31). It
--- refuses missing input first, checks after the campaign's lock, and goes on only when the check is true, never
--- null (M3-ASTRA-15, SEC-14). A stale or freed ID matches nothing (SEC-15). Returns the freed account for the log,
--- or null.
+-- refuses missing input and a preview first, checks after the campaign's lock, and goes on only when the check is
+-- true, never null (M3-ASTRA-15, SEC-14). A stale or freed ID matches nothing (SEC-15). Returns the freed account
+-- for the log, or null.
 create or replace function hoard_free_seat(departure uuid) returns uuid language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -1869,7 +1877,7 @@ declare
   actor uuid := public.hoard_account_id();
   departed uuid;
 begin
-  if c is null or actor is null or departure is null then
+  if c is null or actor is null or departure is null or not public.hoard_no_preview() then
     return null;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
@@ -1920,14 +1928,14 @@ create or replace function hoard_purge_due() returns setof uuid language sql sta
 -- never deletes the pages or images of an account that is a member, whatever departure names it, since only-me
 -- pages never go for a departure while their owner is a member (D-261202-40). At most 1,000 pages and 5,000 detached
 -- link rows a call, and the cleanup calls again while either count is full (M3-ASTRA-12, SEC-13). A null campaign,
--- or a caller in a scope, touches nothing and takes no lock (D-261211-10).
+-- or a caller in a scope or a preview, touches nothing and takes no lock (D-261211-10).
 create or replace function hoard_purge_campaign(c uuid) returns table (pages_deleted bigint, links_deleted bigint)
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   n bigint;
   sources uuid[];
 begin
-  if c is null or public.hoard_account_id() is not null then
+  if c is null or public.hoard_account_id() is not null or not public.hoard_no_preview() then
     return;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
@@ -2120,7 +2128,7 @@ begin
                            'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_signup_invite_preview(bytea)',
                            'hoard_prune_campaign_invites()', 'hoard_can_write()', 'hoard_page_cap_lock(uuid, uuid)',
                            'hoard_page_bytes(uuid)', 'hoard_free_seat(uuid)', 'hoard_held_seats()', 'hoard_purge_due()',
-                           'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_preview()', 'hoard_viewer_id()',
+                           'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_preview()', 'hoard_no_preview()', 'hoard_viewer_id()',
                            'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_history_trimmed()', 'hoard_image_in_budget(uuid, uuid)',
                            'hoard_lock_images(uuid[])', 'hoard_keep_image(uuid)', 'hoard_sweep_images(uuid)', 'hoard_files_gone(uuid)',
                            'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])'] loop

@@ -1312,7 +1312,12 @@ itself, these must not leak:
   revision, and the party's a Viewer's. Anyone but a DM of the campaign
   meets `403 dm_only`, an account that is no Player now `409
   not_a_player`, a write inside the transaction fails, and a DM demoted
-  between two of its statements reads nothing from the next on. A
+  between two of its statements reads nothing from the next on. The
+  database refuses a write in a preview on its own too, in any
+  transaction: every insert, update and delete policy, and every definer
+  that writes, first checks that no preview is set
+  ([schema.sql](../db/schema.sql),
+  [tests](../server/campaigns/previewWrites.itest.ts)). A
   previewed answer changes only the preview's view: the tab's role, its
   device copies and their marks read only answers sent without the
   header, an answer sent before the preview started or ended is dropped,
