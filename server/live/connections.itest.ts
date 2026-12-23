@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { pbkdf2, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -30,7 +30,8 @@ import { liveOf } from "./socket.ts";
  * untouched, an answer under its speed floor closes and one read steadily
  * never does, a request sent before
  * the previous answer waits for it and a second one never runs, an image's
- * next request sent the moment its last byte arrives runs, and answers
+ * next request sent the moment its last byte arrives runs, an image's
+ * answer ends at the file's size when it began, and answers
  * waiting on slow readers past the cap close the connection holding the
  * most. The app's caps and times
  * here are small, so a few connections fill them. The rule's every case
@@ -49,6 +50,8 @@ let imageDir: string;
 /** Two images as a read under I would give them, one of 200 KiB and one empty, for the image route below. */
 const IMAGE = { campaignId: randomUUID(), id: randomUUID(), pipeline: 1, phone: false } as unknown as ReadableImage;
 const EMPTY = { campaignId: randomUUID(), id: randomUUID(), pipeline: 1, phone: false } as unknown as ReadableImage;
+/** An image whose file a test writes, then lengthens while its answer streams. */
+const GROWN = { campaignId: randomUUID(), id: randomUUID(), pipeline: 1, phone: false } as unknown as ReadableImage;
 const IMAGE_BYTES = 200 * 1024;
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -79,7 +82,7 @@ before(async () => {
     writeFileSync(path, Buffer.alloc(bytes, 0x61));
   }
   // The image route's own sending, from the file, as an image read answers.
-  app.get("/api/test-image/:which", async (req, reply) => sendImage(reply, imageDir, (req.params as { which: string }).which === "empty" ? EMPTY : IMAGE, "full", { previewed: false, head: false }));
+  app.get("/api/test-image/:which", async (req, reply) => sendImage(reply, imageDir, { empty: EMPTY, grown: GROWN }[(req.params as { which: string }).which] ?? IMAGE, "full", { previewed: false, head: false }));
   app.post("/api/test-save", async () => {
     counted++;
     return { saved: true };
@@ -410,6 +413,39 @@ describe("one request at a time on a connection", () => {
       assert.deepEqual(JSON.parse(saved.body.toString()), { saved: true });
       assert.equal(counted - before, 1);
       assert.equal(c.isClosed(), false);
+      c.socket.destroy();
+    } finally {
+      busy = false;
+      await Promise.all(hashes);
+    }
+  });
+
+  test("an image's answer ends at the file's size when it began, with no read past it, so a file that grows meanwhile adds nothing", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const path = imagePath(imageDir, GROWN, "full");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, Buffer.alloc(IMAGE_BYTES, 0x61));
+    // The pool's threads busy, so the file's reads wait, and it grows long before the last of them.
+    let busy = true;
+    const hashes: Array<Promise<void>> = [];
+    const hash = (): Promise<void> => new Promise<void>((resolve) => pbkdf2("x", "y", 400_000, 32, "sha256", () => resolve())).then(() => (busy ? hash() : undefined));
+    for (let i = 0; i < 4; i++) hashes.push(hash());
+    try {
+      const c = await connect();
+      const answers = reader(c.socket);
+      const begun = new Promise<void>((resolve) => c.socket.once("data", () => resolve()));
+      c.socket.write(`GET /api/test-image/grown HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+      await begun;
+      appendFileSync(path, Buffer.alloc(4096, 0x62));
+      const answer = await answers.next();
+      assert.equal(answer.status, 200);
+      assert.equal(answer.body.length, IMAGE_BYTES);
+      assert.equal(answer.body.indexOf(0x62), -1);
+      // A read past the end would have sent the new bytes after the answer, where the next answer's head should be.
+      c.socket.write(`POST /api/test-save HTTP/1.1\r\nhost: 127.0.0.1\r\nsec-fetch-site: same-origin\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}`);
+      const saved = await answers.next();
+      assert.equal(saved.status, 200, "the next answer starts where the image's ended");
+      assert.deepEqual(JSON.parse(saved.body.toString()), { saved: true });
       c.socket.destroy();
     } finally {
       busy = false;
