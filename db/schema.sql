@@ -51,7 +51,7 @@ insert into server_settings (one) values (true) on conflict (one) do nothing;
 create table if not exists users (
   id uuid primary key,
   email text not null unique check (email = lower(btrim(email))),  -- normalizeEmail()'s form
-  email_confirmed_at timestamptz,         -- set only by a link, so always null on a server without SMTP
+  email_confirmed_at timestamptz,         -- set by a link, or as the account is made from an address the sign-in provider verified
   display_name text not null,
   password_hash text not null,            -- argon2id PHC string of the password's NFC form
   auth_epoch int not null default 1,      -- raised by every password change, reset and email change, which voids every
@@ -108,6 +108,57 @@ create index if not exists email_tokens_email on email_tokens (email, purpose);
 -- an email address: an HMAC stands in for one.
 create table if not exists rate_events (key text not null, at timestamptz not null);
 create index if not exists rate_events_key_at on rate_events (key, at);
+
+-- Single sign-on (docs/design/sso.md, section 2). Every table is new, and an older build runs on an account with
+-- no password, refusing only its password sign-in, so the format stays 1.
+
+-- An account made from the provider has no password until it sets one.
+alter table users alter column password_hash drop not null;
+
+create table if not exists sso_identities (
+  issuer text not null,                   -- OIDC_ISSUER, exactly as written
+  subject text not null,                  -- the provider's `sub`, the only name an account is found by
+  user_id uuid not null references users on delete cascade,
+  label text not null,                    -- what the provider calls the person, shown in their own Account page alone
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz,
+  primary key (issuer, subject),
+  unique (user_id, issuer)
+);
+
+-- A trip to the provider, which lasts 10 minutes and whose row goes as its return is read, so it is used once.
+-- `created_at` is its start, since which a fresh sign-in there counts.
+create table if not exists sso_flows (
+  token_hash bytea primary key,           -- sha256 of the flow cookie's 32 random bytes
+  kind text not null check (kind in ('sign_in', 'link', 'confirm')),
+  change text check (change in ('password', 'email', 'delete')),  -- the one change a confirm trip is for
+  session_id uuid references auth_sessions on delete cascade,     -- the session that began it, and alone may end it
+  user_id uuid references users on delete cascade,
+  auth_epoch int,                         -- the account's as the trip began, so a password change voids it
+  created_at timestamptz not null default now(),
+  check ((kind = 'sign_in') = (session_id is null)),
+  check ((kind = 'sign_in') = (user_id is null)),
+  check ((kind = 'sign_in') = (auth_epoch is null)),
+  check ((kind = 'confirm') = (change is not null))
+);
+create index if not exists sso_flows_session on sso_flows (session_id) where session_id is not null;
+create index if not exists sso_flows_user on sso_flows (user_id) where user_id is not null;
+create index if not exists sso_flows_created on sso_flows (created_at);
+
+-- A fresh sign-in a confirm trip proved, which stands in for the current password of an account with none, once, for
+-- 5 minutes, for one change, in one session and in the one browser that holds the proof cookie. A session cookie
+-- alone never spends it, since a copy of one is what the current password guards against.
+create table if not exists sso_proofs (
+  token_hash bytea primary key,           -- sha256 of the proof cookie's 32 random bytes
+  change text not null check (change in ('password', 'email', 'delete')),
+  session_id uuid not null references auth_sessions on delete cascade,
+  user_id uuid not null references users on delete cascade,
+  auth_epoch int not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists sso_proofs_session on sso_proofs (session_id);
+create index if not exists sso_proofs_user on sso_proofs (user_id);
+create index if not exists sso_proofs_created on sso_proofs (created_at);
 
 -- Campaigns (docs/design/m2-campaigns.md, section 1). Every table here is
 -- new and email_tokens gains one nullable column, so the format stays 1.
@@ -2086,7 +2137,7 @@ declare
 begin
   execute format('grant usage on schema public to %I', app);
   execute format('grant select on server_facts to %I', app);
-  execute format('grant select, insert, update, delete on server_settings, users, auth_sessions, signup_invites, email_tokens, rate_events to %I', app);
+  execute format('grant select, insert, update, delete on server_settings, users, auth_sessions, signup_invites, email_tokens, rate_events, sso_identities, sso_flows, sso_proofs to %I', app);
   execute format('revoke all on campaigns, campaign_members, campaign_invites from %I', app);
   execute format('grant select, delete on campaigns, campaign_members, campaign_invites to %I', app);
   execute format('grant insert (id, name, created_by), update (name, archived_at) on campaigns to %I', app);

@@ -126,7 +126,7 @@ function asking(asked: Set<string>): (fn: string) => string {
  * The record of deleted accounts and the restore's mark have it on with no policy and no grant, which
  * server/restore.itest.ts checks (docs/design/m4b-images.md, section 2).
  */
-const ACCOUNT_TABLES = ["server_facts", "server_settings", "users", "auth_sessions", "signup_invites", "email_tokens", "rate_events", "deleted_accounts", "restore_pending"];
+const ACCOUNT_TABLES = ["server_facts", "server_settings", "users", "auth_sessions", "signup_invites", "email_tokens", "rate_events", "sso_identities", "sso_flows", "sso_proofs", "deleted_accounts", "restore_pending"];
 
 /** Each way the catalog breaks section 2's rules, in words, or none. */
 async function catalogProblems(q: pg.Pool, appRole: string): Promise<string[]> {

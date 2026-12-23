@@ -21,7 +21,7 @@ function runSchema(pool: pg.Pool): Promise<void> {
   return runSchemaOn(pool, TEST_APP_ROLE);
 }
 
-/** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 gives them. */
+/** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 and docs/design/sso.md section 2 give them. */
 const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
   server_settings: { one: "not null", signup_mode: "not null", updated_at: "not null" },
   users: {
@@ -29,7 +29,7 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     email: "not null",
     email_confirmed_at: "null",
     display_name: "not null",
-    password_hash: "not null",
+    password_hash: "null",
     auth_epoch: "not null",
     created_at: "not null",
   },
@@ -68,9 +68,15 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     campaign_invite_id: "null",
   },
   rate_events: { key: "not null", at: "not null" },
+  sso_identities: { issuer: "not null", subject: "not null", user_id: "not null", label: "not null", created_at: "not null", last_used_at: "null" },
+  sso_flows: { token_hash: "not null", kind: "not null", change: "null", session_id: "null", user_id: "null", auth_epoch: "null", created_at: "not null" },
+  sso_proofs: { token_hash: "not null", change: "not null", session_id: "not null", user_id: "not null", auth_epoch: "not null", created_at: "not null" },
 };
 
-const ACCOUNT_INDEXES = ["auth_sessions_user", "auth_sessions_previous", "email_tokens_user", "email_tokens_email", "rate_events_key_at"];
+const ACCOUNT_INDEXES = [
+  "auth_sessions_user", "auth_sessions_previous", "email_tokens_user", "email_tokens_email", "rate_events_key_at",
+  "sso_flows_session", "sso_flows_user", "sso_flows_created", "sso_proofs_session", "sso_proofs_user", "sso_proofs_created",
+];
 
 /** Every column of the campaign tables, as docs/design/m2-campaigns.md section 1 gives them. */
 const CAMPAIGN_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
@@ -293,6 +299,54 @@ describe("the account tables refuse rows that break their rules", () => {
     assert.equal((await pool.query("select 1 from email_tokens where token_hash = $1", [hash(33)])).rowCount, 0);
     await pool.query("delete from users where id = $1", [user]);
     assert.equal((await pool.query("select 1 from email_tokens where token_hash = $1", [hash(32)])).rowCount, 0);
+  });
+
+  test("an identity at the provider belongs to one account, an account has one at each issuer, and it goes with its account", async () => {
+    const insert = "insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $3, 'bree')";
+    const [bree, cael] = [await account(), await account()];
+    await pool.query(insert, ["https://auth.example.com", "1", bree]);
+    await refuses(insert, ["https://auth.example.com", "1", cael], UNIQUE, "an identity linked twice");
+    await refuses(insert, ["https://auth.example.com", "2", bree], UNIQUE, "a second identity at one issuer");
+    await refuses(insert, ["https://auth.example.com", "3", randomUUID()], FOREIGN_KEY, "no such account");
+    // An issuer is exactly its text, so the same `sub` under another spelling is another identity.
+    await pool.query(insert, ["https://auth.example.com/", "1", cael]);
+    await pool.query("delete from users where id = $1", [bree]);
+    assert.deepEqual((await pool.query("select issuer, subject from sso_identities")).rows, [{ issuer: "https://auth.example.com/", subject: "1" }]);
+  });
+
+  test("a trip to the provider names a session, an account and an epoch unless it signs in, and a change only when it confirms one", async () => {
+    const user = await account();
+    const own = await session(user, 40);
+    const insert = "insert into sso_flows (token_hash, kind, change, session_id, user_id, auth_epoch) values ($1, $2, $3, $4, $5, $6)";
+    await pool.query(insert, [hash(41), "sign_in", null, null, null, null]);
+    await pool.query(insert, [hash(42), "link", null, own, user, 1]);
+    for (const change of ["password", "email", "delete"]) await pool.query(insert, [Buffer.from(change.padEnd(32)), "confirm", change, own, user, 1]);
+    await refuses(insert, [hash(41), "sign_in", null, null, null, null], UNIQUE, "a reused token hash");
+    await refuses(insert, [hash(43), "sign_up", null, null, null, null], CHECK, "an unknown kind");
+    await refuses(insert, [hash(43), "sign_in", null, own, null, null], CHECK, "a sign-in with a session");
+    await refuses(insert, [hash(43), "sign_in", null, null, user, null], CHECK, "a sign-in with an account");
+    await refuses(insert, [hash(43), "sign_in", null, null, null, 1], CHECK, "a sign-in with an epoch");
+    await refuses(insert, [hash(43), "link", null, null, user, 1], CHECK, "a link with no session");
+    await refuses(insert, [hash(43), "link", null, own, null, 1], CHECK, "a link with no account");
+    await refuses(insert, [hash(43), "link", null, own, user, null], CHECK, "a link with no epoch");
+    await refuses(insert, [hash(43), "link", "email", own, user, 1], CHECK, "a link with a change");
+    await refuses(insert, [hash(43), "confirm", null, own, user, 1], CHECK, "a confirm with no change");
+    await refuses(insert, [hash(43), "confirm", "name", own, user, 1], CHECK, "a change nothing asks to confirm");
+  });
+
+  test("a trip and a proof go with the session that made them, and with its account", async () => {
+    const user = await account();
+    const [gone, kept] = [await session(user, 50), await session(user, 51)];
+    const left = async () => [(await pool.query("select 1 from sso_flows where user_id = $1", [user])).rowCount, (await pool.query("select 1 from sso_proofs where user_id = $1", [user])).rowCount];
+    for (const [i, id] of [gone, kept].entries()) {
+      await pool.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch) values ($1, 'link', $2, $3, 1)", [hash(52 + i), id, user]);
+      await pool.query("insert into sso_proofs (token_hash, change, session_id, user_id, auth_epoch) values ($1, 'email', $2, $3, 1)", [hash(52 + i), id, user]);
+    }
+    await refuses("insert into sso_proofs (token_hash, change, session_id, user_id, auth_epoch) values ($1, 'name', $2, $3, 1)", [hash(54), kept, user], CHECK, "a proof of no change");
+    await pool.query("delete from auth_sessions where id = $1", [gone]);
+    assert.deepEqual(await left(), [1, 1]);
+    await pool.query("delete from users where id = $1", [user]);
+    assert.deepEqual(await left(), [0, 0]);
   });
 
   test("a rate event needs its key and its time", async () => {
