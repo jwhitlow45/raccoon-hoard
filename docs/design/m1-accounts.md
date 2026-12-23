@@ -109,7 +109,7 @@ Every route is under `/api/` and answers `Cache-Control: no-store`. Every route 
 | Route | Who | Body, then answer | Slow limits |
 | --- | --- | --- | --- |
 | `GET /api/config` | anyone | `{signup: "open" \| "invite" \| "closed", email, turnstileSiteKey}` | |
-| `GET /api/account` | session | `{account}`: `{id, email, displayName, emailConfirmed}`, with `emailConfirmed` null without email | |
+| `GET /api/account` | session | `{account}`: `{id, email, displayName, emailConfirmed, look}`, with `emailConfirmed` null without email, and `look` the interface size and font of [m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b) | |
 | `POST /api/sign-in` | anyone | `{email, password, turnstileToken?}`, then `200 {account}` and the cookie | `signin:try`, `signin:ok`, `signin:ip`, `signin:addr` |
 | `DELETE /api/session` | session | `204`, or `200 {linked: true}` for an account linked at the sign-in provider ([sso.md](sso.md#4-routes)), the cookie cleared, `Clear-Site-Data: "cache", "storage"` | |
 | `POST /api/sign-up-invites/check` | anyone | `{invite}`, then `204` or `410 invite_gone` | |
@@ -122,6 +122,7 @@ Every route is under `/api/` and answers `Cache-Control: no-store`. Every route 
 | `POST /api/email/confirm` | link holder | `{token}`, then `200 {email}`, or `409 email_taken` for a move | |
 | `POST /api/email/confirm/send` | session, email | `202 {}` | `mail:account` |
 | `POST /api/account/name` | session | `{displayName}`, then `200 {account}` | |
+| `POST /api/account/look` | session | `{scale, easyFont}`, then `200 {look}` ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
 | `POST /api/account/password` | session | `{password, newPassword}`, then `200 {account}` and a new cookie | `reauth:try`, `reauth`, `signin:ip` |
 | `POST /api/account/email` | session | `{password, email}`, then `202 {}` with email or `200 {account}` without. The current address answers `400 invalid_body` | `mail:account`, `mail:dest`, `mail:changes`, `reauth:try`, `reauth`, `signin:ip` |
 | `DELETE /api/account` | session | `{password}`, then `204`, the cookie cleared, `Clear-Site-Data` | `reauth:try`, `reauth`, `signin:ip` |

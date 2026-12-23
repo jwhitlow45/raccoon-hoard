@@ -645,7 +645,12 @@ The app follows the classic principles of Saltzer and Schroeder:
   that slept through the sign-out does when it is shown again, and one
   that loads later
   ([ssoTrip.ts](../client/lib/ssoTrip.ts),
-  [tests](../client/lib/ssoTrip.test.ts)).
+  [tests](../client/lib/ssoTrip.test.ts)). After a sign-out the page writes
+  back the interface size and the font it drew in, when they are not the
+  usual ones, so **Sign in** stays readable. They name no account and hold
+  nothing of a campaign ([look.ts](../client/lib/look.ts),
+  [tests](../client/lib/look.test.ts),
+  [D-261223-603](design/m6-players.md#15-decisions)).
 - Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,
   since any of them can carry campaign content or account data
   ([app.ts](../server/app.ts), [tests](../server/auth/http.test.ts)).
