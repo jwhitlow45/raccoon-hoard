@@ -254,8 +254,8 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   // **Back to DM view** is always there and the DM's unsaved pages' line never shows in it (M4E-SOL-02).
   const previewBanner = previewing === null ? null : <PreviewBanner as={previewing.as} />;
   // Why the server ended a preview of this campaign, said over the DM's view until the page moves from where the words
-  // were first drawn. A move made while the DM's view still loads takes them to the page it lands on, so a preview never
-  // ends without a word.
+  // were first drawn. A move made while the DM's view still loads takes them to the page it lands on, so a move within
+  // the campaign never loses them.
   const [endedLine, setEndedLine] = useState(() => (ended !== null && ended.campaign === id.toLowerCase() ? ended.words : null));
   const [linePath, setLinePath] = useState<string | null>(null);
   useEffect(() => endedSeen(), []);
