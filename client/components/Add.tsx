@@ -6,17 +6,20 @@ import { Words } from "./Words.tsx";
 
 /** How far an Add stands past the edge its plus is painted on. */
 const PULL = HANG + SIGN_INSET;
+const PLUS = 16;
+/** From an Add's plus to its words. */
+const TO_WORDS = PLUS + space(1.5);
 
 /**
  * Puts in an empty place to fill, and saves nothing yet: a plus and quiet
  * words, with no box. It stands at the end of what it adds to, its plus on
  * the same left edge, inside `AddLine`. What creates and saves at once is a
- * Button with no plus.
+ * Button with no plus. `leads` is the first one in a line that `indents`.
  */
-export function Add({ children, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }) {
+export function Add({ leads = false, children, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { leads?: boolean; ref?: Ref<HTMLButtonElement> }) {
   return (
-    <button type="button" data-hangs="" {...rest} {...drawn(kinds.add, "rest", { gap: space(1.5), marginLeft: -PULL, ...style })}>
-      <Icon name="plus" size={16} />
+    <button type="button" data-hangs="" {...rest} {...drawn(kinds.add, "rest", { gap: space(1.5), marginLeft: leads ? -PULL - TO_WORDS : -PULL, ...style })}>
+      <Icon name="plus" size={PLUS} />
       <Words>{children}</Words>
     </button>
   );
@@ -30,8 +33,10 @@ export function Add({ children, style, ...rest }: ButtonHTMLAttributes<HTMLButto
  * lines.
  *
  * `under` says what stands right above: "words" lets the targets reach over
- * it, and "control" keeps them off what taps there.
+ * it, and "control" keeps them off what taps there. In a line that
+ * `indents`, an Add with no room beside the first goes under its words, so
+ * it still reads as part of what the first one names.
  */
-export function AddLine({ under, style, children }: { under: "words" | "control"; style?: CSSProperties; children: ReactNode }) {
-  return <div style={{ display: "flex", flexWrap: "wrap", columnGap: PULL + space(1), rowGap: space(1), marginTop: under === "words" ? -HANG : 0, marginBottom: -HANG, ...style }}>{children}</div>;
+export function AddLine({ under, indents = false, style, children }: { under: "words" | "control"; indents?: boolean; style?: CSSProperties; children: ReactNode }) {
+  return <div style={{ display: "flex", flexWrap: "wrap", columnGap: PULL + space(1), rowGap: space(1), marginTop: under === "words" ? -HANG : 0, marginBottom: -HANG, paddingLeft: indents ? TO_WORDS : 0, ...style }}>{children}</div>;
 }

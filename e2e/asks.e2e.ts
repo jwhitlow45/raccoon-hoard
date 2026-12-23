@@ -324,7 +324,7 @@ describe("a double tap on what asks", () => {
         await hides.first().waitFor();
         await page.getByRole("button", { name: "Secret's menu", exact: true }).click();
         await page.getByRole("button", { name: "Delete secret", exact: true }).waitFor();
-        await nothingDone(page, size, "a page", ["Remove alias", /^Remove Status, shared with/, /^Remove The den from/, /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret", /^Hide again: /], await hides.all());
+        await nothingDone(page, size, "a page", ["Remove alias", /^Remove Status, shared with/, /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret", /^Hide again: /], await hides.all());
         const plain = await goTo(context, `/c/${w.id}/pages/${w.plain}`);
         await editorReady(plain);
         await nothingDone(plain, size, "a page", ["Remove Status, only you"]);
@@ -492,18 +492,18 @@ describe("a question about one thing", () => {
       await editorReady(page);
       const panel = page.getByRole("complementary", { name: "Properties" });
       const step = panel.getByRole("group", { name: valueWords.removeValueStep });
-      const bin = panel.getByRole("button", { name: /^Remove The den from Location/ });
-      await bin.click();
+      const change = panel.getByRole("button", { name: /^Change Location, shared with/ });
+      await change.click();
+      await panel.getByRole("button", { name: /^None, which empties Location, shared with/ }).click();
       await step.waitFor();
-      await panel.getByRole("button", { name: /^Change Location, shared with/ }).click();
+      await change.click();
       await step.waitFor({ state: "detached", timeout: 3000 });
       const field = panel.getByRole("combobox", { name: /^Location, shared with/ });
       await field.fill("The Docks");
       await panel.getByRole("option", { name: /The Docks/ }).first().waitFor();
       await field.press("Enter");
-      const now = panel.getByRole("button", { name: /^Remove The Docks from Location, / });
-      await now.waitFor();
-      assert.equal(await now.getAttribute("aria-expanded"), "false");
+      // The Docks is the page-wide Location too.
+      await panel.getByRole("link", { name: "The Docks" }).nth(1).waitFor();
       assert.equal(await step.count(), 0);
     } finally {
       await context.close();

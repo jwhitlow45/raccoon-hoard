@@ -294,6 +294,16 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **A link is a real link,** so it opens in a new tab when asked to, also
   where a whole row taps.
 
+**What an Add opens or a list empties keeps its place.** A field with
+nothing in it is one line, a plus and its name, with no label above it. Once
+its control has shown, its label and an Add stay until the page is opened
+again, so a field emptied by a tap moves nothing below it. A list that stands
+in the page has an arrow turned up at the end of its field, since a finger
+has no Escape. It counts half a second after the list opened, because it
+stands where the button that opened it stood. A tap beside such a list does
+not shut it, as it does a menu's: the list pushes down what is under it, so
+that would move the page under the finger.
+
 **A menu is a list of lines.** The page's, a cover's and the account's are
 one part, `Menu.tsx`: lines 44 px tall that touch, each with its sign, its
 words on one shared edge and, where it opens more or goes elsewhere, its

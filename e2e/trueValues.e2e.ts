@@ -7,7 +7,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -15,10 +15,9 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * (docs/design/m4-audiences.md, sections 5.10, 5.11 and 8, Appendix C, and
  * section 12's Flows end to end and Narrow screens rows for milestone 4c's
  * commit 3). A DM gives a person an alias with **Use an alias** after its
- * step, and a Status and a Location only they see with **Status only you
- * see** and **Location only you see**, while keeping the real name and its
- * Status in their own view. A Player
- * reads the alias in the page and in a mention of it, and the party's
+ * step, and a Status and a Location only they see with each field's **Only
+ * you see**, while keeping the real name and its Status in their own view.
+ * A Player reads the alias in the page and in a mention of it, and the party's
  * Status, and never the real name. **Remove alias** after its step gives
  * every reader the real name back. An alias with no room to change the
  * links to the page is refused in words naming that page, and a mention
@@ -299,7 +298,8 @@ describe("an alias and a value only you see", () => {
       const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         const panel = panelOf(again.page);
-        await tapTwice(panel.getByRole("button", { name: `Remove ${salt.title} from Location, only you`, exact: true }), (button) => press(size, button));
+        await press(size, panel.getByRole("button", { name: "Change Location, only you", exact: true }));
+        await press(size, panel.getByRole("button", { name: "None, which empties Location, only you", exact: true }));
         await addOnlyYou(panel, "Location").waitFor();
         assert.deepEqual(await storedParts(w.mira.id), []);
         await panel.getByRole("link", { name: "The Docks" }).first().waitFor();

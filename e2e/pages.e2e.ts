@@ -1226,35 +1226,6 @@ describe("the bin beside another name", () => {
   }
 });
 
-describe("the bin beside the one page a field holds", () => {
-  for (const size of [{ width: 320, height: 640, phone: true }, PHONE, LAPTOP]) {
-    test(`asks beside Change and never over it, and moves nothing, at ${size.width} px`, async () => {
-      const dm = await signedUpAccount(server, { displayName: "Bree" });
-      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
-      const corin = await newPage(dm, campaign.id, "person", "Corin Ash");
-      const docks = await newPage(dm, campaign.id, "place", "Saltmere Docks under the Lantern Hill");
-      assert.equal((await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/properties`, { fields: { location: [{ pageId: docks.id }] } })).status, 200);
-      const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
-      try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
-        const change = panel.getByRole("button", { name: "Change Location", exact: true });
-        const bin = panel.getByRole("button", { name: `Remove ${docks.title} from Location`, exact: true });
-        await bin.scrollIntoViewIfNeeded();
-        const places = () => Promise.all([change.boundingBox(), panel.getByRole("link", { name: docks.title }).boundingBox()]);
-        const before = await places();
-        await press(size, bin);
-        await bin.filter({ hasText: "Remove?" }).waitFor();
-        assert.deepEqual(await places(), before, "nothing moved");
-        const [asks, kept] = [(await bin.boundingBox())!, before[0]!];
-        assert.ok(asks.x >= kept.x + kept.width + 4, `the question starts at ${asks.x}, past Change's end at ${kept.x + kept.width}`);
-        await layoutOk(page, size, "one-page-asks");
-      } finally {
-        await context.close();
-      }
-    });
-  }
-});
-
 describe("Other names across writers", () => {
   // docs/design/m4-audiences.md, section 5.8 (M4-NAMES-BASE).
   test("a name another device added while this screen was open is kept when this one adds its own, and a second change in a row shows the stored list with words", async () => {

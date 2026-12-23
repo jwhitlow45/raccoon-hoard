@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
@@ -538,6 +538,80 @@ describe("links, mentions and stubs", () => {
       await done(context);
     }
   });
+
+  for (const size of [NARROW, PHONE, LAPTOP]) {
+    test(`a field that holds one page is a link with its own Change, whose list shuts without a pick and ends in None, and nothing under it moves, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const corin = await newPage(dm, campaign.id, "person", "Corin");
+      const salt = await newPage(dm, campaign.id, "place", "Saltmere");
+      const tide = await newPage(dm, campaign.id, "faction", "Tide Wardens");
+      await setProps(dm, campaign.id, corin.id, { fields: { location: [{ pageId: salt.id }], factions: [{ pageId: tide.id }] } });
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
+      const tapAt = (x: number, y: number) => (size.phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+      const boxOf = async (at: Locator) => {
+        const box = await at.boundingBox();
+        assert.ok(box !== null);
+        return box;
+      };
+      try {
+        await editorReady(page);
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        const link = panel.getByRole("link", { name: "Saltmere", exact: true });
+        const change = panel.getByRole("button", { name: "Change Location", exact: true });
+        const label = panel.getByText("Location", { exact: true });
+        const below = panel.getByText("Factions", { exact: true });
+        await change.scrollIntoViewIfNeeded();
+        const [name, opens] = await Promise.all([boxOf(link), boxOf(change)]);
+        assert.ok(name.height >= 44, "the link is as tall as a finger needs");
+        assert.ok(opens.x - (name.x + name.width) >= 8, "Change stands apart from the name");
+        assert.equal(await panel.getByRole("button", { name: /^Remove Saltmere/ }).count(), 0, "no bin");
+
+        // A double tap on Change opens the list and leaves it open, though what shuts it stands under the second tap.
+        const at = [opens.x + opens.width - 12, opens.y + opens.height / 2] as const;
+        await tapAt(...at);
+        const list = panel.getByRole("listbox", { name: "Location" });
+        await list.waitFor();
+        await tapAt(...at);
+        await sleep(700);
+        await list.getByRole("option", { name: /Saltmere/ }).waitFor();
+        await layoutOk(page, size, "one-page-list");
+        // Nor does a tap beside it, which would move the page under the finger.
+        await panel.getByRole("heading").first().click();
+        assert.equal(await list.count(), 1);
+        await panel.getByRole("button", { name: "Close the list for Location", exact: true }).click();
+        await list.waitFor({ state: "detached" });
+        await link.waitFor();
+        assert.equal(await focusedName(page), "Change Location");
+        assert.equal((await linkRows(corin.id)).length, 1, "shutting it changed nothing");
+
+        // None empties it. Its label and an Add hold the place, so no later field comes up under the finger.
+        const apart = async () => (await boxOf(below)).y - (await boxOf(label)).y;
+        const before = await apart();
+        await change.click();
+        await panel.getByRole("button", { name: "None, which empties Location", exact: true }).click();
+        const add = panel.getByRole("button", { name: "Add Location", exact: true });
+        await add.waitFor();
+        assert.equal(await focusedName(page), "Add Location");
+        assert.deepEqual(await linkRows(corin.id), []);
+        assert.ok(Math.abs((await apart()) - before) <= 1, "nothing under it moved");
+        await layoutOk(page, size, "one-page-emptied");
+
+        // Opened again, an empty field is one line: its own Add, named, and the one only a DM sees beside or under it.
+        await page.reload();
+        await editorReady(page);
+        assert.equal((await add.textContent())?.trim(), "Location");
+        const own = panel.getByRole("button", { name: "Add Location only you see", exact: true });
+        assert.equal((await own.textContent())?.trim(), "Only you see");
+        const [first, second] = await Promise.all([boxOf(add), boxOf(own)]);
+        assert.ok(second.x >= first.x + first.width + 4 || second.y >= first.y + first.height + 4, "the two never touch");
+        assert.equal(await label.count(), 1, "no label over an empty field");
+        await layoutOk(page, size, "one-page-empty");
+      } finally {
+        await done(context);
+      }
+    });
+  }
 
   test("a page made from a create row lands on its trigger though the writer typed on, and a slow page from the link field is made once (M3E-ASTRA-04, M3E-ASTRA-05)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });

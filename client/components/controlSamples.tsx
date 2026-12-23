@@ -66,7 +66,7 @@ const SAMPLES: ReactNode[] = [
     Ticked
   </Checkbox>,
   ...(["trash-2", "close", "ellipsis"] as const).map((icon) => <IconButton icon={icon} label={`${icon} alone`} hangs={false} />),
-  <AskTwiceIcon label="A bin that asks" of="this" onAct={nothing} keepsRoom />,
+  <AskTwiceIcon label="A bin that asks" of="this" onAct={nothing} />,
   <IconButton icon="trash-2" label="A bin, asking" kind="remove" hangs={false} asks="Remove?" style={{ width: "auto" }} />,
 ];
 

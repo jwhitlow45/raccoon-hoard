@@ -20,8 +20,10 @@ export const valueWords = {
   /** The words **Change alias** wears beside the alias, which say the rest. */
   change: "Change",
   cancel: "Cancel",
-  /** The Add of a value only the DMs see, named by what the field holds: "Location only you see". */
+  /** What a screen reader hears of the Add of a value only the DMs see, after "Add": what the field holds, as "Location only you see". */
   addValue: (field: { key: string; label: string }) => `${HOLDS[field.key] ?? field.label} only you see`,
+  /** The words that Add shows after its lock. The field it stands in says the rest (D-261223-46). */
+  onlyYouSee: "Only you see",
   onlyYou: "Only you",
   remove: "Remove",
   /** The step before a value that was ever shared is removed, as a secret's deletion says it (B4-FABLE-4). */

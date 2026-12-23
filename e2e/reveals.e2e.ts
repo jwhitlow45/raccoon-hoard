@@ -569,15 +569,17 @@ describe("removing a value that was shared", () => {
         await press(size, panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true }));
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
-        // A pages field's last entry removed removes its value, which asks the same.
-        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks from Location, only you", exact: true }));
+        // None empties a field that holds one page, which removes its value and asks the same.
+        await press(size, panel.getByRole("button", { name: "Change Location, only you", exact: true }));
+        await press(size, panel.getByRole("button", { name: "None, which empties Location, only you", exact: true }));
         const pagesStep = panel.getByRole("group", { name: valueWords.removeValueStep });
         await pagesStep.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await press(size, pagesStep.getByRole("button", { name: valueWords.cancel, exact: true }));
         await pagesStep.waitFor({ state: "hidden" });
-        assert.equal(await focusedName(dm.page), "Remove Saltmere Docks from Location, only you");
+        assert.equal(await focusedName(dm.page), "Change Location, only you");
         assert.ok((await audiences(w.mira.id)).some(([what]) => what === "location"), "Cancel keeps it");
-        await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks from Location, only you", exact: true }));
+        await press(size, panel.getByRole("button", { name: "Change Location, only you", exact: true }));
+        await press(size, panel.getByRole("button", { name: "None, which empties Location, only you", exact: true }));
         await press(size, pagesStep.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Location removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "location") || null);
       } finally {

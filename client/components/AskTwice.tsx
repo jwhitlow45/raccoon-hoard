@@ -85,23 +85,15 @@ export function AskTwiceButton({ word, of, onAct, lost, sign = "trash-2", ...res
 /**
  * The same as a bin alone, at the end of a line in a list. Its question is
  * in words, "Remove?", which open over the line's end, so the line keeps
- * its height and the second tap finds the button under the same finger.
- *
- * `keepsRoom` holds the question's width free at rest, for a line with
- * something else to tap right before the bin, which the question would lie
- * over.
+ * its height and the second tap finds the button under the same finger. A
+ * line with something else to tap right before the bin has no room for it.
  */
-export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled, keepsRoom = false }: { label: string; word?: string; of: string; onAct: () => void; disabled?: boolean; keepsRoom?: boolean }) {
+export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled }: { label: string; word?: string; of: string; onAct: () => void; disabled?: boolean }) {
   const { armed, button, on } = useSecondTap(onAct);
   const past = kinds.removeIcon.hang + ((EMPTY["trash-2"] ?? 0) / 24) * ICON_ALONE;
   return (
     <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", minWidth: touch, height: touch, marginRight: -past }}>
-      {keepsRoom && (
-        <span aria-hidden="true" style={{ ...kinds.removeIcon.box, ...asked, visibility: "hidden", display: "block", marginRight: past }}>
-          {`${word}?`}
-        </span>
-      )}
-      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : keepsRoom ? { position: "absolute", top: 0, right: 0 } : {}}>
+      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
         {/* The words end on the column's edge, and the finger that found the bin may be past it. */}
         {armed && <span data-hangs="" style={{ position: "absolute", top: 0, bottom: 0, left: "100%", width: past }} />}
       </IconButton>

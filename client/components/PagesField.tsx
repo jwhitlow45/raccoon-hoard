@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Audience, FieldValue, LinkMap, MatchRow, PagesFieldEntry } from "#shared/pages.ts";
 import type { Field, PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "../lib/api.ts";
+import { drawn, menuLines, stateOf } from "../lib/kinds.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { PAGE_REFUSED } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
@@ -11,7 +12,8 @@ import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
-import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { COUNTS_AFTER_MS } from "../lib/secondTap.ts";
+import { color, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
 import { AskStep } from "./AskStep.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
@@ -22,8 +24,9 @@ import { linkTargetPull } from "./Form.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
+import { OpenButton } from "./OpenButton.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
-import { usePressGuard } from "./rowsInPlace.ts";
+import { useGuardBehind, usePressGuard } from "./rowsInPlace.ts";
 
 /**
  * A page that a field names: a link to it, or its stored text where the
@@ -64,13 +67,14 @@ export function PageNames({ named, campaignId }: { named: readonly PagesEntry[];
  * A pages field in the properties panel (docs/design/m3-pages.md, sections
  * 5.3 and 5.7, Appendix B): each page it names, as a link to it with its
  * Status mark when the reader may read it, else its stored text, and for
- * a writer a bin beside each and a field that picks from the page menu,
- * limited to the field's types, its create row included. **Change** opens
- * it on the line of the one page a field holds, and **Add** under the
- * pages of a field that holds several. A change
- * sends the whole list again through the page's store: `{link}` for each
- * entry it keeps, readable or not, and `{pageId}` for a page newly named,
- * so no change drops a link its writer cannot see (D-261202-38). With
+ * a writer a field that picks from the page menu, limited to the field's
+ * types, its create row included. The one page a field holds has **Change**
+ * at the end of its line, which opens the field in the line's place, with
+ * **None** at the end of its list. A field that holds several has a bin
+ * beside each page and **Add** under them. A change sends the whole list
+ * again through the page's store: `{link}` for each entry it keeps,
+ * readable or not, and `{pageId}` for a page newly named, so no change
+ * drops a link its writer cannot see (D-261202-38). With
  * `write` it writes the field's value only the DMs see instead
  * (docs/design/m4-audiences.md, section 5.10, M4C3-OPUS-9), which answers
  * whether it was stored and says why not under the field itself. An
@@ -108,7 +112,7 @@ export function PagesField({
   adding: boolean;
   setAdding: (on: boolean) => void;
   write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
-  /** What the last page's removal asks in a step under the pages, in place of its bin's own question. */
+  /** What a step under the field asks before `write` takes its last page away, in place of its bin's own question. */
   lastStep?: string | null;
 }) {
   const named = pagesEntries(value, field.key, links, labels);
@@ -149,11 +153,17 @@ export function PagesField({
   const opener = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(opener, !adding && named.length > 0);
   // The page whose step is open, which asks about it alone, and the bin that opened it. Another page in its place, picked
-  // here or on another device, is one nobody was asked about.
+  // here or on another device, is one nobody was asked about. No bin opens it for a field that holds one page.
   const [asking, setAsking] = useState<string | null>(null);
   const bin = useRef<HTMLButtonElement>(null);
   const asks = canEdit && lastStep !== null && named.length === 1;
   if (asking !== null && (!asks || adding || busy || named[0]?.link !== asking)) setAsking(null);
+  // A pick shuts the list, and what stood under it comes up where the second tap of the same finger lands.
+  useGuardBehind(adding);
+  const openedAt = useRef(0);
+  useEffect(() => {
+    if (adding) openedAt.current = performance.now();
+  }, [adding]);
   // The field goes with the focus in it, which goes to what opens it again.
   const close = () => {
     outcomeReplacesControl();
@@ -224,7 +234,7 @@ export function PagesField({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: adding ? gap.within : gap.line, width: "100%", minWidth: 0 }}>
-      {named.length > 0 && (
+      {named.length > 0 && !(single && adding) && (
         // With no button beside them the names are lines of text, which stand as far from their label as any value does.
         <ul {...guard} ref={list} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {named.map((n, i) => {
@@ -233,20 +243,20 @@ export function PagesField({
             return (
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch }}>
                 <PageName entry={n} campaignId={calls.campaignId} />
-                {canEdit && single && !adding && (
-                  <Button ref={opener} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
+                {canEdit && single && (
+                  <OpenButton ref={opener} open={false} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
                     Change
-                  </Button>
+                  </OpenButton>
                 )}
-                {asks ? (
-                  <IconButton ref={bin} icon="trash-2" kind="remove" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking !== null} disabled={busy} onClick={() => setAsking(asking === null ? n.link : null)} />
-                ) : (
-                  canEdit && (
+                {canEdit &&
+                  !single &&
+                  (asks ? (
+                    <IconButton ref={bin} icon="trash-2" kind="remove" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking !== null} disabled={busy} onClick={() => setAsking(asking === null ? n.link : null)} />
+                  ) : (
                     <AskTwiceIcon
                       label={`Remove ${shown} from ${field.label}`}
                       of={shown}
                       disabled={busy}
-                      keepsRoom={single && !adding}
                       onAct={() => {
                         // The last one takes the whole list with it, and what adds one comes in its place.
                         if (named.length === 1) outcomeReplacesControl();
@@ -254,8 +264,7 @@ export function PagesField({
                         send(named.filter((other) => other.link !== n.link).map(kept));
                       }}
                     />
-                  )
-                )}
+                  ))}
               </li>
             );
           })}
@@ -264,7 +273,7 @@ export function PagesField({
       {asking !== null && (
         <AskStep
           question={lastStep}
-          opener={bin}
+          opener={single ? opener : bin}
           onLeave={() => setAsking(null)}
           act={
             <Button
@@ -273,7 +282,7 @@ export function PagesField({
               sign="trash-2"
               onClick={() => {
                 setAsking(null);
-                bin.current?.focus();
+                (single ? opener : bin).current?.focus();
                 outcomeReplacesControl();
                 send([]);
               }}
@@ -285,40 +294,77 @@ export function PagesField({
       )}
       {canEdit &&
         (adding ? (
-          <>
-            <input
-              id={id}
-              type="text"
-              autoComplete="off"
-              autoFocus
-              value={text}
-              {...combobox}
-              onChange={(e) => {
-                setText(e.target.value);
-                setError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                  e.preventDefault();
-                  menu.move(e.key === "ArrowDown" ? 1 : -1);
-                } else if (e.key === "Enter") {
-                  e.preventDefault();
-                  // Rows that answer older text wait for the answer to the text typed (B5-OPUS-05).
-                  const turn = menu.turn();
-                  void menu.pick().then((current) => {
-                    if (current?.kind === "page") choose(current.row, turn);
-                    else if (current?.kind === "create") make(current.type, current.title, turn);
-                  });
-                } else if (e.key === "Escape") {
-                  close();
-                }
-              }}
-              style={fieldStyle}
-            />
+          <div
+            style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") close();
+            }}
+          >
+            <span style={{ position: "relative", display: "flex" }}>
+              <input
+                id={id}
+                type="text"
+                autoComplete="off"
+                autoFocus
+                value={text}
+                {...combobox}
+                onChange={(e) => {
+                  setText(e.target.value);
+                  setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    menu.move(e.key === "ArrowDown" ? 1 : -1);
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    // Rows that answer older text wait for the answer to the text typed (B5-OPUS-05).
+                    const turn = menu.turn();
+                    void menu.pick().then((current) => {
+                      if (current?.kind === "page") choose(current.row, turn);
+                      else if (current?.kind === "create") make(current.type, current.title, turn);
+                    });
+                  }
+                }}
+                style={{ ...fieldStyle, padding: `0 ${touch}px 0 ${space(3)}px` }}
+              />
+              {/* A finger has no Escape. It stands where Change's own arrow stood, so the second half of a double tap on Change lands here and must not shut the list. */}
+              <IconButton
+                icon="chevron-up"
+                kind="open"
+                label={`Close the list for ${field.label}`}
+                hangs={false}
+                onClick={() => {
+                  if (performance.now() - openedAt.current >= COUNTS_AFTER_MS) close();
+                }}
+                style={{ position: "absolute", right: 0, top: 0 }}
+              />
+            </span>
             <div style={{ width: "100%", padding: space(1), boxSizing: "border-box", borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
               <PageMenuList menu={menu} audience={audience} types={field.types} label={field.label} id={`${id}-pages`} pick={choose} create={make} />
+              {single && named.length > 0 && (
+                <div style={{ marginTop: gap.line, borderTop: `1px solid ${color.border}` }}>
+                  <button
+                    type="button"
+                    aria-label={`None, which empties ${field.label}`}
+                    aria-disabled={busy || undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (busy || !menu.take(menu.turn())) return;
+                      if (!asks) return send([]);
+                      // Its step stands under the field's own line, and takes the focus.
+                      setAdding(false);
+                      setText("");
+                      setAsking(named[0]!.link);
+                    }}
+                    {...drawn(menuLines.actLine, stateOf({ off: busy }), { width: "100%", justifyContent: "flex-start", paddingInline: space(2) - 1, fontWeight: weight.regular })}
+                  >
+                    None
+                  </button>
+                </div>
+              )}
             </div>
-          </>
+          </div>
         ) : (
           !single &&
           named.length > 0 &&

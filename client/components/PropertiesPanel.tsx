@@ -20,6 +20,7 @@ import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
+import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
@@ -35,8 +36,9 @@ import { SAVES_ITSELF } from "../live/reload.ts";
  * sees this**. Every value it shows and every change it makes go through
  * the page's store (client/lib/pageStore.ts), which keeps the drafts and
  * sends the writes one at a time, the title's included. An empty field
- * shows only to a writer, as **Add** under its label, where its value will
- * stand. A pages field links
+ * shows only to a writer, as an Add with its name, and one emptied while
+ * the page is open keeps its label and its height, so nothing below it
+ * moves. A pages field links
  * the pages it names (PagesField.tsx), and **Linked from** lists the pages
  * that link here (LinkedFrom.tsx). The store's
  * `notice` is a refusal that outlives the field it was about, such as one
@@ -211,34 +213,53 @@ function FieldBlock({
   const takes = page.values !== undefined && takesOnlyYou(field);
   const held = page.values?.parts.some((p) => p.part === field.key) === true;
   const offered = takes && !held && !adding && values !== null && valuesState !== null;
+  // Once the list of pages only the DMs see showed, its label and an Add stay until the page is opened again, as a field's own do.
+  const [left, setLeft] = useState(false);
+  if (!left && field.kind === "pages" && (held || adding)) setLeft(true);
   const opener = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(opener, offered);
   const words = valueWords.addValue(field);
-  const onlyYou = offered && (
+  // It stands in its field's own group, so its words leave the field's name to a screen reader.
+  const onlyYou = (
     <Add
       ref={opener}
       // A plus says "add" to the eye alone.
       aria-label={`Add ${words}`}
       onClick={() => {
-        values.dismiss();
+        values?.dismiss();
         setAdding(true);
       }}
     >
-      {words}
+      {left ? (
+        "Add"
+      ) : (
+        <>
+          <Icon name="lock" size={14} />
+          {valueWords.onlyYouSee}
+        </>
+      )}
     </Add>
   );
   const reveal = (far?: ReactNode) => reveals !== null && <ValueReveal item={{ kind: "field", key: field.key }} page={page} reveals={reveals} open={openReveal} far={far} />;
   const own = { page, values, state: valuesState, adding, setAdding, history };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.between : gap.within, width: "100%", minWidth: 0 }}>
-      <FieldRow field={field} store={store} state={state} canEdit={canEdit} links={links} also={onlyYou} />
+      <FieldRow field={field} store={store} state={state} canEdit={canEdit} links={links} also={offered && !left ? onlyYou : null} />
+      {offered && left && (
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
+          <p style={{ margin: 0, fontSize: font.small, color: color.textMuted }}>{`${field.label}, ${valueWords.onlyYou.toLowerCase()}`}</p>
+          <AddLine under="control" style={{ marginBottom: 0 }}>
+            {onlyYou}
+          </AddLine>
+        </div>
+      )}
       {takes && (field.kind === "pages" ? <OnlyYouPages field={field} store={store} links={links} {...own} /> : <OnlyYouValue field={field} reveal={reveals === null ? null : reveal} {...own} />)}
       {held && field.kind === "pages" && reveal()}
     </div>
   );
 }
 
-/** One field: its label, then its value, or for a writer its control, or **Add** while it is empty. `also` is what else can be added to it. */
+/** One field: its label, then its value, or for a writer its control, or an Add with its name while it is empty. `also` is what else can be added to it. */
 function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean; links: Links; also: ReactNode }) {
   const [adding, setAdding] = useState(false);
   const id = `field-${field.key}`;
@@ -248,22 +269,27 @@ function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeFi
   const empty = stored === undefined && draft === undefined;
   const opener = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(opener, canEdit && empty && !adding);
-  // A field emptied and saved goes back to **Add**.
+  // Once it showed its control it stays as tall until the page is opened again, so nothing below comes up under a second quick tap.
+  const [tall, setTall] = useState(!empty);
+  if (!tall && (!empty || adding)) setTall(true);
+  // A field emptied and saved goes back to its Add.
   useEffect(() => {
     if (stored === undefined && draft === undefined) setAdding(false);
   }, [stored, draft]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
-      <label id={`${id}-label`} htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
-        {field.label}
-      </label>
+      {tall && (
+        <label id={`${id}-label`} htmlFor={canEdit && (!empty || adding) ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
+          {field.label}
+        </label>
+      )}
       {canEdit && empty && !adding && (
-        <AddLine under="words">
-          {/* Named by its field, its visible word first, since a panel holds several (B5-OPUS-03). */}
-          <Add ref={opener} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
-            Add
+        <AddLine under={tall ? "control" : "words"} indents={!tall} style={tall ? { marginBottom: 0 } : undefined}>
+          {/* A plus says "add" to the eye alone. */}
+          <Add ref={opener} leads={!tall} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
+            {tall ? "Add" : field.label}
           </Add>
-          {also}
+          {!tall && also}
         </AddLine>
       )}
       {field.kind === "pages" ? (
@@ -280,7 +306,7 @@ function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeFi
           {draft.error}
         </p>
       )}
-      {also && (!empty || adding) && <AddLine under="control">{also}</AddLine>}
+      {also !== null && tall && <AddLine under="control">{also}</AddLine>}
     </div>
   );
 }
