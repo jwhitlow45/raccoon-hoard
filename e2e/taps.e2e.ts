@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
@@ -237,6 +239,48 @@ describe("a page", () => {
       assert.equal(await page.getByRole("dialog").count(), 0);
       const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_true_values where page_id = $1 and part = 'title'", [made.id]);
       assert.equal(rows[0]!.n, 1, "the alias stands");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a double tap on a picture chooses it, moves no point and saves no cover, on a phone", async () => {
+    const w = await table();
+    const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const png = await sharp({ create: { width: 640, height: 480, channels: 3, background: "#336699" } }).png().toBuffer();
+    const { sessionId } = (await (await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${w.dm.cookie}` } })).json()) as { sessionId: string };
+    const uploaded = await fetch(`${server.origin}/api/campaigns/${w.id}/pages/${made.id}/images`, {
+      method: "POST",
+      headers: { "content-type": "image/png", origin: server.origin, "sec-fetch-site": "same-origin", cookie: `hoard=${w.dm.cookie}`, [PAGE_SESSION_HEADER]: sessionId },
+      body: new Uint8Array(png),
+    });
+    assert.equal(uploaded.status, 200, await uploaded.clone().text());
+    const { image } = (await uploaded.json()) as { image: { id: string } };
+    await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [{ type: "image", attrs: { asset: image.id, alt: "The harbor at dusk" } }] }, newLinks: {} });
+    const { context, page, asked } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Page actions" }));
+      await press(PHONE, page.getByRole("button", { name: "Add a cover", exact: true }));
+      const sheet = page.getByRole("dialog");
+      const spot = await spotOf(sheet.getByRole("listitem").getByRole("button").first());
+      await holdClock(page);
+      await pressSpot(page, PHONE, spot);
+      const save = sheet.getByRole("button", { name: "Save", exact: true });
+      await save.waitFor();
+      const box = (await save.boundingBox())!;
+      assert.ok(spot.x > box.x && spot.x < box.x + box.width && spot.y > box.y && spot.y < box.y + box.height, `Save came up where the picture was (${JSON.stringify({ spot, box })})`);
+      await pressSpot(page, PHONE, spot);
+      // The frame takes the point as a finger lands, before any click.
+      const frame = (await sheet.locator("[data-cover-move]").boundingBox())!;
+      const marker = sheet.locator("[data-cover-move] button");
+      const centered = await marker.getAttribute("aria-label");
+      await pressSpot(page, PHONE, { x: frame.x + frame.width / 4, y: frame.y + frame.height / 4 });
+      await sleep(300);
+      assert.deepEqual(asked.filter((r) => r.endsWith("/cover")), []);
+      assert.equal(await marker.getAttribute("aria-label"), centered);
+      await pastDoubleTap(page);
+      await save.tap();
+      await waitFor("the cover saved", async () => asked.some((r) => r.endsWith("/cover")) || null);
     } finally {
       await context.close();
     }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { COVER_POINT_START, type Page } from "#shared/pages.ts";
 import { avatarCorners, avatarImage, AVATAR, bodyPictures, hasPhone, headerCorners, headerFrame, headerImage, MOVE_PICTURE_TALLEST, movePictureSizes, movePreviewSizes, MOVE_PREVIEW, objectPosition, offCenter, pressedPoint } from "../lib/coverView.ts";
 import { COVER_WORDS, markerWords } from "../lib/coverWords.ts";
@@ -9,10 +9,12 @@ import { CoverSheetFlow, point, type Picked, type SheetFacts, type SheetStep } f
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
+import { PressGuard } from "../lib/pressAgain.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /*
  * **Add a cover**, **Change cover**, **Move** and **Description**
@@ -122,12 +124,15 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
 
   const title = view === "move" ? COVER_WORDS.move : view === "describe" ? COVER_WORDS.description : open.step === "choose" && open.mode === "add" ? COVER_WORDS.add : COVER_WORDS.change;
   const error = said ?? state.error;
+  // A picture's step takes the sheet's place at once, on a phone with its **Save** where a picture was.
+  const guard = usePressGuard([view, error ?? ""]);
 
   return (
     <dialog
       ref={dialog}
       aria-labelledby={titleId}
       data-hoard-sheet=""
+      {...guard}
       onCancel={(e) => {
         e.preventDefault();
         flow.leave();
@@ -307,6 +312,10 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
   const drawn = useRef<HTMLDivElement>(null);
   const marker = useRef<HTMLButtonElement | null>(null);
   const dragging = useRef<number | null>(null);
+  // The point goes where a finger lands, before any click that the sheet's guard takes, so the second tap of the one that
+  // chose the picture would move it unasked.
+  const [came] = useState(() => new PressGuard());
+  useLayoutEffect(() => came.moved("move", performance.now()), [came]);
   const preview = previewQuery(campaignId);
   const place = (e: PointerEvent<HTMLDivElement>) => {
     const box = drawn.current?.getBoundingClientRect();
@@ -351,7 +360,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
           data-cover-move=""
           onPointerDown={(e) => {
             // The primary pointer alone puts the point: a second finger, or a mouse's other buttons, leave it where it is.
-            if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+            if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0) || came.refuses("move", e.timeStamp)) return;
             dragging.current = e.pointerId;
             e.currentTarget.setPointerCapture(e.pointerId);
             place(e);
