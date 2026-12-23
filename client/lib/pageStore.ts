@@ -5,7 +5,7 @@ import { ApiError, changePageType, getPage, savePageBody, setPageProperties } fr
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
 import { device, useWaitingNames } from "./device.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
-import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, withoutStored, type Stored, type Superseded, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
@@ -86,6 +86,12 @@ export type PageStoreDeps = {
    * older values never go over them (M3D-R4-OPUS-2).
    */
   superseded?: (by: Superseded) => void;
+  /**
+   * The server stored a title or a field while this tab keeps no copy of
+   * the page, as a save answered after its editor let the copy go: the copy
+   * lets go of that value, so it never goes again.
+   */
+  stored?: (stored: Stored) => void;
   /** The fence a name takes as it is held (`fenceNow()` in a page): its sign-in and epoch (D-261202-43). */
   fence?: () => Fence;
   /**
@@ -177,10 +183,17 @@ export class PageStore {
   #heldFence: Fence | null = null;
   /** Stops hearing this tab's epoch go, which the store listens for while it holds a name. */
   #stopLost: (() => void) | null = null;
-  /** Every key the person wrote since this store began, which a copy taken up later never sends again over (M3D-R4-OPUS-2). */
+  /** Every key the person wrote since this store began or last let a copy go, which a copy taken up later never sends again over (M3D-R4-OPUS-2). */
   readonly #supersededKeys = new Set<string>();
 
-  /** The keys the person wrote since this store began, newer than any copy's values taken up since. */
+  /** The title and fields typed since this store began or last let a copy go, which a copy's older drafts never go over. */
+  readonly #typedAlone = new Set<string>();
+
+  typedAlone(key: string): boolean {
+    return this.#typedAlone.has(key);
+  }
+
+  /** The keys the person wrote since this store began or last let a copy go, newer than the values of one taken up now. */
   supersededSince(): Superseded {
     return { keys: [...this.#supersededKeys] };
   }
@@ -250,6 +263,7 @@ export class PageStore {
   #reduce(event: PageEvent): void {
     const before = this.#state;
     this.#step(event);
+    if ((event.type === "type" || event.type === "choose") && !before.keeps) this.#typedAlone.add(event.key);
     const superseded = supersededBy(event, before, this.#state);
     if (superseded.keys.length === 0) return;
     for (const key of superseded.keys) this.#supersededKeys.add(key);
@@ -415,6 +429,34 @@ export class PageStore {
   }
 
   /**
+   * Resolves once no title, name or field is out or next to go, and a
+   * closed store has ended, so a copy closed then has heard every answer it
+   * can: a page that turned read only sends nothing more, but the write out
+   * then may still be stored (TWS-02). At most 10 seconds, as a closing
+   * editor waits for its last save. A title or a typed field stored later
+   * leaves the device's record instead (`stored`), and any other stays.
+   */
+  propertiesAnswered(): Promise<void> {
+    const waiting = () => {
+      const state = this.#state;
+      if (state.ended) return false;
+      return state.closing || [...state.sent, nextToSend(state)].some((op) => op !== null && ["set", "names", "props"].includes(op.kind));
+    };
+    if (!waiting()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(bound);
+        stop();
+        resolve();
+      };
+      const bound = setTimeout(done, 10_000);
+      const stop = this.subscribe(() => {
+        if (!waiting()) done();
+      });
+    });
+  }
+
+  /**
    * This tab keeps the page's copy on the device, or lets it go: while it
    * does, every body save is recorded in the copy before it goes, and a
    * property write that met no answer waits for the connection rather
@@ -424,6 +466,9 @@ export class PageStore {
     if (hooks === null && this.#copy !== null) {
       this.#copyAbort.abort();
       this.#copyAbort = new AbortController();
+      // The copy followed what the person wrote until now, so it is the newest again when this store takes it up next.
+      this.#supersededKeys.clear();
+      this.#typedAlone.clear();
     }
     this.#copy = hooks;
     this.dispatch({ type: "keep", on: hooks !== null });
@@ -450,18 +495,26 @@ export class PageStore {
   }
 
   /**
-   * A device copy's title and fields, sent again as one write in the
-   * page's queue, settling with the route's answer or its error, as
-   * `saveBody()` does. `names` sends the intended Other names with them,
-   * which the copy's list joined (`adoptNames`). One left with nothing to
-   * send settles as stored.
+   * The title and fields `input` names, sent as one write in the page's
+   * queue, settling with the route's answer or its error, as `saveBody()`
+   * does: the person's own, as a pages field's pick, newer than any waiting,
+   * or with `again` a device copy's, sent again. `again.names` sends the
+   * intended Other names with them, which the copy's list joined
+   * (`adoptNames`), and `again.stored` hears that they were stored before
+   * this store takes the answer, and so before a closed one ends, when a
+   * promise would tell the copy too late (TYP-OPUS-1). One left with
+   * nothing to send settles as stored.
    */
-  sendProperties(input: PropertiesInput, names = false): Promise<{ properties: PageProperties; links: LinkMap } | undefined> {
+  sendProperties(input: PropertiesInput, again?: { names: boolean; stored: () => void }): Promise<{ properties: PageProperties; links: LinkMap } | undefined> {
     if (!this.#live()) return Promise.reject(noAnswer());
     const ask = ++this.#asks;
     return new Promise((resolve, reject) => {
-      this.#bodyAsks.set(ask, { resolve: (answer) => resolve(answer as { properties: PageProperties; links: LinkMap } | undefined), reject, signal: undefined, aborted: false });
-      this.dispatch({ type: "sendProps", input, ask, names });
+      const stored = (answer: unknown) => {
+        again?.stored();
+        resolve(answer as { properties: PageProperties; links: LinkMap } | undefined);
+      };
+      this.#bodyAsks.set(ask, { resolve: stored, reject, signal: undefined, aborted: false });
+      this.dispatch({ type: "sendProps", input, ask, ...(again === undefined ? {} : { again: true, names: again.names }) });
       this.#settleWaiters();
     });
   }
@@ -829,6 +882,7 @@ export class PageStore {
     }
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
+    if (op.kind === "set" && !("error" in outcome) && !this.#state.keeps) this.#deps.stored?.({ key: op.key, value: op.value });
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
     // carried (M4-NAMES-BASE), still go, and their call waits for that answer. Queued again, they may be out already,
     // as a listener of the step above can send them.
@@ -1109,6 +1163,10 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       superseded: (by) => {
         const fence = fenceNow();
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.strip(fence.account, fence.epoch, pageId, by);
+      },
+      stored: (stored) => {
+        const fence = fenceNow();
+        if (fence.account !== null && fence.epoch !== null && !preview) void device().store.amend(fence.account, fence.epoch, pageId, (edits) => withoutStored(edits, stored));
       },
       after: preview ? null : drainingStore(key),
       held,

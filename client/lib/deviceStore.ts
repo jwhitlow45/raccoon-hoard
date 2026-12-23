@@ -845,6 +845,23 @@ export class DeviceStore {
   }
 
   /**
+   * Writes what `change` makes of the edits a page's copy holds, for a tab
+   * that does not hold it, as a save answered after its editor let the copy
+   * go. Only while the epoch `epoch` is stored, and nothing when `change`
+   * answers the same object.
+   */
+  async amend(account: string, epoch: string, page: string, change: (edits: Edits) => Edits): Promise<void> {
+    await this.#deps.lock((): void => {
+      if (this.#get(EPOCH_KEY) !== epoch) return;
+      const key = copyKey(account, page);
+      const record = parseRecord(this.#get(key));
+      if (record === null || record.edits === null) return;
+      const edits = change(record.edits);
+      if (edits !== record.edits) this.#set(key, JSON.stringify({ ...record, edits: holdsEdits(edits) ? edits : null }));
+    });
+  }
+
+  /**
    * Deletes the copies of a page, or of every page of a campaign, that this
    * account can no longer read (a `404`), whatever tab holds them, while
    * the epoch `epoch`, its mark included, is stored: the one the request

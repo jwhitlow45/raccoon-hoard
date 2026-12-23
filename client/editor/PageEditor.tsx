@@ -438,7 +438,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       // would go again at the page's next opening, over a newer name.
       const closing = sent.then(async (outcome) => {
         if (copy !== null) {
-          await storeDone(store);
+          await store.propertiesAnswered();
           store.holdUnsent();
           await copy.close();
           store.keepCopies(null);
@@ -910,22 +910,6 @@ function copyLineFor(why: ReadOnlyWhy): string {
     case "trashed":
       return EDITOR_WORDS.trashedKept;
   }
-}
-
-/** Waits until the page's store has ended, as a closing screen's does once its last writes are answered, or 10 seconds. */
-function storeDone(store: PageStore): Promise<void> {
-  if (store.snapshot().ended || !store.snapshot().closing) return Promise.resolve();
-  return new Promise((resolve) => {
-    const bound = setTimeout(done, 10_000);
-    const stop = store.subscribe(() => {
-      if (store.snapshot().ended) done();
-    });
-    function done() {
-      clearTimeout(bound);
-      stop();
-      resolve();
-    }
-  });
 }
 
 /**

@@ -4,7 +4,7 @@ import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
-import { namesEdits, otherNamesOf, parseDraft, storedLabel, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, type PageState, type Superseded } from "./pageState.ts";
+import { mergeProps, namesEdits, namesOnTheirWay, otherNamesOf, pageSays, parseDraft, storedLabel, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, wordsShow, type PageState, type Superseded } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
@@ -60,6 +60,12 @@ export class Replay {
     for (const listener of [...this.#listeners]) listener();
   }
 
+  /** The route stored what this held, which the copy hears before the store takes the answer, and so before a closed one ends. */
+  stored(): void {
+    this.names = false;
+    this.set(null);
+  }
+
   /** The person wrote these properties since: the older values sent again never go over them. */
   supersede(by: Superseded): void {
     if (this.#input !== null) this.set(supersedeInput(this.#input, by));
@@ -95,16 +101,6 @@ export class Replay {
   }
 }
 
-/** Whether the store's page can take writes now, so its unsent properties are the copy's: a page that turned read only keeps what the copy held. */
-export function copyFollows(state: PageState): boolean {
-  return !state.ended && !state.membership.archived && (state.server === null || (state.server.canEdit && !state.server.trashed));
-}
-
-/** The store's unsent properties, as the copy keeps them while the page can take writes. */
-export function storeProps(state: PageState): CopyProps | null {
-  return unsentProperties(state);
-}
-
 /**
  * The names of each pages field in `props`, by key, as the text the copy
  * keeps should the page's type drop the field (B5-OPUS-16): a kept
@@ -132,27 +128,20 @@ export function pagesTitles(store: PageStore, props: CopyProps | null, before: R
   return Object.keys(out).length === 0 ? null : out;
 }
 
-/** `older` with `newer` over it, key by key, as the newer write wins on the server. */
-export function mergeProps(older: CopyProps | null, newer: CopyProps | null): CopyProps | null {
-  if (older === null) return newer;
-  if (newer === null) return older;
-  const merged: CopyProps = { ...older, ...newer };
-  if (older.fields !== undefined || newer.fields !== undefined) merged.fields = { ...older.fields, ...newer.fields };
-  return merged;
-}
-
 /**
  * The copy's properties follow the store's writes not yet acknowledged,
- * and its drafts the store's, while the page takes writes, and stay as
- * they were once it turned read only or ended. That holds until the last
- * write of a closed screen is answered: a title stored after the page was
- * left goes from the copy, and one refused then stays in it, as nobody read
- * why. A copy's own properties go
- * again first, and stay in the copy until the route stores them: a write
- * that meets no answer waits in the store for the connection, and any
- * other refusal leaves them for the page's next opening, but a field value
- * the page's type no longer has, which moves to the kept values with its
- * words (M3D-ASTRA-04).
+ * and its drafts the store's, until the store ends. The rule: a title, a
+ * name or a field leaves the copy only when an answer to that very write
+ * says so, stored, or refused where the person reads why. The store keeps
+ * what it gives up without one (`owed`), so a page that turns read only,
+ * comes back or closes takes nothing out, and a write stored meanwhile
+ * still leaves (TYP-OPUS-1, TYP-OPUS-2).
+ *
+ * A copy's own properties go again first, and stay in the copy until the
+ * route stores them: a write that meets no answer waits in the store for
+ * the connection, and any other refusal leaves them for the page's next
+ * opening, but a field value the page's type no longer has, which moves to
+ * the kept values with its words (M3D-ASTRA-04).
  *
  * A copy's drafts show in their fields at once, and are submitted once
  * those properties are settled, so a value submitted earlier never goes
@@ -169,7 +158,9 @@ export function mergeProps(older: CopyProps | null, newer: CopyProps | null): Co
  * what is left into the kept values with the refusal's words, so the page
  * says so with **Copy my text** and **Discard** rather than holding them
  * unseen (M3D-R2-OPUS-2). One that may pass later, a server error or a
- * page that moved on, which its own lines say, leaves them in the copy.
+ * page that moved on, which its own lines say, leaves them in the copy, and
+ * so does any where nobody reads the words (`wordsShow()`), so a value is
+ * among the copy's properties or its kept values, never both.
  */
 export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay, carried?: Replay): { stop: () => void; replay: Replay } {
   // What the person wrote since the store began, as while the editor loaded, is newer than the copy's values, which
@@ -186,7 +177,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const follow = () => {
     if (stopped) return;
     const state = store.snapshot();
-    if (!copyFollows(state)) return;
+    if (state.ended) return;
     // Other names the store gave up go apart in the copy, as values to add or remove again, once (M4-NAMES-BASE).
     const aside = state.namesAside;
     if (aside.length > 0) {
@@ -197,7 +188,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
         return;
       }
     }
-    const props = mergeProps(replay.input(), storeProps(state));
+    const props = mergeProps(replay.input(), unsentProperties(state));
     copy.props(props);
     copy.titles?.(pagesTitles(store, props, taken.titles ?? null));
     copy.drafts(unsentDrafts(state));
@@ -223,14 +214,15 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const settled: Promise<ReplayResult> = replay.input() === null && !replay.names ? Promise.resolve({ stored: true }) : replayProperties(store, replay, titles);
   void settled.then((result) => {
     if (result.stored) {
-      replay.names = false;
-      replay.set(null);
-    } else if (staysRefused(result.error)) {
+      replay.stored();
+    } else if (staysRefused(result.error) && wordsShow(store.snapshot())) {
       const why = pageRefusal(result.error, { change: false });
       const left = replay.input();
-      const kept = [...(left === null ? [] : keptFrom(left, why, titles, linkRefusedField(result.error))), ...(replay.names ? namesKept(store.snapshot(), why) : [])];
+      // Names another write of this screen's sends, the whole list with it, are that write's to be stored or refused.
+      const names = replay.names && !namesOnTheirWay(store.snapshot());
+      const kept = [...(left === null ? [] : keptFrom(left, why, titles, linkRefusedField(result.error))), ...(names ? namesKept(store.snapshot(), why) : [])];
       if (kept.length > 0) replay.keep(kept);
-      if (replay.names) store.dispatch({ type: "dropNames" });
+      if (names) store.dispatch({ type: "dropNames" });
       replay.names = false;
       replay.set(null);
     }
@@ -247,8 +239,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
 function staysRefused(err: unknown): boolean {
   if (!(err instanceof ApiError)) return false;
   const outcome = saveFailure(err);
-  if (outcome.kind !== "refused") return false;
-  return !["read_only", "campaign_archived", "page_in_trash", "not_found", "session_changed"].includes(outcome.code);
+  return outcome.kind === "refused" && !pageSays(err) && outcome.code !== "session_changed";
 }
 
 /**
@@ -302,6 +293,10 @@ function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | n
   const page = store.snapshot().server;
   if (drafts === null || page === null) return restored;
   for (const [key, value] of Object.entries(drafts.fields ?? {})) {
+    // The person typed into this field since, as while the editor loaded, which is newer than the copy's text, or this
+    // very text is on its way, submitted while no copy was kept.
+    const shown = store.snapshot().drafts[key];
+    if (store.typedAlone(key) || (shown?.state === "submitted" && shown.value === value)) continue;
     if ("gone" in parseDraft(page.type, key, value)) {
       if (value !== "") copy.keep([{ key, label: keptLabel(key), value }]);
       continue;
@@ -342,16 +337,19 @@ export type ReplayResult = { stored: true } | { stored: false; error: unknown };
  * the page's type no longer has comes back as `400 invalid_body` naming
  * the field: it is kept apart, through the replay to the hold's copy now
  * (M3D-ASTRA-11), and the rest goes again (M3-ASTRA-10). Any other refusal
- * answers with its error, the input still in the replay.
+ * answers with its error, the input still in the replay, and so does every
+ * refusal nobody reads.
  */
 export async function replayProperties(store: PageStore, replay: Replay, titles: Readonly<Record<string, string>> | null = null): Promise<ReplayResult> {
   for (let tries = 0; tries <= 20; tries++) {
     const input = replay.input();
     if (input === null && !replay.names) return { stored: true };
     try {
-      await store.sendProperties(input ?? {}, replay.names);
+      await store.sendProperties(input ?? {}, { names: replay.names, stored: () => replay.stored() });
       return { stored: true };
     } catch (err) {
+      // Kept apart, it would show its words to nobody now, and still be in the copy of a store that ended.
+      if (!wordsShow(store.snapshot())) return { stored: false, error: err };
       const field = err instanceof ApiError && err.code === "invalid_body" ? err.detail.field : undefined;
       const key = typeof field === "string" && field.startsWith("fields.") ? field.slice("fields.".length) : null;
       const now = replay.input();

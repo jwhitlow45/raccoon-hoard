@@ -91,6 +91,8 @@ test("a pages field's titles take each kept entry's label from the page's labels
 test("the next opening's replay keeps a pages field the page's type dropped as its titles, and sends the rest (B5-OPUS-16)", async () => {
   const sent: CopyProps[] = [];
   const store = {
+    // A page open to its writer, where a refusal's words show.
+    snapshot: () => ({ view: "ready", ended: false, closing: false, membership: { role: "dm", archived: false }, server: { canEdit: true, trashed: false } }),
     sendProperties: async (input: CopyProps) => {
       sent.push(input);
       if (input.fields?.factions !== undefined) throw new ApiError(400, "invalid_body", null, { field: "fields.factions" });

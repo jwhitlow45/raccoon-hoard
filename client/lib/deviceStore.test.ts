@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { OTHER_NAMES, PAGE_TYPE_KEYS, PAGE_TYPES } from "#shared/pageTypes.ts";
 import { copyKey, DeviceStore, EPOCH_KEY, MAX_COPIES, MAX_KEPT, parseEpoch, parseRecord, type Edits, type Guard, type StorageLock } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
+import { withoutStored } from "./pageState.ts";
 
 /*
  * The device's store of the sign-in epoch and the copies of unsaved edits
@@ -244,6 +245,21 @@ test("a key the person wrote in a page screen that keeps no copy goes from the c
   await store.strip(BREE, epoch, page(1), { keys: ["title", "class"] });
   assert.deepEqual(store.record(BREE, page(1))?.edits?.props, { fields: { status: "alive" } });
   assert.equal(store.record(BREE, page(1))?.holder, "sender", "the copy stays the holder's");
+});
+
+test("a value stored without the copy goes from it, submitted or typed, and another value of the same key stays, under the epoch it began under", async () => {
+  const { store } = device();
+  const epoch = await signIn(store, BREE, S1);
+  const guard: Guard = { account: BREE, page: page(1), epoch, token: "t" };
+  const props = { title: "Birch", fields: { class: "F1" } };
+  assert.equal(await held(store, guard, { ...edits("a"), props, drafts: { fields: { title: " Birch ", played_by: "Ash" }, sawAlias: true } }), "ok");
+  const stored = (key: string, value: string, under = epoch) => store.amend(BREE, under, page(1), (kept) => withoutStored(kept, { key, value }));
+  await stored("title", "Birch", "another epoch");
+  await stored("class", "F2");
+  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, props);
+  await stored("title", "Birch");
+  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, { fields: { class: "F1" } });
+  assert.deepEqual(store.record(BREE, page(1))?.edits?.drafts, { fields: { played_by: "Ash" } });
 });
 
 test("the holder's read under the lock answers its edits, and why not once another tab holds the page or the sign-in ended (M3D-SEC-16)", async () => {
