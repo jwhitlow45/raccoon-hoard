@@ -15,7 +15,6 @@ import { MAPPED_SAMPLES, NUMERIC_SPELLINGS, PUBLIC_SAMPLES, RESERVED_SAMPLES } f
 import { startEgressStub, type EgressStub } from "./fixtures/egressStub.ts";
 import { BAD_ADDRESSES, BAD_HOSTS_LISTS, BAD_ISSUERS, GOOD_ADDRESSES, GOOD_HOSTS_LISTS, GOOD_ISSUERS } from "./fixtures/oidcSettings.ts";
 import { isHostName } from "./hostName.ts";
-import { OidcEnv } from "./sso/settings.ts";
 
 /**
  * The ways out: the strict dispatcher, the public way's lookup by DNS over
@@ -449,15 +448,21 @@ describe("the egress service", () => {
     assert.ok(egress.includes("      - /run:mode=1777,size=8m\n"), "the lists' tmpfs");
   });
 
-  test("gets SMTP_HOST, TURNSTILE_SITE_KEY, PWNED_PASSWORDS, IMAGE_FETCH and the provider's three, the same values the app gets, and no secret", () => {
+  test("gets SMTP_HOST, TURNSTILE_SITE_KEY, PWNED_PASSWORDS and IMAGE_FETCH, the same values the app gets, and no secret", () => {
     const env = egress.slice(egress.indexOf("    environment:\n"), egress.indexOf("    restart:"));
     assert.deepEqual(
       env.split("\n").filter((l) => l.startsWith("      - ")),
-      ["SMTP_HOST", "TURNSTILE_SITE_KEY", "PWNED_PASSWORDS", "IMAGE_FETCH", "OIDC_ISSUER", "OIDC_HOSTS", "OIDC_ADDRESS"].map((name) => `      - ${name}=\${${name}:-}`),
+      ["SMTP_HOST", "TURNSTILE_SITE_KEY", "PWNED_PASSWORDS", "IMAGE_FETCH"].map((name) => `      - ${name}=\${${name}:-}`),
     );
-    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "PWNED_PASSWORDS", "IMAGE_FETCH", ...Object.keys(OidcEnv)]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
+    for (const name of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "PWNED_PASSWORDS", "IMAGE_FETCH"]) assert.ok(hoard.includes(`      - ${name}=\${${name}:-}\n`), name);
     assert.ok(hoard.includes("      - EGRESS_PUBLIC_PROXY=http://egress:3129\n"), "the app reaches the public port");
     assert.ok(!hoard.includes("DEV_MAIL_DIR"), "production refuses it");
+  });
+
+  // No screen begins a trip yet, and docs/operations.md does not say what one needs, so nobody can turn on half of it.
+  test("names no setting of single sign-on in either service, and neither does .env.example, until its screens are there", () => {
+    assert.ok(!hoard.includes("OIDC_") && !egress.includes("OIDC_"));
+    for (const text of [compose, read(".env.example")]) assert.ok(!text.includes("OIDC_"));
   });
 });
 

@@ -161,19 +161,6 @@ services:
       # (docs/operations.md, Breached passwords). 0, the default, does not.
       # It also reaches `egress`, which then allows api.pwnedpasswords.com.
       - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}
-      # Single sign-on through an OpenID Connect provider (docs/operations.md,
-      # Single sign-on). OIDC_ISSUER turns it on and needs OIDC_CLIENT_ID. It
-      # also reaches `egress` with OIDC_HOSTS and OIDC_ADDRESS, which allows
-      # the provider's hosts on port 443.
-      - OIDC_ISSUER=${OIDC_ISSUER:-}
-      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
-      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
-      - OIDC_CLIENT_SECRET_FILE=${OIDC_CLIENT_SECRET_FILE:-}
-      - OIDC_PROVIDER_NAME=${OIDC_PROVIDER_NAME:-}
-      - OIDC_AUTO_CREATE=${OIDC_AUTO_CREATE:-}
-      - OIDC_PASSWORD_LOGIN=${OIDC_PASSWORD_LOGIN:-}
-      - OIDC_HOSTS=${OIDC_HOSTS:-}
-      - OIDC_ADDRESS=${OIDC_ADDRESS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -406,10 +393,9 @@ services:
       - ./docker/egress-entrypoint.sh:/etc/squid/egress-entrypoint.sh:ro
     # Checks SMTP_HOST as the app does and writes the strict port's host
     # lists on /run, Cloudflare's when TURNSTILE_SITE_KEY is set, the
-    # Pwned Passwords API's when PWNED_PASSWORDS=1, Cloudflare's resolver
-    # while IMAGE_FETCH is 1 and the sign-in provider's when OIDC_ISSUER is
-    # set, and the public port's client list, empty while IMAGE_FETCH is 0,
-    # then runs the image's own entrypoint.
+    # Pwned Passwords API's when PWNED_PASSWORDS=1 and Cloudflare's
+    # resolver while IMAGE_FETCH is 1, and the public port's client list,
+    # empty while IMAGE_FETCH is 0, then runs the image's own entrypoint.
     # Through sh, so the script needs no execute bit in the checkout.
     entrypoint: ["/bin/sh", "/etc/squid/egress-entrypoint.sh"]
     # The image's own command, which setting an entrypoint clears.
@@ -421,9 +407,6 @@ services:
       - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
       - PWNED_PASSWORDS=${PWNED_PASSWORDS:-}
       - IMAGE_FETCH=${IMAGE_FETCH:-}
-      - OIDC_ISSUER=${OIDC_ISSUER:-}
-      - OIDC_HOSTS=${OIDC_HOSTS:-}
-      - OIDC_ADDRESS=${OIDC_ADDRESS:-}
     restart: unless-stopped
     init: true
     security_opt:
