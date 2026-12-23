@@ -15,6 +15,7 @@ import { MEMBERS, sectionPath } from "../lib/sections.ts";
 import { useLayoutFrom } from "../lib/scale.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, weight } from "../lib/theme.ts";
+import { ARCHIVED_ID } from "./ArchivedBanner.tsx";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle, selectStyle } from "./Field.tsx";
@@ -83,7 +84,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
             <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: layout.whenWidth }}>
               <input id="day-one-when" type="text" readOnly={archived} placeholder="Dec 3, 7 pm" style={fieldStyle} />
             </Field>
-            <Button disabled={archived}>Plan session 1</Button>
+            <Button disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined}>Plan session 1</Button>
           </Row>
           <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
         </div>
@@ -253,7 +254,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
             ))}
           </select>
         </Field>
-        <Button kind="main" type="submit" disabled={archived} aria-busy={busy || undefined}>
+        <Button kind="main" type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined}>
           Add page
         </Button>
       </Row>

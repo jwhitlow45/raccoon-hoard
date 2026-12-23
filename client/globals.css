@@ -1,8 +1,9 @@
 /* Only what inline styles cannot express: the two fonts' faces, the
    base document, native controls drawn in the page's font and dark scheme,
-   the hidden attribute, focus rings, link hover, placeholders, selection,
-   the menu's backdrop and slide, the boot message's delay, the wrap rules every
-   heading and paragraph share, words held as room, and reduced motion. Everything else is
+   the hidden attribute, focus rings, link hover, what a pointer changes on a
+   control, placeholders, selection, the menu's backdrop and slide, the boot
+   message's delay, a busy button's spinner, the wrap rules every heading and
+   paragraph share, words held as room, and reduced motion. Everything else is
    inline from lib/theme.ts, as in RaccoonVTT. */
 
 /* Inter, the interface font (lib/interFont.ts, which says why one font),
@@ -235,6 +236,20 @@ dialog[data-hoard-sheet="index"]::backdrop {
   }
 }
 
+/* A busy button's spinner (components/Button.tsx), and its words, which
+   make room for it: half of its 14 px and the 6 px between them. */
+@keyframes hoard-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes hoard-make-room {
+  to {
+    transform: translateX(10px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* No transitions at all, rather than a short one: a duration given to
      every element starts a transition on every property that changes, so
@@ -245,5 +260,10 @@ dialog[data-hoard-sheet="index"]::backdrop {
     animation-duration: 0.01ms !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+
+  /* The spinner still says that something is on its way, standing still. */
+  [data-hoard-spinner] {
+    animation: none !important;
   }
 }

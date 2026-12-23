@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { CampaignListing } from "#shared/campaigns.ts";
-import { Button } from "../components/Button.tsx";
+import { Button, ButtonLink } from "../components/Button.tsx";
 import { breaksAnywhere, muted } from "../components/Form.tsx";
 import { Crest } from "../components/Index.tsx";
 import { Link } from "../components/Link.tsx";
@@ -52,9 +52,9 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
       <PageTitle
         narrow={narrow}
         action={
-          <Link href="/campaigns/new" style={primaryLink}>
+          <ButtonLink href="/campaigns/new" kind="main">
             New campaign
-          </Link>
+          </ButtonLink>
         }
       >
         Your campaigns
@@ -90,9 +90,9 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
         </section>
       )}
       {state.status === "ready" && (
-        <Link href="/join" style={secondaryLink}>
+        <ButtonLink href="/join" style={{ alignSelf: "flex-start" }}>
           Enter invite code
-        </Link>
+        </ButtonLink>
       )}
     </PageColumn>
   );
@@ -127,34 +127,4 @@ const row: CSSProperties = {
   textDecoration: "none",
 };
 
-/** **Enter invite code**, a link drawn as a secondary button. */
-const secondaryLink: CSSProperties = {
-  alignSelf: "flex-start",
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: touch,
-  padding: `0 ${space(4)}px`,
-  borderRadius: radius.md,
-  background: color.surfaceRaised,
-  border: `1px solid ${color.border}`,
-  color: color.text,
-  fontSize: font.body14,
-  fontWeight: weight.strong,
-  textDecoration: "none",
-  whiteSpace: "nowrap",
-};
 
-/** **New campaign**, the page's one primary action, a link drawn as the crest-yellow button. */
-const primaryLink: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: touch,
-  padding: `0 ${space(4)}px`,
-  borderRadius: radius.md,
-  background: color.crest,
-  color: color.ink,
-  fontSize: font.body14,
-  fontWeight: weight.bold,
-  textDecoration: "none",
-  whiteSpace: "nowrap",
-};

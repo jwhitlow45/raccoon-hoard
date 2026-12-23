@@ -712,7 +712,7 @@ function DevicesCard({ version }: { version: number }) {
                 <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
               </div>
               {!d.current && (
-                <Button aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy === d.id || undefined} onClick={() => void act(d.id, () => endSession(d.id), WORDS.deviceSignedOut)}>
+                <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy === d.id || undefined} onClick={() => void act(d.id, () => endSession(d.id), WORDS.deviceSignedOut)}>
                   Sign out
                 </Button>
               )}
@@ -721,7 +721,7 @@ function DevicesCard({ version }: { version: number }) {
         </ul>
       )}
       {others.length > 0 && (
-        <Button {...guard} aria-busy={busy === "others" || undefined} onClick={() => void act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
+        <Button {...guard} sign="log-out" aria-busy={busy === "others" || undefined} onClick={() => void act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
           Sign out all other devices
         </Button>
       )}

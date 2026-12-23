@@ -9,6 +9,8 @@ export const valueWords = {
   useAlias: "Use alias",
   aliasLabel: "Title players see",
   aliasPlaceholder: "The Harbormaster",
+  /** Why **Use alias** is off while nothing is typed. */
+  aliasMissing: "Type the name players see.",
   removeAlias: "Remove alias",
   changeAlias: "Change alias",
   cancel: "Cancel",

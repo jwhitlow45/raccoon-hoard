@@ -9,6 +9,7 @@ import { signedOut } from "../lib/session.ts";
 import { color, font, gap, leading } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
+import { titleProblemWords } from "../lib/pageWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
@@ -76,7 +77,8 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
   // Remove's step puts its own **Remove alias**, which shows players the real name, where **Reveal…** stood below.
   const guard = usePressGuard([open ?? "", error ?? ""]);
   const [typed, setTyped] = useState("");
-  const valid = pageTitleProblem(typed.trim()) === null;
+  const problem = pageTitleProblem(typed.trim());
+  const valid = problem === null;
   const close = () => {
     setOpen(null);
     setTyped("");
@@ -88,6 +90,11 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
           {valueWords.aliasLabel}
         </label>
         <input id="alias-title" type="text" autoComplete="off" autoFocus value={typed} placeholder={valueWords.aliasPlaceholder} onChange={(e) => setTyped(e.target.value)} style={fieldStyle} />
+        {problem !== null && (
+          <p id="alias-missing" style={line}>
+            {problem === "empty" ? valueWords.aliasMissing : titleProblemWords(problem)}
+          </p>
+        )}
         {valid && <p style={line}>{valueWords.aliasStep(page.title, typed.trim())}</p>}
         {valid && (page.values?.linkedFrom ?? 0) > 0 && <p style={line}>{valueWords.linksStep(page.title, typed.trim(), page.values?.linkedFrom ?? 0)}</p>}
         {error !== null && (
@@ -96,7 +103,15 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
           </p>
         )}
         <div style={row}>
-          <Button kind="main" disabled={!valid || state.busy} onClick={() => void values.setAlias(typed.trim()).then((done) => done && close())}>
+          <Button
+            kind="main"
+            disabled={!valid}
+            aria-describedby={valid ? undefined : "alias-missing"}
+            aria-busy={state.busy || undefined}
+            onClick={() => {
+              if (!state.busy) void values.setAlias(typed.trim()).then((done) => done && close());
+            }}
+          >
             {valueWords.useAlias}
           </Button>
           <Button onClick={close}>{valueWords.cancel}</Button>
@@ -128,7 +143,13 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
             </p>
           )}
           <div style={row}>
-            <Button kind="main" disabled={state.busy} onClick={() => void values.removeAlias().then((done) => done && close())}>
+            <Button
+              kind="main"
+              aria-busy={state.busy || undefined}
+              onClick={() => {
+                if (!state.busy) void values.removeAlias().then((done) => done && close());
+              }}
+            >
               {valueWords.removeAlias}
             </Button>
             <Button onClick={close}>{valueWords.cancel}</Button>
@@ -402,7 +423,7 @@ export function OnlyYouValue({
           />
         )}
         {held && (
-          <Button disabled={state.busy} onClick={remove} aria-label={`${valueWords.remove} ${field.label}, ${whom}`}>
+          <Button onClick={() => !state.busy && remove()} aria-label={`${valueWords.remove} ${field.label}, ${whom}`}>
             {valueWords.remove}
           </Button>
         )}

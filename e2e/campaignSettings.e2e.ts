@@ -160,6 +160,19 @@ describe("a DM's Settings, end to end", () => {
       for (const field of ["#day-one-name", "#day-one-when"]) assert.equal(await page.locator(field).isEditable(), false, `${field} is read only`);
       assert.equal(await page.locator("#day-one-type").isDisabled(), true);
       for (const button of ["Add page", "Plan session 1"]) assert.equal(await page.getByRole("button", { name: button }).isDisabled(), true, button);
+      // Off, they stay in the keyboard's way and say why, and a tap or Enter does nothing.
+      const add = page.getByRole("button", { name: "Add page" });
+      await add.focus();
+      assert.equal(await focusedText(page), "Add page");
+      assert.equal(await add.evaluate((el) => (globalThis as unknown as { document: { getElementById(id: string | null): { textContent: string | null } | null } }).document.getElementById(el.getAttribute("aria-describedby"))?.textContent), BANNER);
+      const sent: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "POST") sent.push(req.url());
+      });
+      await page.keyboard.press("Enter");
+      await add.tap({ force: true });
+      await page.waitForTimeout(200);
+      assert.deepEqual(sent, []);
 
       // The Player sees the banner at their next move, without Reopen, and Settings shows them the name only.
       await watching.page.getByRole("button", { name: "Menu" }).tap();

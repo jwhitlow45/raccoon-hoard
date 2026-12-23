@@ -186,8 +186,13 @@ describe("an alias and a value only you see", () => {
         const panel = panelOf(dm.page);
         await press(size, panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }));
         const form = panel.getByRole("group", { name: valueWords.useAnAlias });
+        // With no name typed yet Use alias is off, and the words above it say what is missing.
+        const use = form.getByRole("button", { name: valueWords.useAlias, exact: true });
+        assert.equal(await use.getAttribute("aria-disabled"), "true");
+        assert.equal(await form.locator(`#${await use.getAttribute("aria-describedby")}`).textContent(), valueWords.aliasMissing);
         await form.getByLabel(valueWords.aliasLabel).fill(ALIAS);
         await form.getByText(valueWords.aliasStep(real, ALIAS), { exact: true }).waitFor();
+        assert.equal(await use.getAttribute("aria-disabled"), null);
         // The Docks links to her, so the step says its links change too, with the count the server read (B3-FABLE-7).
         await form.getByText(valueWords.linksStep(real, ALIAS, 1), { exact: true }).waitFor();
         await layoutOk(dm.page, size, "alias-step");

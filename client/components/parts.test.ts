@@ -13,7 +13,7 @@ import { html, loadTsx, tags } from "./componentTesting.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const { Add, AddLine } = await loadTsx<typeof import("./Add.tsx")>(here("./Add.tsx"));
-const { Button } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
+const { Button, ButtonLink } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
 const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
 const { GoRow } = await loadTsx<typeof import("./GoRow.tsx")>(here("./GoRow.tsx"));
@@ -166,10 +166,50 @@ describe("Foot", () => {
 });
 
 describe("Button", () => {
+  const drawnButton = (props: Record<string, unknown>) => tags(html(Button, { children: "Save", ...props }), "button")[0]!;
+
   test("wears a sign before its words, which adds nothing to its name", () => {
     const markup = html(Button, { sign: "trash-2", children: "Revoke" });
     assert.ok(markup.indexOf(BIN) > 0 && markup.indexOf(BIN) < markup.indexOf("Revoke"));
     assert.match(markup, /<svg[^>]*aria-hidden="true"/);
     assert.ok(!html(Button, { children: "Revoke" }).includes("<svg"));
+  });
+
+  test("has one edge that is seen, and only the main step is yellow", () => {
+    assert.equal(drawnButton({}).style["border-color"], color.controlBorder);
+    assert.equal(drawnButton({ kind: "remove" }).style["border-color"], color.controlBorder);
+    assert.equal(drawnButton({ kind: "main" }).style["background-color"], color.crest);
+  });
+
+  test("off has no color, says so to a screen reader and keeps the keyboard's focus", () => {
+    for (const kind of ["main", "act", "remove"]) {
+      const { attributes, style } = drawnButton({ kind, disabled: true, "aria-describedby": "why" });
+      assert.deepEqual([style["background-color"], style["border-color"], style.color, style.cursor], [color.surfaceRaised, color.border, color.textDisabled, "default"], kind);
+      assert.equal(attributes["aria-disabled"], "true", kind);
+      assert.equal(attributes["aria-describedby"], "why", kind);
+      assert.ok(!("disabled" in attributes), `${kind}: a disabled button would lose the focus, and its description with it`);
+    }
+  });
+
+  test("busy keeps its look and gets a spinner before its words, with a sign and without", () => {
+    const rest = drawnButton({ kind: "main" }).style;
+    const busy = drawnButton({ kind: "main", "aria-busy": true });
+    for (const part of ["background-color", "border-color", "color", "padding-inline", "min-height"]) assert.equal(busy.style[part], rest[part], part);
+    for (const props of [{}, { sign: "log-out" as const }]) {
+      const markup = html(Button, { ...props, "aria-busy": true, children: "Sign out" });
+      assert.ok(markup.indexOf("data-hoard-spinner") > 0 && markup.indexOf("data-hoard-spinner") < markup.indexOf("Sign out"));
+      assert.ok(!html(Button, { ...props, children: "Sign out" }).includes("data-hoard-spinner"));
+    }
+  });
+
+  test("armed has a red edge as well as red words", () => {
+    assert.equal(drawnButton({ kind: "remove", armed: true }).style["border-color"], color.danger);
+  });
+
+  test("a link drawn as one has the same look and is still a link", () => {
+    const [link] = tags(html(ButtonLink, { href: "/campaigns/new", kind: "main", children: "New campaign" }), "a");
+    assert.equal(link?.attributes.href, "/campaigns/new");
+    for (const part of ["background-color", "border-color", "color", "padding-inline", "min-height"]) assert.equal(link.style[part], drawnButton({ kind: "main" }).style[part], part);
+    assert.equal(link.style["text-decoration-line"], "none");
   });
 });

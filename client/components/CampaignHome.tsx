@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { CAMPAIGN_WORDS, memberHomeWords } from "../lib/campaignWords.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
-import { Button } from "./Button.tsx";
+import { color, font, leading } from "../lib/theme.ts";
+import { Button, ButtonLink } from "./Button.tsx";
 import { muted } from "./Form.tsx";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
@@ -30,9 +30,9 @@ export function CampaignGone({ narrow }: { narrow: boolean }) {
       <p role="status" style={{ margin: 0, fontSize: font.input, lineHeight: leading.body }}>
         {CAMPAIGN_WORDS.gone}
       </p>
-      <Link href="/campaigns" style={buttonLink}>
+      <ButtonLink href="/campaigns" style={{ alignSelf: "flex-start" }}>
         Your campaigns
-      </Link>
+      </ButtonLink>
     </PageColumn>
   );
 }
@@ -65,19 +65,3 @@ export function CampaignLoadingColumn({ narrow, words, children }: { narrow: boo
   );
 }
 
-/** A link drawn as a secondary button, for a way on that leaves the page. */
-const buttonLink = {
-  alignSelf: "flex-start",
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: touch,
-  padding: `0 ${space(4)}px`,
-  borderRadius: radius.md,
-  background: color.surfaceRaised,
-  border: `1px solid ${color.border}`,
-  color: color.text,
-  fontSize: font.body14,
-  fontWeight: weight.strong,
-  textDecoration: "none",
-  whiteSpace: "nowrap",
-} as const;

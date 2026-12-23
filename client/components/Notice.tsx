@@ -78,7 +78,7 @@ export function SignedInAlready({ title, account, text, afterSignOut }: { title:
         <SignOutStep titles={copies.map((c) => c.title)} busy={busy} onAnyway={() => void signOutNow(true)} onStay={() => setAsking(false)} />
       ) : (
         <NoticeActions>
-          <Button aria-busy={busy || undefined} onClick={() => void signOutNow(false)}>
+          <Button sign="log-out" aria-busy={busy || undefined} onClick={() => void signOutNow(false)}>
             Sign out
           </Button>
           <Link href="/" style={linkTarget}>

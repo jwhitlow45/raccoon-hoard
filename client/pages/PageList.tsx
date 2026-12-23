@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { PageListRow, PageSort } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
-import { Button } from "../components/Button.tsx";
+import { Button, ButtonLink } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
@@ -176,9 +176,9 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
         action={
           writer &&
           !campaign.archived && (
-            <Link href={newPagePath(campaign.id, type)} style={primaryLink}>
+            <ButtonLink href={newPagePath(campaign.id, type)} kind="main">
               {newOfTypeWords(type)}
-            </Link>
+            </ButtonLink>
           )
         }
       >
@@ -307,20 +307,6 @@ function Row({ campaignId, row }: { campaignId: string; row: PageListRow }) {
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 
-/** A link drawn as the area's primary button, crest yellow. */
-const primaryLink: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: touch,
-  padding: `0 ${space(4)}px`,
-  borderRadius: radius.md,
-  background: color.crest,
-  color: color.ink,
-  fontSize: font.body14,
-  fontWeight: weight.bold,
-  textDecoration: "none",
-  whiteSpace: "nowrap",
-};
 
 function sortButton(on: boolean): CSSProperties {
   return {

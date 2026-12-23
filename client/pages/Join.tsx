@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import type { Account, ServerConfig } from "#shared/accounts.ts";
 import { formatInviteCode } from "#shared/inviteCode.ts";
-import { Button } from "../components/Button.tsx";
+import { Button, ButtonLink } from "../components/Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { useTitleStyle } from "../components/PageColumn.tsx";
@@ -16,7 +16,7 @@ import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, leading, space } from "../lib/theme.ts";
 
 /**
  * **Join**, `/join` (docs/design/m2-campaigns.md, sections 5.3 and 8,
@@ -275,9 +275,9 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
             {preview.member !== null ? (
               <>
                 <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{alreadyIn(preview.campaign.name, preview.member)}</p>
-                <Link href={`/c/${preview.campaign.id}`} style={primaryLink}>
+                <ButtonLink href={`/c/${preview.campaign.id}`} kind="main" style={{ alignSelf: "flex-start" }}>
                   Open campaign
-                </Link>
+                </ButtonLink>
               </>
             ) : (
               <>
@@ -294,13 +294,19 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
             {config.signup === "closed" && <p style={muted}>{INVITE_WORDS.closed}</p>}
             <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
               {!signInOnly && (
-                <Link href="/signup" onClick={keepOnLeave} style={primaryLink}>
+                <ButtonLink href="/signup" onClick={keepOnLeave} kind="main">
                   Sign up to join
+                </ButtonLink>
+              )}
+              {signInOnly ? (
+                <ButtonLink href={signInPath("/join")} onClick={keepOnLeave} kind="main">
+                  Sign in to join
+                </ButtonLink>
+              ) : (
+                <Link href={signInPath("/join")} onClick={keepOnLeave} style={{ ...linkTarget, padding: `0 ${space(2)}px` }}>
+                  Sign in to join
                 </Link>
               )}
-              <Link href={signInPath("/join")} onClick={keepOnLeave} style={signInOnly ? primaryLink : { ...linkTarget, padding: `0 ${space(2)}px` }}>
-                Sign in to join
-              </Link>
             </div>
           </>
         )}
@@ -369,18 +375,3 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
   );
 }
 
-/** A way on drawn as the crest-yellow button: the page's one primary action. */
-const primaryLink = {
-  display: "inline-flex",
-  alignItems: "center",
-  minHeight: touch,
-  padding: `0 ${space(4)}px`,
-  borderRadius: radius.md,
-  background: color.crest,
-  color: color.ink,
-  fontSize: font.body14,
-  fontWeight: weight.bold,
-  textDecoration: "none",
-  whiteSpace: "nowrap",
-  alignSelf: "flex-start",
-} as const;

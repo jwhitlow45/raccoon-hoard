@@ -9,6 +9,9 @@ import { Button } from "./Button.tsx";
 import { StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
 
+/** The banner's words, which describe what is off because the campaign is archived. */
+export const ARCHIVED_ID = "campaign-archived";
+
 /**
  * The archived banner at the top of every page of an archived campaign
  * (docs/design/m2-campaigns.md, section 8, Appendix F): read only for
@@ -52,7 +55,7 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
     <Banner label="Archived" narrow={narrow}>
       {campaign.archived ? (
         <>
-          <p ref={textRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none" }}>
+          <p id={ARCHIVED_ID} ref={textRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none" }}>
             {CAMPAIGN_WORDS.archivedBanner}
             {role !== "dm" && ` ${CAMPAIGN_WORDS.archivedOthers}`}
           </p>

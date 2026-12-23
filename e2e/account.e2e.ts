@@ -428,6 +428,34 @@ describe("answers that arrive late", () => {
     }
   });
 
+  test("a button that waits for its answer keeps its size, its color and the focus, and shows a spinner", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree" });
+    const { context, page } = await open(PHONE, "/account", account.cookie);
+    try {
+      const save = area(page, "Display name").getByRole("button", { name: "Save", exact: true });
+      const look = () => save.evaluate((el) => ((r, s) => [r.width, r.height, r.x, s.backgroundColor, s.color])(el.getBoundingClientRect(), (globalThis as unknown as { getComputedStyle(e: unknown): { backgroundColor: string; color: string } }).getComputedStyle(el)));
+      const late = holdAnswers(page, "**/api/account/name");
+      await late.start();
+      await area(page, "Display name").getByLabel("Display name").fill("Bree of the Vale");
+      const rest = await look();
+      await save.focus();
+      await page.keyboard.press("Enter");
+      await late.next();
+      const spinner = save.locator("[data-hoard-spinner]");
+      await spinner.waitFor();
+      assert.equal(await save.getAttribute("aria-busy"), "true");
+      assert.deepEqual(await look(), rest);
+      assert.equal(await focused(page), "button: Save");
+      const [inside, around] = [await spinner.boundingBox(), await save.boundingBox()];
+      assert.ok(inside !== null && around !== null && inside.x >= around.x && inside.x + inside.width <= around.x + around.width, "the spinner stands in the button");
+      await late.release();
+      await area(page, "Display name").getByText("Name saved.").waitFor();
+      assert.equal(await spinner.count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const after of ["sign-out", "deletion", "another sign-in"] as const) {
     test(`a name change that answers after a ${after} puts nothing back on the screen`, async () => {
       const account = await signedUpAccount(server, { displayName: "Bree" });
