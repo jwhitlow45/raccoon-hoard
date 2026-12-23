@@ -113,7 +113,7 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
       : frame.kind === "across"
         ? { width: "100%", aspectRatio: String(frame.aspect) }
         : { maxWidth: "100%", maxHeight: steadyHeight(WHOLE_MAX_VH), aspectRatio: `${cover.width} / ${cover.height}`, width: wholeWidth };
-  const frameStyle: CSSProperties = { ...box, boxSizing: "border-box", position: "relative", overflow: "hidden", borderRadius: corners, background: color.surfaceRaised, display: "block" };
+  const frameStyle: CSSProperties = { ...box, boxSizing: "border-box", position: "relative", borderRadius: corners, background: color.surfaceRaised, display: "block" };
   const img = headerImage(campaignId, cover, page.type, wide, previewQuery(campaignId));
   const lost = failed === cover.id;
   const picture = lost ? (
@@ -131,7 +131,7 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
       decoding="async"
       data-cover={cover.id}
       onError={() => setFailed(cover.id)}
-      style={{ display: "block", width: "100%", height: "100%", objectFit: frame.kind === "whole" ? "contain" : "cover", ...(img.objectPosition === null ? {} : { objectPosition: img.objectPosition }) }}
+      style={{ display: "block", width: "100%", height: "100%", borderRadius: corners, objectFit: frame.kind === "whole" ? "contain" : "cover", ...(img.objectPosition === null ? {} : { objectPosition: img.objectPosition }) }}
     />
   );
   const ring: CSSProperties = menu?.open ? { boxShadow: `0 0 0 2px ${color.text}` } : {};
@@ -157,12 +157,13 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
           {frame.kind === "whole" ? (
             <span style={{ ...frameStyle, ...ring, flex: "0 0 auto" }}>
               {picture}
-              <PencilBadge />
+              <PencilBadge inset={space(1)} />
             </span>
           ) : (
             <>
               {picture}
-              <PencilBadge />
+              {/* On a round cover the corner lies outside the picture, so the pencil goes as far out as the picture is wide. */}
+              <PencilBadge inset={frame.kind === "side" ? 0 : space(1)} />
             </>
           )}
         </button>
@@ -180,10 +181,10 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   );
 }
 
-/** The pencil on a cover's corner, which says that the picture opens its menu. */
-function PencilBadge() {
+/** The pencil on a cover's corner, `inset` px from its edges, which says that the picture opens its menu. It is drawn whole, over the picture's edge. */
+function PencilBadge({ inset }: { inset: number }) {
   return (
-    <span style={{ position: "absolute", right: space(1), bottom: space(1), width: 28, height: 28, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: radius.pill, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised, color: color.text }}>
+    <span style={{ position: "absolute", right: inset, bottom: inset, width: 28, height: 28, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: radius.pill, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised, color: color.text }}>
       <Icon name="pencil" size={14} />
     </span>
   );

@@ -217,6 +217,17 @@ function headerCover(page: Page): Locator {
   return page.locator("article [data-cover-frame]");
 }
 
+/** Whether the pencil on the header's cover is drawn whole: each point just inside its round edge is its own, where a frame that cut it off would leave the page behind it. */
+function pencilWhole(page: Page): Promise<boolean> {
+  return headerCover(page).locator("span:has(> svg)").evaluate((el) => {
+    const badge = el as unknown as { getBoundingClientRect(): Rect; contains(other: unknown): boolean };
+    const { document } = globalThis as unknown as { document: { elementFromPoint(x: number, y: number): unknown } };
+    const { left, top, width } = badge.getBoundingClientRect();
+    const middle = width / 2;
+    return Array.from({ length: 16 }, (_, i) => (i * Math.PI) / 8).every((turn) => badge.contains(document.elementFromPoint(left + middle + (middle - 1) * Math.cos(turn), top + middle + (middle - 1) * Math.sin(turn))));
+  });
+}
+
 /** Whether every cover picture on the page has loaded. */
 async function coversLoaded(page: Page, selector = "img[data-cover]"): Promise<void> {
   await waitFor("the covers loaded", async () => {
@@ -341,6 +352,8 @@ describe("screens", () => {
             assert.ok(article && box.width <= article.width + 0.5, "a map's picture within the column");
             assert.ok(box.height <= size.height * 0.7 + 0.5, "and 70% of the window's height");
           }
+          await headerCover(page).scrollIntoViewIfNeeded();
+          assert.ok(await pencilWhole(page), `the pencil on a ${p.type}'s cover, whole at ${size.width}`);
           await layoutOk(page, size, `header-${p.type}-${p.picture}`, { shot: p.picture === "3x4" || size.width === 390 });
         }
         // Each type's list: every row keeps the slot, so the names line up.
