@@ -287,6 +287,32 @@ describe("a page", () => {
   });
 });
 
+test("a double tap on Cancel in the cover's sheet closes it and reaches nothing behind it, on a phone", async () => {
+  const w = await table();
+  const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+  const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+  try {
+    await press(PHONE, page.getByRole("button", { name: "Page actions" }));
+    await press(PHONE, page.getByRole("button", { name: "Add a cover", exact: true }));
+    const sheet = page.getByRole("dialog");
+    const spot = await spotOf(sheet.getByRole("button", { name: "Cancel", exact: true }));
+    type Win = { behind: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
+    await page.evaluate(() => {
+      const win = globalThis as unknown as Win;
+      win.behind = 0;
+      win.document.addEventListener("click", (e) => void (e.target.closest("dialog") === null && win.behind++), true);
+    });
+    await holdClock(page);
+    await pressSpot(page, PHONE, spot);
+    await sheet.waitFor({ state: "hidden" });
+    await pressSpot(page, PHONE, spot);
+    await sleep(200);
+    assert.equal(await page.evaluate(() => (globalThis as unknown as Win).behind), 0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("no page logged an error or a warning", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
   for (const watch of consoles) {

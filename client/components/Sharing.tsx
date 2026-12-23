@@ -13,6 +13,7 @@ import { color, font, gap, leading, radius, space, touch, weight } from "../lib/
 import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
+import { useGuardBehind } from "./guardBehind.ts";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 
@@ -226,7 +227,7 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  * bring. After what does move them, the picker opening, a refusal, a
  * Player who left, no press counts for a moment (`usePressGuard()`), on
  * the backdrop either, which the second tap of the one that opened it may
- * land on.
+ * land on, nor on the page behind once it has closed (`useGuardBehind()`).
  */
 export function AudiencePicker({
   shown,
@@ -348,6 +349,7 @@ export function AudiencePicker({
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
   const notYetHeld = page === null ? [] : notYetRoom(page, ids, names);
+  useGuardBehind();
   const guard = usePressGuard([opened ? (ready ? "open" : "loading") : "", told ? "history" : "", state.error ?? "", ...ids]);
 
   const tick = (id: string, on: boolean) => {

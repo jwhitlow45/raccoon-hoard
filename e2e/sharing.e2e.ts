@@ -429,6 +429,87 @@ describe("a history that comes in late", () => {
   });
 });
 
+describe("a second tap as the audience picker closes", () => {
+  /** A page of a DM of their own, since an account makes 20 campaigns at most and the cast's DM needs theirs. */
+  async function ledger(): Promise<{ id: string; dm: TestAccount; made: PageAnswer }> {
+    await clearLoopbackLimits();
+    const dm = await signedUpAccount(server, { displayName: "Ash" });
+    const { id } = await newCampaign(server, dm, longCampaignName());
+    return { id, dm, made: await newPage(dm, id, "lore", "Ledger") };
+  }
+
+  /** Waits until the picker has closed, running the held clock a little at a time for the timers a share waits on, so the next tap comes right after. */
+  async function closes(page: Page, picker: Locator): Promise<void> {
+    await waitFor("the picker closed", async () => {
+      if (!(await picker.isVisible())) return true;
+      await page.clock.runFor(50);
+      return null;
+    });
+  }
+
+  for (const size of [SIZES[0]!, PHONE, LAPTOP]) {
+    test(`reaches nothing behind it where Cancel or Share was, at ${size.width} px`, async () => {
+      const { made, ...w } = await ledger();
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        await page.evaluate(() => {
+          const win = globalThis as unknown as { reached: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
+          win.reached = 0;
+          win.document.addEventListener("click", (e) => void (e.target.closest("dialog") === null && win.reached++), true);
+        });
+        const reached = () => page.evaluate(() => (globalThis as unknown as { reached: number }).reached);
+        const picker = await openPicker(page, size, "Only you", "Ledger");
+        await holdClock(page);
+        for (const name of ["Cancel", "Share"]) {
+          if (name === "Share") {
+            await pastDoubleTap(page);
+            await openPicker(page, size, "Only you", "Ledger");
+            await pastDoubleTap(page);
+            await press(size, picker.getByRole("radio", { name: /^The party/ }));
+          }
+          const before = await reached();
+          const spot = await middleOf(picker.getByRole("button", { name, exact: true }));
+          await pressSpot(page, size, spot);
+          await closes(page, picker);
+          await pressSpot(page, size, spot);
+          await sleep(200);
+          assert.equal(await reached(), before, `after ${name}`);
+        }
+        assert.deepEqual(await stored(made.id), { audience: "party", readers: 0 });
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
+  test("deletes no page whose Delete page stood behind Share, on a phone", async () => {
+    const { made, ...w } = await ledger();
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Page actions" }));
+      const picker = await openPicker(page, PHONE, "Only you", "Ledger");
+      await press(PHONE, picker.getByRole("radio", { name: /^The party/ }));
+      const spot = await middleOf(picker.getByRole("button", { name: "Share", exact: true }));
+      type Win = { document: { body: { style: { padding: string } }; elementFromPoint(x: number, y: number): { textContent: string } | null }; scrollBy(x: number, y: number): void };
+      await page.evaluate(() => void ((globalThis as unknown as Win).document.body.style.padding = "100vh 0"));
+      await holdClock(page);
+      await pressSpot(page, PHONE, spot);
+      await closes(page, picker);
+      // The line that a share leaves moves the page, so its button comes to the spot after that, at the same moment of the held clock.
+      const behind = await middleOf(page.getByRole("button", { name: "Delete page", exact: true }));
+      await page.evaluate((by) => (globalThis as unknown as Win).scrollBy(0, by), behind.y - spot.y);
+      assert.equal(await page.evaluate((at) => (globalThis as unknown as Win).document.elementFromPoint(at.x, at.y)?.textContent, spot), "Delete page");
+      await pressSpot(page, PHONE, spot);
+      await sleep(200);
+      const { rows } = await db.query<{ audience: string; trashed: boolean }>("select audience, trashed_at is not null as trashed from pages where id = $1", [made.id]);
+      assert.deepEqual(rows, [{ audience: "party", trashed: false }]);
+      assert.equal(new URL(page.url()).pathname, `/c/${w.id}/pages/${made.id}`);
+    } finally {
+      await done(context);
+    }
+  });
+});
+
 describe("sharing's review fixes", () => {
   test("a change from one Player to another says who gets the page and who loses it, before and after, on a phone", async () => {
     const w = await campaignWithCast();

@@ -180,6 +180,9 @@ something that can't be taken back. So:
   its commit `bc494897`), so a tap on a sheet doesn't fall through to the
   backdrop and close it either. Enter pressed twice counts once as well,
   and Enter after Tab or an arrow always counts, since somebody went there.
+- What stood behind a sheet does nothing for the same half second after
+  the sheet has closed, since the second tap of a double tap on **Share**
+  or **Cancel** lands there (`client/components/guardBehind.ts`).
 
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside
