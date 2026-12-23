@@ -41,19 +41,24 @@ body {
   color: #f1efe9;
   font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 14px;
+  /* One height for every line that sets none, whatever its size, since a row's letters stand level only when its parts
+     share a line height. Each size's own height is odd or even by itself, which paints a small count, a mark or a
+     button's label up to a pixel off its neighbor (docs/design/ux-pass.md, section 5). */
+  line-height: 20px;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
 
 /* The browser's own stylesheet gives buttons and form fields its control
    font, which they do not take from the page. inherit draws every control
-   in the family around it. Only the family: each control keeps its own
-   size, such as the 16 px inputs. */
+   in the family and at the line height around it. Only those: each control
+   keeps its own size, such as the 16 px inputs. */
 button,
 input,
 select,
 textarea {
   font-family: inherit;
+  line-height: inherit;
 }
 
 *,
@@ -74,6 +79,7 @@ textarea {
 h1,
 h2,
 h3 {
+  line-height: 1.2;
   text-wrap: balance;
 }
 
