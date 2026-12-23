@@ -13,7 +13,7 @@ import { flat } from "../server/images/testing.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * The editor in the browser (docs/design/m3-pages.md, sections 5.4 and
@@ -2085,6 +2085,55 @@ describe("the body without the editor", () => {
       await done(context);
     }
   });
+});
+
+describe("a checklist's targets", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a press just inside the top or the bottom of an item's line ticks that item alone, and the strip beside a nested list ticks nothing, at ${size.width} px (PS-04)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "session", "To prepare");
+      const item = (text: string, ...more: unknown[]) => ({ type: "taskItem", attrs: { checked: false }, content: [{ type: "paragraph", content: [{ type: "text", text }] }, ...more] });
+      await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, {
+        baseRev: 0,
+        saveId: crypto.randomUUID(),
+        doc: { type: "doc", content: [{ type: "taskList", content: [item("Draw the board"), item("Pick a song"), item("Light the lamps", { type: "taskList", content: [item("The long pier")] })] }] },
+        newLinks: {},
+      });
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        const boxes = editorOf(page).locator('ul[data-type="taskList"] input');
+        await waitFor("the four boxes", async () => (await boxes.count()) === 4 || null);
+        await page.getByRole("button", { name: "Add text" }).waitFor();
+        await layoutOk(page, size, "checklist");
+        assert.deepEqual(await checkOverlaps(page), []);
+        const ticked = async () => (await Promise.all((await boxes.all()).map((b) => b.isChecked()))).flatMap((on, i) => (on ? [i] : []));
+        const pressAt = async (x: number, y: number) => (size.phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+        const lineOf = async (text: string) => (await editorOf(page).locator("p", { hasText: text }).boundingBox())!;
+        for (const [i, text] of ["Draw the board", "Pick a song"].entries()) {
+          for (const edge of ["top", "bottom"] as const) {
+            const line = await lineOf(text);
+            const target = (await boxes.nth(i).boundingBox())!;
+            const x = target.x + target.width / 2;
+            const y = edge === "top" ? line.y + 1.5 : line.y + line.height - 1.5;
+            await pressAt(x, y);
+            await waitFor(`the ${edge} of "${text}" ticking it`, async () => (await ticked()).join() === String(i) || null);
+            await pressAt(x, y);
+            await waitFor(`the ${edge} of "${text}" clearing it`, async () => (await ticked()).length === 0 || null);
+          }
+        }
+        // Beside the nested item, under its parent's own box.
+        const parent = (await boxes.nth(2).boundingBox())!;
+        const nested = await lineOf("The long pier");
+        await pressAt(parent.x + parent.width / 2, nested.y + nested.height / 2);
+        await sleep(300);
+        assert.deepEqual(await ticked(), []);
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    });
+  }
 });
 
 describe("the cursor beside an image", () => {

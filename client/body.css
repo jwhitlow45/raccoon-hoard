@@ -70,8 +70,7 @@
    text can also start and end with a secret that reads as ordinary text, whose first and last blocks are then its own.
    In the editor an image and a secret stand in an element of TipTap's, named for React, and a secret's blocks in
    another. The editor's cursor beside an image or a secret is an element of the text while it shows, so the first and
-   the last block are counted without it, and nothing moves as it comes and goes. A checklist's label keeps the
-   margins that let it take no more height than its line. */
+   the last block are counted without it, and nothing moves as it comes and goes. */
 :is(
     .hoard-editor,
     .hoard-body,
@@ -81,7 +80,7 @@
     .hoard-body .hoard-secret-content,
     :is(.hoard-editor, .hoard-body) :is(blockquote, li, li > div, td, th)
   ) {
-  > :nth-child(1 of :not(.ProseMirror-gapcursor)):not(label),
+  > :nth-child(1 of :not(.ProseMirror-gapcursor)),
   > .react-renderer:nth-child(1 of :not(.ProseMirror-gapcursor)) > * {
     margin-top: 0;
   }
@@ -233,11 +232,13 @@
   gap: 0;
 }
 
-/* A checklist's box: its label is a 44 px target around the 18 px box it
-   draws, so a thumb finds it on a phone, and takes no more height in the
-   line than the text beside it. The box is the label's own, since TipTap's
-   checklist view hides the span beside the checkbox, which holds the
-   checkbox's name for screen readers. */
+/* A checklist's box: its label is the target around the 18 px box it draws,
+   44 px wide and as tall as the item's first line. A taller one would reach
+   into the next item, whose box a thumb would then tick, and rows 44 px
+   tall would stand further apart than the paragraphs around them. It stays
+   on the first line, so the empty strip beside a nested list ticks nothing.
+   The box is the label's own, since TipTap's checklist view hides the span
+   beside the checkbox, which holds the checkbox's name for screen readers. */
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label {
   flex: 0 0 44px;
   position: relative;
@@ -245,8 +246,7 @@
   align-items: center;
   justify-content: center;
   width: 44px;
-  height: 44px;
-  margin: calc((1.6em - 44px) / 2) 0;
+  height: 1.6em;
 }
 
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label::after {
@@ -268,8 +268,8 @@
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label input {
   position: absolute;
   inset: 0;
-  width: 44px;
-  height: 44px;
+  width: 100%;
+  height: 100%;
   margin: 0;
   opacity: 0;
   cursor: pointer;

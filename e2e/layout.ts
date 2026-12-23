@@ -83,7 +83,12 @@ export function sidewaysOverflow(): string[] {
   return problems;
 }
 
-/** Every control smaller than a 44 px target, and every field under 16 px text, which iOS zooms into. */
+/**
+ * Every control smaller than a 44 px target, and every field under 16 px
+ * text, which iOS zooms into. A checklist's box alone is as tall as its
+ * line of text, at least 24 px, since a taller one would tick the next
+ * item (docs/design/ux-pass.md, section 5).
+ */
 export function smallTargets(): string[] {
   const w = globalThis as unknown as Win;
   const problems: string[] = [];
@@ -93,7 +98,8 @@ export function smallTargets(): string[] {
     const box = el.getBoundingClientRect();
     if (box.width === 0 && box.height === 0) continue;
     const label = `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40)}"`;
-    if (box.height < 44 - 0.5 || box.width < 44 - 0.5) problems.push(`${label} is ${Math.round(box.width)} by ${Math.round(box.height)} px`);
+    const tall = el.tagName === "INPUT" && el.closest('ul[data-type="taskList"]') !== null ? 24 : 44;
+    if (box.height < tall - 0.5 || box.width < 44 - 0.5) problems.push(`${label} is ${Math.round(box.width)} by ${Math.round(box.height)} px`);
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && Number.parseFloat(style.fontSize) < 16) problems.push(`${label} has ${style.fontSize} text`);
   }
   return problems;

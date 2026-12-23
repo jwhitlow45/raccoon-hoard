@@ -151,6 +151,9 @@ edited:
   quote, a table, an image and a secret's box, 24 px around a divider.
 - A heading stands closer to what it heads than to what it follows: 8 px
   below it, and 32, 28 or 24 px above it by its level.
+- A checklist's box is a target 44 px wide and as tall as its line, the one
+  exception to rule 10. At 44 px it would reach into the next item, and
+  items 44 px tall would stand further apart than paragraphs.
 - Two spaces that meet do not add up: the larger one holds. The start and
   the end of the text, of a box, of a quote and of a table's cell add none.
 
