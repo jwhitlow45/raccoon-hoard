@@ -17,30 +17,64 @@ Status: design, 2026-12-22. It builds on main at `1dec2e22`, where milestones 3,
 
 ## 1. Data model
 
-These go into `db/schema.sql` in commit 1 (the map's columns) and commit 3 (pins, paths and scales), in the same run, with the policies, grants and triggers of section 2 ([Appendix E](#appendix-e-the-schemas-security-sql)). No release has shipped, so the database format stays 1 (D-261206-9).
+These go into `db/schema.sql` in the commits each block names, in the same run, with the policies, grants and triggers of section 2 ([Appendix E](#appendix-e-the-schemas-security-sql)). Each block is written whole: the probe extracted this section's SQL and Appendix E's from this note and applied all of it, as the schema's owner, to main's schema with milestone 6's R and the columns of milestones 6 and 7 that it extends. No release has shipped, so the database format stays 1 (D-261206-9).
 
 ```sql
--- Commit 1. The map recipe's facts: the tile pack's base size and its job, set only for an image larger than
--- 2,048 px on a side added as a DMs' map (section 5.2). The pending rows are the pack jobs' queue.
+-- Commit 1. The map recipe's facts and its pack's job, set only for an image larger than 2,048 px on a side added
+-- as a DMs' map (section 5.2). The pending rows are the jobs' queue, and an image has one job at most, so its
+-- waiting original is always waiting/<image>.orig.
 alter table assets add column if not exists map_width int check (map_width between 1 and 8192);
 alter table assets add column if not exists map_height int check (map_height between 1 and 8192);
 alter table assets add column if not exists pack_state text check (pack_state in ('pending', 'made', 'failed'));
-alter table assets add column if not exists pack_error text check (pack_error in ('space', 'detail', 'tries', 'restore'));
-alter table assets add column if not exists pack_name text check (pack_name ~ '^[0-9a-f]{16}$');  -- the pack's random part
+alter table assets add column if not exists pack_error text
+  check (pack_error in ('space', 'detail', 'tries', 'unused', 'restore'));
+alter table assets add column if not exists pack_name text check (pack_name ~ '^[0-9a-f]{16}$');  -- the made pack's random part
 alter table assets add column if not exists pack_bytes int check (pack_bytes > 0);   -- counted in bytes as each file is
 alter table assets add column if not exists pack_tries smallint not null default 0 check (pack_tries between 0 and 2);
-alter table assets add column if not exists pack_since timestamptz;                 -- when its original began to wait
--- assets_pack_check: a map size with a job state, past 2,048 px, a made pack with its name and bytes, a failed one
--- with its reason, and a pending one with its time:
---   (map_width is null) = (map_height is null) and (map_width is null) = (pack_state is null)
---   and (map_width is null or greatest(map_width, map_height) > 2048)
---   and coalesce(pack_state = 'made', false) = (pack_bytes is not null) and (pack_bytes is null) = (pack_name is null)
---   and coalesce(pack_state = 'failed', false) = (pack_error is not null)
---   and coalesce(pack_state = 'pending', false) = (pack_since is not null)
+alter table assets add column if not exists pack_since timestamptz;         -- the upload: the original goes 24 hours on
+alter table assets add column if not exists pack_unused_since timestamptz;  -- pending with no DMs' page using it as its map
+alter table assets add column if not exists pack_by uuid references users on delete set null;  -- who asked, who pays
+do $$ begin
+  if exists (select 1 from pg_constraint where conrelid = 'public.assets'::regclass and conname = 'assets_pack_check'
+               and pg_get_constraintdef(oid) !~ 'pack_unused_since') then
+    alter table assets drop constraint assets_pack_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.assets'::regclass and conname = 'assets_pack_check') then
+    -- A map size with a job state, past 2,048 px. A made pack has its name and bytes, a failed one its reason, and a
+    -- pending one its upload's time, and only a pending one waits for a use.
+    alter table assets add constraint assets_pack_check check (
+      (map_width is null) = (map_height is null) and (map_width is null) = (pack_state is null)
+      and (map_width is null or greatest(map_width, map_height) > 2048)
+      and coalesce(pack_state = 'made', false) = (pack_bytes is not null) and (pack_bytes is null) = (pack_name is null)
+      and coalesce(pack_state = 'failed', false) = (pack_error is not null)
+      and coalesce(pack_state = 'pending', false) = (pack_since is not null)
+      and (pack_unused_since is null or pack_state = 'pending'));
+  end if;
+end $$;
 create index if not exists assets_pack_pending on assets (pack_since) where pack_state = 'pending';
--- image_files_gone gains pack_name, so the sweep, the mover and the backup know a deleted image's pack.
--- asset_uses_part_check gains 'map', a unique index holds one map a page, and asset_uses_check gives a map use a
--- description ('' allowed) and no focal point.
+-- The sweep, the mover and the backup know a deleted image's pack by its name.
+alter table image_files_gone add column if not exists pack_name text check (pack_name ~ '^[0-9a-f]{16}$');
+-- A map is a use of part 'map': one a page, with a description ('' allowed) and no focal point.
+do $$ begin
+  if exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_part_check'
+               and pg_get_constraintdef(oid) !~ '''map''') then
+    alter table asset_uses drop constraint asset_uses_part_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_part_check') then
+    alter table asset_uses add constraint asset_uses_part_check check (part in ('body', 'cover', 'true_cover', 'map'));
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_check'
+               and pg_get_constraintdef(oid) !~ '''map''') then
+    alter table asset_uses drop constraint asset_uses_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.asset_uses'::regclass and conname = 'asset_uses_check') then
+    alter table asset_uses add constraint asset_uses_check check (
+      case when part in ('cover', 'true_cover') then num_nulls(focus_x, focus_y, description) = 0
+           when part = 'map' then focus_x is null and focus_y is null and description is not null
+           else num_nonnulls(focus_x, focus_y, description) = 0 end);
+  end if;
+end $$;
+create unique index if not exists asset_uses_map on asset_uses (page_id) where part = 'map';
 
 -- Commit 3. A map's scale: two points the DM marked and the distance between them (section 5.7).
 create table if not exists map_scales (
@@ -59,6 +93,7 @@ create table if not exists map_pins (
   campaign_id uuid not null,
   page_id uuid not null,                   -- the map it sits on
   id uuid primary key,                     -- made by the server
+  part smallint generated always as (get_byte(uuid_send(id), 15) & 15) stored,  -- the 60-second check's 16 parts
   owner_id uuid references users on delete cascade,  -- null for a DM pin, else the member who placed it
   audience text not null check (audience in ('author', 'dms', 'party', 'chosen', 'linked')),
   readers uuid[] not null default '{}',    -- the chosen Players of 'chosen', never its owner
@@ -72,6 +107,7 @@ create table if not exists map_pins (
   taken_down_at timestamptz,               -- a DM took this shared own pin down to its owner's Only me (section 5.6)
   down_audience text check (down_audience in ('dms', 'party', 'chosen')),  -- what it had, for the DM's Undo
   down_readers uuid[] not null default '{}',
+  passed_at timestamptz,                   -- it passed to the DMs at its owner's seat's end, for the join's count
   created_at timestamptz not null default clock_timestamp(),
   updated_at timestamptz not null default clock_timestamp(),
   unique (campaign_id, id),
@@ -86,12 +122,15 @@ create table if not exists map_pins (
   check (owner_id is null or not (owner_id = any (readers))),
   check (taken_down_at is null or (owner_id is not null and audience = 'author')),
   check ((taken_down_at is null) = (down_audience is null)
-         and coalesce(down_audience = 'chosen', false) = (cardinality(down_readers) > 0) and cardinality(down_readers) <= 500)
+         and coalesce(down_audience = 'chosen', false) = (cardinality(down_readers) > 0) and cardinality(down_readers) <= 500),
+  check (passed_at is null or owner_id is null)
 );
 create index if not exists map_pins_page on map_pins (page_id, id);
+create index if not exists map_pins_part on map_pins (page_id, part, id);
 create index if not exists map_pins_target on map_pins (target_id) where target_id is not null;
 create index if not exists map_pins_owner on map_pins (owner_id, page_id) where owner_id is not null;
 create index if not exists map_pins_readers on map_pins using gin (readers) where cardinality(readers) > 0;
+create index if not exists map_pins_passed on map_pins (campaign_id) where passed_at is not null;
 create unique index if not exists map_pins_own_link on map_pins (page_id, owner_id, target_id)
   where owner_id is not null and target_id is not null;  -- one own pin a map for each linked page (D-261222-542)
 
@@ -100,6 +139,7 @@ create table if not exists map_paths (
   campaign_id uuid not null,
   page_id uuid not null,
   id uuid primary key,
+  part smallint generated always as (get_byte(uuid_send(id), 15) & 15) stored,
   audience text not null check (audience in ('dms', 'party', 'chosen')),
   readers uuid[] not null default '{}',
   label text check (char_length(label) between 1 and 80),
@@ -114,28 +154,80 @@ create table if not exists map_paths (
          and 0 <= all (points) and 1000000 >= all (points)),
   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
 );
-create index if not exists map_paths_page on map_paths (page_id);
+create index if not exists map_paths_page on map_paths (page_id, id);
+create index if not exists map_paths_part on map_paths (page_id, part, id);
+create index if not exists map_paths_readers on map_paths using gin (readers) where cardinality(readers) > 0;
 
--- History, sessions and New for you (section 5.9): reveals' item check gains 'pin' and 'path'.
-alter table reveals add column if not exists pin_id uuid references map_pins on delete cascade;
-alter table reveals add column if not exists path_id uuid references map_paths on delete cascade;
+-- Commit 4. Writes that no hold made to what a mark's reading depends on, one count a campaign (section 5.8).
+-- Only Appendix E's triggers raise it, and only the 60-second check reads it. No answer or log carries it.
+create table if not exists mark_outside_writes (
+  campaign_id uuid primary key references campaigns on delete cascade,
+  writes bigint not null default 0
+);
+
+-- Commits 5 and 8. History, sessions and New for you (section 5.9) name a pin or path with its campaign.
+alter table reveals add column if not exists pin_id uuid;
+alter table reveals add column if not exists path_id uuid;
 alter table reveals add column if not exists link_changed boolean not null default false;  -- a DM pin's new link
-alter table session_clues add column if not exists target_pin_id uuid references map_pins on delete cascade;
-alter table session_clues add column if not exists target_path_id uuid references map_paths on delete cascade;
-alter table item_shares add column if not exists pin_id uuid references map_pins on delete cascade;  -- milestone 6's
--- reveals_item_check gains 'pin' and 'path', and reveals_mark_check holds
---   (item = 'pin') = (pin_id is not null) and (item = 'path') = (path_id is not null) and (not link_changed or item = 'pin').
--- The trim keeps a page's own newest 500 changes and its map's newest 500 changes of pins and paths apart.
+alter table session_clues add column if not exists target_pin_id uuid;      -- milestone 7's
+alter table session_clues add column if not exists target_path_id uuid;
+alter table item_shares add column if not exists pin_id uuid;              -- milestone 6's
+do $$
+declare
+  k record;
+begin
+  for k in select * from (values
+      ('reveals', 'reveals_pin_fkey', 'foreign key (campaign_id, pin_id) references map_pins (campaign_id, id) on delete cascade'),
+      ('reveals', 'reveals_path_fkey', 'foreign key (campaign_id, path_id) references map_paths (campaign_id, id) on delete cascade'),
+      ('session_clues', 'session_clues_pin_fkey',
+       'foreign key (campaign_id, target_pin_id) references map_pins (campaign_id, id) on delete cascade'),
+      ('session_clues', 'session_clues_path_fkey',
+       'foreign key (campaign_id, target_path_id) references map_paths (campaign_id, id) on delete cascade'),
+      ('item_shares', 'item_shares_pin_fkey', 'foreign key (campaign_id, pin_id) references map_pins (campaign_id, id) on delete cascade'),
+      ('reveals', 'reveals_mark_check',
+       'check ((item = ''pin'') = (pin_id is not null) and (item = ''path'') = (path_id is not null) and (not link_changed or item = ''pin''))'))
+    as t (tab, name, def) loop
+    if not exists (select 1 from pg_constraint where conrelid = ('public.' || k.tab)::regclass and conname = k.name) then
+      execute format('alter table %I add constraint %I %s', k.tab, k.name, k.def);
+    end if;
+  end loop;
+  if exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_item_check'
+               and pg_get_constraintdef(oid) !~ '''pin''') then
+    alter table reveals drop constraint reveals_item_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_item_check') then
+    alter table reveals add constraint reveals_item_check check (item in ('page', 'secret', 'title', 'field', 'pin', 'path'));
+  end if;
+  -- Milestone 6's shares take a pin as a third kind of item, one row a pin and recipient.
+  if exists (select 1 from pg_constraint where conrelid = 'public.item_shares'::regclass and conname = 'item_shares_check'
+               and pg_get_constraintdef(oid) !~ 'pin_id') then
+    alter table item_shares drop constraint item_shares_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.item_shares'::regclass and conname = 'item_shares_check') then
+    alter table item_shares add constraint item_shares_check
+      check (num_nonnulls(page_id, note_id, pin_id) = 1 and (recipient = 'reader') = (reader_id is not null));
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.item_shares'::regclass
+               and conname = 'item_shares_page_id_note_id_recipient_reader_id_key') then
+    alter table item_shares drop constraint item_shares_page_id_note_id_recipient_reader_id_key;
+    alter table item_shares add constraint item_shares_item_key
+      unique nulls not distinct (page_id, note_id, pin_id, recipient, reader_id);
+  end if;
+end $$;
+-- The trim keeps each page's own newest 500 changes and, apart from them, its map's newest 500 changes of pins and
+-- paths, by rank within each group, since seq is one number the page's rows share.
 create index if not exists reveals_page_own on reveals (page_id, seq) where pin_id is null and path_id is null;
 create index if not exists reveals_page_marks on reveals (page_id, seq) where pin_id is not null or path_id is not null;
 ```
 
-- **The map is a use (D-261222-502).** A page's map is a row of `asset_uses` with part `map`, as the covers note planned ([m4b-covers.md section 11](m4b-covers.md#11-hooks-for-later-milestones)), with a description of at most 300 code points that is the map's text for screen readers. Its image is read under 4b's I, so its files and tiles serve to the page's readers and its budget's writers alone, it counts in its budget, and the sweep takes it 48 hours after its last use goes. `assets.width` and `height` stay the full file's, at most 2,048, so every reader of them, `srcset`, covers and lists, stays right. `map_width` and `map_height` are the pack's base level, set only when the upright image is larger than 2,048 px on a side and added as a DMs' map, and fix the pack's levels, their sizes and their tile counts. `pack_state` is the pack's job, `pending` while its original waits, `made`, or `failed` with `pack_error`, and the pending rows are the jobs' queue, with no second table. `pack_name` is the pack file's random part, and `pack_bytes` its size, counted in `assets.bytes` rounded to 4 KiB like every file once it is made. An image smaller than that is a map with no pack, its full file its deepest level.
+- **The map is a use (D-261222-502).** A page's map is a row of `asset_uses` with part `map`, as the covers note planned ([m4b-covers.md section 11](m4b-covers.md#11-hooks-for-later-milestones)), with a description of at most 300 code points that is the map's text for screen readers. Its image is read under 4b's I, so its files and tiles serve to the page's readers and its budget's writers alone, it counts in its budget, and the sweep takes it 48 hours after its last use goes. `assets.width` and `height` stay the full file's, at most 2,048, so every reader of them, `srcset`, covers and lists, stays right. `map_width` and `map_height` are the pack's base level, set only when the upright image is larger than 2,048 px on a side and added as a DMs' map, and fix the pack's levels, their sizes and their tile counts. `pack_state` is the pack's job, `pending` while its original waits, `made`, or `failed` with `pack_error`, and the pending rows are the jobs' queue, with no second table. `pack_since` is the upload's time, which the 24 hours run from, `pack_unused_since` the time a pending image last lost its use as a DMs' map, which `hoard_map_use_moved()` keeps, and `pack_by` the account that asked, whose allowance pays (section 5.2). `pack_name` is the pack file's random part, and `pack_bytes` its size, counted in `assets.bytes` rounded to 4 KiB like every file once it is made. An image smaller than that is a map with no pack, its full file its deepest level.
 - **Coordinates** are millionths of the map's width and height from its top left, so pins, paths and the scale keep their places when the map is replaced by another size of the same picture, and say nothing about the pixels of the map behind them.
-- **Pins (D-261222-508, D-261222-509, D-261222-531).** A pin with no owner is a DM pin: it sits on a DM page, every DM writes it, and its audience is `dms` (**Only you**), `party`, `chosen` or `linked` (**Whoever can open The Docks**). A pin with an owner is that member's own, on any map they read, with a note's four audiences, `author` (**Only me**), `dms` (**Me and the DM**), `party` and `chosen`, as milestone 6 gives a note. `label` is the writer's own text, and a pin with none shows its target's title as each viewer reads it, from the server's link map, so an alias reader sees the alias. `target_id` names a page of the campaign the writer read when they set it, and `had_target` records that a link was set. The route that sets or clears a link writes `had_target`, never a trigger, so a page deleted for good, whose foreign key sets `target_id` to null, leaves `had_target` true and the pin read by its writers alone, as while that page was only hidden from everyone else (D-261222-510). Its checks name `had_target`, so a campaign's deletion passes whichever of a pin's map and target goes first.
+- **Pins (D-261222-508, D-261222-509, D-261222-531).** A pin with no owner is a DM pin: it sits on a DM page, every DM writes it, and its audience is `dms` (**Only you**), `party`, `chosen` or `linked` (**Whoever can open The Docks**). A pin with an owner is that member's own, on any map they read, with a note's four audiences, `author` (**Only me**), `dms` (**Me and the DM**), `party` and `chosen`, as milestone 6 gives a note. `label` is the writer's own text, and a pin with none shows its target's title as each viewer reads it, from the server's link map, so an alias reader sees the alias. `part`, the ID's last four bits, splits a map's marks into the 16 parts the 60-second check reads one at a time (section 5.8). `passed_at` marks a DM pin that passed to the DMs at its owner's seat's end, which the join's count reads (section 5.10). `target_id` names a page of the campaign the writer read when they set it, and `had_target` records that a link was set. The route that sets or clears a link writes `had_target`, never a trigger, so a page deleted for good, whose foreign key sets `target_id` to null, leaves `had_target` true and the pin read by its writers alone, as while that page was only hidden from everyone else (D-261222-510). Its checks name `had_target`, so a campaign's deletion passes whichever of a pin's map and target goes first.
 - **Take-down (D-261222-539).** `taken_down_at` marks a member's shared pin that a DM took down to its owner's **Only me**, and `down_audience` and `down_readers` keep what it had for the DM's **Undo** in the toast's few seconds. Only the take-down steps set them, and the owner's sharing clears them (section 5.6).
 - **Paths (D-261222-513)** are DMs' only, on DM pages, with `dms`, `party` or `chosen`, and hold 2 to 500 points as one array, so a path is one row read and written whole.
-- **Counted bytes.** A DM pin counts 256 bytes, a path 128 bytes and 8 a point, and the scale 64 bytes, among its map's own parts in milestone 6's `hoard_count_page()`, against the map's budget: the DMs' for a DM map, and its owner's for the scale of an owned map. DM pins and paths sit only on DM maps, so no DMs' part of this milestone ever sits on an owned page, and milestone 6's rule for the DMs' parts of a hidden owned page never meets one. A member's own pin counts in no budget, since its caps bound it and a charge would move when a map hidden from its owner is deleted (D-261222-535). History rows count in `history_bytes` as milestone 4's do.
+- **Counted bytes (D-261222-562).** A DM pin counts 256 bytes, a path 128 bytes and 8 a point, and a DM map's scale 64 bytes, among the map's DMs' parts, its `dm_bytes`, in milestone 6's `hoard_count_page()`, in every recount and in the recount after a pass. So a DM map the party edits keeps its marks in the DMs' row while its own parts move to the party's. The scale of an owned map is its owner's, 64 bytes among the map's own parts. A pass never refuses, so pins passed to the DMs may put the DMs' budget past its limit, as milestone 6's passed parts do. DM pins and paths sit only on DM maps, so no DMs' part of this milestone ever sits on an owned page, and milestone 6's rule for the DMs' parts of a hidden owned page never meets one. A member's own pin counts in no budget, since its caps bound it and a charge would move when a map hidden from its owner is deleted (D-261222-535). History rows count in `history_bytes` as milestone 4's do.
+- **Writes no hold made.** `mark_outside_writes` holds one count a campaign, raised only by Appendix E's triggers and read only by the 60-second check on the campaign's executor (section 5.8).
+- **Keys with their campaign.** History rows, checklist items and shares name a pin or path with its campaign, `(campaign_id, pin_id)`, so no row reaches into another campaign. Milestone 6's shares take a pin as a third kind of item, with its check and its key widened to `pin_id`, since two pins' rows would otherwise collide on a key of page and note alone.
 
 ## 2. Row-level security
 
@@ -154,16 +246,19 @@ Each table follows m2-campaigns.md section 2's template, with milestone 4's view
 
 **Triggers and functions.**
 - `hoard_map_pin_columns()`, an invoker trigger before each insert and update that passes at once for the table's owner, as milestone 6's column triggers do (D-261222-233). A new target, set by an insert or by an update that changes it, must be a page the writer reads now. A target kept, cleared or cleared by its page's deletion passes, so a writer moves, relabels, unlinks and deletes a pin whose page they no longer read (D-261222-533). Only the take-down steps set the take-down columns.
-- `hoard_lock_page()`, milestone 6's step for a writer with no update right on a page (D-261222-233), also admits, with no note named, a member who may place their own pin on the map: a Player, or its owner, who reads it and writes, with no preview. So a Player takes the map's row lock before their pin exists (D-261222-537).
+- `hoard_lock_page()`, milestone 6's step for a writer with no update right on a page (D-261222-233), is written whole in Appendix E with milestone 6's branches kept: with a note named, its NW, and with no note, its S, which takes in a promoted DM's own pin on a member's map. It also admits, with no note named, a member who may place their own pin on the map: a Player, or its owner, who reads it outside the trash and writes, with no preview. So a Player takes the map's row lock before their pin exists (D-261222-537).
 - `hoard_take_down_pin()` and `hoard_undo_take_down_pin()`, the DMs' steps of section 5.6, each under the map's lock.
-- `hoard_member_reads_page()` answers R for a named member, for the lock, the take-down and the property test, and `hoard_dm_reads_pin()` answers P's DM branch, both read with no policy and run only by the definer steps.
-- `hoard_forget_map_reader()`, a trigger beside milestone 6's `hoard_forget_reader()`, takes a member who leaves or stops being a Player off `map_pins.readers`, `down_readers` and `map_paths.readers`, an emptied `chosen` falling back to `dms` as everywhere: **Only you** on a DM pin and a path, **Me and the DM** on an own pin. `hoard_check_readers()` covers both tables' lists.
-- `hoard_pass_map_pins()`, which milestone 6's `hoard_pass_to_dms()` calls after the leaver's pages pass (section 5.10, D-261222-536).
+- `hoard_member_reads_page()` answers R for a named member, for the lock, the take-down and the property test, and `hoard_dm_reads_pin()` answers P's DM branch, both read with no policy and run only by the definer steps. Each keeps milestone 6's clause for a page a DM took down, as P's owner clause does (OPUS-36).
+- `hoard_map_owners()` lists the owners of a map's shared own pins who read it, as the caller's transaction sees it, for a hold that changes the map's audience, readers or trash (section 5.8).
+- `hoard_forget_map_reader()`, a trigger on `campaign_members` alone beside milestone 6's `hoard_forget_reader()`, takes a member who leaves or stops being a Player off `map_pins.readers`, `down_readers` and `map_paths.readers`, an emptied `chosen` falling back to `dms` as everywhere: **Only you** on a DM pin and a path, **Me and the DM** on an own pin. `hoard_check_readers()` covers both tables' lists.
+- `hoard_pass_map_pins()`, which milestone 6's `hoard_pass_to_dms()` calls after the leaver's pages pass, in the transaction that ends the seat, and which marks each pin it passes with `passed_at` (section 5.10, D-261222-536). `hoard_map_passed_full()` is the join's term for passed pins.
 - `hoard_trim_history()` trims a page's own changes and its map's pin and path changes apart (section 5.9).
-- `hoard_count_page()` counts a map's DM pins, paths and scale among the map's own parts.
-- `hoard_finish_pack()`, a system step the pack job calls with no viewer, checks under the budget's lock that the image still exists, is still `pending` and is used as a map by a DMs' page, then sets `made` with the pack's name and bytes and adds them to the image and to its budget's `image_bytes`, or sets `failed` with `space` past the budget. With no such page it deletes nothing and answers so, and the job drops its files.
+- `hoard_count_page()` counts a DM map's pins, paths and scale among its DMs' parts, and an owned map's scale among its own.
+- `hoard_finish_pack()`, the pack job's end, refuses any call with an account, as the purge does. In the transaction that deletes the original before it commits, it takes the image's row lock and then its budget's, and only while the image is `pending` sets `made` with the pack's name and bytes, adding them to the image and so to `image_bytes`, or `failed` with `space` past the budget the server passes, or `failed` with the reason the job gives. Its answer names the state it leaves: `made`, `failed`, `already_made` or `already_failed` when another end came first, or `gone`.
+- `hoard_map_use_moved()`, a trigger on `asset_uses`, starts a pending image's 10 minutes when its last use as a DMs' map goes and stops them when one comes (section 5.2).
+- `hoard_note_outside_write()`, after each write to what P or a mark's form reads, raises the campaign's count in `mark_outside_writes` unless the transaction is a hold's (section 5.8).
 - `hoard_files_gone()`, the mover and `image_files_gone` carry `pack_name`, so the sweep, the trash and the backup move or delete an image's pack with its three files.
-- `reveals_item_check` and `session_clues`' item check gain the two kinds, `reveals_mark_check` ties each kind to its one ID column, and foreign keys delete a history row and a checklist item with their pin or path. `item_shares` takes a pin as it takes a page or a note (section 5.9).
+- `reveals_item_check` and `session_clues`' item check gain the two kinds, `reveals_mark_check` ties each kind to its one ID column, and foreign keys with the campaign delete a history row and a checklist item with their pin or path. `item_shares` takes a pin as it takes a page or a note (section 5.9).
 - The catalog test checks each new definer, the no-scope test covers the three tables, and the policy-text test finds `hoard_can_write()` and the preview test in every write policy and no viewer function in any of them.
 
 ## 3. Settings
@@ -327,7 +422,7 @@ A cap counts only rows its asker reads, under the policies: a map's DM pins and 
 2. **Two writers on one pin.** The last write wins, as a cover's does, and each writer's card follows the `marks` that arrive. A write to a pin deleted meanwhile answers `404`, and the card closes with "That pin isn't here anymore."
 3. **A pin written while its target is hidden.** Both are holds on the one executor, so the pin's write reads the target after the hide or before it, never between, and the hide's recheck finds the pin either way.
 4. **A map replaced while a reader pans.** The `marks` that follow carry the new image's facts in `map`, the viewer swaps levels at its next frame, and pins keep their fractions.
-5. **A take-down and its owner's change.** Both take the map's lock. **Undo** puts the audience back only while the pin's `updated_at` is still the take-down's, so a change by its owner in between ends **Undo**, and the owner's sharing after it clears the mark.
+5. **A take-down and its owner's change.** Both take the map's lock. The take-down reads the clock once and sets `taken_down_at` and `updated_at` from that one value, since two reads differed in 4,239 of 200,000 rows in a review's probe. **Undo** puts the audience back only while the pin's `updated_at` is still the take-down's, so a change by its owner in between ends **Undo**, and the owner's sharing after it clears the mark. In the probe 2,000 rounds of take-down and **Undo** found the pin unchanged every time.
 6. **A leave and a pass.** The purge passes the leaver's pages, then their pins, in one transaction under the campaign's lock, and judges each pin's map after the pages have passed, so a pin on a map the leaver owned passes with it.
 7. **A map upload and the page's trash or a role change.** The upload holds its intake slot and checks the page's W again at its commit, as 4b's does, so a map set after its writer lost the page is refused `403 read_only`, and its image is swept 48 hours on.
 
@@ -383,7 +478,7 @@ A map's processing is one info line with the image's ID, its sizes, the pack's t
 
 | Requirement | Test | Suite |
 | --- | --- | --- |
-| Schema | Applies twice to a fresh database and once to milestone 7's, the format stays 1, the three tables' grants and policies and no others, each check (a pin's label or `had_target`, `linked` only on a DM pin with a link, `author` only with an owner, its owner never among its readers, the take-down columns together, a path's points), the column trigger, the reader-list trigger, the history trim by group, a campaign's deletion with a pin's map deleted first and with its target deleted first, and the catalog, no-scope and policy-text tests | integration |
+| Schema | Applies twice to a fresh database and once to milestone 7's, the format stays 1, the three tables' grants and policies and no others, each check (a pin's label or `had_target`, `linked` only on a DM pin with a link, `author` only with an owner, its owner never among its readers, the take-down columns together, `passed_at` only on a DM pin and only from the pass, a path's points), the keys with their campaign refusing another campaign's pin in history, checklist and shares, two pins' shares to one recipient, the column trigger, the reader-list trigger, the history trim by group, a campaign's deletion with a pin's map deleted first and with its target deleted first, the SQL this note gives extracted from it and applied whole, and the catalog, no-scope and policy-text tests | integration |
 | Map pipeline | Each format at 8,192 px and past it, turned, progressive, interlaced and transparent, answers after the three files and then makes a pack of the right levels and tiles in its steps, 2,048 px and under makes no pack, the header limits refuse as 4b's do, 32 MiB plus one byte answers `413`, a slow body `408`, the waiting originals' bounds `503 busy`, a live upload going before the next step, a crash, a restart and a backup at each step, 2 tries then `failed`, 24 hours then `failed`, `hoard_finish_pack()` with the image or its map use gone, reuse starting a job in place, an owned page's map making no pack, a cover's use and never a true cover for **Use the cover as the map**, and every output WebP without metadata | integration |
 | The pack's index | `readPackIndex()` refuses every count, offset and length past the file, fast-check over corrupted packs, and serves each tile's exact bytes | unit |
 | Serving tiles | A reader of the map use gets each tile, a reader of only a cover or body use of the image, a non-reader, a missing image, an old pack name, a pack not yet made, a tile outside the pack and another campaign's image get one `404` with `no-store`, the headers, a preview's `no-store` and its query refused elsewhere, and `images:read` | integration |
@@ -391,8 +486,9 @@ A map's processing is one info line with the image's ID, its sizes, the pack's t
 | Pins in the projection | fast-check builds campaigns with maps, DM and own pins of every audience, targets of every audience in and out of the trash and deleted, roles, promotions, departures and previews, and checks that each viewer's marks are exactly section 5.1's rule, that a writer who cannot read a target gets `{gone: true}`, that every pin a preview reads is one the DM reads without it, that P's owner clause equals `hoard_member_reads_page()` and the owner's own session for every member and map, and that no answer or message carries a hidden pin's ID, label, position, icon, target, title or count | integration |
 | Twins | Twin campaigns that differ only in hidden pins, paths, targets and their audiences answer every map route, `opened`, `marks`, **Linked from**, **Place on a map**'s list, history, **Who knows what** and the caps byte for byte alike for each Player and Viewer and for their previews | integration |
 | Live maps | The marks read under every role and preview and in the twins, a hide, an insert and a move between every two pages of a read, the buffer's rules, each row of section 5.8's table with `hoard_marks_affected()` naming every mark whose form changed for a view that kept its map, `reset` only to the views it names, the count and sum above 500 IDs, the 60-second check's parts and its mismatch, and the randomized test of section 6 with its named invariants | integration |
-| Writers | A DM pin only by a DM on a DM map, an own pin only by a Player or the map's owner, never by a Viewer, in a preview, in an archived campaign or on a map in the trash, a new target only one the writer reads, a writer moving, relabelling, unlinking and deleting a pin whose page they cannot read, a promoted DM keeping their pins, a Player made a Viewer writing none, `hoard_lock_page()` for a Player's own pin, a DM never changing an own pin, the take-down and its **Undo**, and no take-down of an only-me pin or one whose page the DM cannot read | integration |
+| Writers | A DM pin only by a DM on a DM map, an own pin only by a Player or the map's owner, never by a Viewer, in a preview, in an archived campaign or on a map in the trash, a new target only one the writer reads, a writer moving, relabelling, unlinking and deleting a pin whose page they cannot read, a promoted DM keeping their pins, a Player made a Viewer writing none, `hoard_lock_page()` whole, each of milestone 6's NW and S branches and 7b's, a promoted DM moving their own pin on a member's map, a note on another page, a preview and a map in the trash, a DM never changing an own pin, the take-down and its **Undo** in 2,000 rounds, no take-down of an only-me pin or one whose page the DM cannot read, and the DMs reading a promoted DM's own pin on a map a DM took down | integration |
 | Players' own pins | The four audiences, NR's preview rule inside the target test, `note_choices`, the caps over the maps the member reads, one pin a map for each page, no history, a map hidden from its owner taking their pins off every other screen, a deleted map taking them, and the links and confirm of section 5.4 with its twin | integration |
+| DM marks' bytes | A DM map's pins, paths and scale in its `dm_bytes` and an owned map's scale in its own, in a count, a recount and after a pass, each with twins where the party edits the map and where it does not, and a pass taking the DMs' budget past its limit | integration |
 | Scale, paths and travel | Distance invariant under the map's size, the SRD table's numbers for every pace and mode, every day and hour boundary and the 8-hour rest, a fast-check that a longer path never shows a shorter time, minutes under an hour, feet in minutes, the 6 significant digits at the schema's largest and smallest scales, segment sums, and a reader's answers carrying no scale point | unit, integration |
 | History and sessions | `reveals` rows for DM pins and paths and for a change of link, none for own pins, 600 pin changes leaving the page's own 500, **Save for Session 12** and its tick, `revealed`, **New for you** for a DM pin and a shared own pin, no entry for a pin shown by its page or map, and none in a preview | integration |
 | Duplicate, trash and deletion | **Duplicate**'s narrow copies and kept links, the trash and **Restore**, **Delete now** and the purge of a target with a labelled party pin on it, a map's deletion taking own pins, campaign and account deletion, and a departure with pins on the party's map, the leaver's own map and a chosen map, then the purge, passing only what section 5.10 says and bringing back nothing | integration |
@@ -459,7 +555,7 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-534. Others read an own pin only while its owner reads its map, judged by the owner's role now, and for 30 days after a leave the owner counts as reading the party's maps and their own.** Rejected: a pin left on a map its owner cannot open, whose owner could neither see nor delete it. The owner's role when the pin was placed, which hid a promoted DM's pins on chosen maps. Why: nobody's pin should stay where they cannot reach it, and it leaves one hint, named here: when a map is hidden from Bree, her pins leave everyone's screen at once, which tells Cal she lost the map. P reads the owner's role from two sets a statement, and a property test holds it equal to `hoard_member_reads_page()`.
 - **D-261222-535. Own pins count in no byte budget, their caps count only pins on maps their owner reads now, and they go with a deleted map.** Rejected: 256 bytes an own pin in its owner's budget, which moved when a map hidden from its owner was deleted and so told them of the deletion. Caps over every map, which would tell a member when a hidden map is deleted. Keeping own pins after their map's deletion, as milestone 6 keeps notes, with nowhere to show them. Why: the member sees a hidden map and a deleted one alike. The cost, named here: only a DM's hiding can leave a member past 1,000 stored own pins, 100 a map still holding, and operations.md records the most this allows.
 - **D-261222-536. At a seat's end a member's own pin passes to the DMs only when it is shared, not taken down, on a DMs' map its owner still reads after their own pages have passed, and linking nothing or a page the DMs read. The rest are deleted.** Rejected: passing every shared pin, which brought back pins that had left every screen and made DM pins on members' maps that no DM could write. Why: no pin comes back unshared, every pin left has a writer, and milestone 6's pages pass first so pins on the leaver's own maps follow them.
-- **D-261222-537. `hoard_lock_page()` admits, with no note named, a member who may place their own pin on the map.** Rejected: a lock of the map row by update, which a Player cannot take on a DM's map. Why: every pin write on one map runs in one order, and milestone 6's step already locks for a writer with no update right.
+- **D-261222-537. `hoard_lock_page()` keeps milestone 6's branches, NW with a note named and S with none, and admits too, with no note named, a member who may place their own pin on the map.** Rejected: a lock of the map row by update, which a Player cannot take on a DM's map. A 7b helper that dropped milestone 6's branches, which refused a promoted DM's own pin on a member's map (OPUS-27). Why: every pin write on one map runs in one order, and milestone 6's step already locks for a writer with no update right. Appendix E writes the helper whole and the probe tests every branch.
 - **D-261222-538. A change of a pin's link is a change of its audience, through the audience route, with a confirm that names only the pin's own audience.** Rejected: a link as an ordinary field, which widened a shared pin outside the audience module. A confirm naming who newly gains the pin, which told its writer who reads a page hidden from them. Why: who reads a pin follows its link, and the assurance case lets nobody learn a page's readers by a write.
 - **D-261222-539. A DM removes a member's shared pin by Take it down: it becomes its owner's Only me, marked, with Undo for the DM in the toast's seconds while it is unchanged.** Rejected: a hard delete, which destroyed a member's writing. Milestone 6's trash and a DM's later restore, which a pin, with no trash of its own, would need a second place for. Why: milestone 6's take-down keeps the item for its owner and away from everyone else, and these are its two named differences.
 - **D-261222-540. Deleting a pin commits at once, and Undo places it again with a new ID as Only you or Only me.** Rejected: a delayed delete, which kept the pin on Players' screens during the toast. Putting it back in its old audience, which would widen with no step. Why: history and checklist items go with the deleted pin, so the new one must start narrow.
@@ -482,6 +578,7 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-557. A device draws at most 64 tiles in the view and keeps at most 32 outside it, and a window that would need more draws the next coarser level.** Rejected: 96 tiles counting those in view, which a 5K or 6K screen passes at the base level, dropping tiles it shows. Why: a device's tile memory stays under about 96 MiB whatever its screen, and the coarser level is sharp enough on a screen that large.
 - **D-261222-558. In the viewer the arrow keys move the map under a center cross and Enter marks the point under it, for a pin, a path's point and the scale's two ends, and paths and the scale join the Pins list.** Rejected: keys only for pins, which left paths and the scale to a pointer. Why: every action on a map needs a keyboard path, as ux-pass.md's rules ask.
 - **D-261222-559. The browser tests add a WebKit project for the camera's math, the page's own zoom and the gesture guard, and a check on a real iPhone and Android phone is a step of the first release, not of a merge.** Rejected: Chromium alone, which never runs Safari's gesture events. A phone check before every merge, which no CI can run. Why: Safari is the phone browser the gestures target, and its engine runs in CI.
+- **D-261222-562. A DM map's pins, paths and scale count among its DMs' parts, `dm_bytes`, in every count, recount and pass, and an owned map's scale among its own.** Rejected: the map's own parts, which moved a DM map's marks into the party's row while the party edits it (ASTRA-23). Why: the marks are the DMs' parts as secrets are, and milestone 6 keeps the DMs' parts in their row whatever the party edits. A pass never refuses, so passed pins may put the DMs' budget past its limit, as milestone 6's passed parts do.
 
 ## Appendix A. Routes and messages
 
@@ -589,15 +686,16 @@ No line holds a label, a coordinate, an icon, a color, a target, a distance, a u
 
 ## Appendix E. The schema's security SQL
 
-Written out in full after section 1's tables. The probe applied section 1 and this appendix as the schema's owner to main's schema with milestone 6's R, and ran every row of section 5.1 and section 2's table as the app's role ([Appendix F](#appendix-f-measured-numbers)). RLS is enabled on each table, as on every campaign table, so the definer steps owned by the schema's owner pass it.
+Written out in full after section 1's tables. The probe extracted section 1's SQL and this appendix's from this note and applied all of it as the schema's owner to main's schema with milestone 6's R, its notes and shares and milestone 7's checklist, and ran every row of section 5.1 and section 2's table, and each check of section 12 that SQL decides, as the app's role ([Appendix F](#appendix-f-measured-numbers)). RLS is enabled on each table, as on every campaign table, so the definer steps owned by the schema's owner pass it.
 
 ```sql
 alter table map_scales enable row level security;
 alter table map_pins enable row level security;
 alter table map_paths enable row level security;
+alter table mark_outside_writes enable row level security;
 
 -- The members whose own pins others read on a map, by the owner's role: the campaign's DMs, and those who read
--- the party's maps, its Players, Viewers and, for the 30 days after a leave, those who left. Each is one set a
+-- the party's maps, its Players, Viewers and those whose seat a departure's row still holds. Each is one set a
 -- statement, so P reads an owner's role from a hashed set, never once a row.
 create or replace function hoard_map_dms() returns setof uuid language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
@@ -607,8 +705,7 @@ create or replace function hoard_map_party() returns setof uuid language sql sta
   as $$ select account_id from public.campaign_members
          where campaign_id = public.hoard_campaign_id() and role in ('player', 'viewer')
         union all
-        select account_id from public.page_owner_departures
-         where campaign_id = public.hoard_campaign_id() and freed_at is null and departed_at > now() - interval '30 days' $$;
+        select account_id from public.page_owner_departures where campaign_id = public.hoard_campaign_id() $$;
 
 -- Whether a member reads a page, R as that member's own session reads it with no preview: the definer steps below
 -- and the property test that P's owner clause matches it read this.
@@ -619,11 +716,10 @@ create or replace function hoard_member_reads_page(account uuid, page uuid) retu
       left join public.campaign_members cm on cm.campaign_id = m.campaign_id and cm.account_id = account
      where m.campaign_id = public.hoard_campaign_id() and m.id = page
        and (m.owner_id = account
-         or (cm.role = 'dm' and m.audience <> 'author' and (m.owner_id is null or m.trashed_at is null))
+         or (cm.role = 'dm' and m.audience <> 'author' and (m.owner_id is null or m.trashed_at is null or m.taken_down_at is not null))
          or (m.trashed_at is null and m.audience = 'party'
              and (cm.role in ('player', 'viewer')
-                  or exists (select 1 from public.page_owner_departures d where d.campaign_id = m.campaign_id and d.account_id = account
-                               and d.freed_at is null and d.departed_at > now() - interval '30 days')))
+                  or exists (select 1 from public.page_owner_departures d where d.campaign_id = m.campaign_id and d.account_id = account)))
          or (m.trashed_at is null and m.audience = 'chosen' and cm.role = 'player' and account = any (m.readers)))) $$;
 
 -- P. The map under the pages policies, its owner still reading it for an own pin, then its writers, or its target
@@ -633,7 +729,7 @@ create policy map_pins_read on map_pins for select using (
   campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages m where m.campaign_id = map_pins.campaign_id and m.id = map_pins.page_id
                 and (map_pins.owner_id is null or m.owner_id = map_pins.owner_id
-                  or (m.audience <> 'author' and (m.owner_id is null or m.trashed_at is null)
+                  or (m.audience <> 'author' and (m.owner_id is null or m.trashed_at is null or m.taken_down_at is not null)
                       and map_pins.owner_id in (select hoard_map_dms()))
                   or (m.trashed_at is null and m.audience = 'party' and map_pins.owner_id in (select hoard_map_party()))
                   or (m.trashed_at is null and m.audience = 'chosen' and map_pins.owner_id = any (m.readers))))
@@ -679,8 +775,8 @@ create policy map_pins_delete on map_pins for delete using (
 
 -- A new target must be one the writer reads now. A target kept, cleared or cleared by its page's deletion passes,
 -- so a writer moves, relabels, unlinks and deletes a pin whose page they no longer read. Only the take-down steps
--- set the mark, and its owner's sharing clears it. Runs as invoker, and passes at once for the table's owner, so
--- the foreign key's action and the definer steps pass.
+-- set the mark and only the pass sets passed_at, and its owner's sharing clears the mark. Runs as invoker, and
+-- passes at once for the table's owner, so the foreign key's action and the definer steps pass.
 create or replace function hoard_map_pin_columns() returns trigger language plpgsql
   set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -692,8 +788,9 @@ begin
     raise exception 'that page is not available to link' using errcode = 'check_violation', constraint = 'map_pins_target_readable';
   end if;
   if tg_op = 'INSERT' then
-    if new.taken_down_at is not null or new.down_audience is not null or cardinality(new.down_readers) > 0 then
-      raise exception 'only the take-down step marks a pin' using errcode = 'insufficient_privilege';
+    if new.taken_down_at is not null or new.down_audience is not null or cardinality(new.down_readers) > 0
+       or new.passed_at is not null then
+      raise exception 'only the take-down step and the pass mark a pin' using errcode = 'insufficient_privilege';
     end if;
   elsif old.taken_down_at is not null and new.audience <> 'author' then
     new.taken_down_at := null;
@@ -744,26 +841,53 @@ create policy map_scales_make on map_scales for all using (
                 and ((m.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or m.owner_id = (select hoard_account_id()))));
 
--- The map's row lock, milestone 6's hoard_lock_page() with one more writer: with no note, a member who may place
--- their own pin on the map (a Player or its owner who reads it and writes, with no preview) also takes it. Shown
--- here with that branch and the DMs' alone: milestone 6's function keeps the rest.
+-- The count the 60-second check reads on the campaign's executor, its own campaign's row alone.
+drop policy if exists mark_outside_writes_read on mark_outside_writes;
+create policy mark_outside_writes_read on mark_outside_writes for select using (campaign_id = (select hoard_campaign_id()));
+
+-- The page's row lock, milestone 6's hoard_lock_page() whole, with 7b's branch. It refuses an asker with no seat,
+-- who cannot write or is in a preview. With a note named, it admits milestone 6's NW of that note on this page:
+-- its author, any DM once it passed to the DMs, or a DM or Player while the party edits it on a party page outside
+-- the trash. With no note, it admits S of the page, a DM on a DMs' page or on an owned page the DMs read outside
+-- the trash, which takes in a promoted DM's own pin on a member's map, and 7b's writer of an own pin: a Player or
+-- the map's owner who reads it outside the trash.
 create or replace function hoard_lock_page(page uuid, note uuid) returns boolean language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
+  me uuid := public.hoard_account_id();
   role text := public.hoard_role(public.hoard_campaign_id());
   m record;
+  n record;
 begin
-  if note is not null or not public.hoard_can_write() or public.hoard_preview() <> '' then return false; end if;
-  select owner_id, trashed_at into m from public.pages where campaign_id = public.hoard_campaign_id() and id = page;
-  if not found or m.trashed_at is not null then return false; end if;
-  if not ((role = 'dm' and m.owner_id is null)
-          or ((role = 'player' or m.owner_id = public.hoard_account_id())
-              and public.hoard_member_reads_page(public.hoard_account_id(), page))) then
+  if me is null or role is null or not public.hoard_can_write() or public.hoard_preview() <> '' then
+    return false;
+  end if;
+  select owner_id, audience, trashed_at into m from public.pages where campaign_id = public.hoard_campaign_id() and id = page;
+  if not found then return false; end if;
+  if note is not null then
+    select author_id, audience, trashed_at, party_edits into n from public.page_notes
+     where campaign_id = public.hoard_campaign_id() and id = note and page_id = page;
+    if not found or not (n.author_id is not distinct from me or (n.author_id is null and role = 'dm')
+                         or (n.party_edits and m.audience = 'party' and m.trashed_at is null and role in ('dm', 'player'))) then
+      return false;
+    end if;
+  elsif not ((role = 'dm' and (m.owner_id is null or (m.audience <> 'author' and m.trashed_at is null)))
+             or (m.trashed_at is null and (role = 'player' or m.owner_id is not distinct from me)
+                 and public.hoard_member_reads_page(me, page))) then
     return false;
   end if;
   perform 1 from public.pages where campaign_id = public.hoard_campaign_id() and id = page for no key update;
   return true;
 end $$;
+
+-- The owners of the shared own pins on a map who read it, as the caller's transaction sees it. A hold that changes
+-- a map's audience, readers or trash reads it before and after its write in the same transaction (section 5.8).
+create or replace function hoard_map_owners(map uuid) returns setof uuid language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select o.owner_id from (select distinct p.owner_id from public.map_pins p
+                                 where p.campaign_id = public.hoard_campaign_id() and p.page_id = map
+                                   and p.owner_id is not null and p.audience <> 'author') o
+         where public.hoard_member_reads_page(o.owner_id, map) $$;
 
 -- Whether a DM, as themselves, reads an own pin now: P's DM branch with no policy, for the take-down step.
 create or replace function hoard_dm_reads_pin(pin uuid) returns boolean language sql stable security definer
@@ -771,18 +895,20 @@ create or replace function hoard_dm_reads_pin(pin uuid) returns boolean language
   as $$ select exists (
     select 1 from public.map_pins p join public.pages m on m.campaign_id = p.campaign_id and m.id = p.page_id
      where p.campaign_id = public.hoard_campaign_id() and p.id = pin and p.owner_id is not null and p.audience <> 'author'
-       and m.audience <> 'author' and (m.owner_id is null or m.trashed_at is null)
+       and m.audience <> 'author' and (m.owner_id is null or m.trashed_at is null or m.taken_down_at is not null)
        and public.hoard_member_reads_page(p.owner_id, p.page_id)
        and (not p.had_target
             or exists (select 1 from public.pages t where t.campaign_id = p.campaign_id and t.id = p.target_id
-                         and t.audience <> 'author' and (t.owner_id is null or t.trashed_at is null)))) $$;
+                         and t.audience <> 'author' and (t.owner_id is null or t.trashed_at is null or t.taken_down_at is not null)))) $$;
 
 -- Take it down: a DM who writes and reads a member's shared pin makes it its owner's Only me, marked, keeping its
--- audience for Undo. Undo, in the toast's seconds, puts the audience back while the pin is unchanged.
+-- audience for Undo. Undo, in the toast's seconds, puts the audience back while the pin is unchanged, which the
+-- one time both columns take tells.
 create or replace function hoard_take_down_pin(pin uuid) returns boolean language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   map uuid;
+  at timestamptz;
 begin
   if public.hoard_role(public.hoard_campaign_id()) is distinct from 'dm' or not public.hoard_can_write()
      or public.hoard_preview() <> '' then
@@ -792,9 +918,10 @@ begin
   if not found then return false; end if;
   perform 1 from public.pages where campaign_id = public.hoard_campaign_id() and id = map for no key update;
   if not public.hoard_dm_reads_pin(pin) then return false; end if;
+  at := clock_timestamp();
   update public.map_pins
      set down_audience = audience, down_readers = readers, audience = 'author', readers = '{}',
-         taken_down_at = clock_timestamp(), updated_at = clock_timestamp()
+         taken_down_at = at, updated_at = at
    where id = pin;
   return true;
 end $$;
@@ -830,6 +957,9 @@ end $$;
 create or replace function hoard_forget_map_reader() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if tg_relid is distinct from 'public.campaign_members'::regclass then
+    raise exception 'hoard_forget_map_reader() runs only as the trigger on campaign_members' using errcode = 'insufficient_privilege';
+  end if;
   if old.role is distinct from 'player' or (tg_op = 'UPDATE' and new.role = 'player')
      or not exists (select 1 from public.campaigns where id = old.campaign_id) then
     return null;
@@ -892,16 +1022,19 @@ begin
   return null;
 end $$;
 
--- hoard_pass_to_dms()'s branch for pins, run after the leaver's pages have passed: a pin passes as a DM pin, in
--- the audience it had, only while it sits on a DMs' map its owner still reads (P's owner clause, the leaver's own
--- maps that just passed counting as theirs), is shared, not taken down, and links nothing or a page the DMs read.
--- Every other pin of theirs is deleted. `own_maps` are the maps that were the leaver's before this call.
+-- hoard_pass_to_dms()'s branch for pins, run in the transaction that ends the seat, after the leaver's pages have
+-- passed: a pin passes as a DM pin, in the audience it had, only while it sits on a DMs' map its owner still reads
+-- (P's owner clause, the leaver's own maps that just passed counting as theirs), is shared, not taken down, and links
+-- nothing or a page the DMs read. Every other pin of theirs is deleted. `own_maps` are the maps that were the
+-- leaver's before this call. A seat's end is a departure's row deleted, the member long gone from campaign_members,
+-- or an account's deletion, the member still in it.
 create or replace function hoard_pass_map_pins(c uuid, account uuid, own_maps uuid[], mode text)
   returns table (passed int, deleted int) language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   n_passed int;
   n_deleted int;
+  at timestamptz := clock_timestamp();
 begin
   if mode not in ('departure', 'account') then raise exception 'mode is departure or account'; end if;
   with passing as (
@@ -915,10 +1048,10 @@ begin
          or (mode = 'account' and m.trashed_at is null and m.audience = 'chosen' and account = any (m.readers)))
        and (not p.had_target
             or exists (select 1 from public.pages t where t.campaign_id = c and t.id = p.target_id
-                         and t.audience <> 'author' and (t.owner_id is null or t.trashed_at is null)))
+                         and t.audience <> 'author' and (t.owner_id is null or t.trashed_at is null or t.taken_down_at is not null)))
   ), moved as (
     update public.map_pins p
-       set owner_id = null, updated_at = clock_timestamp()
+       set owner_id = null, passed_at = at, updated_at = at
       from passing where p.id = passing.id
     returning p.id
   )
@@ -928,23 +1061,153 @@ begin
   return query select n_passed, n_deleted;
 end $$;
 
--- The marks a hold can change on the maps open on sockets (section 5.8), read before the hold's transaction and
--- after its commit with no policy. The hold names what its write touches: `pages` whose readers, trash or real name
--- change (a map among them), `accounts` that leave, are removed or change role, and the pins and paths it writes.
--- For the purge, `pages` are the pages it will delete and `accounts` the departures it will pass, read before it.
+-- The join's term for passed pins (section 7): true while the campaign holds more than 5,000, read after the pass a
+-- freed seat's rejoin runs first, so the join answers 409 campaign_storage. It reads at most 5,001 index rows.
+create or replace function hoard_map_passed_full(c uuid) returns boolean language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select exists (select 1 from public.map_pins where campaign_id = c and passed_at is not null offset 5000) $$;
+
+-- The marks a hold can change on the maps open on sockets (section 5.8), read before the hold's transaction with no
+-- policy. The hold names what its write touches: `pages` whose readers, trash or shown name change, `accounts` that
+-- leave, are removed or change role, and the pins and paths it writes. A reader list's change shows in a form only
+-- when it empties, since no form names a reader, so only the lists of that account alone count. For the purge,
+-- `pages` are the pages it will delete and `accounts` the departures it will pass, read before it. A map's own
+-- audience, readers or trash are hoard_map_owners()'s.
 create or replace function hoard_marks_affected(open_maps uuid[], pages uuid[], accounts uuid[], marks uuid[])
   returns table (map uuid, kind text, id uuid) language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
   as $$ select p.page_id, 'pin', p.id from public.map_pins p
          where p.campaign_id = public.hoard_campaign_id() and p.page_id = any (open_maps)
-           and (p.id = any (marks) or p.target_id = any (pages)
-             or (p.owner_id is not null and (p.page_id = any (pages) or p.owner_id = any (accounts)))
-             or (cardinality(p.readers) > 0 and p.readers && accounts)
-             or (cardinality(p.down_readers) > 0 and p.down_readers && accounts))
+           and (p.id = any (marks) or p.target_id = any (pages) or p.owner_id = any (accounts)
+             or (cardinality(p.readers) = 1 and p.readers <@ accounts))
         union all
         select a.page_id, 'path', a.id from public.map_paths a
          where a.campaign_id = public.hoard_campaign_id() and a.page_id = any (open_maps)
-           and (a.id = any (marks) or (cardinality(a.readers) > 0 and a.readers && accounts)) $$;
+           and (a.id = any (marks) or (cardinality(a.readers) = 1 and a.readers <@ accounts)) $$;
+
+-- A write no hold made to what P or a mark's form reads raises its campaign's count, which the 60-second check reads
+-- on the executor (section 5.8). Every hold's transaction sets hoard.hold, so a hold never moves it, and a write whose
+-- route forgot its hold moves it. A page's columns count only while the page holds marks or a pin links it, and a
+-- campaign being deleted counts nothing.
+create or replace function hoard_note_outside_write() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  r record;
+  page uuid;
+begin
+  if coalesce(current_setting('hoard.hold', true), '') <> '' then
+    return null;
+  end if;
+  if tg_op = 'DELETE' then
+    r := old;
+  else
+    r := new;
+  end if;
+  if tg_table_name = 'users' then
+    insert into public.mark_outside_writes as w (campaign_id, writes)
+      select distinct p.campaign_id, 1 from public.map_pins p where p.owner_id = r.id
+      on conflict (campaign_id) do update set writes = w.writes + 1;
+    return null;
+  end if;
+  if tg_table_name = 'pages' then
+    page := r.id;
+  elsif tg_table_name = 'page_true_values' then
+    if r.part <> 'title' then return null; end if;
+    page := r.page_id;
+  elsif tg_table_name = 'asset_uses' then
+    if r.part not in ('cover', 'true_cover') then return null; end if;
+    page := r.page_id;
+  end if;
+  if page is not null
+     and not (exists (select 1 from public.map_pins where target_id = page)
+              or exists (select 1 from public.map_pins where page_id = page)
+              or exists (select 1 from public.map_paths where page_id = page)
+              or exists (select 1 from public.map_scales where page_id = page)) then
+    return null;
+  end if;
+  if not exists (select 1 from public.campaigns where id = r.campaign_id) then
+    return null;
+  end if;
+  insert into public.mark_outside_writes as w (campaign_id, writes) values (r.campaign_id, 1)
+    on conflict (campaign_id) do update set writes = w.writes + 1;
+  return null;
+end $$;
+do $$
+declare
+  t record;
+begin
+  for t in select * from (values
+      ('map_pins', 'insert or update or delete'), ('map_paths', 'insert or update or delete'),
+      ('map_scales', 'insert or update or delete'),
+      ('pages', 'update of owner_id, audience, readers, trashed_at, taken_down_at, title, type'),
+      ('page_true_values', 'insert or update or delete'), ('asset_uses', 'insert or update or delete'),
+      ('campaign_members', 'insert or update of role or delete'), ('page_owner_departures', 'insert or delete'),
+      ('users', 'update of display_name')) as v (tab, events) loop
+    execute format('drop trigger if exists %I on %I', t.tab || '_outside_write', t.tab);
+    execute format('create trigger %I after %s on %I for each row execute function hoard_note_outside_write()',
+                   t.tab || '_outside_write', t.events, t.tab);
+  end loop;
+end $$;
+
+-- A pending pack waits for a DMs' page that uses its image as the map. The last such use gone starts its 10 minutes,
+-- and a new one stops them (section 5.2).
+create or replace function hoard_map_use_moved() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  image uuid := case when tg_op = 'DELETE' then old.asset_id else new.asset_id end;
+begin
+  if tg_relid is distinct from 'public.asset_uses'::regclass then
+    raise exception 'hoard_map_use_moved() runs only as the trigger on asset_uses' using errcode = 'insufficient_privilege';
+  end if;
+  if (case when tg_op = 'DELETE' then old.part else new.part end) <> 'map' then
+    return null;
+  end if;
+  update public.assets a
+     set pack_unused_since = case
+           when exists (select 1 from public.asset_uses u join public.pages g on g.campaign_id = u.campaign_id and g.id = u.page_id
+                         where u.asset_id = a.id and u.part = 'map' and g.owner_id is null) then null
+           else coalesce(a.pack_unused_since, clock_timestamp()) end
+   where a.id = image and a.pack_state = 'pending';
+  return null;
+end $$;
+drop trigger if exists asset_use_map_moved on asset_uses;
+create trigger asset_use_map_moved after insert or delete on asset_uses for each row execute function hoard_map_use_moved();
+
+-- The pack job's end, run by the server with no account, in the transaction that deletes the original before it
+-- commits. Under the image's row lock it records a made pack within the DMs' image budget, or else a failure, only
+-- while the image is pending, and answers the state it leaves: 'made', 'failed', 'already_made', 'already_failed'
+-- or 'gone'. A failure names its reason, 'space' when the pack did not fit.
+create or replace function hoard_finish_pack(image uuid, pack text, size int, budget bigint, failure text)
+  returns text language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a record;
+  counted bigint;
+begin
+  if public.hoard_account_id() is not null or image is null or (pack is null) = (failure is null)
+     or (pack is not null and (size is null or size <= 0 or budget is null)) then
+    raise exception 'hoard_finish_pack() takes a made pack or a failure, with no account' using errcode = 'insufficient_privilege';
+  end if;
+  select campaign_id, owner_id, pack_state into a from public.assets where id = image for update;
+  if not found then return 'gone'; end if;
+  if a.pack_state = 'made' then return 'already_made'; end if;
+  if a.pack_state is distinct from 'pending' then return 'already_failed'; end if;
+  if pack is not null then
+    counted := ((size + 4095) / 4096) * 4096;
+    if coalesce((select bytes from public.image_bytes where campaign_id = a.campaign_id and owner_id is null for update), 0)
+       + counted <= budget then
+      update public.assets
+         set pack_state = 'made', pack_name = pack, pack_bytes = size, bytes = bytes + counted,
+             pack_since = null, pack_unused_since = null
+       where id = image;
+      return 'made';
+    end if;
+    failure := 'space';
+  end if;
+  update public.assets
+     set pack_state = 'failed', pack_error = failure, pack_since = null, pack_unused_since = null
+   where id = image;
+  return 'failed';
+end $$;
 
 -- The app's grants, by the role's name as db/schema.sql gives them. Trigger functions take none.
 do $$
@@ -952,19 +1215,23 @@ declare
   app text := current_setting('hoard.app_role');
   f text;
 begin
-  execute format('revoke all on map_scales, map_pins, map_paths from %I', app);
+  execute format('revoke all on map_scales, map_pins, map_paths, mark_outside_writes from %I', app);
   execute format('grant select, insert, delete on map_scales, map_pins, map_paths to %I', app);
+  execute format('grant select on mark_outside_writes to %I', app);
   execute format('grant update (ax, ay, bx, by, distance, unit, updated_at) on map_scales to %I', app);
   execute format('grant update (audience, readers, target_id, had_target, label, icon, color, x, y, updated_at) on map_pins to %I', app);
   execute format('grant update (audience, readers, label, color, line, points, updated_at) on map_paths to %I', app);
   execute format('grant insert (pin_id, path_id, link_changed) on reveals to %I', app);
   foreach f in array array['hoard_lock_page(uuid, uuid)', 'hoard_take_down_pin(uuid)', 'hoard_undo_take_down_pin(uuid)',
-                           'hoard_map_dms()', 'hoard_map_party()', 'hoard_marks_affected(uuid[], uuid[], uuid[], uuid[])'] loop
+                           'hoard_map_dms()', 'hoard_map_party()', 'hoard_map_owners(uuid)',
+                           'hoard_marks_affected(uuid[], uuid[], uuid[], uuid[])',
+                           'hoard_finish_pack(uuid, text, int, bigint, text)'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
-  foreach f in array array['hoard_member_reads_page(uuid, uuid)', 'hoard_dm_reads_pin(uuid)',
-                           'hoard_pass_map_pins(uuid, uuid, uuid[], text)', 'hoard_map_pin_columns()', 'hoard_forget_map_reader()'] loop
+  foreach f in array array['hoard_member_reads_page(uuid, uuid)', 'hoard_dm_reads_pin(uuid)', 'hoard_map_passed_full(uuid)',
+                           'hoard_pass_map_pins(uuid, uuid, uuid[], text)', 'hoard_map_pin_columns()', 'hoard_forget_map_reader()',
+                           'hoard_note_outside_write()', 'hoard_map_use_moved()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
 end $$;
