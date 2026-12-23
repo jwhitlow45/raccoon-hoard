@@ -369,7 +369,7 @@ describe("screens", () => {
         // A mention, the menu and a preview at Session one.
         await page.goto(`${server.origin}/c/${campaign.id}/pages/${home.id}`);
         // The editor's own view of each mention, once it has taken over from the body drawn without it.
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await page.locator(".hoard-editor .hoard-mention-link").first().waitFor();
         await coversLoaded(page, ".hoard-editor .hoard-mention-cover");
         const lines = await page.locator(".hoard-editor p").evaluateAll((els) => els.slice(0, 2).map((el) => (el as unknown as El).getBoundingClientRect().height));
@@ -561,7 +561,7 @@ describe("Add a cover, Move, Description and Undo", () => {
       await savedBody(dm, campaign.id, made.id, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "The harbor." }] }, { type: "image", attrs: { asset: harbor.id, alt: "The harbor at dusk" } }] });
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await press(size, await addCover(page, size));
         const add = sheet(page, "Add a cover");
         await add.getByRole("button", { name: "Choose a picture" }).waitFor();
@@ -717,7 +717,7 @@ describe("offline, a paste, a refusal and a preview", () => {
     await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${made.id}/audience`, { audience: "chosen", readers: [await accountId(bree)] });
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await context.setOffline(true);
       const add = await addCover(page, LAPTOP);
       assert.equal(await add.getAttribute("aria-disabled"), "true");
@@ -840,7 +840,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
       const { dm, campaignId, pageId } = await pageWithPicture();
       const { context, page } = await open(size, `/c/${campaignId}/pages/${pageId}`, dm);
       try {
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await press(size, await addCover(page, size));
         await press(size, sheet(page, "Add a cover").getByRole("button", { name: "The harbor at dusk" }));
         const move = sheet(page, "Move");
@@ -884,7 +884,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     const { dm, campaignId, pageId } = await pageWithPicture();
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       // The browser draws a picture before it goes, a step no abort reaches: picture A's drawing waits for the test.
       await page.evaluate(() => {
         const w = globalThis as unknown as Record<string, unknown> & { createImageBitmap: (...a: unknown[]) => Promise<unknown>; File: new () => unknown };
@@ -953,7 +953,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
       const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${archive.id}`, dm);
       try {
         const editor = page.getByRole("textbox", { name: "Page text" });
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await editor.locator(".hoard-image-picture").click();
         html = await editor.evaluate((el) => {
           const dom = globalThis as unknown as { DataTransfer: new () => { getData(t: string): string }; ClipboardEvent: new (t: string, i: object) => unknown };
@@ -970,7 +970,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     // A tab of its own, so the chart's file is in no cache and its read waits for the test.
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${docks.id}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const read = held();
       let reads = 0;
       await page.route(`**/images/${chart.id}/full*`, async (route) => {
@@ -1014,7 +1014,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     const { dm, campaignId, pageId } = await pageWithPicture();
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       await sheet(page, "Add a cover").getByRole("button", { name: "The harbor at dusk" }).click();
       const move = sheet(page, "Move");
@@ -1064,7 +1064,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     await setCover(dm, campaignId, pageId, { image: picture.id, x: 0.5, y: 0.5, description: "" });
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       // The page reads again as its tab shows again, as after a change made elsewhere.
       const readAgain = async () => {
         const read = page.waitForResponse((res) => res.request().method() === "GET" && new URL(res.url()).pathname.endsWith(`/pages/${pageId}`));
@@ -1102,7 +1102,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     const { dm, campaignId, pageId } = await pageWithPicture();
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const tabTo = async (name: string) => {
         for (let i = 0; i < 12 && (await focused(page)) !== name; i++) await page.keyboard.press("Tab");
         assert.equal(await focused(page), name);
@@ -1167,7 +1167,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     // test lets it go.
     const late = held();
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const menu = await coverMenu(page, LAPTOP);
       await menu.getByRole("button", { name: "Remove cover" }).focus();
       // The page's reads answered from the removal on: its own read, then the one Undo queues.
@@ -1230,7 +1230,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     const { dm, campaignId, pageId } = await pageWithPicture();
     const { context, page } = await open(LAPTOP, `/c/${campaignId}/pages/${pageId}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       await sheet(page, "Add a cover").getByRole("button", { name: "The harbor at dusk" }).click();
       const move = sheet(page, "Move");
@@ -1293,7 +1293,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
 
       // Move with a picture 2,048 px wide and 1 tall, then one 1 wide and 2,048 tall.
       await page.goto(`${server.origin}/c/${campaign.id}/pages/${thin.id}`);
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       for (const [w, h] of [[2_048, 1], [1, 2_048]] as const) {
         const opened = page.getByRole("button", { name: "Cover", exact: true });
         if (await opened.count()) await (await coverMenu(page, PHONE)).getByRole("button", { name: "Change cover" }).tap();
@@ -1339,7 +1339,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     assert.equal(res.status, 200);
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${log.id}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const link = page.locator(".hoard-editor .hoard-mention-link").first();
       await link.waitFor();
       const card = page.getByRole("tooltip");
@@ -1403,7 +1403,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
       assert.equal(await row.locator("img[data-cover]").count(), 0, "the row keeps its slot with the type's mark");
 
       await page.goto(`${server.origin}/c/${campaign.id}/pages/${log.id}`);
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const mentioned = page.locator(".hoard-editor .hoard-mention-link");
       await mentioned.nth(1).waitFor();
       await waitFor("the mentions as words", async () => (await page.locator(".hoard-editor .hoard-mention-cover").count()) === 0 || null);
@@ -1442,7 +1442,7 @@ describe("flows end to end", () => {
     const breeTab = await open(PHONE, `/c/${campaign.id}`, bree);
     try {
       const page = ash.page;
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       await sheet(page, "Add a cover").locator('input[type="file"]').setInputFiles({ name: "mira.png", mimeType: "image/png", buffer: await quarters(800, 1000) });
       const move = sheet(page, "Move");
@@ -1485,7 +1485,7 @@ describe("flows end to end", () => {
 
       // The Docks: its body's picture becomes its banner.
       await page.goto(`${server.origin}/c/${campaign.id}/pages/${docks.id}`);
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       await sheet(page, "Add a cover").getByRole("button", { name: "The quay at noon" }).click();
       const bannerMove = sheet(page, "Move");
@@ -1502,7 +1502,7 @@ describe("flows end to end", () => {
         await waitFor(`${who}'s banner`, async () => /[?&]preview=/.test((await headerCover(page).locator("img").getAttribute("src").catch(() => null)) ?? "") || null);
         assert.equal(await page.getByRole("button", { name: "Cover", exact: true }).count(), 0);
         await page.goto(`${server.origin}/c/${campaign.id}/pages/${docks.id}`);
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       }
 
       // A Map shows the picture whole, and its copy keeps the cover.
@@ -1524,7 +1524,7 @@ describe("flows end to end", () => {
       // Bree gives her own Character a portrait.
       const hers = await newPage(bree, campaign.id, "Wren Hollow", "character");
       await b.goto(`${server.origin}/c/${campaign.id}/pages/${hers.id}`);
-      await b.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await b.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await press(PHONE, await addCover(b, PHONE));
       await sheet(b, "Add a cover").locator('input[type="file"]').setInputFiles({ name: "wren.png", mimeType: "image/png", buffer: await quarters(600, 600) });
       const hersMove = sheet(b, "Move");
@@ -1569,7 +1569,7 @@ describe("a cover from its address", () => {
       if (!req.url().startsWith(server.origin) && !req.url().startsWith("data:") && !req.url().startsWith("blob:")) outside.push(req.url());
     });
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       const add = sheet(page, "Add a cover");
       const field = add.getByLabel("Paste a picture's address");
@@ -1613,7 +1613,7 @@ describe("a cover from its address", () => {
     const harbor = stub.picture("pictures.example.com", "/harbor-busy.png", await quarters(1200, 400));
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       const add = sheet(page, "Add a cover");
       // The first fetch meets a busy server, as when an earlier fetch still holds the account's one slot.
@@ -1646,7 +1646,7 @@ describe("a cover from its address", () => {
     const other = stub.picture("pictures.example.com", "/mira-field.png", await quarters(500, 700));
     const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${made.id}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await press(PHONE, await addCover(page, PHONE));
       const add = sheet(page, "Add a cover");
       await add.getByRole("button", { name: "Choose a picture" }).waitFor();
@@ -1703,7 +1703,7 @@ describe("a cover with adding images by address turned off", () => {
     const docks = stub.picture("pictures.example.com", "/docks-off.png", await quarters(1200, 400));
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
     try {
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       const add = sheet(page, "Add a cover");
       await add.getByRole("button", { name: "Choose a picture" }).waitFor();

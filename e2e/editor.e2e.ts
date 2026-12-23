@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Keyboard, Page } from "playwright-core";
+import type { Browser, BrowserContext, Keyboard, Locator, Page } from "playwright-core";
 import { BODY_MAX_BYTES, checkBody } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
@@ -749,6 +749,8 @@ describe("read only", () => {
         await editorOf(page).tap();
         await page.keyboard.type("/");
         assert.equal(await page.getByRole("listbox", { name: "Blocks" }).count(), 0, name);
+        // A phone's bar comes with the cursor, so a tap on the text has to bring none.
+        assert.equal(await page.getByRole("toolbar", { name: "Formatting" }).count(), 0, name);
         await layoutOk(page, PHONE, `read-only-${name}`);
         await clean(page);
       } finally {
@@ -2292,7 +2294,7 @@ async function barOverflow(page: Page): Promise<string[]> {
 }
 
 describe("the bar in view", () => {
-  test("the bar's buttons wrap rather than scroll sideways, the bar stays at the window's top as a long page scrolls, a phone's text stays under the finger as the bar moves above the keyboard, and typing never leaves the cursor under the bar", async () => {
+  test("the bar's buttons wrap rather than scroll sideways, the bar stays at the window's top as a long page scrolls, a phone's text stays under the finger as the bar comes over the keyboard, and typing never leaves the cursor under the bar", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Saltmere");
@@ -2303,29 +2305,31 @@ describe("the bar in view", () => {
         const text = editorOf(page);
         await text.getByText("Paragraph 120.").waitFor();
         // The text shows read only until the editor takes the page's lock, and the bar comes with the editing.
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         const bar = page.getByRole("toolbar", { name: "Formatting" });
-        await bar.waitFor();
-        assert.deepEqual(await barOverflow(page), [], `the bar at ${size.width} px`);
-        await layoutOk(page, size, "bar-long-page");
-        await page.evaluate(() => (globalThis as unknown as Scroller).scrollBy(0, 1200));
-        await waitFor("the page scrolled", () => page.evaluate(() => (globalThis as unknown as Scroller).scrollY >= 1200));
-        const stuck = await bar.boundingBox();
-        assert.ok(stuck && Math.abs(stuck.y) <= 1, `the bar sticks to the window's top at ${size.width} px (${stuck?.y})`);
-        await shots.take(page, `bar-scrolled-${size.width}`, { fullPage: false });
         if (size.phone) {
-          await page.evaluate(() => (globalThis as unknown as Scroller).scrollTo(0, 0));
+          assert.equal(await bar.count(), 0, "a phone's bar comes with the cursor");
           const tapped = text.getByText("Paragraph 3.");
           const before = await tapped.boundingBox();
           await tapped.tap();
           await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
           const after = await tapped.boundingBox();
+          await layoutOk(page, size, "bar-long-page");
           // A focus ring reaches 4 px past its button, and the window's edge would cut it.
-          const rows = await Promise.all((await bar.locator("> div:first-child > :is(button, select)").all()).map((l) => l.boundingBox()));
-          assert.ok(rows.every((b) => b!.x >= 4 && b!.x + b!.width <= size.width - 4), `the floating bar leaves room for a focus ring at ${size.width} px (PS-06): ${JSON.stringify(rows.map((b) => b!.x))}`);
+          const rows = await Promise.all((await page.locator(BAR_ICONS).all()).map((l) => l.boundingBox()));
+          assert.ok(rows.length > BAR_NAMES.length && rows.every((b) => b!.x >= 4 && b!.x + b!.width <= size.width - 4), `the floating bar leaves room for a focus ring at ${size.width} px (PS-06): ${JSON.stringify(rows.map((b) => b!.x))}`);
           assert.ok(before && after && Math.abs(after.y - before.y) <= 1, `the tapped text stays put at ${size.width} px (${before?.y} then ${after?.y})`);
         } else {
+          await bar.waitFor();
+          await layoutOk(page, size, "bar-long-page");
+          await page.evaluate(() => (globalThis as unknown as Scroller).scrollBy(0, 1200));
+          await waitFor("the page scrolled", () => page.evaluate(() => (globalThis as unknown as Scroller).scrollY >= 1200));
+          const stuck = await bar.boundingBox();
+          assert.ok(stuck && Math.abs(stuck.y) <= 1, `the bar sticks to the window's top at ${size.width} px (${stuck?.y})`);
+          await shots.take(page, `bar-scrolled-${size.width}`, { fullPage: false });
           await text.getByText("Paragraph 60.").click();
         }
+        assert.deepEqual(await barOverflow(page), [], `the bar at ${size.width} px`);
         // The cursor at the end of a line, then the page scrolled so the bar covers that line.
         await text.getByText("Paragraph 60.").click();
         await lineEnd(page.keyboard);
@@ -2350,19 +2354,116 @@ describe("the bar in view", () => {
   });
 });
 
-describe("the bar at the text's end", () => {
-  test("on a phone a tap on what stands under the text reaches it while the text has the cursor, at the page's end too, and nothing moves as the text loses it", async () => {
+describe("the bar's rows", () => {
+  test("on a laptop a table's and a link's row come in under the icons, a double click on Table meets no other button, and a click into a table or a link leaves its line under the pointer", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
-    const made = await newPage(dm, campaign.id, "person", "Mira Vell");
-    for (const size of WIDTHS.filter((w) => w.phone)) {
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    const cell = (type: "tableHeader" | "tableCell", text: string) => ({ type, content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+    const table = { type: "table", content: [{ type: "tableRow", content: [cell("tableHeader", "Name"), cell("tableHeader", "Berth")] }, { type: "tableRow", content: [cell("tableCell", "Mira"), cell("tableCell", "Nine")] }] };
+    const link = { type: "paragraph", content: [{ type: "text", text: "See " }, { type: "text", text: "the map", marks: [{ type: "link", attrs: { href: "https://example.com/map" } }] }, { type: "text", text: " first." }] };
+    await seedBody(made.id, { type: "doc", content: [LONG_BODY.content[0], table, link, ...LONG_BODY.content.slice(1)] });
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    const top = async (at: Locator) => (await at.boundingBox())!.y;
+    try {
+      const text = editorOf(page);
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await bar.waitFor();
+      const menu = page.getByRole("group", { name: "Table" });
+      const icons = page.locator('[role="toolbar"][aria-label="Formatting"] > div:has(> select)');
+      await text.getByText("Paragraph 1.").click();
+      // Into the table and out of it, then into the link, from the page's top and from further down.
+      for (const from of [0, 60]) {
+        for (const [what, row] of [["Mira", menu], ["the map", page.getByRole("button", { name: "Edit", exact: true })]] as const) {
+          await page.evaluate((y) => (globalThis as unknown as Scroller).scrollTo(0, y), from);
+          await sleep(100);
+          const line = text.getByText(what, { exact: true });
+          const before = await top(line);
+          await line.click();
+          await row.waitFor();
+          await sleep(200);
+          assert.ok(Math.abs((await top(line)) - before) <= 1, `${what} stays under the pointer from ${from} px (${before} then ${await top(line)})`);
+          assert.ok((await row.boundingBox())!.y >= (await icons.boundingBox())!.y + (await icons.boundingBox())!.height, "the row stands under the icons");
+          const out = text.getByText("Paragraph 4.");
+          const there = await top(out);
+          await out.click();
+          await row.waitFor({ state: "detached" });
+          await sleep(200);
+          assert.ok(Math.abs((await top(out)) - there) <= 1, `the line clicked next stays too (${there} then ${await top(out)})`);
+        }
+      }
+      // The icons keep their place while the row comes in, so the second click of a double click is the same button's.
+      await page.evaluate(() => (globalThis as unknown as Scroller).scrollTo(0, 0));
+      const button = page.getByRole("button", { name: "Table", exact: true });
+      const rows = await text.locator("tr").count();
+      const at = (await button.boundingBox())!;
+      await page.mouse.dblclick(at.x + 22, at.y + 22, { delay: 40 });
+      await menu.waitFor();
+      await sleep(300);
+      assert.deepEqual(await button.boundingBox(), at, "Table stays where it was clicked");
+      assert.equal(await text.locator("table").count(), 2, "one table more");
+      assert.equal(await text.locator("tr").count(), rows + 3, "with every row it came with");
+      await clean(page);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a phone's bar stands over the keyboard while the text or the bar's own field has the focus, and nowhere else", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+    await seedBody(made.id, EVERY_NODE);
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      const text = editorOf(page);
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+      assert.equal(await bar.count(), 0);
+      await text.getByText("The end.").tap();
+      await bar.waitFor();
+      await page.getByRole("button", { name: "Link", exact: true }).tap();
+      const field = page.getByRole("combobox", { name: "Address or page" });
+      await field.tap();
+      await page.keyboard.type("https://example.com/tide");
+      const [box, icons] = await Promise.all([field.boundingBox(), page.getByRole("button", { name: "Undo", exact: true }).boundingBox()]);
+      assert.ok(box!.y + box!.height <= icons!.y, "the field stands over the icons, which stay at the window's foot");
+      await page.keyboard.press("Escape");
+      await waitFor("the text focused again", async () => (await editorFocused(page)) || null);
+      await field.waitFor({ state: "detached" });
+      await bar.waitFor();
+      // Its select has the focus while a phone shows its choices.
+      await page.getByRole("combobox", { name: "Text style" }).focus();
+      await sleep(200);
+      assert.equal(await bar.count(), 1);
+      await page.getByRole("textbox", { name: "Title" }).tap();
+      await bar.waitFor({ state: "detached" });
+      await clean(page);
+    } finally {
+      await done(context);
+    }
+  });
+});
+
+describe("the bar at the text's end", () => {
+  test("on a phone a tap on what stands under the text reaches it while the text has the cursor, at the page's end too, and nothing moves as the text loses it, with a table's rows in the bar or without", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const phones = WIDTHS.filter((w) => w.phone);
+    for (const { size, table } of [...phones.map((size) => ({ size, table: false })), ...phones.map((size) => ({ size, table: true }))]) {
+      const made = await newPage(dm, campaign.id, "person", "Mira Vell");
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
         const text = editorOf(page);
         const bar = page.getByRole("toolbar", { name: "Formatting" });
-        await bar.waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await text.tap();
         await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
+        if (table) {
+          // A table made now brings its rows into a bar that already stands over the keyboard.
+          await page.getByRole("button", { name: "Table", exact: true }).tap();
+          await page.getByRole("group", { name: "Table" }).waitFor();
+        }
         await page.evaluate(() => (globalThis as unknown as Scroller).scrollTo(0, 100_000));
         const alias = page.getByRole("button", { name: "Use an alias" });
         const names = page.getByRole("heading", { name: "Other names" });
@@ -2389,7 +2490,7 @@ describe("the bar at the text's end", () => {
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
         await editorOf(page).getByText("Paragraph 120.").waitFor();
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await page.getByRole("button", { name: "Add a secret" }).waitFor();
         // What stands at each button's middle, at every other pixel the page scrolls as the row goes out at the window's top.
         const { met, seen, scrolled } = await page.evaluate(() => {
@@ -2430,6 +2531,9 @@ describe("the bar at the text's end", () => {
 /** The bar's buttons, by their names, in Appendix G's words and order. */
 const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Make secret", "Table", "Image", "Divider"];
 
+/** The bar's own controls, without the row of a link or a table. */
+const BAR_ICONS = '[role="toolbar"][aria-label="Formatting"] > div:has(> select) > :is(button, select)';
+
 type Rect = { x: number; y: number; width: number; height: number };
 
 function overlap(a: Rect, b: Rect): boolean {
@@ -2448,7 +2552,7 @@ async function iconAlignment(page: Page): Promise<Array<{ name: string; text: st
     type Svg = { getBoundingClientRect(): R; getBBox(): R };
     type B = { getAttribute(n: string): string | null; textContent: string | null; getBoundingClientRect(): R; querySelectorAll(s: string): ArrayLike<Svg> };
     const bar = (globalThis as unknown as { document: { querySelector(s: string): { querySelectorAll(s: string): ArrayLike<B> } } }).document.querySelector('[role="toolbar"][aria-label="Formatting"]');
-    return Array.from(bar.querySelectorAll(":scope > div:first-child > button")).map((b) => {
+    return Array.from(bar.querySelectorAll(":scope > div:has(> select) > button")).map((b) => {
       const svgs = Array.from(b.querySelectorAll("svg"));
       const r = b.getBoundingClientRect();
       const svg = svgs[0];
@@ -2470,7 +2574,7 @@ describe("the bar's icons and their names", () => {
     try {
       await editorOf(page).getByText("The end.").waitFor();
       // The bar comes once the editor takes the page's lock, after the text shows read only.
-      await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
       const icons = await iconAlignment(page);
       console.error(`e2e bar icons at ${LAPTOP.width} px: ${JSON.stringify(icons)}`);
@@ -2561,19 +2665,19 @@ describe("the bar's icons and their names", () => {
       await seedBody(made.id, EVERY_NODE);
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
-        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
         const text = editorOf(page).getByText("The end.");
         // The buttons in the bar's rows, top to bottom, and the text's place down the page.
         const read = async () => {
-          const boxes = await Promise.all((await page.locator('[role="toolbar"][aria-label="Formatting"] > div:first-child > :is(button, select)').all()).map((l) => l.boundingBox()));
+          const boxes = await Promise.all((await page.locator(BAR_ICONS).all()).map((l) => l.boundingBox()));
           const scrolled = await page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
           const tops = boxes.map((b) => Math.round(b!.y));
           return { rows: new Set(tops).size, buttons: boxes.length, text: Math.round((await text.boundingBox())!.y + scrolled) };
         };
-        assert.equal((await read()).rows, rows, "at rest");
+        if (!size.phone) assert.equal((await read()).rows, rows, "at rest");
         const secret = page.getByRole("button", { name: "Make secret", exact: true });
-        // The cursor alone first: on a phone the bar then leaves its place in the page and rides at the bottom.
+        // The cursor alone first, which brings a phone's bar.
         if (size.phone) await text.tap();
         else await text.click();
         await waitFor("the editor to take the focus", async () => (await editorFocused(page)) || null);
@@ -2599,6 +2703,8 @@ describe("the bar's icons and their names", () => {
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
         const style = page.getByRole("combobox", { name: "Text style" });
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        if (size.phone) await editorOf(page).getByText("The end.").tap();
         await style.waitFor();
         await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
         /** The room the select leaves its words beside the width of its longest, with its letters `scale` times as large. */
@@ -2633,9 +2739,9 @@ describe("the bar's icons and their names", () => {
     for (const size of [WIDTHS[0], PHONE]) {
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
-        // A tap on the text puts the cursor there only once the editor takes the page's lock, which the bar shows.
+        // A tap on the text puts the cursor there only once the editor takes the page's lock, which **Add text** shows.
         const bar = page.getByRole("toolbar", { name: "Formatting" });
-        await bar.waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await editorOf(page).getByText("The end.").tap();
         await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
         const icons = await iconAlignment(page);

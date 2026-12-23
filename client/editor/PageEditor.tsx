@@ -1425,7 +1425,8 @@ function EditorSurface({
         sessionRef.current?.edited(e.state.doc);
       },
       onFocus: () => setFocused(true),
-      onBlur: () => setFocused(false),
+      // The link field stands in the bar, which on a phone stays only while the text or the bar has the focus.
+      onBlur: ({ event }) => setFocused(event.relatedTarget instanceof Element && event.relatedTarget.closest("[role=toolbar]") !== null),
     },
     [],
   );
@@ -1576,7 +1577,7 @@ function EditorSurface({
       {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
-        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
+        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} left={() => setFocused(false)} />}
         <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
           <EditorContent editor={editor} />
         </div>

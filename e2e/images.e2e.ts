@@ -216,7 +216,7 @@ async function saved(page: Page): Promise<void> {
 
 /** The page open for editing: its bar shows once the editor takes the page's lock. */
 async function editing(page: Page): Promise<void> {
-  await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+  await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
 }
 
 /** A picture made by script: a flat color, or noise, which compresses poorly. */

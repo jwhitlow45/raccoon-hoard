@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
@@ -51,14 +51,16 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
  * (docs/design/m4b-images.md, section 5.6) and divider, each button an icon
  * with its words as its name and in a tooltip (D-261207-1). It sits above
  * the body on a laptop, where it sticks to the window's top as the page
- * scrolls, and above the keyboard on a phone, following the visual
- * viewport. Its buttons wrap onto another row when they do not fit, so
- * none hides past the edge. Under it, or over it where it rides above the
- * keyboard, a link's address with **Open**, **Edit** and **Remove**, the
- * link field, **Add an image** from 1,024 px, and the table's menu while
- * the cursor is in a table. On that side of the buttons a row that comes or
- * goes moves none of them, or a second click on **Table** would land on
- * **Delete row** (docs/design/ux-pass.md, section 5).
+ * scrolls. On a phone it stands only over the keyboard, following the
+ * visual viewport, while the text or the bar itself has the focus, and
+ * takes no room in the page, so the line somebody tapped stays where it
+ * was. Its buttons wrap onto another row when they do not fit, so none
+ * hides past the edge. A link's address with **Open**, **Edit** and
+ * **Remove**, the link field, **Add an image** from 1,024 px, and the
+ * table's menu while the cursor is in a table come in on the side that
+ * leaves the icons where they are, so a second quick click on **Table**
+ * never lands on **Delete row**: under them on a laptop, over them on a
+ * phone.
  */
 
 /** How far the on-screen keyboard reaches up from the bottom of the layout viewport, so a bar fixed to the bottom sits above it. */
@@ -94,7 +96,7 @@ function useVisualViewport(read: () => number): number {
  * How much of the window's top and bottom the bar covers, in the screen's
  * pixels, as ProseMirror counts them: its height at the top on a laptop,
  * where it sticks once the page scrolls, and at the bottom on a phone while
- * it rides above the keyboard. The editor keeps the cursor clear of it.
+ * it stands above the keyboard. The editor keeps the cursor clear of it.
  */
 export type BarCover = { top: number; bottom: number };
 
@@ -107,14 +109,11 @@ export type BarCover = { top: number; bottom: number };
  */
 export type BarSecret = { make: () => void };
 
-export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
+export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover, left }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void; left: () => void }) {
   const inset = useVisualViewport(keyboardInset);
   const keyboard = useVisualViewport(keyboardHeight);
   const scale = useScale();
   const bar = useRef<HTMLDivElement>(null);
-  // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
-  // so the text under the finger stays where it was tapped rather than jumping up by the bar's height.
-  const [inFlow, setInFlow] = useState(0);
   const [linkOpen, setLinkOpen] = useState(false);
   const [tablesMade, setTablesMade] = useState(0);
   const state = useEditorState({
@@ -135,8 +134,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
       makesSecret: canMakeSecret(e.state),
     }),
   });
-  // A phone's bar rides above the keyboard while the body has the cursor, and otherwise stays above the body.
-  const floating = narrow && focused;
+  const shown = !narrow || focused;
   const showLink = linkOpen || ((state.link || state.pageLink) && state.empty);
   // The bar's rows come in over the text, where the second tap of a double tap on a link would press **Remove**.
   const linkRow = showLink ? (linkOpen ? "field" : "link") : "";
@@ -148,101 +146,151 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
   const linkGuard = usePressGuard([linkOpen ? "field" : ""]);
   const imageGuard = usePressGuard([imageRow]);
   const tableGuard = usePressGuard([String(tablesMade)]);
-  // As the text takes the cursor on a phone, the whole bar comes over its last lines, maybe under the finger, and goes up
+  // As the text takes the cursor on a phone, the bar comes over the page's last lines, maybe under the finger, and goes up
   // with the keyboard once that has come.
-  const barGuard = usePressGuard([floating ? `above ${keyboard} px` : "in the page"]);
-  const line: CSSProperties = { [floating ? "borderBottom" : "borderTop"]: `1px solid ${color.border}` };
+  const barGuard = usePressGuard([narrow ? (shown ? `above ${keyboard} px` : "away") : "in the page"]);
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
   const coverRef = useRef(cover);
   coverRef.current = cover;
-  // The bar's height changes as it wraps, as the link field or the table's menu opens under it, and as it moves.
+  // The bar's height changes as it wraps, and as the link field or the table's menu comes in.
   useLayoutEffect(() => {
     const el = bar.current;
-    if (!el) return;
+    if (!el) return coverRef.current({ top: 0, bottom: 0 });
     const measure = () => {
       const height = el.getBoundingClientRect().height;
-      if (!floating) setInFlow(inLayout(height));
-      coverRef.current(floating ? { top: 0, bottom: height } : { top: height, bottom: 0 });
+      coverRef.current(narrow ? { top: 0, bottom: height } : { top: height, bottom: 0 });
     };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el);
     return () => watch.disconnect();
-  }, [floating, scale]);
+  }, [shown, narrow, scale]);
   useEffect(() => () => coverRef.current({ top: 0, bottom: 0 }), []);
+  // Whether the last press was on the bar, whose buttons then keep their place, rather than in the text.
+  const pressed = useRef(false);
+  useEffect(() => {
+    const elsewhere = () => (pressed.current = false);
+    addEventListener("pointerdown", elsewhere, true);
+    addEventListener("keydown", elsewhere, true);
+    return () => {
+      removeEventListener("pointerdown", elsewhere, true);
+      removeEventListener("keydown", elsewhere, true);
+    };
+  }, []);
+  const addImage = image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />;
 
+  const rows = (
+    <div key="rows" onClickCapture={rowsGuard.onClickCapture}>
+      {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} over={narrow} />}
+      {!narrow && addImage}
+      {state.table && <TableRow editor={editor} over={narrow} />}
+    </div>
+  );
+  const icons = (
+    <div key="icons" style={iconRow(narrow)}>
+      <BarButton kind="act" icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
+      <BarButton kind="act" icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
+      <select
+        aria-label="Text style"
+        value={state.style}
+        onChange={(e) => {
+          const item = TEXT_STYLES.find((b) => b.key === e.target.value);
+          if (item) makeBlock(editor, item);
+        }}
+        style={textStyle(finger)}
+      >
+        {TEXT_STYLES.map((b) => (
+          <option key={b.key} value={b.key}>
+            {b.label}
+          </option>
+        ))}
+      </select>
+      <BarButton kind="turnOn" icon="bold" label="Bold" beside={narrow} on={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} />
+      <BarButton kind="turnOn" icon="italic" label="Italic" beside={narrow} on={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} />
+      {BLOCKS.filter(hasIcon)
+        .filter((b) => b.key !== "table" && b.key !== "divider")
+        .map((b) => (
+          <BarButton key={b.key} kind="turnOn" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} on={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+        ))}
+      <BarButton kind="open" icon="link" label="Link" beside={narrow} guard={linkGuard} on={showLink} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
+      {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={!state.makesSecret} onMouseDown={keep} onClick={secret.make} />}
+      {BLOCKS.filter(hasIcon)
+        .filter((b) => b.key === "table")
+        .map((b) => (
+          <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b) && setTablesMade(tablesMade + 1)} />
+        ))}
+      {image !== null && (
+        <BarButton kind="open" icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} on={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
+      )}
+      {BLOCKS.filter(hasIcon)
+        .filter((b) => b.key === "divider")
+        .map((b) => (
+          <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+        ))}
+    </div>
+  );
   return (
     <>
-      {floating && <div aria-hidden="true" style={{ height: inFlow, flex: "0 0 auto" }} />}
-      <div
-        ref={bar}
-        role="toolbar"
-        aria-label="Formatting"
-        // Without its place, as the bar sticks to the window while the page scrolls.
-        onClickCapture={barGuard.onClickCapture}
-        // Above the keyboard, a tap between the buttons or on a link's address leaves the focus in the text too, or the
-        // keyboard would close and the bar go down with it.
-        onMouseDown={(e) => {
-          if (floating && !(e.target as Element).closest("input, select")) e.preventDefault();
-        }}
-        style={{
-          ...(floating ? { position: "fixed", left: 0, right: 0, bottom: inLayout(inset), zIndex: 20, paddingBottom: safeArea("bottom") } : { position: "sticky", top: 0, zIndex: 5 }),
-          background: color.surface,
-          borderBlock: `1px solid ${color.border}`,
-          display: "flex",
-          // By the style alone, since a row put elsewhere in the page would lose the focus as the bar comes down for its field.
-          flexDirection: floating ? "column-reverse" : "column",
-        }}
-      >
-        <div style={iconRow(narrow, floating)}>
-          <BarButton kind="act" icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
-          <BarButton kind="act" icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
-          <select
-            aria-label="Text style"
-            value={state.style}
-            onChange={(e) => {
-              const item = TEXT_STYLES.find((b) => b.key === e.target.value);
-              if (item) makeBlock(editor, item);
-            }}
-            style={textStyle(finger)}
-          >
-            {TEXT_STYLES.map((b) => (
-              <option key={b.key} value={b.key}>
-                {b.label}
-              </option>
-            ))}
-          </select>
-          <BarButton kind="turnOn" icon="bold" label="Bold" beside={narrow} on={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} />
-          <BarButton kind="turnOn" icon="italic" label="Italic" beside={narrow} on={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} />
-          {BLOCKS.filter(hasIcon)
-            .filter((b) => b.key !== "table" && b.key !== "divider")
-            .map((b) => (
-              <BarButton key={b.key} kind="turnOn" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} on={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
-            ))}
-          <BarButton kind="open" icon="link" label="Link" beside={narrow} guard={linkGuard} on={showLink} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-          {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={!state.makesSecret} onMouseDown={keep} onClick={secret.make} />}
-          {BLOCKS.filter(hasIcon)
-            .filter((b) => b.key === "table")
-            .map((b) => (
-              <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b) && setTablesMade(tablesMade + 1)} />
-            ))}
-          {image !== null && (
-            <BarButton kind="open" icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} on={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
-          )}
-          {BLOCKS.filter(hasIcon)
-            .filter((b) => b.key === "divider")
-            .map((b) => (
-              <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
-            ))}
+      {/* A phone's is a sheet over the page, which stays as the text, and the bar with it, loses the focus. */}
+      {narrow && addImage}
+      <HoldLine rows={`${showLink} ${state.table} ${image?.open === true}`} line={() => (narrow || pressed.current || editor.isDestroyed ? null : editor.view.dom.getBoundingClientRect().top)} />
+      {shown && (
+        <div
+          ref={bar}
+          role="toolbar"
+          aria-label="Formatting"
+          // Without its place, as the bar stands still in the window while the page scrolls.
+          onClickCapture={barGuard.onClickCapture}
+          onPointerDownCapture={() => (pressed.current = true)}
+          // Above the keyboard, a tap between the buttons or on a link's address leaves the focus in the text too, or the
+          // keyboard would close and the bar go with it.
+          onMouseDown={(e) => {
+            if (narrow && !(e.target as Element).closest("input, select")) e.preventDefault();
+          }}
+          onBlur={(e) => {
+            const to = e.relatedTarget;
+            if (!e.currentTarget.contains(to) && !editor.view.dom.contains(to)) left();
+          }}
+          style={{
+            ...(narrow ? { position: "fixed", left: 0, right: 0, bottom: inLayout(inset), zIndex: 20, paddingBottom: safeArea("bottom") } : { position: "sticky", top: 0, zIndex: 5 }),
+            background: color.surface,
+            borderBlock: `1px solid ${color.border}`,
+          }}
+        >
+          {narrow ? [rows, icons] : [icons, rows]}
         </div>
-        <div onClickCapture={rowsGuard.onClickCapture}>
-          {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} line={line} />}
-          {image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />}
-          {state.table && <TableRow editor={editor} line={line} />}
-        </div>
-      </div>
+      )}
     </>
   );
+}
+
+/**
+ * Keeps the line somebody clicked where it was as a row comes into the bar
+ * or goes: a click into a table or a link brings the row in over the text,
+ * and the next click would land some lines higher. It measures how far the
+ * text moved and scrolls by that, and once more in the next frame, since
+ * some browsers scroll by themselves and only once the page is scrolled.
+ * `line` is where the text starts, or null when nothing needs holding, as
+ * after a press on the bar, whose own buttons then stay where they are.
+ */
+class HoldLine extends Component<{ rows: string; line: () => number | null }> {
+  override getSnapshotBeforeUpdate(before: { rows: string }): number | null {
+    return before.rows === this.props.rows ? null : this.props.line();
+  }
+
+  override componentDidUpdate(_props: unknown, _state: unknown, stood: number | null): void {
+    if (stood === null) return;
+    const hold = () => {
+      const moved = (this.props.line() ?? stood) - stood;
+      if (Math.abs(moved) >= 1) scrollBy({ top: moved, behavior: "instant" });
+    };
+    hold();
+    requestAnimationFrame(hold);
+  }
+
+  override render(): ReactNode {
+    return null;
+  }
 }
 
 /** The bar's buttons and each line of the table's menu wrap rather than scroll sideways, so every button is in sight. */
@@ -254,13 +302,12 @@ const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
  * since each icon already stands in room of its own, so the whole bar takes
  * as few rows as it can: one in a page's whole column (`layout.textWidth`),
  * and two in the column beside the panel at 1,280 px. For the same reason
- * it has no room at its sides, but for the 3 px a phone of 390 px has left
- * beside the 8 icons of its second row. Floating above the keyboard it is
- * as wide as the window, whose edge would cut a focus ring that reaches
- * 4 px past its button, so there it has those 4.
+ * it has no room at its sides, but on a phone, where it is as wide as the
+ * window, whose edge would cut a focus ring that reaches 4 px past its
+ * button.
  */
-function iconRow(narrow: boolean, floating: boolean): CSSProperties {
-  return { ...buttonRow, gap: 0, padding: floating ? space(1) : narrow ? `${space(1)}px 3px` : `${space(1)}px 0` };
+function iconRow(narrow: boolean): CSSProperties {
+  return { ...buttonRow, gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` };
 }
 
 /**
@@ -292,7 +339,7 @@ function hasIcon(block: BlockItem): block is IconBlock {
  * in a tooltip (D-261207-1). `kind` says what a tap does: it acts once, as
  * Undo and Table do, turns the writing under the cursor one way or back, as
  * Bold does, whose icon lights up in a yellow ring while `on`, or opens a
- * row over the bar, as Link and Image do, which shows a light edge while
+ * row beside the icons, as Link and Image do, which shows a light edge while
  * open. Undo and Redo with nothing to take back, and Make secret with
  * nothing it can move, stay focusable and named, `aria-disabled` rather
  * than `disabled`, so their names still show on hover, focus and a long
@@ -352,6 +399,12 @@ function TableButton({ label, kind, disabled, onClick }: { label: string; kind: 
 
 const row: CSSProperties = { display: "flex", alignItems: "center", flexWrap: "wrap", gap: space(2), padding: `${space(1.5)}px ${space(2)}px` };
 
+/** The line between a row and the icons, or the row next to it. */
+function edge(over: boolean): CSSProperties {
+  const line = `1px solid ${color.border}`;
+  return over ? { borderBottom: line } : { borderTop: line };
+}
+
 /** Where a link goes, beside the buttons that change it. */
 const openLink: CSSProperties = { ...linkTarget, justifyContent: "center" };
 
@@ -371,9 +424,10 @@ export function looksLikeAddress(text: string): boolean {
  * An outside link shows its address with **Open**, **Edit** and
  * **Remove**, and a page link its page's title the same way, or its words
  * when its reader cannot read the page. The field takes an address or a
- * page's name, which lists the matching pages under it as `@` does.
+ * page's name, which lists the matching pages under it as `@` does. `over`
+ * says that the row stands over the icons.
  */
-function LinkRow({ editor, href, handle, links, editing, close, edit, line }: { editor: Editor; href: string; handle: string | null; links: BarLinks | null; editing: boolean; close: () => void; edit: () => void; line: CSSProperties }) {
+function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { editor: Editor; href: string; handle: string | null; links: BarLinks | null; editing: boolean; close: () => void; edit: () => void; over: boolean }) {
   const [text, setText] = useState(href);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -432,7 +486,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, line }: { 
     const keep = (e: { preventDefault: () => void }) => e.preventDefault();
     const remove = () => (handle !== null ? editor.chain().focus().extendMarkRange("pageLink").unsetMark("pageLink").run() : editor.chain().focus().extendMarkRange("link").unsetLink().run());
     return (
-      <div style={{ ...row, ...line }}>
+      <div style={{ ...row, ...edge(over) }}>
         {handle !== null ? (
           <span style={{ flex: "1 1 160px", minWidth: 0, display: "flex", color: color.textMuted, fontSize: font.small }}>
             {target !== null ? <MarkedName title={target.title} mark={markOf(target.type, target.status)} /> : editorWords(editor, handle)}
@@ -546,7 +600,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, line }: { 
 
   return (
     <form
-      style={{ ...row, ...line, alignItems: "flex-end" }}
+      style={{ ...row, ...edge(over), alignItems: "flex-end" }}
       onSubmit={(e) => {
         e.preventDefault();
         save();
@@ -605,7 +659,7 @@ function editorWords(editor: Editor, handle: string): string {
 const noSubscribe = () => () => undefined;
 
 /** The table's menu while the cursor is in one (Appendix G), each add refused at the table's bounds. */
-function TableRow({ editor, line }: { editor: Editor; line: CSSProperties }) {
+function TableRow({ editor, over }: { editor: Editor; over: boolean }) {
   const size = useEditorState({
     editor,
     selector: ({ editor: e }) => {
@@ -632,7 +686,7 @@ function TableRow({ editor, line }: { editor: Editor; line: CSSProperties }) {
   const those = (which: keyof typeof TABLE_SIGNS): ReactNode[] => items.filter(([, , , kind]) => kind === which).map(([label, run, allowed, kind]) => <TableButton key={label} label={label} kind={kind} disabled={!allowed} onClick={() => allowed && run()} />);
   return (
     // What deletes starts a line of its own at every width, so no red button stands beside one that adds.
-    <div role="group" aria-label="Table" style={{ display: "flex", flexDirection: "column", gap: space(1), padding: space(1), ...line }}>
+    <div role="group" aria-label="Table" style={{ display: "flex", flexDirection: "column", gap: space(1), padding: space(1), ...edge(over) }}>
       <div style={tableLine}>{those("add")}</div>
       <div style={tableLine}>{those("remove")}</div>
     </div>

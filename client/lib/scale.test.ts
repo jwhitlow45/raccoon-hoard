@@ -128,7 +128,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
         "Math.round(innerHeight - vv.height)",
       ],
     },
-    { why: "divided for the room it leaves, and whole for how far the page scrolls", uses: ["const height = el.getBoundingClientRect().height;"] },
+    { why: "what it covers, as the editor counts it, and how far the page scrolls", uses: ["const height = el.getBoundingClientRect().height;", "editor.view.dom.getBoundingClientRect().top"] },
   ],
   "editor/pageLinks.ts": [
     { why: "where the menu of pages opens, which divides as it is placed", uses: ["const rect = latest.clientRect?.();"] },
