@@ -40,9 +40,17 @@ export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open };
 
 const nameOf = new Map(Object.entries(kinds).map(([name, look]) => [look, name]));
 
-/** The state a control is drawn in. Busy comes before off, since what is on its way is still the step that was tapped, and off before armed. */
-export function stateOf(now: { off?: boolean; busy?: boolean; armed?: boolean; chosen?: boolean }): KindState {
-  if (now.busy) return "busy";
+/** A state of kindLooks.ts, or armed or chosen while a tap is on its way. */
+export type DrawnState = KindState | "busyArmed" | "busyChosen";
+
+/**
+ * The state a control is drawn in. Busy comes before off, since what is on
+ * its way is still the step that was tapped, and off before armed. What is
+ * armed or chosen stays so while it is busy, or a tap would take the red of
+ * a Remove or the ring of a pick away before its answer is there.
+ */
+export function stateOf(now: { off?: boolean; busy?: boolean; armed?: boolean; chosen?: boolean }): DrawnState {
+  if (now.busy) return now.armed ? "busyArmed" : now.chosen ? "busyChosen" : "busy";
   if (now.off) return now.chosen ? "offChosen" : "off";
   if (now.armed) return "armed";
   return now.chosen ? "chosen" : "rest";
@@ -83,10 +91,10 @@ export function clicks<E extends { preventDefault(): void }>(refused: boolean, o
  * `data-kind`, `data-chosen` and `data-off` are for forced colors, which
  * take the fills and the shadows away and with them what those say.
  */
-export function drawn(look: KindLook, state: KindState = "rest", style: CSSProperties = {}): { style: CSSProperties; "data-kind"?: string | undefined; "data-at-rest"?: ""; "data-chosen"?: ""; "data-off"?: "" } {
-  const { backgroundColor, borderColor, color: words, outlineColor, boxShadow } = look[state];
+export function drawn(look: KindLook, state: DrawnState = "rest", style: CSSProperties = {}): { style: CSSProperties; "data-kind"?: string | undefined; "data-at-rest"?: ""; "data-chosen"?: ""; "data-off"?: "" } {
+  const { backgroundColor, borderColor, color: words, outlineColor, boxShadow } = look[state === "busyArmed" ? "armed" : state === "busyChosen" ? "chosen" : state];
   const own: CSSProperties = {
-    cursor: state === "off" || state === "offChosen" ? "default" : state === "busy" ? "progress" : "pointer",
+    cursor: state === "off" || state === "offChosen" ? "default" : state.startsWith("busy") ? "progress" : "pointer",
     flex: "0 0 auto",
     boxSizing: "border-box",
     display: "inline-flex",
@@ -107,7 +115,7 @@ export function drawn(look: KindLook, state: KindState = "rest", style: CSSPrope
   if (state === "rest") return { ...kind, "data-at-rest": "", style: { ...pointerVars(look), ...own, ...style } };
   return {
     ...kind,
-    ...(state === "chosen" || state === "offChosen" ? { "data-chosen": "" } : {}),
+    ...(state === "chosen" || state === "busyChosen" || state === "offChosen" ? { "data-chosen": "" } : {}),
     ...(state === "off" || state === "offChosen" ? { "data-off": "" } : {}),
     style: { ...own, ...style },
   };

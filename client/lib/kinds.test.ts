@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { contrast, over } from "./contrastTesting.ts";
 import { KIND_STATES, type KindLook, type KindName, type KindState, kindParts } from "./kindLooks.ts";
-import { drawn, HANG, KIND_COLORS, kinds, stateOf } from "./kinds.ts";
+import { type DrawnState, drawn, HANG, KIND_COLORS, kinds, stateOf } from "./kinds.ts";
 import { color, touch } from "./theme.ts";
 
 /*
@@ -97,7 +97,7 @@ describe("a look as an inline style", () => {
       assert.equal(rest["data-at-rest"], "", name);
       // An empty property would erase the control's own fill and edge.
       assert.deepEqual(Object.entries(rest.style).filter(([key, value]) => key.startsWith("--kind-") && value).map(([key]) => key).sort(), read, name);
-      for (const state of ["off", "busy", "armed", "chosen", "offChosen"] as const) assert.equal(drawn(kinds[name], state)["data-at-rest"], undefined, `${name}, ${state}`);
+      for (const state of ["off", "busy", "busyArmed", "busyChosen", "armed", "chosen", "offChosen"] as const) assert.equal(drawn(kinds[name], state)["data-at-rest"], undefined, `${name}, ${state}`);
     }
   });
 
@@ -109,13 +109,15 @@ describe("a look as an inline style", () => {
 
   test("a control says its kind, and that it is picked or off, for forced colors, which take away the look that says so", () => {
     for (const name of NAMES) {
-      const marks = (state: KindState) => {
+      const marks = (state: DrawnState) => {
         const { style: _style, "data-at-rest": _rest, ...said } = drawn(kinds[name], state);
         return said;
       };
       assert.deepEqual(marks("rest"), { "data-kind": name });
       assert.deepEqual(marks("busy"), { "data-kind": name });
       assert.deepEqual(marks("chosen"), { "data-kind": name, "data-chosen": "" });
+      assert.deepEqual(marks("busyChosen"), { "data-kind": name, "data-chosen": "" });
+      assert.deepEqual(marks("busyArmed"), { "data-kind": name });
       assert.deepEqual(marks("off"), { "data-kind": name, "data-off": "" });
       assert.deepEqual(marks("offChosen"), { "data-kind": name, "data-chosen": "", "data-off": "" });
     }
@@ -125,9 +127,32 @@ describe("a look as an inline style", () => {
     assert.equal(drawn(kinds.act, "rest", { minHeight: 50 }).style.minHeight, 50);
   });
 
+  test("what is armed or chosen keeps its colors while it is busy", () => {
+    const colors = (name: KindName, state: DrawnState) => {
+      const { backgroundColor, borderColor, color: words, boxShadow, cursor } = drawn(kinds[name], state).style;
+      return { colors: [backgroundColor, borderColor, words, boxShadow], cursor };
+    };
+    const kept: string[] = [];
+    for (const [state, busy] of [
+      ["armed", "busyArmed"],
+      ["chosen", "busyChosen"],
+    ] as const) {
+      for (const name of NAMES.filter((n) => has(n, state) && has(n, "busy"))) {
+        kept.push(`${name} ${state}`);
+        assert.deepEqual(colors(name, busy).colors, colors(name, state).colors, `${name}, ${state}`);
+        // The check beside its words says that one is on.
+        if (name !== "turnOn") assert.notDeepEqual(colors(name, busy).colors, colors(name, "busy").colors, `${name}, ${state}, stands out from one that is only busy`);
+        assert.equal(colors(name, busy).cursor, "progress", `${name}, ${state}`);
+      }
+    }
+    assert.deepEqual(kept, ["remove armed", "removeIcon armed", "removeLine armed", "goRow chosen", "goLine chosen", "turnOn chosen", "turnOnBar chosen"]);
+  });
+
   test("busy keeps its colors and comes before off, and off before armed", () => {
     assert.deepEqual(kinds.main.busy, kinds.main.rest);
     assert.equal(stateOf({ busy: true, off: true }), "busy");
+    assert.equal(stateOf({ busy: true, armed: true }), "busyArmed");
+    assert.equal(stateOf({ busy: true, chosen: true }), "busyChosen");
     assert.equal(stateOf({ off: true, armed: true }), "off");
     assert.equal(stateOf({ off: true, chosen: true }), "offChosen");
     assert.equal(stateOf({ armed: true }), "armed");
