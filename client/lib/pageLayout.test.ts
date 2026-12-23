@@ -14,7 +14,8 @@ const BEFORE_SIGN_IN = ["Confirm.tsx", "Forgot.tsx", "Join.tsx", "Reset.tsx", "S
 /** What draws a whole page, or a card over one, outside client/pages. */
 const PAGE_PARTS = ["App.tsx", "components/ArchivedBanner.tsx", "components/CampaignHome.tsx", "components/ConfirmBanner.tsx", "components/DayOne.tsx", "components/Preview.tsx", "components/SignOutFailed.tsx", "components/SignedOutShell.tsx"];
 
-const WIDTHS = new Set(["width", "minWidth", "maxWidth", "inlineSize", "minInlineSize", "maxInlineSize"]);
+/** The properties that set a width, and PageColumn's own for the width that leaves room for what stands beside it. */
+const WIDTHS = new Set(["width", "minWidth", "maxWidth", "inlineSize", "minInlineSize", "maxInlineSize", "asideFrom"]);
 
 type Node = { type: string; start: number; [key: string]: unknown };
 
@@ -26,18 +27,38 @@ function nodesIn(node: Node): Node[] {
   return [node, ...Object.values(node).flatMap((value) => (Array.isArray(value) ? value : [value]).flatMap((child) => (isNode(child) ? nodesIn(child) : [])))];
 }
 
+/** Whether a declared value is a size by itself, a number, a string or a sum of such, and no object, call or function that holds numbers of its own. */
+function isConstant(value: Node): boolean {
+  if (value.type === "Literal" || value.type === "Identifier") return true;
+  if (value.type === "UnaryExpression") return isConstant(value.argument as Node);
+  if (value.type === "BinaryExpression") return isConstant(value.left as Node) && isConstant(value.right as Node);
+  if (value.type === "ConditionalExpression") return isConstant(value.consequent as Node) && isConstant(value.alternate as Node);
+  if (value.type === "TemplateLiteral") return true;
+  return value.type === "TSAsExpression" || value.type === "ParenthesizedExpression" ? isConstant(value.expression as Node) : false;
+}
+
 /**
  * The widths a source sets in pixels, wider than a touch target: a number,
- * or one in a string or a template such as `min(100%, 480px)`. An icon, a
- * mark and a 44 px target keep their own size, and a width named in the
- * theme is no width of the page's own.
+ * or one in a string or a template such as `min(100%, 480px)`, also where
+ * the file names it first in a constant of its own. An icon, a mark and a
+ * 44 px target keep their own size, and a width named in the theme is no
+ * width of the page's own.
  */
 function ownWidths(name: string, source: string): string[] {
   const parsed = parseSync(name, source);
   assert.deepEqual(parsed.errors.map((e) => e.message), [], `${name} parses`);
-  return nodesIn(parsed.program as unknown as Node).flatMap((node) => {
-    if (node.type !== "Property" || !isNode(node.key) || !WIDTHS.has(String(node.key.name ?? node.key.value)) || !isNode(node.value)) return [];
-    const sizes = nodesIn(node.value).flatMap((value) => {
+  const all = nodesIn(parsed.program as unknown as Node);
+  const named = new Map(all.flatMap((node) => (node.type === "VariableDeclarator" && isNode(node.id) && node.id.type === "Identifier" && isNode(node.init) ? [[String(node.id.name), node.init] as const] : [])));
+  // Each name is followed once, so a constant that leads back to itself ends.
+  const followed = (value: Node, seen: ReadonlySet<string>): Node[] =>
+    nodesIn(value).flatMap((part) => {
+      const at = part.type === "Identifier" && !seen.has(String(part.name)) ? named.get(String(part.name)) : undefined;
+      return at !== undefined && isConstant(at) ? [part, ...followed(at, new Set([...seen, String(part.name)]))] : [part];
+    });
+  return all.flatMap((node) => {
+    const key = node.type === "Property" ? node.key : node.type === "JSXAttribute" ? node.name : null;
+    if (!isNode(key) || !WIDTHS.has(String(key.name ?? key.value)) || !isNode(node.value)) return [];
+    const sizes = followed(node.value, new Set()).flatMap((value) => {
       if (value.type === "Literal" && typeof value.value === "number") return [value.value];
       const text = value.type === "Literal" ? value.value : value.type === "TemplateElement" ? (value.value as { raw: string }).raw : null;
       return typeof text === "string" ? Array.from(text.matchAll(/(\d+(?:\.\d+)?)px/g), (m) => Number(m[1])) : [];
@@ -87,14 +108,21 @@ test("the line of an ended preview takes its place from the shared column", () =
   assert.match(source.slice(source.indexOf("export function PreviewEnded")), /<PageNews /);
 });
 
-test("the scan reads a width as a number, in a string and on either side of a condition, and leaves small marks, shares and the theme's own", () => {
+test("the scan reads a width as a number, in a string, on either side of a condition and through a constant of the file, and leaves small marks, shares and the theme's own", () => {
   const probe = [
     "const a = { maxWidth: 400 };",
     'const b = { width: "min(100%, 480px)" };',
     "const c = (on: boolean) => ({ maxWidth: on ? 560 : undefined });",
     'const d = { width: 8, minWidth: touch, maxWidth: "100%" };',
     "const e = { maxWidth: layout.formWidth };",
+    "const WHEN = 280;",
+    "const LEAST = `${WHEN}px`;",
+    "const f = { maxWidth: WHEN };",
+    "const g = <PageColumn asideFrom={480} width=\"list\" />;",
+    "const h = { width: `min(${LEAST}, 100%)` };",
+    "const SMALL = 24;",
+    "const i = { width: SMALL };",
   ].join("\n");
-  assert.deepEqual(ownWidths("probe.tsx", probe), ["probe.tsx:1: maxWidth: 400", 'probe.tsx:2: width: "min(100%, 480px)"', "probe.tsx:3: maxWidth: on ? 560 : undefined"]);
+  assert.deepEqual(ownWidths("probe.tsx", probe), ["probe.tsx:1: maxWidth: 400", 'probe.tsx:2: width: "min(100%, 480px)"', "probe.tsx:3: maxWidth: on ? 560 : undefined", "probe.tsx:8: maxWidth: WHEN", "probe.tsx:9: asideFrom={480}", "probe.tsx:10: width: `min(${LEAST}, 100%)`"]);
   assert.ok(layout.formWidth < layout.textWidth && layout.textWidth < layout.listWidth);
 });

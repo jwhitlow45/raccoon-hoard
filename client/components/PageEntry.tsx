@@ -2,12 +2,12 @@ import { useId, type CSSProperties, type ReactNode } from "react";
 import type { ListCover } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, lineHeight, touch, weight } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { Link } from "./Link.tsx";
 
 /** The height of the name and one line under it, a little less than the target, which holds it in its middle. */
-const TWO_LINES = 40;
+const TWO_LINES = 2 * lineHeight;
 
 /**
  * A page in a list that says something of it, as **Trash**, **Who knows

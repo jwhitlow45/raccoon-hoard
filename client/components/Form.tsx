@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject } from "react";
 import { generatePassphrase } from "#shared/passphrase.ts";
-import { cardPadding, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { cardPadding, color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 import { visuallyHidden } from "./Index.tsx";
@@ -51,7 +51,7 @@ export const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHei
 export const linkTarget: CSSProperties = { display: "inline-flex", alignItems: "center", minHeight: touch, minWidth: touch, whiteSpace: "nowrap" };
 
 /** What a line of its own of such links takes back, so its words stand as far from their neighbors, and from a card's edge, as any other line. */
-export const linkTargetPull = (20 - touch) / 2;
+export const linkTargetPull = (lineHeight - touch) / 2;
 
 /** Such a link alone on its line. */
 export const linkAlone: CSSProperties = { ...linkTarget, alignSelf: "flex-start", marginBlock: linkTargetPull };

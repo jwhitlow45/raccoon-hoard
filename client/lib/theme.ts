@@ -73,6 +73,9 @@ export const weight = tokens.weight;
 
 export const leading = { tight: 1.2, body: 1.5 } as const;
 
+/** The height in px of a line that sets none of its own, as client/globals.css sets it. */
+export const lineHeight = 20;
+
 /** Minimum touch target, per Apple's and Google's guidance (docs/design/ux-pass.md, rule 10). */
 export const touch = 44;
 
@@ -88,6 +91,10 @@ export const layout = {
   formWidth: 560,
   /** What stands beside a page's text, as its details do. */
   asideWidth: 280,
+  /** The least width of a campaign's Home that leaves its card beside it. With less, the card goes under it. */
+  homeBesideCard: 480,
+  /** A field for a day and a time, so its button stands beside it rather than at the card's far edge. */
+  whenWidth: 280,
   /** Every page before sign-in, which is one card. */
   signedOutWidth: 400,
 } as const;

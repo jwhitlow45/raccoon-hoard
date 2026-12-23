@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { HOME, PAGE_TYPES } from "./sections.ts";
-import { audience, color } from "./theme.ts";
+import { audience, color, lineHeight } from "./theme.ts";
 
 /** WCAG 2's contrast ratio between two #rrggbb colors. */
 function contrast(a: string, b: string): number {
@@ -84,4 +84,8 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
     const fill = fieldColor("background");
     assert.ok(contrast(placeholder, fill) >= 4.5, `placeholder on the field: ${contrast(placeholder, fill).toFixed(2)}`);
   });
+});
+
+test("a line that sets no height of its own is as tall as the theme says", () => {
+  assert.match(read("../globals.css"), new RegExp(`\\n  line-height: ${lineHeight}px;\\n`));
 });

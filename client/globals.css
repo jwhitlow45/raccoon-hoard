@@ -43,7 +43,8 @@ body {
   font-size: 14px;
   /* One height for every line that sets none, whatever its size, since a row's letters stand level only when its parts
      share a line height. Each size's own height is odd or even by itself, which paints a small count, a mark or a
-     button's label up to a pixel off its neighbor (docs/design/ux-pass.md, section 5). */
+     button's label up to a pixel off its neighbor (docs/design/ux-pass.md, section 5). `lineHeight` in
+     client/lib/theme.ts is this height. */
   line-height: 20px;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;

@@ -13,7 +13,7 @@ import { dayOneHint, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
 import { sessionGeneration } from "../lib/session.ts";
-import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
+import { color, font, gap, layout, leading, radius, space, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle, selectStyle } from "./Field.tsx";
@@ -43,7 +43,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
   return (
     <PageColumn
       narrow={narrow}
-      asideFrom={480}
+      asideFrom={layout.homeBesideCard}
       aside={
         <aside aria-labelledby="who-sees-what">
           <section style={stepCard()}>
@@ -78,7 +78,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
       <Step n={3} title="Plan session 1">
         <div style={stepParts}>
           <Row align="flex-end">
-            <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: WHEN_WIDTH }}>
+            <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: layout.whenWidth }}>
               <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
             </Field>
             <Button disabled={archived}>Plan session 1</Button>
@@ -89,9 +89,6 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
     </PageColumn>
   );
 }
-
-/** Room for a day and a time, so the button stands beside them rather than at the card's far edge. */
-const WHEN_WIDTH = 280;
 
 /** A step's card, with the crest's outline on the step to do next. */
 function stepCard(current = false): CSSProperties {
