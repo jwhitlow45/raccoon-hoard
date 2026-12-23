@@ -13,13 +13,14 @@ import { ProcessingQueue } from "./queue.ts";
  * D-261208-111): RaccoonVTT's queue in front of one child, which holds 8
  * jobs counting the running one, so one runs and at most 7 wait. The child
  * starts at the first image with an empty environment and ends after 5
- * minutes idle. Each job has 30 seconds, its child's start included: past
- * them the parent kills the child, answers `503 busy` with Retry-After 5,
- * since the server may be the one that is slow, and the next job starts a
- * new child. A child that ends during a job answers `422 bad_image` and
- * logs `image decoder ended`. However a job ends, it is answered once, and
- * its outputs are deleted unless it succeeded, so no temporary file
- * outlives its job.
+ * minutes idle, or sooner when the decode gate refuses a job while it
+ * idles (`#admit()`). Each job has 30 seconds, its child's start
+ * included: past them the parent kills the child, answers `503 busy` with
+ * Retry-After 5, since the server may be the one that is slow, and the
+ * next job starts a new child. A child that ends during a job answers
+ * `422 bad_image` and logs `image decoder ended`. However a job ends, it
+ * is answered once, and its outputs are deleted unless it succeeded, so no
+ * temporary file outlives its job.
  */
 
 /** The child's module. */
@@ -30,6 +31,13 @@ export const JOB_MS = 30_000;
 
 /** How long the child lives without a job. */
 export const IDLE_MS = 5 * 60_000;
+
+/**
+ * How long a job waits for an idle child it ended to exit before it reads
+ * the gate again. A killed child is gone in milliseconds, so this only
+ * bounds an `exit` that never comes.
+ */
+export const CHILD_EXIT_MS = 2_000;
 
 /** How long a client is asked to wait after a decode past its time. */
 export const SLOW_RETRY_SECONDS = 5;
@@ -109,6 +117,7 @@ export class Decoder {
   /** How long a job may take. Tests shorten it, and lengthen it again. */
   jobMs: number;
   readonly #idleMs: number;
+  readonly #exitMs: number;
   #live: Live | null = null;
   #nextId = 1;
   /** The running job's handlers, which the child's messages and exit reach. */
@@ -118,7 +127,7 @@ export class Decoder {
   #onClose: (() => void) | null = null;
   #closed = false;
 
-  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; maxJobs?: number; gate?: DecodeGate } = {}) {
+  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; exitMs?: number; maxJobs?: number; gate?: DecodeGate } = {}) {
     this.#start = opts.start ?? (() => startDecoder());
     // Read as each job leaves the queue, so a decode starts only while the container's memory leaves the decoder its peak (server/images/gate.ts).
     this.#gate = opts.gate ?? residentGate();
@@ -126,6 +135,7 @@ export class Decoder {
     this.#log = opts.log ?? { warn: () => undefined };
     this.jobMs = opts.jobMs ?? JOB_MS;
     this.#idleMs = opts.idleMs ?? IDLE_MS;
+    this.#exitMs = opts.exitMs ?? CHILD_EXIT_MS;
     this.queue = new ProcessingQueue(opts.maxJobs ?? 8);
   }
 
@@ -167,7 +177,9 @@ export class Decoder {
   /**
    * Ends the child. The running job answers `503 busy` at once, so its
    * caller cleans up before the process stops, and jobs still waiting
-   * answer the same.
+   * answer the same. A job still reading the gate, or waiting for an idle
+   * child's exit, answers the same when that wait ends, and starts no
+   * child.
    */
   async close(): Promise<void> {
     this.#closed = true;
@@ -176,8 +188,8 @@ export class Decoder {
   }
 
   async #job(input: string, tmpDir: string, started?: () => void): Promise<Decoded> {
-    if (this.#closed) throw new ImageError(503, "busy", { retryAfter: SLOW_RETRY_SECONDS });
-    await this.#gate();
+    if (this.#closed) throw REFUSALS.busy();
+    await this.#admit();
     started?.();
     const id = this.#nextId++;
     const request = { id, input, copy: tempFile(tmpDir, "copy"), full: tempFile(tmpDir, "full"), phone: tempFile(tmpDir, "phone"), small: tempFile(tmpDir, "small") };
@@ -225,6 +237,39 @@ export class Decoder {
       const gone = answered ? [request.copy] : [request.copy, request.full, request.phone, request.small];
       await Promise.all(gone.map((p) => unlink(p).catch(() => undefined)));
     }
+  }
+
+  /**
+   * The gate, read as the job leaves the queue. Only one job runs, so a
+   * child alive then is idle, and the gate counts its memory, which a large
+   * picture's decode can leave high: refused while one lives, the job ends
+   * that child and reads once more, or one large picture would refuse the
+   * next for the child's 5 idle minutes. The second read waits for the
+   * child's exit, since the cgroup counts a process until it is gone, not
+   * from the signal. A close during any of these waits starts no child
+   * after shutdown, so each wait is followed by a check.
+   */
+  async #admit(): Promise<void> {
+    try {
+      await this.#gate();
+    } catch (err) {
+      if (this.#live === null) throw err;
+      await this.#endIdle();
+      if (this.#closed) throw REFUSALS.busy();
+      await this.#gate();
+    }
+    if (this.#closed) throw REFUSALS.busy();
+  }
+
+  /** Ends the idle child and resolves at its exit, or after `#exitMs` if none comes. */
+  #endIdle(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const timer = this.#timers.set(resolve, this.#exitMs);
+      this.#stop("SIGKILL", () => {
+        this.#timers.clear(timer);
+        resolve();
+      });
+    });
   }
 
   /** The live child, started and ready, or a new one. */
@@ -278,8 +323,8 @@ export class Decoder {
     }, this.#idleMs);
   }
 
-  /** Ends the live child now, before its exit arrives, so a job that follows starts a new one. */
-  #stop(signal: NodeJS.Signals): void {
+  /** Ends the live child now, before its exit arrives, so a job that follows starts a new one. `exited` hears that exit. */
+  #stop(signal: NodeJS.Signals, exited?: () => void): void {
     const live = this.#live;
     if (!live) return;
     this.#live = null;
@@ -288,6 +333,7 @@ export class Decoder {
     live.child.removeAllListeners();
     // An error from a child already gone must not reach the process as an unhandled event.
     live.child.on("error", () => undefined);
+    if (exited) live.child.on("exit", () => exited());
     live.child.kill(signal);
   }
 }

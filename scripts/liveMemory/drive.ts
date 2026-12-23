@@ -223,11 +223,28 @@ try {
   report.shapes = shapes;
   for (const s of shapes) gate(s.measured <= s.estimate, `shape "${s.shape}": measured ${s.measured} bytes past its estimate ${s.estimate}`);
 
-  // 600 MiB of files read, then a decode through the gate.
-  const files = await control<{ decoded: string; afterReads: { unreclaimable: number | null; current: number | null } }>("/files");
-  report.files = { decoded: files.decoded, afterReadsUnreclaimableMiB: mib(files.afterReads.unreclaimable), afterReadsCurrentMiB: mib(files.afterReads.current) };
+  // 600 MiB of files read, then a decode through the gate, then two large decodes in a row.
+  const files = await control<{
+    decoded: string;
+    afterReads: { unreclaimable: number | null; current: number | null };
+    large: { decoded: string[]; afterFirst: number | null; reads: Array<{ unreclaimable: number | null; refused: boolean }> };
+  }>("/files");
+  report.files = {
+    decoded: files.decoded,
+    afterReadsUnreclaimableMiB: mib(files.afterReads.unreclaimable),
+    afterReadsCurrentMiB: mib(files.afterReads.current),
+    large: {
+      decoded: files.large.decoded,
+      firstChildIdleUnreclaimableMiB: mib(files.large.afterFirst),
+      gateReads: files.large.reads.map((r) => ({ unreclaimableMiB: mib(r.unreclaimable), refused: r.refused })),
+    },
+  };
   gate(!files.decoded.startsWith("refused"), `the decode after 600 MiB of file reads was ${files.decoded}`);
   if (LINUX) gate(files.afterReads.unreclaimable !== null, "the container's cgroup could not be read");
+  // The second meets the first's idle child, whose memory the gate counts until that child exits.
+  const [firstLarge, secondLarge] = files.large.decoded;
+  gate(firstLarge !== undefined && !firstLarge.startsWith("refused"), `the first of two large decodes in a row was ${firstLarge ?? "missing"}`);
+  gate(secondLarge !== undefined && !secondLarge.startsWith("refused"), `the second of two large decodes in a row was ${secondLarge ?? "missing"}`);
 
   report.prepare = { dense: await control("/prepare", { variant: "dense" }), text: await control("/prepare", { variant: "text" }) };
 
@@ -365,6 +382,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `| A socket | ${JSON.stringify(report.aSocket)} | |`,
     `| Upgrade | ${JSON.stringify(report.upgrade)} | |`,
     `| Received bytes held, every socket at its bound | ${JSON.stringify(report.received)} | ${mib(RECEIVED_GATE)} MiB |`,
+    `| Two large decodes in a row | ${JSON.stringify((report.files as { large?: unknown } | undefined)?.large)} | neither refused |`,
     "",
     "<details><summary>Every number</summary>",
     "",

@@ -15,23 +15,33 @@ import { ImageError } from "./errors.ts";
  * section 6's randomized test, section 12's Decoder row): jobs submitted,
  * aborted while they wait, children that start, answer, refuse, crash, exit
  * at start or hang past their time, and idle children ended, in a seeded
- * order, against children and timers this test drives by hand. It holds
- * four invariants. Each job is answered once, with the code its ending
- * calls for. No child holds two jobs at once. No temporary file outlives
- * its job. The queue, the timers and the child come back to rest. FC_SEED
- * picks other sequences and FC_RUNS sets how many.
+ * order, against children and timers this test drives by hand. The decode
+ * gate's reads are answered by the test too, open or refused, and a killed
+ * child's exit comes at a step of its own or never, so a refusal lands
+ * while an idle child lives and the parent waits for that child's exit or
+ * its bound, and a close may land during a read or that wait. It holds
+ * five invariants. Each job is answered once, with the code its ending
+ * calls for. No child holds two jobs at once. No child starts after a
+ * close. No temporary file outlives its job. The queue, the timers and the
+ * child come back to rest. FC_SEED picks other sequences and FC_RUNS sets
+ * how many.
  */
 
 const { seed, runs } = runSettings(process.env);
 const dir = mkdtempSync(join(tmpdir(), "hoard-decode-prop-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
-/** A child driven by the test: it records what it was sent and answers, crashes or ends when told. */
+/**
+ * A child driven by the test: it records what it was sent and answers, crashes or ends when told. A killed child's
+ * `exit` waits for the test's `reap` step, as a process the kernel has yet to tear down, and may never come.
+ */
 class FakeChild extends EventEmitter implements DecoderChild {
   readonly sent: DecodeRequest[] = [];
   readonly answered = new Set<number>();
   ended = false;
   isReady = false;
+  /** The signal of a kill whose `exit` has not been sent yet. */
+  dying: NodeJS.Signals | null = null;
 
   send(message: unknown): boolean {
     if (this.ended) {
@@ -45,8 +55,17 @@ class FakeChild extends EventEmitter implements DecoderChild {
 
   kill(signal?: NodeJS.Signals): boolean {
     if (this.ended) return false;
-    this.end(null, signal ?? "SIGTERM");
+    this.ended = true;
+    this.dying = signal ?? "SIGTERM";
     return true;
+  }
+
+  /** A killed child's process is gone. */
+  reap(): void {
+    const signal = this.dying;
+    if (signal === null) return;
+    this.dying = null;
+    setImmediate(() => this.emit("exit", null, signal));
   }
 
   end(code: number | null, signal: NodeJS.Signals | null): void {
@@ -101,25 +120,33 @@ class HandTimers implements Timers {
 
 const JOB = 30_000;
 const IDLE = 300_000;
+const EXIT = 2_000;
 
 type Step =
   | { kind: "submit"; abortable: boolean }
+  | { kind: "gate"; open: boolean }
   | { kind: "ready" }
   | { kind: "answer"; ok: boolean }
   | { kind: "partialCrash" }
   | { kind: "crash" }
+  | { kind: "reap" }
   | { kind: "fireJob" }
   | { kind: "fireIdle" }
+  | { kind: "fireExit" }
   | { kind: "abort"; pick: number };
 
 const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 4, arbitrary: fc.record({ kind: fc.constant("submit" as const), abortable: fc.boolean() }) },
+  { weight: 3, arbitrary: fc.constant({ kind: "gate" as const, open: true }) },
+  { weight: 2, arbitrary: fc.constant({ kind: "gate" as const, open: false }) },
   { weight: 4, arbitrary: fc.constant({ kind: "ready" as const }) },
   { weight: 4, arbitrary: fc.record({ kind: fc.constant("answer" as const), ok: fc.boolean() }) },
   { weight: 1, arbitrary: fc.constant({ kind: "partialCrash" as const }) },
   { weight: 1, arbitrary: fc.constant({ kind: "crash" as const }) },
+  { weight: 2, arbitrary: fc.constant({ kind: "reap" as const }) },
   { weight: 1, arbitrary: fc.constant({ kind: "fireJob" as const }) },
   { weight: 1, arbitrary: fc.constant({ kind: "fireIdle" as const }) },
+  { weight: 1, arbitrary: fc.constant({ kind: "fireExit" as const }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("abort" as const), pick: fc.nat() }) },
 );
 
@@ -129,16 +156,22 @@ const settle = async () => {
 };
 
 describe("the decoder's parent over random sequences of events", () => {
-  test("each job is answered once, no child holds two, no temporary file outlives its job, and everything comes to rest", async () => {
+  test("each job is answered once, no child holds two, none starts after a close, no temporary file outlives its job, and everything comes to rest", async () => {
     let run = 0;
     await fc.assert(
-      fc.asyncProperty(fc.array(stepArb, { minLength: 1, maxLength: 60 }), async (steps) => {
+      // Sequences long enough that a job can finish and the next meet a refusal while its child idles. `closeAt` is
+      // spread evenly, and past the last step means no close until the end.
+      fc.asyncProperty(fc.array(stepArb, { minLength: 1, maxLength: 60, size: "medium" }), fc.noBias(fc.nat({ max: 90 })), async (steps, closeAt) => {
         const tmp = join(dir, `run${run++}`);
         rmSync(tmp, { recursive: true, force: true });
         mkdirSync(tmp, { recursive: true });
         const timers = new HandTimers();
         const children: FakeChild[] = [];
         const ended: string[] = [];
+        /** The gate's reads still waiting for the test's answer, oldest first. */
+        const reads: Array<(open: boolean) => void> = [];
+        /** How many children had started when the decoder closed. */
+        let startedAtClose: number | null = null;
         const decoder = new Decoder({
           start: () => {
             const child = new FakeChild();
@@ -149,6 +182,8 @@ describe("the decoder's parent over random sequences of events", () => {
           log: { warn: (_f, msg) => void ended.push(msg) },
           jobMs: JOB,
           idleMs: IDLE,
+          exitMs: EXIT,
+          gate: () => new Promise<void>((resolve, reject) => reads.push((open) => (open ? resolve() : reject(new ImageError(503, "busy", { retryAfter: 5 }))))),
         });
         type Job = { settled: number; outcome: string | null; controller: AbortController; files: string[] };
         const jobs: Job[] = [];
@@ -175,37 +210,49 @@ describe("the decoder's parent over random sequences of events", () => {
           assert.ok(decoder.queue.size <= decoder.queue.maxJobs, `${where}: the queue holds at most 8`);
           assert.ok(children.filter((c) => !c.ended).length <= 1, `${where}: at most one child lives`);
           for (const j of jobs) assert.ok(j.settled <= 1, `${where}: a job is answered at most once`);
+          if (startedAtClose !== null) assert.equal(children.length, startedAtClose, `${where}: no child starts after a close`);
         };
 
         for (const [i, step] of steps.entries()) {
+          if (i === closeAt) {
+            startedAtClose = children.length;
+            void decoder.close();
+            await settle();
+            check(`step ${i} close`);
+          }
           const c = current();
           if (step.kind === "submit") submit(step.abortable);
+          else if (step.kind === "gate") reads.shift()?.(step.open);
           else if (step.kind === "ready") c?.ready();
           else if (step.kind === "answer") c?.answer(step.ok);
           else if (step.kind === "partialCrash") {
             c?.answer(false, true);
             c?.end(1, null);
           } else if (step.kind === "crash") c?.end(null, "SIGSEGV");
+          else if (step.kind === "reap") for (const k of children) k.reap();
           else if (step.kind === "fireJob") timers.fire(JOB);
           else if (step.kind === "fireIdle") timers.fire(IDLE);
+          else if (step.kind === "fireExit") timers.fire(EXIT);
           else if (step.kind === "abort") jobs[step.pick % Math.max(1, jobs.length)]?.controller.abort();
           await settle();
           check(`step ${i} ${step.kind}`);
         }
 
-        // Drain: every child that waits is made ready and every job answered, until all jobs have their answer. A job's
+        // Drain: every read of the gate answered open, every child that waits made ready and every job answered, and a
+        // wait for a killed child's exit ended by its bound, until all jobs have their answer. A job's
         // answer waits for its temporary files' unlink on libuv's thread pool, which a loaded machine can hold past any
         // count of turns of the event loop (M4B-FLAKE-3). So a round that changes nothing waits on a real timer, and the
         // drain gives up after 2 seconds with no change, or after rounds no run that comes to rest needs.
-        const progress = () => `${jobs.filter((j) => j.settled > 0).length} ${children.length} ${children.reduce((n, c) => n + c.sent.length + c.answered.size, 0)}`;
+        const progress = () => `${jobs.filter((j) => j.settled > 0).length} ${children.length} ${children.reduce((n, c) => n + c.sent.length + c.answered.size, 0)} ${reads.length}`;
         let stalledSince = Date.now();
         for (let round = 0; round < 10_000 && jobs.some((j) => j.settled === 0) && Date.now() - stalledSince < 2_000; round++) {
           const before = progress();
           const c = current();
-          if (c && !c.ended) {
+          if (reads.length > 0) reads.shift()!(true);
+          else if (c && !c.ended) {
             c.ready();
             c.answer(true);
-          } else if (!timers.fire(JOB)) {
+          } else if (!timers.fire(JOB) && !timers.fire(EXIT)) {
             await settle();
           }
           await settle();

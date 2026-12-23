@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -16,7 +17,7 @@ import { buildApp } from "#server/app.ts";
 import { loadConfig } from "#server/config.ts";
 import { getPool, holdStartupLock, prepareDatabase } from "#server/db.ts";
 import { Decoder } from "#server/images/decode.ts";
-import { CGROUP_DIR, unreclaimable } from "#server/images/gate.ts";
+import { CGROUP_DIR, residentGate, unreclaimable } from "#server/images/gate.ts";
 import { queue, type Outlet } from "#server/live/deliver.ts";
 import { liveOf } from "#server/live/socket.ts";
 import { body, build, decode, denseAtBound, densestDmPage, type Built } from "./shapes.ts";
@@ -138,7 +139,7 @@ async function shapes(): Promise<Array<Record<string, unknown>>> {
 
 // ------------------------------------------------------------ files and a decode
 
-/** Writes and reads 600 MiB of files, then decodes an image through the gate, as a server after image traffic would. */
+/** Writes and reads 600 MiB of files, then decodes an image through the gate, as a server after image traffic would, then two large ones in a row. */
 async function filesThenDecode(): Promise<Record<string, unknown>> {
   await mkdir(FILE_DIR, { recursive: true });
   const before = await sample();
@@ -169,8 +170,63 @@ async function filesThenDecode(): Promise<Record<string, unknown>> {
   } finally {
     await decoder.close();
   }
+  const large = await twoLargeDecodes(tmp);
   await rm(FILE_DIR, { recursive: true, force: true });
-  return { readBytes: read, before, afterReads, decoded };
+  return { readBytes: read, before, afterReads, decoded, large };
+}
+
+/**
+ * The passing picture whose decode peaked highest in the app's image, 439
+ * MiB: an interlaced 16-bit RGBA PNG at 10,240 by 2,560 px, its whole copy
+ * 200 MiB (docs/design/m4b-images.md, Appendix A). libvips holds a whole
+ * interlaced image to write one, so a process of its own writes it and
+ * exits, and the memory the gate reads next is the server's own.
+ */
+function largePicture(file: string): Promise<void> {
+  const write = "const { default: sharp } = await import(process.argv[1]); await sharp({ create: { width: 10240, height: 2560, channels: 4, background: { r: 180, g: 60, b: 30, alpha: 0.5 } } }).toColourspace('rgb16').png({ progressive: true, compressionLevel: 9 }).toFile(process.argv[2]);";
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ["--input-type=module", "-e", write, import.meta.resolve("sharp"), file], (err) => (err ? reject(err) : resolve()));
+  });
+}
+
+/**
+ * Two of those decoded in a row by one decoder, as a busy server meets
+ * them. After the first, its child idles for 5 minutes holding what that
+ * peak left, and the gate counts it until the process exits, so the second
+ * must not be refused for it: the decoder ends the idle child and reads
+ * the gate again. Each read of the gate is kept with the container's
+ * memory read just before it.
+ */
+async function twoLargeDecodes(tmp: string): Promise<{ decoded: string[]; afterFirst: number | null; reads: Array<{ unreclaimable: number | null; refused: boolean }> }> {
+  const input = path.join(tmp, "large.png");
+  await largePicture(input);
+  const gate = residentGate();
+  const reads: Array<{ unreclaimable: number | null; refused: boolean }> = [];
+  const decoder = new Decoder({
+    gate: async () => {
+      const read = { unreclaimable: await unreclaimable(), refused: true };
+      reads.push(read);
+      await gate();
+      read.refused = false;
+    },
+  });
+  const decoded: string[] = [];
+  /** The container's memory the kernel cannot reclaim once the first decode is done and its child idles. */
+  let afterFirst: number | null = null;
+  try {
+    for (let i = 0; i < 2; i++) {
+      try {
+        const out = await decoder.decode(input, tmp);
+        decoded.push(`${out.format} ${out.width}x${out.height}`);
+      } catch (err) {
+        decoded.push(`refused: ${(err as Error).message}`);
+      }
+      if (i === 0) afterFirst = await unreclaimable();
+    }
+  } finally {
+    await decoder.close();
+  }
+  return { decoded, afterFirst, reads };
 }
 
 // ------------------------------------------------------------ accounts
