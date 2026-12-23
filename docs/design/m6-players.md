@@ -982,6 +982,7 @@ So milestone 5's shares stand unchanged: the DM pages' 72 MiB holds the densest 
 | The owner's access: the admin page never shows only-me notes or journals | v1's hook (Appendix I) |
 | Logs: never note text | Section 9 |
 | Limits: unsaved live text can show that hidden storage is full (D-261222-35) | Section 7's one rule refuses growth for room to its asker alone before anything is applied or relayed, so the build changes the assurance case's line to name only the page's size bound after a store's own corrections and the server's disk, no longer the DMs' storage budget (D-261222-263) |
+| Limits: a deletion refused sooner after deleting on a page hidden since (round 7) | Section 7's allowance: while a row stays past its limit, its count can hold deletions made on pages hidden since, so a member may meet the refusal of one letter's deletion sooner. It needs the party's 32 MiB past full and tells only that some deleting went on. The assurance case names it among its accepted answers |
 
 ## Appendix I. Hooks for later milestones
 
