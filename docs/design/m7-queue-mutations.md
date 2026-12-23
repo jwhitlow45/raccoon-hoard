@@ -8,7 +8,7 @@ Each row takes one rule of section 5.7 out of the model, with `MUTATE=<name>`, a
 MUTATE=share-sent-again node docs/design/m7-queue-model.ts 100000 7
 ```
 
-The runs on this form of the model are pending, so the last three columns say so until they end. Orders failed counts the random orders that fail a check, over the three runs, leaving out the two orders known to fail check 4 in words alone, which fail with every rule. Checks failed names the checks of Appendix F that those orders and fixed orders fail. A rule no order fails would not be a rule of the note, so every row must fail at least one.
+The runs on this form of the model are pending, so the last three columns say so until they end. Orders failed counts the random orders that fail a check, over the three runs, leaving out the two orders known to fail check 4 in words alone, which fail with every rule. Check 4 is judged last in each run, so those orders hide no other check. Checks failed names the checks of Appendix F that those orders and fixed orders fail. A rule no order fails would not be a rule of the note, so every row must fail at least one.
 
 Round 5 took eight rules out:
 
@@ -19,19 +19,19 @@ Round 5 took eight rules out:
 
 Round 7 took one out: a `log` taken at once outdating one kept while something waited. Every reader of the kept `log` compares its revision with the one held, and no order failed without it in 300,000.
 
-"A share never moves up on a conflict" became "a share is never sent again". Twenty-four rules came in:
+"A share never moves up on a conflict" became "a share is never sent again". Twenty-five rules came in:
 
 - sixteen with the round's rulings,
 - two with orders the model's runs found: words sent with no answer may be stored, a change back lost on its way included, and of two forms read at one revision the device keeps the narrower readers,
 - four with round 6's findings: the tap writes a share's mark before the request goes, other changes of the entry wait behind a share on its way, **Make DM only** goes past a share on its way, and a change with no words leaves no sent words,
-- two in round 7: the store keeps the guard of waiting words over a reload, and a refused deletion of an entry a `log` or read showed deleted leaves it gone, which the model's runs found.
+- three in round 7: the store keeps the guard of waiting words over a reload, a refused deletion of an entry a `log` or read showed deleted leaves it gone, which the model's runs found, and a change back ended by an answer that shows nothing is kept while other words sent had no answer.
 
-Fixed orders alone hold two rules:
+No check can fail without two rules, only an assertion in a fixed order:
 
-- **Make DM only** going past a share on its way: taken out, a hide that waits for the share's answer ends DM only all the same, only later.
+- **Make DM only** going past a share on its way: taken out, a hide that waits for the share's answer ends DM only all the same, only later. Three fixed orders assert that the hide goes at once.
 - a change with no words leaving no sent words: taken out, words already stored read as waiting, which shows two DMs "Your change isn't sent yet." on them. No check reads words, so the fixed order "empty settling change lost" asserts them.
 
-So 54 rules became 69.
+The rows with no random order failed are the rules that fixed orders alone hold. So 54 rules became 70.
 
 | Rule taken out | `MUTATE` | Orders failed | Fixed orders failed | Checks failed |
 | --- | --- | --- | --- | --- |
@@ -51,11 +51,12 @@ So 54 rules became 69.
 | the deletion's question compares the words, time and mark with the store at **Delete** | `delete-question-skips-compare` | pending | pending | pending |
 | a read at the revision a share named settles nothing | `doubt-ends-at-same-rev` | pending | pending | pending |
 | a change with no words leaves no sent words | `empty-change-leaves-words` | pending | pending | pending |
+| a change back ended by an answer that shows nothing is kept while other words sent had no answer | `ended-change-back-unkept` | pending | pending | pending |
 | the audience text would land in counts a hide still waiting | `guard-ignores-queued-hide` | pending | pending | pending |
 | the guard is the narrower of the readers the panel showed and those every tab shows at **Save** | `guard-is-panel` | pending | pending | pending |
 | while words wait, their guard only narrows, whatever is saved | `guard-widens-while-waiting` | pending | pending | pending |
 | a hide sets the guard to the DMs alone | `hide-leaves-guard` | pending | pending | pending |
-| **Make DM only** goes at once, past a share on its way, held by fixed orders alone | `hide-waits-for-share` | pending | pending | pending |
+| **Make DM only** goes at once, past a share on its way | `hide-waits-for-share` | pending | pending | pending |
 | a late answer is ignored | `late-answer-whole` | pending | pending | pending |
 | a `log` below the revision held is ignored | `log-goes-back` | pending | pending | pending |
 | a `log` moves the readers shown while something waits | `log-leaves-readers` | pending | pending | pending |

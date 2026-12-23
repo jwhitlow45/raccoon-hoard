@@ -28,20 +28,22 @@
 //     hide still holds. A hide refused with words that name who still reads the entry ends as those words say,
 // (2) no words B wrote vanish unless A's device read them before its person's screen last showed the form they changed
 //     or tapped the deletion on, and none of A's own words vanish without kept text: neither the copy's words nor the
-//     words its person last saved, unless a deletion tapped after them took them,
+//     words its person last saved, unless a deletion tapped after them took them. When the server held other words of
+//     A's own at that save, the words saved count as stored only when it held them then or stored them after,
 // (3) the queue empties, a share in doubt included,
 // (4) with one DM on one tab, over any network, no answer and no Save says the entry changed somewhere else. Two known
-//     orders fail it, in words alone, and the note lists them,
+//     orders fail it, in words alone, and the note lists them. It is judged last, so they hide no other check of a run,
 // (5) no widening of A's applies over readers other than those A's screen showed when the person widened,
 // (6) no widening of A's publishes words that its tab did not show at the tap,
 // (7) A's requests change who reads an entry only as its person tapped: a hide after Make DM only or a deletion, a
-//     share after a share,
+//     share after a share. The audience an add was typed for is no tap,
 // (8) a deletion A tapped last ends with the entry deleted, unless B changed its words after the revision it named,
 // (9) no words A changed are stored where someone reads it who could not read the audience the check records: the
 //     narrower of the readers the panel they were typed in showed and those the copy showed at Save, narrowed by every
-//     later save until the server stores them, or the readers they were hidden for, or saw named in the words of a
-//     hide that ended, unless those who read them now read them under that ID before. An Undo's add gives nobody its
-//     words who could not read that record and never read them under the ID they came from. No rule reads the record,
+//     later save until the server stores them for the readers shown or A shares them by tap, or the readers they were
+//     hidden for, or saw named in the words of a hide that ended, unless those who read them now read them under that
+//     ID before. An Undo's add gives nobody its words who could not read that record when it was sent and never read
+//     them under the ID they came from, words changed before the add record their own. No rule reads the record,
 // (10) with one DM on one tab, a share meets a conflict only after a network fault on that entry or a Make DM only
 //     tapped since,
 // (11) with one DM on one tab, A's words are kept unsaved only after a refusal or an answer the queue did not know,
@@ -50,8 +52,9 @@
 // (14) from the tap on, the store's copy, which every tab draws, never says that only DMs read an entry the party
 //     reads by A's own request, and it shows the readers of the form read last in the server's order unless a hide
 //     waits or a share is not yet settled.
-// No check reads a variable a rule decides by, so a rule that is wrong cannot pass the check that holds it. They read
-// the model's own record of taps, sends and what the server ever stored, in what order, and what the screen shows.
+// No check reads a variable a rule decides by, so no check is blind just where its own rule is wrong. That does not
+// make them complete. They read the model's own record of taps, sends and what the server stored, when and for whom,
+// in what order, and what the screen shows.
 //
 // What each control compares, and the checks that hold it to that:
 // - Edit, Change time and the Loot mark compare what their panel showed. Nothing read since moves the revision of the
@@ -114,6 +117,8 @@ class Server extends Map<string, Stored | "deleted"> {
   textAt = new Map<string, string>(); // `id@rev`
   order = new Map<string, number>(); // `id@rev@audience`, the form's place among all stored
   serial = 0;
+  writes = 0;
+  storedAt = new Map<string, number>(); // `id@text`, the write that last stored it
   override set(id: string, s: Stored | "deleted") {
     if (s !== "deleted") {
       (this.textsEver.get(id) ?? this.textsEver.set(id, new Set()).get(id)!).add(s.form.text);
@@ -123,6 +128,7 @@ class Server extends Map<string, Stored | "deleted"> {
       this.textAt.set(`${id}@${s.rev}`, s.form.text);
       const k = `${id}@${s.rev}@${s.form.audience}`;
       if (!this.order.has(k)) this.order.set(k, ++this.serial);
+      this.storedAt.set(`${id}@${s.form.text}`, ++this.writes);
     }
     return super.set(id, s);
   }
@@ -348,8 +354,10 @@ class Device {
   answering: Form | null = null; // the form the request being answered sent
   blamedBySave = new Set<string>(); // entries whose Save said they changed somewhere else
   sentTexts = new Set<string>(); // every text this device sent, as `id@text`, to sort check 4's failures, read by no rule
-  // Whether the server ever stored a text for an ID, which the World answers for check 9's record alone.
-  storedEver: (id: string, text: string) => boolean = () => false;
+  // Whether the server stored a text for an ID for at least the readers shown, or A shared it by tap, which the World
+  // answers for check 9's record alone.
+  storedFor: (id: string, text: string, shown: Audience) => boolean = () => false;
+  wasUnanswered: { text: string; several: boolean } | null = null; // the sends with no answer, while an answer is read
   toRead = new Set<string>(); // entries whose log the device reads once, after a deletion the state refused
   saveOverOwn = new Set<string>(); // entries whose Save said so over words this device had sent itself
 
@@ -591,7 +599,7 @@ class Device {
       // mark. It starts anew once they are stored or ended. A DM who wants them out meets "Players read this entry
       // now" once, with Copy my text.
       const waiting = this.textWaits(e);
-      const unstored = !this.storedEver(e.id, c.text);
+      const unstored = !this.storedFor(e.id, c.text, narrower(p.form.audience, c.audience));
       const text = withPart(c.text, part, value);
       // For check 2: the panel showed its form when it opened, whoever wrote it.
       const k = `${e.id}@${p.form.text}`;
@@ -683,7 +691,13 @@ class Device {
     if (c.text === stored.text) {
       // A change back to the words held, sent since a `log` showed others, ends the same way, the copy showing those.
       const l = e.laterLog;
-      if (!refusal || l === null || l.rev <= e.known || l.form.text === c.text) return;
+      if (!refusal || l === null || l.rev <= e.known || l.form.text === c.text) {
+        // Ended by an answer that shows nothing, while other words sent had no answer and may be stored: the words chosen
+        // last are kept. Taken out: the screen shows them as saved.
+        const other = this.wasUnanswered !== null && (this.wasUnanswered.several || this.wasUnanswered.text !== c.text);
+        if (refusal && stored === e.base && other && MUTATE !== "ended-change-back-unkept") e.kept.push(c.text);
+        return;
+      }
       e.kept.push(c.text);
       c.text = l.form.text;
       this.read(e, l);
@@ -737,6 +751,7 @@ class Device {
   answer(req: Req, a: Answer) {
     const e = this.entries.get(req.id)!;
     this.answering = req.kind === "add" ? req.form : e.open;
+    this.wasUnanswered = e.unanswered;
     e.open = null;
     e.unanswered = null;
     if ("form" in a) this.settleShare(e, a);
@@ -745,6 +760,7 @@ class Device {
       this.answerWith(e, req, a);
     } finally {
       this.answering = null;
+      this.wasUnanswered = null;
     }
   }
 
@@ -964,7 +980,8 @@ class Device {
   }
 }
 
-type Act = { who: "A" | "B"; id: string; what: "edit" | "narrow" | "widen" | "choose" | "delete" | "told"; at: number; rev?: number };
+// `typed`: the audience an add was typed for, which is no tap for check 7.
+type Act = { who: "A" | "B"; id: string; what: "edit" | "narrow" | "widen" | "choose" | "delete" | "told"; at: number; rev?: number; typed?: true };
 type Fate = "answer" | "drop" | "dropLate" | "lost" | "lostLate" | "unknown" | "vanish" | "slow";
 
 /** How often the random orders reach the share's paths, printed with their results. */
@@ -989,11 +1006,15 @@ class World {
   tab2Used = new Set<string>(); // entries the second tab opened or shared
   storedEver = this.server.textsEver;
   sentAt = new WeakMap<Req, number>(); // when A sent each request, for check 7
+  sharedTaps = new Set<string>(); // `id@text` that A's person shared by tap, for check 9's record
   // Each Undo's add, for check 9: the ID it came from, its words and their record there.
   undoAdds = new Map<string, { from: string; words: string; record: Audience }>();
+  undoSent = new WeakMap<Req, { from: string; words: string; record: Audience }>(); // an Undo's record when its add was sent
   // The form of each entry the device read last in the server's order, by an answer, a `log` or a read, for check 14.
   readLast = new Map<string, { rev: number; audience: Audience; n: number }>();
-  lastTyped = new Map<string, { text: string; at: number }>(); // the words A's person last saved in a panel, whatever the copy shows since
+  // The words A's person last saved in a panel, whatever the copy shows since, the server's write count then, and
+  // whether the server then held those words, or other words of A's own queue.
+  lastTyped = new Map<string, { text: string; at: number; writes: number; held: boolean; ownOther: boolean }>();
   refuseNext: "text" | "nothing" | null = null; // a fixed order's choice for the next change
   randomRefusals = false;
   badBody = new Map<string, boolean>(); // the schema's verdict on each body, the same for every send of it
@@ -1004,7 +1025,10 @@ class World {
   deletedByA = new Set<string>(); // entries a deletion of A's own queue deleted on the server
 
   constructor() {
-    this.dev.storedEver = (id, text) => this.server.textsEver.get(id)?.has(text) ?? false;
+    this.dev.storedFor = (id, text, shown) => {
+      const had = this.sharedTaps.has(`${id}@${text}`) ? "party" : this.server.readersEver.get(id)?.get(text);
+      return had !== undefined && !wider(shown, had);
+    };
   }
 
   check(why: string): never {
@@ -1090,7 +1114,7 @@ class World {
         const shares = wider(after.form.audience, before.form.audience);
         // Check 7: A's request hides only after a hide its person tapped before it was sent, and shares only after a
         // share. The taps are the model's, not the marks the device puts on the request.
-        const tapped = (what: Act["what"][]) => this.acts.some((x) => x.who === "A" && x.id === req.id && what.includes(x.what) && x.at <= (this.sentAt.get(req) ?? Infinity));
+        const tapped = (what: Act["what"][]) => this.acts.some((x) => x.who === "A" && x.id === req.id && !x.typed && what.includes(x.what) && x.at <= (this.sentAt.get(req) ?? Infinity));
         if (after.form.audience === "dms" && before.form.audience !== "dms" && !tapped(["narrow", "delete"])) this.check(`A's request hid ${req.id} with no hide tapped: ${JSON.stringify(req)}`);
         if (shares && !tapped(["widen"])) this.check(`A's request shared ${req.id} with no share tapped: ${JSON.stringify(req)}`);
         // Check 6: a share publishes only words a tab showed with it.
@@ -1108,9 +1132,9 @@ class World {
   serveAndLog(req: Req, unknown: "before" | "after" | null): Answer {
     const before = this.server.get(req.id);
     const a = serve(this.server, req, this.ctx(unknown));
-    // Check 9 for an Undo's add, apart from the rule: it gives nobody the words who could not read their record and
-    // never read them under the ID they came from.
-    const u = this.undoAdds.get(req.id);
+    // Check 9 for an Undo's add, apart from the rule: it gives nobody the words who could not read their record when
+    // it was sent and never read them under the ID they came from.
+    const u = this.undoSent.get(req);
     const after = this.server.get(req.id);
     if (u !== undefined && req.kind === "add" && before === undefined && after !== undefined && after !== "deleted" && after.form.text === u.words) {
       const read = this.server.readersEver.get(u.from)?.get(u.words) ?? "dms";
@@ -1170,7 +1194,7 @@ class World {
 
   addEntry(id: string, audience: "party" | "dms", words = `A${this.words++}`) {
     this.dev.add(id, { text: content(words), audience });
-    this.acts.push({ who: "A", id, what: audience === "party" ? "widen" : "narrow", at: this.t });
+    this.acts.push({ who: "A", id, what: audience === "party" ? "widen" : "narrow", at: this.t, typed: true });
   }
 
   /** A panel opens in the first tab, which shows the store, or in the second, which shows what it last drew. */
@@ -1216,11 +1240,21 @@ class World {
         value = p.form.text.split("|")[2] === "L" ? "-" : "L";
       } else value = opts.words ?? `A${this.words++}`;
     }
+    const shownFor = narrower(p.form.audience, e.final.audience);
     const ok = this.dev.savePanel(e, tab2, part, value);
+    // Words an Undo brought back and changed before its add lands are new words, whose record is what the panel and
+    // the copy showed when they were saved, so check 9's Undo part follows them.
+    const u = this.undoAdds.get(id);
+    if (ok && u !== undefined && this.server.get(id) === undefined) this.undoAdds.set(id, { ...u, words: e.final.text, record: shownFor });
     if (!ok && wasDone) e.state = "done";
     if (ok) this.dev.settled(e);
     if (ok) this.acts.push({ who: "A", id, what: "edit", at: this.t });
-    if (ok) this.lastTyped.set(id, { text: e.final.text, at: this.t });
+    if (ok) {
+      const now = this.server.get(id);
+      const held = now !== undefined && now !== "deleted" && now.form.text === e.final.text;
+      const ownOther = now !== undefined && now !== "deleted" && !held && now.contentBy === this.dev.by;
+      this.lastTyped.set(id, { text: e.final.text, at: this.t, writes: this.server.writes, held, ownOther });
+    }
     this.trace.push(`${this.t}: A's ${tab2 ? "second" : "first"} tab saves ${p.kind} on ${id}${ok ? ` as "${e.final.text}"` : ", nothing sent: it shows the store now"}`);
     if (ok) this.dev.leaveIfRemoved(e);
     return ok;
@@ -1259,6 +1293,7 @@ class World {
       this.trace.push(`${this.t}: A's ${tab2 ? "second" : "first"} tab shares ${e.id} showing ${JSON.stringify(shown)}, nothing sent: it shows the store now`);
       return false;
     }
+    this.sharedTaps.add(`${e.id}@${shown.text}`);
     const req: Req & { kind: "change" } = {
       kind: "change", who: "A", by: this.dev.by, id: e.id, rev: e.known, audience: "party", from: shown.audience, seen: shown.audience,
       shown: [shown.text], tap: "share", chosenFor: e.record,
@@ -1551,6 +1586,8 @@ class World {
     }
     this.dev.sent(req);
     this.sentAt.set(req, this.t);
+    const undone = this.undoAdds.get(req.id);
+    if (req.kind === "add" && undone !== undefined) this.undoSent.set(req, { ...undone });
     if (this.dev.entries.get(req.id)!.shareSettle) reach.settles++;
     if (req.kind === "change" && req.tap === "hide" && this.dev.entries.get(req.id)!.shareRev !== null) reach.hidesInDoubt++;
     this.dev.flight = { req, at: this.t };
@@ -1680,6 +1717,8 @@ class World {
 
   finish() {
     const dev = this.dev;
+    // Check 4 fails last, so a known order in words alone hides no later check of its run.
+    let blame: string | null = null;
     this.checkScreens();
     if (!dev.gone && (dev.flight !== null || dev.next() !== null)) this.check("the queue never emptied");
     // Taps in the order they were tapped, a slow request's at its tap.
@@ -1693,19 +1732,24 @@ class World {
       const hid = last !== undefined && (last.what === "narrow" || last.what === "delete");
       const counts = !dev.gone || last?.who === "B" || (last !== undefined && (this.reached.get(id) ?? -1) >= last.at);
       if (readable && hid && counts) this.check(`${id} readable after ${last!.who} hid it at ${last!.at}${dev.gone ? ", the device gone" : ""}`);
-      // Check 2, A's side: the last words A typed were stored at some point or are kept on the device.
+      // Check 2, A's side: the last words A typed were stored at some point, or are kept on the device. When the server
+      // held other words of A's own at the save, words stored before count for nothing: only the server holding them
+      // then or storing them after does.
       const e = dev.entries.get(id)!;
       // Words a deletion tapped after them was meant to take count as given up, whatever the deletion met.
       const typed = this.lastTyped.get(id);
       const deletedAfter = typed !== undefined && acts.some((x) => x.who === "A" && x.id === id && x.what === "delete" && x.at >= typed.at);
-      if (!dev.gone && e.final !== null && typed !== undefined && !deletedAfter && !(this.storedEver.get(id)?.has(typed.text) ?? false) && !e.kept.includes(typed.text))
+      const storedSince =
+        typed !== undefined &&
+        (typed.held || (this.server.storedAt.get(`${id}@${typed.text}`) ?? 0) > typed.writes || (!typed.ownOther && (this.storedEver.get(id)?.has(typed.text) ?? false)));
+      if (!dev.gone && e.final !== null && typed !== undefined && !deletedAfter && !storedSince && !e.kept.includes(typed.text))
         this.check(`A's typed words on ${id} lost`);
       if (!dev.gone && e.final !== null && !(this.storedEver.get(id)?.has(e.final.text) ?? false) && !e.kept.includes(e.final.text)) this.check(`A's words on ${id} lost${process.env.DEBUG ? JSON.stringify({ final: e.final, base: e.base, state: e.state, kept: e.kept, known: e.known, deletedFrom: e.deletedFrom }) : ""}`);
       const lone = this.oneDm && !this.tab2Used.has(id);
       // Check 4: with one DM on one tab, nothing says the entry changed somewhere else.
       const own = dev.blameWhy.get(id) === "deleted" && this.deletedByA.has(id) ? ", by its own deletion" : "";
-      if (lone && dev.blamed.has(id)) this.check(`A was told ${id} changed somewhere else, with one DM (${dev.blameWhy.get(id) ?? "?"}${own})`);
-      if (lone && !dev.gone && dev.blamedBySave.has(id) && !this.knownSave) this.check(`A's Save on ${id} said it changed somewhere else, with one DM${e.refused ? ", after its own words were refused" : ""}${dev.saveOverOwn.has(id) ? " (over its own words)" : ""}`);
+      if (lone && dev.blamed.has(id)) blame ??= `A was told ${id} changed somewhere else, with one DM (${dev.blameWhy.get(id) ?? "?"}${own})`;
+      if (lone && !dev.gone && dev.blamedBySave.has(id) && !this.knownSave) blame ??= `A's Save on ${id} said it changed somewhere else, with one DM${e.refused ? ", after its own words were refused" : ""}${dev.saveOverOwn.has(id) ? " (over its own words)" : ""}`;
       // Check 8: A's deletion, tapped last, deletes the entry unless B changed its words after the revision it named.
       const lastAny = [...acts].reverse().find((x) => x.id === id);
       if (!dev.gone && lastAny?.who === "A" && lastAny.what === "delete" && now !== undefined && now !== "deleted" && !(now.contentBy === "qB" && now.contentRev > (lastAny.rev ?? 0)))
@@ -1719,6 +1763,7 @@ class World {
       // Check 11: with one DM on one tab, words are kept unsaved only after a refusal or an unknown answer.
       if (lone && !dev.gone && e.kept.length > 0 && !e.refused) this.check(`A's words on ${id} were kept unsaved, with one DM and no refusal`);
     }
+    if (blame !== null) this.check(blame);
   }
 }
 
@@ -2910,6 +2955,61 @@ const fixed: [string, () => Result][] = [
     },
   ],
   [
+    // M7D-FABLE-92: a change back to words stored earlier for the DMs alone, a co-DM's share, and a Change time saved in
+    // a panel that shows the party. The words were never stored for the party, so their record stays DM only, and
+    // the guard keeps them so.
+    "fable 92",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.step();
+        w.bAct("e1", "widen", { fresh: true });
+        w.deliverLogs();
+        w.step();
+        w.aAct("e1", "time");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  ...(["nothing", "unknown"] as const).map((how): [string, () => Result] => [
+    // M7D-FABLE-93: T1 sent with no answer, T0 typed back and sent, and an answer that shows nothing: a refusal that
+    // stored nothing, or a code the queue does not know before any write. T1 may be stored, so T0 is kept.
+    `fable 93, ${how}`,
+    () => {
+      const w = new World();
+      w.oneDm = true;
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.setOnline(false);
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.send();
+        if (how === "nothing") {
+          w.refuseNext = "nothing";
+          w.resolve("answer");
+        } else w.resolve("unknown", "before");
+        w.step();
+        w.drain();
+      });
+    },
+  ]),
+  [
     // From the model's runs: an add applied with its answer lost, a co-DM's deletion read by a `log` while A's own
     // deletion waits, and A's deletion refused by the state, with an Edit open in the second tab that would keep a
     // removed entry on screen. The `log` was the newest form read, so the entry stays gone, and no share is offered at a
@@ -3222,7 +3322,7 @@ const fixed: [string, () => Result][] = [
         w.aShare("e1");
         w.step();
         if (!w.aAct("e1", "narrow")) w.check(`share in doubt, hide out, share first: Make DM only was not offered`);
-        w.send();
+        if (!w.send()) w.check(`share in doubt, hide out, share first: the hide waited behind the share`);
         w.resolveShare(0, "answer");
         w.step();
         w.resolve("answer");
@@ -3520,7 +3620,7 @@ const fixed: [string, () => Result][] = [
         w.aShare("e1");
         w.step();
         w.aAct("e1", "narrow");
-        w.send();
+        if (!w.send()) w.check(`share answered while its hide waits: the hide waited behind the share`);
         w.resolve("drop");
         w.step();
         w.resolveShare(0, "answer");
