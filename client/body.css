@@ -272,16 +272,26 @@
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::after {
   border-color: #f7df00;
   background: #f7df00;
-  box-shadow: inset 0 0 0 2px #16161a;
 }
 
-/* Forced colors drop the fill and the shadow, and an empty box says that the item isn't done. */
+/* The check, as `Checkbox` in components/Form.tsx draws it, over the middle of the box. It is a mask, so its color can
+   differ where somebody only reads and in forced colors. */
+:is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 12px;
+  height: 12px;
+  margin: auto;
+  background: #16161a;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 7.5l3 3 6-7'/%3E%3C/svg%3E") center / 12px no-repeat;
+  pointer-events: none;
+}
+
 @media (forced-colors: active) {
-  :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::after {
+  :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::before {
     forced-color-adjust: none;
-    border-color: CanvasText;
     background: CanvasText;
-    box-shadow: inset 0 0 0 2px Canvas;
   }
 }
 
@@ -308,6 +318,36 @@
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > div > p {
   color: #a7a5ad;
   text-decoration: line-through;
+}
+
+/* A checklist somebody only reads is text (`data-reads`, on the page's text or around it): a thin gray box, with a
+   gray check where the item is done. Its checkbox goes, and words take its place for a screen reader, since a control
+   that is off reads as one that could be on, and somebody else's list as one a tap changes. */
+[data-reads] ul[data-type="taskList"] li > label > :is(input, span) {
+  display: none;
+}
+
+[data-reads] ul[data-type="taskList"] li[data-checked] > label::after {
+  border: 1px solid #76747f;
+  background: none;
+}
+
+[data-reads] ul[data-type="taskList"] li[data-checked="true"] > label::before {
+  background: #a7a5ad;
+}
+
+[data-reads] ul[data-type="taskList"] li > div::before {
+  content: "Not done: ";
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+[data-reads] ul[data-type="taskList"] li[data-checked="true"] > div::before {
+  content: "Done: ";
 }
 
 /* An image (docs/design/m4b-images.md, sections 5.3 and 8): as wide as the

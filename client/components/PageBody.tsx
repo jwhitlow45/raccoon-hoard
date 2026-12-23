@@ -13,11 +13,12 @@ import { SecretHead } from "./SecretFrame.tsx";
  * drag of it goes through the document's listeners (`copyStored()` and
  * `dragStored()`), which see a selection that starts outside it too. A
  * writer's page passes its stored labels, and each mention takes its
- * stored text from them first, as the editor's view of it does.
+ * stored text from them first, as the editor's view of it does. `reads`
+ * says that nobody can write here, so a checklist draws as text.
  */
-export function PageBody({ body, links, images = [], secrets = [], labels, campaignId }: { body: unknown; links?: LinkMap; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; labels?: Readonly<Record<string, string>>; campaignId?: string }) {
+export function PageBody({ body, links, images = [], secrets = [], labels, campaignId, reads = false }: { body: unknown; links?: LinkMap; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; labels?: Readonly<Record<string, string>>; campaignId?: string; reads?: boolean }) {
   return (
-    <div aria-label="Page text" role="region" className="hoard-body">
+    <div aria-label="Page text" role="region" className="hoard-body" data-reads={reads ? "" : undefined}>
       {bodyElements(body, links !== undefined && campaignId !== undefined ? { links, campaignId, images, secrets, labels, secretHead: (label) => <SecretHead label={label} /> } : null)}
     </div>
   );

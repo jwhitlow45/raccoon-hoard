@@ -66,12 +66,12 @@ async function open(path: string): Promise<{ context: BrowserContext; page: Page
   return { context, page };
 }
 
-type Look = { color: string; backgroundColor: string; borderTopColor: string; boxShadow: string; stroke: string; backgroundImage: string };
-/** What an element is drawn with, or its `::after`. */
+type Look = { color: string; backgroundColor: string; borderTopColor: string; boxShadow: string; stroke: string; backgroundImage: string; content: string };
+/** What an element is drawn with, or its `::before` or `::after`. */
 function look(target: Locator, pseudo?: string): Promise<Look> {
   return target.evaluate((el, at) => {
-    const { color, backgroundColor, borderTopColor, boxShadow, stroke, backgroundImage } = (globalThis as unknown as { getComputedStyle(el: unknown, pseudo?: string): Look }).getComputedStyle(el, at);
-    return { color, backgroundColor, borderTopColor, boxShadow, stroke, backgroundImage };
+    const { color, backgroundColor, borderTopColor, boxShadow, stroke, backgroundImage, content } = (globalThis as unknown as { getComputedStyle(el: unknown, pseudo?: string): Look }).getComputedStyle(el, at);
+    return { color, backgroundColor, borderTopColor, boxShadow, stroke, backgroundImage, content };
   }, pseudo);
 }
 
@@ -141,9 +141,8 @@ describe("forced colors", () => {
         assert.equal(await redo.getAttribute("aria-disabled"), "true");
         assert.notEqual((await look(redo)).color, italic.color, "what can't be tapped is dim");
         const boxes = page.locator('ul[data-type="taskList"] li > label');
-        const [done, left] = [await look(boxes.nth(0), "::after"), await look(boxes.nth(1), "::after")];
-        assert.equal(done.backgroundColor, italic.color, "a done item's box is full");
-        assert.notEqual(left.backgroundColor, done.backgroundColor);
+        assert.equal((await look(boxes.nth(0), "::before")).backgroundColor, italic.color, "a done item's check");
+        assert.equal((await look(boxes.nth(1), "::before")).content, "none");
         assert.equal((await look(page.getByRole("button", { name: "Add a name", exact: true }))).borderTopColor, "rgba(0, 0, 0, 0)");
       });
     } finally {

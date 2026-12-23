@@ -924,6 +924,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
 
   const editable = mode === "edit" && session !== null && !(halt?.kind === "refused" && MOVED_ON.includes(halt.code)) && halt?.kind !== "signed_out";
 
+  // A page whose lock is still on its way is about to be written, so it doesn't draw as one that is only read.
+  const reads = !editable && mode !== "taking" && (mode !== "edit" || session !== null);
+
   let notice: ReactNode = null;
   if (mode === "no_locks") notice = <Line>{EDITOR_WORDS.noLocks}</Line>;
   else if (mode === "other_tab" || mode === "moved" || mode === "stolen" || mode === "asking" || mode === "dropped" || mode === "behind") {
@@ -961,6 +964,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       key={`${current.generation}:${readOnlyBody === null ? "page" : "copy"}`}
       body={readOnlyBody ?? (current.page.body as BodyJson)}
       editable={editable}
+      reads={reads}
       narrow={narrow}
       session={mode === "edit" ? session : null}
       notice={notice}
@@ -1182,6 +1186,7 @@ type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: bool
 function EditorSurface({
   body,
   editable,
+  reads,
   links,
   previews,
   images,
@@ -1205,6 +1210,8 @@ function EditorSurface({
 }: {
   body: BodyJson;
   editable: boolean;
+  /** Whether nobody can write here, so a checklist draws as text (client/body.css). */
+  reads: boolean;
   /** The page's links and calls, for mentions, page links and the menu (section 5.7). */
   links: BarLinks;
   previews: LinkPreviews;
@@ -1638,7 +1645,7 @@ function EditorSurface({
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
         {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
-        <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
+        <div role="region" aria-label="Page text" data-reads={reads ? "" : undefined} style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
           <EditorContent editor={editor} />
         </div>
       </div>

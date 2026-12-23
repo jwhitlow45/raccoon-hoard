@@ -1836,8 +1836,10 @@ describe("text kept across a change of access", () => {
       // Every block, not only paragraphs, and a hard break as a new line (M3C-OPUS-9, M3C-OWNER-1).
       await region.getByRole("heading", { level: 1, name: "Saltmere of the Drowned Bells" }).waitFor();
       await region.getByRole("listitem").filter({ hasText: /^nested$/ }).waitFor();
-      assert.equal(await region.getByRole("checkbox", { name: "Task item checkbox for done" }).isChecked(), true);
-      assert.equal(await region.getByRole("checkbox", { name: "Task item checkbox for to do" }).isChecked(), false);
+      const heard = await region.ariaSnapshot();
+      assert.match(heard, /listitem: "?Done: done/);
+      assert.match(heard, /listitem: "?Not done: to do/);
+      assert.equal(await region.getByRole("checkbox").count(), 0, "nothing here can be ticked");
       await region.getByRole("columnheader", { name: "Owes" }).waitFor();
       await region.getByRole("cell", { name: "Mira Vell" }).waitFor();
       assert.equal(await region.getByRole("link", { name: "docks" }).getAttribute("href"), "https://example.com/docks");
@@ -1864,7 +1866,7 @@ describe("text kept across a change of access", () => {
       await page.getByText("The editor couldn't load, so this page shows read only. Reload to edit it.").waitFor();
       await region.getByRole("heading", { level: 2, name: "Only blocks" }).waitFor();
       await region.getByRole("listitem").filter({ hasText: /^Listed$/ }).waitFor();
-      assert.equal(await region.getByRole("checkbox", { name: "Task item checkbox for Checked" }).isChecked(), true);
+      assert.match(await region.ariaSnapshot(), /listitem: "?Done: Checked/);
       await region.getByText("Quoted").waitFor();
       await region.getByRole("cell", { name: "Celled" }).waitFor();
       assert.deepEqual(await violations(page), []);
@@ -2113,7 +2115,9 @@ describe("the body without the editor", () => {
         await failed.getByRole("region", { name: "Page text" }).getByText("quoted item").waitFor();
         await failed.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
         await shots.take(failed, "m3c-body-editor-failed-1280");
-        sameDrawing(await drawnBody(failed, '[role="region"][aria-label="Page text"]'), editor, "the body when the editor fails to load");
+        // Nobody can tick a box there, so it draws as the editor does for somebody who only reads.
+        await page.getByRole("region", { name: "Page text" }).evaluate((el) => (el as unknown as { setAttribute(name: string, value: string): void }).setAttribute("data-reads", ""));
+        sameDrawing(await drawnBody(failed, '[role="region"][aria-label="Page text"]'), await drawnBody(page, ".hoard-editor"), "the body when the editor fails to load");
         assert.deepEqual(await violations(failed), []);
       } finally {
         await done(failing);
@@ -2171,6 +2175,58 @@ describe("a checklist's targets", () => {
       }
     });
   }
+});
+
+describe("a checklist somebody only reads", () => {
+  test("is text: a thin gray box, a check where the item is done, no control, and words that say so, before the editor arrives and after, while its writer has a yellow box with a check", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "session", "To prepare");
+    const item = (text: string, checked: boolean) => ({ type: "taskItem", attrs: { checked }, content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+    await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc: { type: "doc", content: [{ type: "taskList", content: [item("Draw the board", true), item("Pick a song", false)] }] }, newLinks: {} });
+    const look = (page: Page, i: number, pseudo: string) => page.locator('ul[data-type="taskList"] li > label').nth(i).evaluate((el, which) => {
+      const { content, backgroundColor, borderTopWidth, borderTopColor } = (globalThis as unknown as { getComputedStyle(e: unknown, pseudo: string): Record<string, string> }).getComputedStyle(el, which);
+      return { content, backgroundColor, borderTopWidth, borderTopColor };
+    }, pseudo);
+    const YELLOW = "rgb(247, 223, 0)";
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Add text" }).waitFor();
+      assert.deepEqual(await look(page, 0, "::after"), { content: '""', backgroundColor: YELLOW, borderTopWidth: "2px", borderTopColor: YELLOW });
+      assert.equal((await look(page, 0, "::before")).content, '""', "the check");
+      assert.equal((await look(page, 1, "::before")).content, "none", "and none on the item that is left");
+      await layoutOk(page, LAPTOP, "checklist-written");
+
+      // The trash shows the page to read alone. Its editor is held back once, so the body before it shows too.
+      let arrive = (): void => undefined;
+      const held = new Promise<void>((resolve) => (arrive = resolve));
+      await context.route("**/assets/PageEditor-*", async (route) => {
+        await held;
+        await route.continue();
+      });
+      const cookie = { cookie: `hoard=${dm.cookie}`, origin: server.origin, [PAGE_SESSION_HEADER]: await sessionOf(dm) };
+      assert.ok((await fetch(`${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}`, { method: "DELETE", headers: cookie })).ok);
+      const reader = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      const region = reader.getByRole("region", { name: "Page text" });
+      const read = async () => {
+        await region.getByText("Pick a song").waitFor();
+        assert.match(await region.ariaSnapshot(), /listitem: "?Done: Draw the board"?\n\s+- listitem: "?Not done: Pick a song/);
+        assert.equal(await reader.getByRole("checkbox").count(), 0);
+        for (const i of [0, 1]) assert.deepEqual(await look(reader, i, "::after"), { content: '""', backgroundColor: "rgba(0, 0, 0, 0)", borderTopWidth: "1px", borderTopColor: "rgb(118, 116, 127)" });
+        assert.equal((await look(reader, 0, "::before")).backgroundColor, "rgb(167, 165, 173)");
+        assert.equal((await look(reader, 1, "::before")).content, "none");
+      };
+      await read();
+      assert.equal(await reader.locator(".hoard-editor").count(), 0, "the editor is still on its way");
+      arrive();
+      await reader.locator(".hoard-editor").waitFor();
+      await read();
+      await layoutOk(reader, LAPTOP, "checklist-read");
+    } finally {
+      await done(context);
+    }
+  });
 });
 
 describe("the cursor beside an image", () => {

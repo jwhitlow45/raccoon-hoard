@@ -92,7 +92,7 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
           <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{EDITOR_FAILED}</p>
           <Button onClick={() => location.reload()}>Reload</Button>
         </div>
-        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} secrets={this.props.secrets} labels={this.props.labels} campaignId={this.props.campaignId} />
+        <PageBody body={this.props.body} links={this.props.links} images={this.props.images} secrets={this.props.secrets} labels={this.props.labels} campaignId={this.props.campaignId} reads />
       </div>
     );
   }
@@ -489,7 +489,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         </p>
       )}
       <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
-        <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} />}>
+        <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} reads={!canEdit} />}>
           <PageEditor
             key={page.id}
             page={page}
