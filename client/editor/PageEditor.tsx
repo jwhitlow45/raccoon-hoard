@@ -286,6 +286,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const copyRef = useRef<PageCopy<ProseMirrorNode> | null>(null);
   // The copy's properties sent again and not yet stored, which a copy made for another body on the hold keeps.
   const replayRef = useRef<Replay | null>(null);
+  /** Stops the copy following the page's properties. A copy the page closes with takes it over, until its last write. */
+  const unfollowRef = useRef<(() => void) | null>(null);
   // The body the server stored as the page was read, beside a copy's that the editor opened on, with its revision,
   // always from one read, so a copy taken up is checked against the read whose body it opens on (M4C2-ASTRA-09).
   const serverRead = useRef<PageRead>({ body: latest.body, rev: revisionOf(latest) });
@@ -427,9 +429,13 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       const leaving = sessionRef.current;
       const copy = copyRef.current;
       copyRef.current = null;
+      const unfollow = unfollowRef.current;
+      unfollowRef.current = null;
       const sent = leaving ? leaving.close() : Promise.resolve(null);
       // The copy keeps what the last writes leave unacknowledged, once the store has sent them, then lets the page go.
       // Edits still unsent then stay in the copy, behind the save it records as going, and never go after it is let go.
+      // It follows the properties until then, so a title answered after the page closed leaves it: one that stayed
+      // would go again at the page's next opening, over a newer name.
       const closing = sent.then(async (outcome) => {
         if (copy !== null) {
           await storeDone(store);
@@ -437,6 +443,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
           await copy.close();
           store.keepCopies(null);
         }
+        unfollow?.();
         return outcome;
       });
       closingRef.current = closing;
@@ -650,9 +657,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // the titles of its pages fields included (M3E-ASTRA-10).
     const follower = opened.copy === null ? null : followProps(store, opened.copy, { props: taken?.edits?.props ?? null, drafts: taken?.edits?.drafts ?? null, titles: carried?.titles ?? taken?.edits?.titles ?? null }, carried === undefined ? undefined : (replayRef.current ?? undefined));
     replayRef.current = follower?.replay ?? null;
-    const stopProps = follower?.stop ?? null;
+    const unfollow = follower?.stop ?? null;
+    unfollowRef.current = unfollow;
     return () => {
-      stopProps?.();
+      // Unless the page closes, when its copy still follows its last writes (the lock's cleanup).
+      if (unfollowRef.current === unfollow) {
+        unfollow?.();
+        unfollowRef.current = null;
+      }
       setSession(null);
       known.current = Math.max(known.current, made.revision());
       // Another tab took the page, or the editor loaded another body: nothing more of this one is sent.

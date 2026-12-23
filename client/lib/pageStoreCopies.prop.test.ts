@@ -629,6 +629,44 @@ async function opened(): Promise<Model> {
   return m;
 }
 
+test("a title answered after its page closed leaves the copy when it was stored, and stays in it when it was refused or met no answer, since nobody read why", async () => {
+  for (const how of ["stored", "refused", "network"] as const) {
+    const m = await opened();
+    const copy = new FakeCopy();
+    followProps(m.store, copy.hooks(), { props: null, drafts: null });
+    m.submit("title", "Birch");
+    m.store.close();
+    await flush();
+    assert.deepEqual(copy.props, { title: "Birch" }, "kept while its write is out");
+    if (how === "refused") m.pending.shift()!.reject(new ApiError(409, "page_in_trash", null));
+    else await m.answer(how === "stored" ? "ok" : "network");
+    await flush();
+    assert.equal(m.store.snapshot().ended, true);
+    assert.equal(m.title, how === "stored" ? "Birch" : "Corin");
+    assert.deepEqual(copy.props, how === "stored" ? null : { title: "Birch" }, how);
+    assert.equal(copy.drafts, null);
+  }
+});
+
+test("Other names answered after their page closed leave the copy when they were stored, and stay in it when they were refused", async () => {
+  for (const how of ["stored", "refused"] as const) {
+    const m = await opened();
+    const copy = new FakeCopy();
+    followProps(m.store, copy.hooks(), { props: null, drafts: null });
+    m.addName("Ash");
+    m.submit("title", "Birch");
+    m.store.close();
+    await flush();
+    if (how === "refused") m.pending.shift()!.reject(new ApiError(403, "read_only", null));
+    else await m.answer("ok");
+    await m.answer("ok");
+    await flush();
+    assert.equal(m.store.snapshot().ended, true);
+    assert.equal(m.title, "Birch", "the write after a refused one still goes");
+    assert.deepEqual(copy.props, how === "stored" ? null : { otherNames: ["Ash"], otherNamesBase: [] }, how);
+  }
+});
+
 test("a copy's properties sent again that meet no answer are held for the connection, stay in the copy, and go once it is back (M3D-ASTRA-04)", async () => {
   const m = await opened();
   const copy = new FakeCopy();

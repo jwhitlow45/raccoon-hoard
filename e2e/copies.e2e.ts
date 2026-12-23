@@ -580,6 +580,43 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
+  test("a title stored after its page was left leaves this device's copy, so nothing goes over a name another DM gave the page since", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "place", "Saltmere");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const answers: number[] = [];
+      await page.route("**/properties", async (route) => {
+        await held;
+        await route.continue();
+      });
+      page.on("response", (res) => void (res.url().endsWith("/properties") && answers.push(res.status())));
+      await page.getByRole("textbox", { name: "Title" }).fill("Saltmere Ruins");
+      await goWithin(page, `/c/${campaign.id}/places`);
+      await waitFor("the page closed", async () => (await editorOf(page).count()) === 0 || null);
+      assert.ok(await copyHolds(page, "Saltmere Ruins"), "kept while its answer is out");
+      release();
+      await waitFor("the title's answer", () => answers.length > 0 || null);
+      assert.deepEqual(answers, [200]);
+      await waitFor("nothing kept on the device", async () => (await kept(page)).copies.length === 0 || null);
+      await db.query("update pages set title = 'Drowned Saltmere' where id = $1", [made.id]);
+      // The page's next opening is what sends a copy left behind, as the tab shown again does.
+      await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await waitFor("the newer name", async () => (await page.getByRole("textbox", { name: "Title" }).inputValue()) === "Drowned Saltmere" || null);
+      await sleep(1_500);
+      assert.deepEqual(answers, [200], "nothing went again");
+      assert.equal((await db.query<{ title: string }>("select title from pages where id = $1", [made.id])).rows[0]?.title, "Drowned Saltmere");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a background send that meets a conflict leaves 1 page not saved in the header, whose link opens the page with Keep my version", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

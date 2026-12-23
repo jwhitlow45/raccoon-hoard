@@ -1450,6 +1450,12 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
     }
     return { ...state, held: [...state.held, kept] };
   }
+  // Once the screen closed nobody reads a refusal's words, so the write counts as unsent, as the page's copy keeps it,
+  // for the page's next opening to send and to say what became of it. A copy's own properties are their sender's.
+  if (state.keeps && state.closing && (op.kind === "set" || op.kind === "names")) {
+    if (op.kind === "names") return { ...state, namesOut: null, namesOutBase: null, held: [...state.held, { ...op, kept: true }] };
+    return pending(state).some((o) => o.kind === "set" && o.key === op.key && o.id > op.id) ? state : { ...state, held: [...state.held, { ...op, kept: true }] };
+  }
   // A names write that failed for now may have landed all the same, so the server's list is not known until an answer.
   if (state.namesOut !== null && (op.kind === "names" || op.kind === "props") && mayHaveLanded(error)) state = { ...mayHaveStored(state), namesUnsure: true };
   // A copy's write that carried them leaves the names to its sender, which keeps them apart when the refusal stands.

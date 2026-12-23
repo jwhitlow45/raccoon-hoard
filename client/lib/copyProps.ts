@@ -144,7 +144,10 @@ export function mergeProps(older: CopyProps | null, newer: CopyProps | null): Co
 /**
  * The copy's properties follow the store's writes not yet acknowledged,
  * and its drafts the store's, while the page takes writes, and stay as
- * they were once it turned read only or ended. A copy's own properties go
+ * they were once it turned read only or ended. That holds until the last
+ * write of a closed screen is answered: a title stored after the page was
+ * left goes from the copy, and one refused then stays in it, as nobody read
+ * why. A copy's own properties go
  * again first, and stay in the copy until the route stores them: a write
  * that meets no answer waits in the store for the connection, and any
  * other refusal leaves them for the page's next opening, but a field value
@@ -188,8 +191,11 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
     const aside = state.namesAside;
     if (aside.length > 0) {
       for (const { edit, why } of aside) replay.keep(keptNames([edit], why));
-      store.dispatch({ type: "namesAsideKept", count: aside.length });
-      return;
+      // A closed screen's store takes no more events, so what is left follows in this same step.
+      if (!state.closing) {
+        store.dispatch({ type: "namesAsideKept", count: aside.length });
+        return;
+      }
     }
     const props = mergeProps(replay.input(), storeProps(state));
     copy.props(props);
