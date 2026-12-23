@@ -79,23 +79,21 @@ export function audienceChipWords(audience: PageAudience): string {
 }
 
 /**
- * Who sees the page, under **Who sees this** in the panel (Appendix C). A
- * DM's answer carries the chosen Players by name, which a reader's never
- * does, so the line names them for a DM alone. A campaign of one DM says
+ * Who sees the page, under **Who sees this** in the panel (Appendix C),
+ * which stands there for a DM and for whoever writes the page. A DM's
+ * answer carries the chosen Players by name. A campaign of one DM says
  * "you" where one of more says "the DMs".
  */
 export function whoSeesWords(audience: PageAudience, dmCount: number): string {
-  const dm = audience.readers !== undefined;
   switch (audience.kind) {
     case "author":
       return "Only you see this page. Not even the DM sees it.";
     case "dms":
       return dmCount > 1 ? "Only you and the other DMs see this page." : "Only you see this page.";
     case "party":
-      return dm ? "Every player and Viewer sees this page." : "Every player in this campaign sees this page.";
+      return "Every player and Viewer sees this page.";
     case "chosen":
-      if (!dm) return "The DM shared this page with you.";
-      return `${allNames([...audience.readers!.map((r) => r.displayName), dmCount > 1 ? "the DMs" : "you"])} see this page.`;
+      return `${allNames([...(audience.readers ?? []).map((r) => r.displayName), dmCount > 1 ? "the DMs" : "you"])} see this page.`;
   }
 }
 

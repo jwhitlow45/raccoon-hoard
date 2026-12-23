@@ -291,7 +291,7 @@ describe("an alias and a value only you see", () => {
       }
       const bree = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.bree);
       try {
-        await panelOf(bree.page).getByRole("link", { name: "The Docks" }).first().waitFor();
+        await bree.page.locator("main").first().getByRole("link", { name: "The Docks" }).first().waitFor();
         assert.ok(!((await bree.page.locator("main").first().textContent()) ?? "").includes(salt.title), "Bree reads the party's Location alone");
       } finally {
         await done(bree.context);

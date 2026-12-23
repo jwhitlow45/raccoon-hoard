@@ -1,5 +1,5 @@
-import type { Audience, PageTitleProblem, TextFieldProblem } from "#shared/pages.ts";
-import { fieldOf, PAGE_TYPES, statusMark, type PageType, type StatusMark } from "#shared/pageTypes.ts";
+import type { Audience, FieldValue, PageTitleProblem, TextFieldProblem } from "#shared/pages.ts";
+import { type Field, fieldOf, PAGE_TYPES, statusMark, type PageType, type StatusMark } from "#shared/pageTypes.ts";
 import { commonWords } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 
@@ -26,6 +26,8 @@ export const PAGE_WORDS = {
   // New page and Day one's Add page while their session is asked for, before they take typing (M3B-SEC-13).
   loadingForm: "Loading…",
   noFields: "No details yet.",
+  /** Under the first facts of a page somebody reads on a phone. */
+  allDetails: "Show all details",
   // D-261202-32.
   listChanged: "This list changed, so it starts again.",
   // D-261202-34, for `409 session_changed`.
@@ -47,6 +49,18 @@ export const PAGE_WORDS = {
    */
   typeShortOfSpace: "The server is short of space, so the type isn't changed. Try again later.",
 } as const;
+
+/** A stored value as a reader sees it: a choice's label, a date as the browser writes one, the rest as stored. */
+export function shownValue(field: Field, value: FieldValue): string {
+  if (field.kind === "choice") return field.choices.find((c) => c.key === value)?.label ?? String(value);
+  if (field.kind === "date" && typeof value === "string") {
+    const [y, m, d] = value.split("-").map(Number);
+    const date = new Date(Date.UTC(2000, (m ?? 1) - 1, d ?? 1));
+    date.setUTCFullYear(y ?? 1);
+    return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  }
+  return String(value);
+}
 
 /** What a name typed as the Other names locked says while they wait (D-261202-43). */
 export function heldNameWords(name: string): string {

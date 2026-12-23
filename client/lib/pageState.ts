@@ -485,6 +485,11 @@ export function editable(state: PageState): boolean {
   return state.view === "ready" && state.server !== null && state.server.canEdit && !state.server.trashed && !state.membership.archived;
 }
 
+/** Whether the account only reads the page, as a Player does a page shared with them. A DM who can't change it, as in an archived campaign, still reads who sees each part, which `values` says to DMs alone. */
+export function readsAlone(state: PageState): boolean {
+  return state.server !== null && !editable(state) && state.server.values === undefined;
+}
+
 /**
  * Whether a submission may queue a write: the page is writable, or its
  * writes wait on a membership change's read, out or failed, when the write

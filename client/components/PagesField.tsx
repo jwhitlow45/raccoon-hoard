@@ -26,6 +26,41 @@ import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 
 /**
+ * A page that a field names: a link to it, or its stored text where the
+ * reader can't read it. A live entry names its target and holds its stored
+ * text, which a copy or a drag of it carries in place of the name drawn
+ * (`copyStored()`).
+ */
+function PageName({ entry: { target, text }, campaignId }: { entry: PagesEntry; campaignId: string }) {
+  return (
+    <span style={{ flex: 1, minWidth: 0, display: "flex" }} {...(target === null ? {} : { "data-type": "pageMention", "data-hoard-page": target.pageId, "data-text": text })}>
+      {target !== null ? (
+        <Link href={pagePath(campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(1.5), color: color.link }}>
+          {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}
+          {target.cover !== null && <MentionCover campaignId={campaignId} type={target.type} cover={target.cover} />}
+          <MarkedName title={target.title} mark={markOf(target.type, target.status)} />
+        </Link>
+      ) : (
+        <span style={{ overflowWrap: "anywhere" }}>{text}</span>
+      )}
+    </span>
+  );
+}
+
+/** The pages a field names, for somebody who only reads, each a line as tall as a finger needs. */
+export function PageNames({ named, campaignId }: { named: readonly PagesEntry[]; campaignId: string }) {
+  return (
+    <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line }}>
+      {named.map((n) => (
+        <li key={n.link} style={{ display: "flex", alignItems: "center", minWidth: 0, minHeight: touch }}>
+          <PageName entry={n} campaignId={campaignId} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
  * A pages field in the properties panel (docs/design/m3-pages.md, sections
  * 5.3 and 5.7, Appendix B): each page it names, as a link to it with its
  * Status mark when the reader may read it, else its stored text, and for
@@ -193,23 +228,11 @@ export function PagesField({
         // With no button beside them the names are lines of text, which stand as far from their label as any value does.
         <ul {...guard} ref={list} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {named.map((n, i) => {
-            const target = n.target;
             // An entry the reader cannot read, or whose page is gone, shows and goes by its stored text.
-            const shown = target?.title ?? n.text;
+            const shown = n.target?.title ?? n.text;
             return (
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch }}>
-                {/* A live entry names its target and holds its stored text, which a copy or a drag of it carries in place of the name drawn (`copyStored()`). */}
-                <span style={{ flex: 1, minWidth: 0, display: "flex" }} {...(target === null ? {} : { "data-type": "pageMention", "data-hoard-page": target.pageId, "data-text": n.text })}>
-                  {target !== null ? (
-                    <Link href={pagePath(calls.campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(1.5), color: color.link }}>
-                      {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}
-                      {target.cover !== null && <MentionCover campaignId={calls.campaignId} type={target.type} cover={target.cover} />}
-                      <MarkedName title={target.title} mark={markOf(target.type, target.status)} />
-                    </Link>
-                  ) : (
-                    <span style={{ overflowWrap: "anywhere" }}>{n.text}</span>
-                  )}
-                </span>
+                <PageName entry={n} campaignId={calls.campaignId} />
                 {canEdit && single && !adding && (
                   <Button ref={opener} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
                     Change

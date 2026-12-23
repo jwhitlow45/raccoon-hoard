@@ -238,8 +238,7 @@ describe("sharing a page, end to end", () => {
         const bree = await open(size, `/c/${w.id}/pages/${made.id}`, w.players[0]!);
         try {
           await bree.page.getByRole("heading", { level: 1, name: title }).waitFor();
-          await bree.page.getByText("Shared with you", { exact: true }).first().waitFor();
-          await bree.page.getByText("The DM shared this page with you.", { exact: true }).waitFor();
+          await bree.page.getByText("Shared with you", { exact: true }).waitFor();
           assert.equal(await bree.page.getByRole("textbox", { name: "Title" }).count(), 0, "no title field");
           assert.equal(await bree.page.getByRole("button", { name: "Page actions" }).count(), 0, "no page actions");
           assert.equal(await bree.page.getByRole("toolbar", { name: "Formatting" }).count(), 0, "no formatting bar");
@@ -282,6 +281,57 @@ describe("sharing a page, end to end", () => {
       }
     });
 
+    // The panel stands beside the text from 1,024 px.
+    const beside = size.width >= 1024;
+    test(`a player finds a page's facts ${beside ? "beside its text" : "between its title and its text, four of them and the rest on a tap"}, at ${size.width} px`, async () => {
+      const w = await campaignWithCast();
+      const title = longTitle(`Mira Vell ${size.width}`);
+      const mira = await newPage(w.dm, w.id, "character", title);
+      const docks = await newPage(w.dm, w.id, "place", "The Docks");
+      const reeds = await newPage(w.dm, w.id, "faction", "Reed Runners");
+      const at = (id: string) => `/api/campaigns/${w.id}/pages/${id}`;
+      for (const id of [mira.id, docks.id, reeds.id]) assert.equal((await api(w.dm, "POST", `${at(id)}/audience`, { audience: "party" })).status, 200);
+      const fields = { status: "alive", class: "Rogue 5", played_by: "Corin", location: [{ pageId: docks.id }], factions: [{ pageId: reeds.id }] };
+      const set = await api(w.dm, "POST", `${at(mira.id)}/properties`, { fields, otherNames: ["Harbormaster", "The Quiet One"], otherNamesBase: [] });
+      assert.equal(set.status, 200, await set.clone().text());
+      const text = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "She keeps the ledgers." }] }] };
+      assert.equal((await api(w.dm, "POST", `${at(mira.id)}/body`, { baseRev: mira.bodyRev, saveId: crypto.randomUUID(), doc: text, newLinks: {} })).status, 200);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${mira.id}`, w.players[0]!);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        await panel.getByText(/No page links here yet/).waitFor();
+        const facts = page.getByRole("region", { name: "Details" });
+        if (beside) {
+          assert.equal(await facts.count(), 0);
+          for (const words of ["Status", "Class and level", "Played by", "Location", "Factions"]) await panel.getByText(words, { exact: true }).waitFor();
+          await panel.getByRole("link", { name: "The Docks" }).waitFor();
+          return await layoutOk(page, size, "facts");
+        }
+        assert.deepEqual(await facts.getByRole("term").allTextContents(), ["Class and level", "Played by", "Location", "Factions"]);
+        assert.deepEqual(await facts.getByRole("definition").allTextContents(), ["Rogue 5", "Corin", "The Docks", "Reed Runners"]);
+        assert.equal(await page.getByText("Alive", { exact: true }).count(), 1, "the Status stands under the title alone");
+        for (const words of ["Details", "Location", "Other names"]) assert.equal(await panel.getByText(words, { exact: true }).count(), 0, words);
+        const top = async (target: Locator) => (await target.boundingBox())!.y;
+        const body = page.getByText("She keeps the ledgers.");
+        assert.ok((await top(page.getByRole("heading", { level: 1 }))) < (await top(facts)) && (await top(facts)) < (await top(body)));
+        await layoutOk(page, size, "facts");
+        const more = facts.getByRole("button", { name: "Show all details", exact: true });
+        const before = await top(more);
+        await press(size, more);
+        await facts.getByText("Harbormaster · The Quiet One", { exact: true }).waitFor();
+        assert.equal(await more.getAttribute("aria-expanded"), "true");
+        assert.equal(await top(more), before, "the rest opens below what was tapped");
+        await layoutOk(page, size, "facts-all");
+        await press(size, more);
+        await facts.getByText("Harbormaster · The Quiet One", { exact: true }).waitFor({ state: "detached" });
+        await press(size, facts.getByRole("link", { name: "The Docks" }));
+        await page.getByRole("heading", { level: 1, name: "The Docks" }).waitFor();
+        assert.equal(await facts.count(), 0, "a page without facts has no empty box");
+      } finally {
+        await done(context);
+      }
+    });
+
     test(`a Viewer reads a party page read only, with the chip in words, at ${size.width} px`, async () => {
       const w = await campaignWithCast();
       const made = await newPage(w.dm, w.id, "place", longTitle(`The Docks ${size.width}`));
@@ -290,8 +340,8 @@ describe("sharing a page, end to end", () => {
       const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.viewer);
       try {
         await page.getByRole("heading", { level: 1, name: made.title }).waitFor();
-        await page.getByText("The party sees this page", { exact: true }).first().waitFor();
-        await page.getByText("Every player in this campaign sees this page.", { exact: true }).waitFor();
+        await page.getByText("The party sees this page", { exact: true }).waitFor();
+        assert.equal(await page.getByText("Who sees this", { exact: true }).count(), 0, "said once, under the title");
         assert.equal(await page.getByRole("button", { name: "Page actions" }).count(), 0);
         assert.equal(await page.getByRole("toolbar", { name: "Formatting" }).count(), 0);
         assert.equal(await page.getByRole("button", { name: /^Who sees this page/ }).count(), 0);

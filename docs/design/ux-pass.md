@@ -132,6 +132,12 @@ release.
   and Settings, Members, Account and every form up to 560 px.
 - A page's title, chips, formatting bar and pictures end where its text
   ends, so the page has one right edge.
+- A page's details stand beside its text from 1,024 px. With less room a
+  writer has them below the text, and somebody who only reads has them
+  between the title and the text, since where a person is, is what a player
+  looks up most. Four of them stand there, and **Show all details** opens
+  the rest under itself. The Status and who sees the page stand under the
+  title and nowhere else.
 - Selecting text moves nothing. The formatting bar shows the same buttons
   whatever is selected, one that has nothing to do turned off, and all of
   them fit one row of the page's whole width.

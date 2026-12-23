@@ -255,7 +255,7 @@ describe("revealing and hiding again", () => {
       try {
         await bree.page.getByRole("heading", { level: 1, name: w.real }).waitFor();
         await bree.page.getByRole("group", { name: "Secret: Shared with you" }).filter({ hasText: "The ledgers are forged." }).waitFor();
-        await panelOf(bree.page).getByText("Dead", { exact: true }).first().waitFor();
+        await bree.page.locator("main").first().getByText("Dead", { exact: true }).first().waitFor();
         await layoutOk(bree.page, size, "player-revealed");
       } finally {
         await done(bree.context);
@@ -509,7 +509,7 @@ describe("a list of Other names only the DM sees", () => {
       }
       const bree = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.bree);
       try {
-        await panelOf(bree.page).getByText("Mira the Quiet", { exact: true }).waitFor();
+        await bree.page.locator("main").first().getByText("Mira the Quiet", { exact: true }).waitFor();
       } finally {
         await done(bree.context);
       }

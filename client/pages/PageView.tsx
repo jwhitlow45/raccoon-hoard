@@ -17,6 +17,7 @@ import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
+import { PageFacts } from "../components/PageFacts.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
@@ -40,7 +41,7 @@ import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { editable, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
+import { editable, readsAlone, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
 import { everShared } from "../lib/revealWords.ts";
@@ -346,7 +347,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   };
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} reveals={revealing} openReveal={openReveal} />;
+  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} below={!wide} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} reveals={revealing} openReveal={openReveal} />;
   // A DM's menu holds **Preview as** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
   const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
@@ -488,6 +489,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           {restoreError}
         </p>
       )}
+      {!wide && readsAlone(state) && <PageFacts page={page} calls={calls} />}
       <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
         <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} reads={!canEdit} />}>
           <PageEditor
