@@ -786,6 +786,7 @@ The account words, beside ux-pass.md's glossary:
 | Deleting an account in campaigns (milestones 2, 3 and 6) | `deleteAccount()` gains the only-DM refusal, the membership removal, and deleting "only me" notes and the Journal |
 | WebSockets (milestone 5) | `endSessions()` closes the ended sessions' sockets after commit |
 | Download my data and backups (milestone 10) | The account part is `/api/account` and the devices list. `deleteAccount()` is where the deletion record beside the backups is written |
+| Single sign-on ([sso.md](sso.md)) | A sign-in and an account the provider makes call `startSession()`. `users.password_hash` allows null, and `checkCurrentPassword()` then takes a fresh sign-in at the provider instead. The trip to the provider needs no `SameSite=Lax` cookie, since the page it returns to finishes it with a request of its own |
 | Discord and passkeys (v1) | A sign-in by either calls `startSession()`. `checkCurrentPassword()` is the one place a second way to confirm a sensitive change goes. Discord's state cookie is the only `SameSite=Lax` cookie, and a Discord identity links only from a signed-in session |
 | Demo mode (v1) | A setting that forces sign-up closed and email off. Its temporary accounts need `users.email` and `password_hash` to allow null, which `alter table ... alter column ... drop not null` does idempotently |
 | The admin page and suspension (later) | `users.suspended_at` arrives there, and suspension calls `endSessions()` |

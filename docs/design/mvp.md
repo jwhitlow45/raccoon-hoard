@@ -25,6 +25,9 @@ Tiers:
   - The owner's own first account comes from a sign-up invite, and so does a friend's who wants to run a campaign of their own.
 - With SMTP set, an account confirms its email address before it creates a campaign, makes or redeems an invite, or makes a share link. **Forgot password** sends a link that works for 30 minutes.
 - Without SMTP, the owner resets a forgotten password with an admin command.
+- The owner can add one OpenID Connect provider, such as Authelia, Pocket ID, authentik, Keycloak or Google, and people then sign in with it beside the password or in place of it ([sso.md](sso.md)).
+  - An account links to the provider in account settings, after its current password, never by matching email addresses.
+  - A new person gets an account on their first sign-in only when the owner turns that on, and only with an address the provider confirmed.
 - **Signed-in devices** in account settings lists each signed-in device with its last use and signs any of them out. **Sign out all other devices** and a password change sign out every other device at once ([D-261129-17](m1-accounts.md#14-decisions)).
 - **Download my data** gives a zip of the account and of every campaign it belongs to (section 17).
 - **Delete account** needs the current password.

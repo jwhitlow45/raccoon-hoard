@@ -504,6 +504,15 @@ The app follows the classic principles of Saltzer and Schroeder:
   another site ([shared/safeNext.ts](../shared/safeNext.ts), with a
   [property test](../shared/safeNext.prop.test.ts) that any text gives a
   path resolving to the app's own origin).
+- **Single sign-on** ([design](design/sso.md)) will use OpenID Connect's
+  authorization code flow with PKCE, a `state` and a `nonce` that work once
+  in the browser that began the trip. A person is known by the provider's
+  issuer and subject, never by an email address or a name, and an identity
+  links to an account only after its current password. An account with no
+  password must confirm each sensitive change with a sign-in at the
+  provider made after the change was asked for. The return from the
+  provider does nothing by itself: the page it opens finishes with a
+  same-origin request, so every cookie stays `SameSite=Strict`.
 - **Sign in with Discord** (v1) will use OAuth 2 with the authorization
   code flow, PKCE and a single-use `state`. Its 10-minute state cookie is
   the only `SameSite=Lax` cookie, since the return from Discord is a

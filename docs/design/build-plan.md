@@ -33,6 +33,7 @@ UX rules in [ux-pass.md](ux-pass.md).
 | --- | --- | --- |
 | 0 | Scaffold | The repository's tooling, the Fastify server with its config check, security headers, health check and self-applying schema, the React client's shell in the chosen look, the test suites, CI, Docker and compose with the egress proxy, and core vendored at its first tag |
 | 1 | Accounts | Sign-up (invite only by default, open or closed by setting), sign-in, sessions, the password rules, email when SMTP is set, confirmation and resets, the admin command, rate limits and optional Turnstile, account deletion |
+| 1b | Single sign-on | One OpenID Connect provider the owner sets, beside the password form or in place of it, linking in account settings, and accounts with no password, built beside milestone 5 ([sso.md](sso.md)) |
 | 2 | Campaigns | Campaigns, invites with a role, joining, roles, leaving and removal, handing a campaign to another DM, row-level security |
 | 3 | Pages | Page types and fields, the editor for one person at a time, `@` and `[[` links with stub pages, Linked from, the sidebar index, autosave and the trash |
 | 4 | Who sees what | Audiences on pages, the per-viewer projection, sharing and hiding again with each page's history, Preview as, Who knows what, Duplicate, and the property tests |
