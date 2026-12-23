@@ -6,7 +6,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { after, before, describe, test } from "node:test";
+import { after, before, describe, mock, test } from "node:test";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import type pg from "pg";
 import sharp from "sharp";
@@ -672,6 +672,9 @@ describe("serving", () => {
   test("image reads count 3,000 a minute a session on their own key, apart from the everyday 600", async () => {
     const w = await served();
     const reads = await buildApp({ config: config(), pool, log, dist: null });
+    // The limiter's minute is read from Date.now(). Held still, the 3,001 reads
+    // fall in one window however long a loaded machine takes to make them.
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
     try {
       const url = `/api/campaigns/${w.campaign}/images/${w.dmImage}/full`;
       const headers = { "sec-fetch-site": "same-origin", cookie: `hoard=${w.dm.cookie}` };
@@ -685,6 +688,7 @@ describe("serving", () => {
       const everyday = await reads.inject({ method: "GET", url: `/api/campaigns/${w.campaign}/pages/${w.dmPage}`, remoteAddress: "198.51.100.9", headers: { ...headers, [PAGE_SESSION_HEADER]: w.dm.session } });
       assert.equal(everyday.statusCode, 200, "the everyday 600 are untouched");
     } finally {
+      mock.timers.reset();
       await reads.close();
     }
   });
