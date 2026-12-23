@@ -23,7 +23,8 @@ import { answerTrip, finishTrip, followReturn, linkIdentity, startTrip, type Ret
  * - **A person belongs to one account, and an account has one link**, and
  *   only a link or a new account that answered yes ever made one.
  * - **A sign-in at the provider opens only an account that was linked to
- *   that person.**
+ *   that person** as its batch began, or that this batch linked to them or
+ *   made for them.
  * - **Nobody loses the only way in**, but by a reset, which with passwords
  *   off signs its browser in instead.
  * - **A proof makes one change.**
@@ -94,14 +95,25 @@ test("sign-ins, links, unlinks, proofs, changes, resets and sign-outs at once ke
   assertUnlogged(bench.log, bench.canaries);
 });
 
+/** A person at the provider, and an account here. */
+type Pair = { sub: string; id: string };
+
 class World {
   readonly #app: FastifyInstance;
   readonly #passwordLogin: boolean;
   readonly #people: OidcProvider["person"][];
   readonly #accounts: { id: string; email: string }[];
   readonly #sessions: (string | undefined)[];
-  /** The accounts that a yes linked to each person, or that began linked. */
-  readonly #linkedBy = new Map<string, Set<string>>();
+  /** The name each person gives a new account. No step changes one, so it says whom an account was made for. */
+  readonly #names: string[] = Array.from({ length: PEOPLE }, () => `Bree ${randomUUID().slice(0, 8)}`);
+  /** Every account of the run, its own and those it made, as the last batch ended. */
+  readonly #known: Set<string>;
+  /** Who each account was linked to as the last batch ended. */
+  #links: Pair[] = [];
+  /** What this batch's answers said yes to. */
+  #linked: Pair[] = [];
+  /** What this batch's sign-ins at the provider opened. */
+  #opened: Pair[] = [];
   /** Accounts a reset of this batch took over. */
   readonly reset = new Set<string>();
 
@@ -113,7 +125,7 @@ class World {
     for (const [i, begin] of starts.entries()) {
       if (begin === "password") continue;
       await linkIdentity(bench.owner, bench.provider, accounts[i]!.id, people[i]!.sub);
-      world.#linked(people[i]!.sub, accounts[i]!.id);
+      world.#links.push({ sub: people[i]!.sub, id: accounts[i]!.id });
     }
     return world;
   }
@@ -124,10 +136,7 @@ class World {
     this.#people = people;
     this.#accounts = accounts;
     this.#sessions = sessions;
-  }
-
-  #linked(sub: string, id: string): void {
-    this.#linkedBy.set(sub, (this.#linkedBy.get(sub) ?? new Set()).add(id));
+    this.#known = new Set(accounts.map(({ id }) => id));
   }
 
   async run(one: Step): Promise<void> {
@@ -140,9 +149,10 @@ class World {
         const trip = await this.#trip(session, { kind: "link", password: PASSWORD }, person);
         if (!trip || ok(await finishTrip(this.#app, trip, { session: session! })).statusCode !== 200) return;
         const id = await this.#accountOf(session);
-        // Written before the answer, which another step of the batch may use before it is read here.
-        if (id !== null) this.#linked(person.sub, id);
-        await Promise.all(Array.from({ length: one.twice ? 2 : 1 }, async () => ok(await answerTrip(this.#app, trip, { answer: "link" }, { session: session! }))));
+        const answers = await Promise.all(Array.from({ length: one.twice ? 2 : 1 }, async () => ok(await answerTrip(this.#app, trip, { answer: "link" }, { session: session! }))));
+        if (!answers.some((res) => res.statusCode === 200)) return;
+        assert.ok(id !== null, "a session that had ended linked an account");
+        this.#linked.push({ sub: person.sub, id });
         return;
       }
       case "unlink":
@@ -204,20 +214,14 @@ class World {
     if (kind === "sign_in") return this.#signedIn(browser, person, finished);
     assert.equal(kind, "ask_new");
     if (stranger === "leave") return;
-    const answered = ok(await answerTrip(this.#app, trip, stranger === "new" ? { answer: "new", displayName: "Bree" } : { answer: "cancel" }, from));
-    if (answered.statusCode !== 200) return;
-    // A new account, or one another step linked to them since the finish. Either way it is linked now.
-    const { account } = answered.json<SsoAnswered & { account: Account }>();
-    if (!this.#accounts.some(({ id }) => id === account.id)) this.#linked(person.sub, account.id);
-    this.#signedIn(browser, person, answered);
+    const answered = ok(await answerTrip(this.#app, trip, stranger === "new" ? { answer: "new", displayName: this.#names[this.#people.indexOf(person)] } : { answer: "cancel" }, from));
+    // A new account, or one another step linked to them since the finish.
+    if (answered.statusCode === 200) this.#signedIn(browser, person, answered);
   }
 
   #signedIn(browser: number, person: OidcProvider["person"], res: LightMyRequestResponse): void {
-    const { id } = res.json<{ account: Account }>().account;
-    const made = this.#linkedBy.get(person.sub);
-    // A new account another browser of this batch made may be signed in to before that browser's own answer is read.
-    assert.ok(made?.has(id) || !this.#accounts.some((known) => known.id === id), "a sign-in opens an account that person was linked to");
-    this.#linked(person.sub, id);
+    // Judged once the batch is over, since what another step linked or made may be used before that step's own answer is read.
+    this.#opened.push({ sub: person.sub, id: res.json<{ account: Account }>().account.id });
     this.#keep(browser, res);
   }
 
@@ -243,11 +247,10 @@ class World {
 
   /** The accounts that can sign in now, each of the run's own and each it made. */
   async waysIn(): Promise<Set<string>> {
-    const known = [...new Set([...this.#accounts.map(({ id }) => id), ...[...this.#linkedBy.values()].flatMap((ids) => [...ids])])];
     const { rows } = await bench.owner.query<{ id: string }>(
       `select u.id from users u where u.id = any($1) and ((u.password_hash is not null and $2)
          or exists (select 1 from sso_identities i where i.user_id = u.id and i.issuer = $3))`,
-      [known, this.#passwordLogin, bench.provider.issuer],
+      [[...this.#known], this.#passwordLogin, bench.provider.issuer],
     );
     return new Set(rows.map((r) => r.id));
   }
@@ -260,10 +263,17 @@ class World {
       const { rows } = await bench.owner.query<{ has: boolean }>("select password_hash is not null as has from users where id = $1", [id]);
       assert.equal(rows[0]?.has, true, "a reset leaves a password, which the link card takes");
     }
-    const { rows: links } = await bench.owner.query<{ subject: string; user_id: string }>("select subject, user_id from sso_identities where subject = any($1)", [this.#people.map(({ sub }) => sub)]);
-    assert.equal(new Set(links.map((l) => l.subject)).size, links.length);
-    assert.equal(new Set(links.map((l) => l.user_id)).size, links.length);
-    for (const { subject, user_id } of links) assert.ok(this.#linkedBy.get(subject)?.has(user_id), "a link nobody said yes to");
+    const { rows: links } = await bench.owner.query<Pair>("select subject as sub, user_id as id from sso_identities where subject = any($1)", [this.#people.map(({ sub }) => sub)]);
+    assert.equal(new Set(links.map((l) => l.sub)).size, links.length);
+    assert.equal(new Set(links.map((l) => l.id)).size, links.length);
+
+    const { rows: made } = await bench.owner.query<{ id: string; name: string }>("select id, display_name as name from users where display_name = any($1) and not (id = any($2))", [this.#names, [...this.#known]]);
+    const expected = [...this.#links, ...this.#linked, ...made.map(({ id, name }) => ({ sub: this.#people[this.#names.indexOf(name)]!.sub, id }))];
+    const among = (one: Pair) => expected.some(({ sub, id }) => sub === one.sub && id === one.id);
+    for (const one of this.#opened) assert.ok(among(one), "a sign-in opened an account that person was not linked to");
+    for (const one of links) assert.ok(among(one), "a link nobody said yes to");
+    for (const { id } of made) this.#known.add(id);
+    [this.#links, this.#linked, this.#opened] = [links, [], []];
   }
 }
 
