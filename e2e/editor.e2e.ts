@@ -2544,6 +2544,41 @@ describe("the bar's icons and their names", () => {
     });
   }
 
+  for (const size of [PHONE, LAPTOP]) {
+    test(`the text style's words stay whole when a reader enlarges the letters alone, at ${size.width} px (PS-05)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+      await seedBody(made.id, EVERY_NODE);
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        const style = page.getByRole("combobox", { name: "Text style" });
+        await style.waitFor();
+        await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+        /** The room the select leaves its words beside the width of its longest, with its letters `scale` times as large. */
+        const room = (scale: number) =>
+          style.evaluate((el, by) => {
+            type Style = { fontSize: string; fontWeight: string; fontFamily: string; paddingLeft: string; paddingRight: string };
+            const w = globalThis as unknown as { getComputedStyle(e: unknown): Style; document: { createElement(t: string): { getContext(k: string): { font: string; measureText(t: string): { width: number } } } } };
+            const select = el as unknown as { style: { fontSize: string }; clientWidth: number };
+            select.style.fontSize = `${Number.parseFloat(w.getComputedStyle(el).fontSize) * by}px`;
+            const drawn = w.getComputedStyle(el);
+            const ink = w.document.createElement("canvas").getContext("2d");
+            ink.font = `${drawn.fontWeight} ${drawn.fontSize} ${drawn.fontFamily}`;
+            return { words: ink.measureText("Heading 3").width, room: select.clientWidth - Number.parseFloat(drawn.paddingLeft) - Number.parseFloat(drawn.paddingRight) };
+          }, scale);
+        for (const scale of [1, 1.3, 2 / 1.3]) {
+          const got = await room(scale);
+          assert.ok(got.words <= got.room + 0.5, `the longest style fits: ${JSON.stringify(got)}`);
+        }
+        assert.deepEqual(await barOverflow(page), [], "and the bar wraps");
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
   test("on a phone a long press shows a button's name level with it inside the bar, never over the text being written, and is not a tap, while a tap still runs the button and the text keeps the focus", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

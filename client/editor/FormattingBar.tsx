@@ -262,12 +262,14 @@ function iconRow(narrow: boolean, floating: boolean): CSSProperties {
  * The text style's select, as narrow as "Heading 3" allows, so the whole
  * row fits. A finger's keeps the 16 px letters under which iOS zooms the
  * page, in a little less room, which grows with them at 85%. Its width is
- * set, so the bar wraps the same before the page's font arrives.
+ * set, so the bar wraps the same before the page's font arrives, and in
+ * `em` but for its padding and border, so a reader who enlarges the
+ * letters alone still reads the whole word and the bar wraps.
  */
 function textStyle(finger: boolean): CSSProperties {
   const own: CSSProperties = finger
-    ? { width: besideLetters(107), padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
-    : { width: 102, padding: `0 ${space(6)}px 0 ${space(2)}px`, background: selectGround(space(1.5), 16), fontSize: font.body14, marginInline: 2 };
+    ? { width: `calc(4.8125em + ${space(5) + space(2) + 2}px)`, padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
+    : { width: `calc(4.8572em + ${space(6) + space(2) + 2}px)`, padding: `0 ${space(6)}px 0 ${space(2)}px`, background: selectGround(space(1.5), 16), fontSize: font.body14, marginInline: 2 };
   return { ...selectStyle, flex: "0 0 auto", minHeight: touch, ...own };
 }
 
