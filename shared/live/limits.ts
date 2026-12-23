@@ -49,12 +49,27 @@ export const CLIENT_PING_MS = 25_000;
 export const CLIENT_ANSWER_MS = 10_000;
 
 /**
- * How long the client waits for `welcome`, counted from when it starts to
- * connect, before it gives up with `4000`: under the server's `HELLO_MS`,
- * so a slow uplink ends in the client's retry and never in the server's
- * close.
+ * How long the client waits for `welcome`, counted from the socket's open,
+ * when it sends `hello`, before it gives up with `4000`: under the
+ * server's `HELLO_MS`, so a slow uplink ends in the client's retry and
+ * never in the server's close.
  */
 export const CLIENT_HELLO_MS = 8_000;
+
+/**
+ * How long the client waits for its socket to open, its own bound apart
+ * from the welcome's, so a link that needs more than 8 seconds for DNS,
+ * TLS and the upgrade's reads still connects (M5A1-FABLE-20).
+ */
+export const CLIENT_OPEN_MS = 20_000;
+
+/**
+ * How long the client waits for an answer to the session's lookup, the
+ * recheck after `4001` and the question, each, before it reads the request
+ * as unanswered: a request that never answers would otherwise hold the
+ * connection still for good, with no try left to wake (M5A1-FABLE-18).
+ */
+export const CLIENT_REQUEST_MS = 8_000;
 
 /**
  * When the tab asks the socket's route with a plain GET why its upgrades

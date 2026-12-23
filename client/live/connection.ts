@@ -1,4 +1,4 @@
-import { BACKOFF, CLIENT_ANSWER_MS, CLIENT_HELLO_MS, CLIENT_PING_MS, CLOSE, LIVE_VERSION, QUESTION } from "#shared/live/limits.ts";
+import { BACKOFF, CLIENT_ANSWER_MS, CLIENT_HELLO_MS, CLIENT_OPEN_MS, CLIENT_PING_MS, CLIENT_REQUEST_MS, CLOSE, LIVE_VERSION, QUESTION } from "#shared/live/limits.ts";
 import { ServerMessageIn } from "#shared/live/messages.ts";
 import { ApiError, type LiveAnswer } from "../lib/api.ts";
 import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
@@ -14,12 +14,16 @@ import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
  *   when the browser comes back online or the tab is shown again, and with
  *   the cap raised to a minute after `4011`, a wait a wake-up never cuts
  *   short. `1012`, a restart, reconnects at once.
- * - It gives up on a socket with `4000` when no `welcome` comes within 8
- *   seconds of the socket's creation, or no `pong` within 10 seconds of a
- *   ping, and reconnects. The server's `4002`, no `hello` in its 10
- *   seconds, reconnects too.
- * - A session lookup that fails is asked again after the back-off. Only a
- *   refusal, `session_changed`, ends the connection.
+ * - It gives up on a socket with `4000` when it does not open within 20
+ *   seconds, no `welcome` comes within 8 seconds of its open, or no `pong`
+ *   within 10 seconds of a ping, and reconnects. The server's `4002`, no
+ *   `hello` in its 10 seconds, reconnects too.
+ * - The session's lookup, the recheck and the question each get 8 seconds
+ *   for their answer, after which none came, and a late one changes
+ *   nothing.
+ * - A session lookup that fails is asked again after the back-off. A
+ *   refusal, `session_changed`, ends the connection, and so does a second
+ *   `no_session` in a row, which is asked again 3 seconds after the first.
  * - A browser shows a refused upgrade only as `1006`. So after two tries in
  *   a row that never opened, the tab asks the socket's route with a plain
  *   GET before its next try, at most once a minute, and goes by the
@@ -155,8 +159,10 @@ export function connectLive(opts: LiveOptions): LiveConnection {
   let unopened = 0;
   /** When the question was last asked, so it is asked at most once a minute. */
   let askedAt: number | null = null;
-  /** Set by a first `no_session`: a second in a row ends the connection. */
+  /** Set by a first `no_session` of the question: a second in a row ends the connection. */
   let noSession = false;
+  /** Set by a first `no_session` of the session's lookup: a second in a row ends the connection. */
+  let lookupRefused = false;
   /** The question asked once more after a first `no_session`, whatever the count and the minute. */
   let askAgain = false;
   let full: LiveFull | null = null;
@@ -203,6 +209,24 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     schedule(backoffDelay(attempt++, random, capMs), hold);
   }
 
+  /** `request`'s answer, or a failure once CLIENT_REQUEST_MS passed with none: a request that never answers is no answer. */
+  function bounded<T>(request: Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = new Timer(clock);
+      timer.set(CLIENT_REQUEST_MS, () => reject(new Error("no answer")));
+      request.then(
+        (value) => {
+          timer.clear();
+          resolve(value);
+        },
+        (err: unknown) => {
+          timer.clear();
+          reject(err);
+        },
+      );
+    });
+  }
+
   async function connect(): Promise<void> {
     if (final() || ws !== null) return;
     reconnect.clear();
@@ -216,7 +240,7 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     if (recheckDue) {
       let both: boolean;
       try {
-        both = await opts.recheck();
+        both = await bounded(opts.recheck());
       } catch {
         // No answer is no refusal: ask again after the next back-off.
         if (mine === generation && !final()) backoff();
@@ -238,22 +262,24 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     }
     let session: string;
     try {
-      session = await opts.session();
+      session = await bounded(opts.session());
     } catch (err) {
       if (stale()) return;
       // The tab's sign-in was taken over: nothing to say hello as. Any other failure, the network's or the server's,
       // is no answer, and is asked again.
       if (err instanceof ApiError && err.code === "session_changed") set({ status: "ended" });
+      else if (err instanceof ApiError && err.code === "no_session") refusedLookup();
       else backoff();
       return;
     }
     if (stale()) return;
+    lookupRefused = false;
     if (askAgain || (unopened >= QUESTION.afterFails && (askedAt === null || clock.now() - askedAt >= QUESTION.everyMs))) {
       askAgain = false;
       askedAt = clock.now();
       let reply: LiveAnswer | null;
       try {
-        reply = await opts.ask();
+        reply = await bounded(opts.ask());
       } catch {
         reply = null;
       }
@@ -274,6 +300,8 @@ export function connectLive(opts: LiveOptions): LiveConnection {
       opened = true;
       unopened = 0;
       socket.send(JSON.stringify({ t: "hello", v: LIVE_VERSION, session, tab }));
+      // From the open, when `hello` goes, so the welcome comes within the server's 10 seconds for it.
+      answer.set(CLIENT_HELLO_MS, () => giveUp("no welcome"));
     };
     socket.onmessage = (ev) => {
       if (ws !== socket) return;
@@ -286,13 +314,22 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     };
     // A close event always follows an error.
     socket.onerror = () => undefined;
-    // Counted from the creation, so a slow open and a slow welcome together
-    // still end within the server's 10 seconds for hello, and a socket that
-    // never opens, as behind a half-dead network, is given up on too.
-    answer.set(CLIENT_HELLO_MS, () => {
-      if (!opened) unopened++;
-      giveUp(opened ? "no welcome" : "no open");
+    // A socket that never opens, as behind a half-dead network, is given up
+    // on too, with a bound of its own, so a slow link still opens.
+    answer.set(CLIENT_OPEN_MS, () => {
+      unopened++;
+      giveUp("no open");
     });
+  }
+
+  /** A first `no_session` from the session's lookup is asked again 3 seconds later, since a password change's new cookie may not have arrived yet, and a second in a row ends the connection. */
+  function refusedLookup(): void {
+    if (lookupRefused) {
+      set({ status: "ended" });
+      return;
+    }
+    lookupRefused = true;
+    schedule(QUESTION.againMs, true);
   }
 
   /**

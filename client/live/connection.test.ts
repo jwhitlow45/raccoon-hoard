@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { BACKOFF, BANNER_MS, CLIENT_ANSWER_MS, CLIENT_HELLO_MS, CLIENT_PING_MS, CLOSE, LIVE_VERSION, QUESTION } from "#shared/live/limits.ts";
+import { BACKOFF, BANNER_MS, CLIENT_ANSWER_MS, CLIENT_HELLO_MS, CLIENT_OPEN_MS, CLIENT_PING_MS, CLIENT_REQUEST_MS, CLOSE, LIVE_VERSION, QUESTION } from "#shared/live/limits.ts";
 import { ApiError, type LiveAnswer } from "../lib/api.ts";
 import { connectLive, liveUrl, type LiveState } from "./connection.ts";
 import { FakeClock, FakeEnv, FakeSocket, settle } from "./testing.ts";
@@ -207,11 +207,10 @@ describe("the connection", () => {
     answer = false;
     g.last().serverClose(CLOSE.ended);
     await settle();
-    g.clock.advance(120_000);
-    await settle();
+    await g.tick();
+    assert.equal(g.connection.state().status, "connecting", "a first refusal ends nothing");
     // A refusal is asked once more, a few seconds later.
-    g.clock.advance(QUESTION.againMs);
-    await settle();
+    await g.tick();
     assert.equal(g.sockets.length, 1);
     assert.equal(g.connection.state().status, "ended");
   });
@@ -285,22 +284,23 @@ describe("the connection", () => {
     assert.equal(h.sockets.length, 2);
   });
 
-  test("no welcome within 8 seconds of the socket's creation gives it up with 4000, however long the open took", async () => {
+  test("a socket that does not open in 20 seconds, or gets no welcome within 8 seconds of its open, is given up with 4000", async () => {
     const h = harness();
     await settle();
-    h.clock.advance(CLIENT_HELLO_MS - 1);
-    assert.equal(h.sockets[0]!.closedWith, null);
+    h.clock.advance(CLIENT_OPEN_MS - 1);
+    assert.equal(h.sockets[0]!.closedWith, null, "a slow link has its 20 seconds to open");
     h.clock.advance(1);
     assert.equal(h.sockets[0]!.closedWith, CLOSE.gaveUp, "never opened");
     await h.tick();
     assert.equal(h.sockets.length, 2);
-    h.clock.advance(5_000);
+    // A link that takes 15 seconds to open still connects: the welcome's 8 seconds count from the open.
+    h.clock.advance(15_000);
     h.last().open();
     assert.deepEqual(h.last().sent.map((m) => m.t), ["hello"]);
-    h.clock.advance(CLIENT_HELLO_MS - 5_000 - 1);
+    h.clock.advance(CLIENT_HELLO_MS - 1);
     assert.equal(h.sockets[1]!.closedWith, null);
     h.clock.advance(1);
-    assert.equal(h.sockets[1]!.closedWith, CLOSE.gaveUp, "8 seconds count from the creation, not from the open");
+    assert.equal(h.sockets[1]!.closedWith, CLOSE.gaveUp, "8 seconds from the open, when hello went");
     assert.ok(CLIENT_HELLO_MS < 10_000, "under the server's own 10 seconds for hello");
     await h.tick();
     h.last().open();
@@ -367,7 +367,7 @@ describe("the connection", () => {
 
 describe("when it stops trying", () => {
   test("a session lookup that fails for the network, the server or anything else is asked again after the back-off, and only session_changed ends it", async () => {
-    for (const failure of [new ApiError(0, "network", null), new ApiError(503, undefined, null), new ApiError(401, "no_session", null), new TypeError("Failed to fetch")]) {
+    for (const failure of [new ApiError(0, "network", null), new ApiError(503, undefined, null), new TypeError("Failed to fetch")]) {
       let fail = true;
       let looked = 0;
       const h = harness({
@@ -399,8 +399,7 @@ describe("when it stops trying", () => {
     h.welcome();
     changed = true;
     h.last().serverClose(1006);
-    h.clock.advance(120_000);
-    await settle();
+    await h.tick();
     assert.equal(h.connection.state().status, "ended");
     assert.equal(h.sockets.length, 1);
   });
@@ -431,12 +430,86 @@ describe("when it stops trying", () => {
   test("a try given up on before it opened counts as one that never opened", async () => {
     const h = harness();
     await settle();
-    h.clock.advance(CLIENT_HELLO_MS);
+    h.clock.advance(CLIENT_OPEN_MS);
     await h.tick();
-    h.clock.advance(CLIENT_HELLO_MS);
+    h.clock.advance(CLIENT_OPEN_MS);
     await h.tick();
     assert.equal(h.asked.length, 1);
   });
+
+  test("a no_session from the session's lookup is asked again 3 seconds later, and a second in a row ends it, while an answer between starts the count over", async () => {
+    const answers: Array<"refused" | "ok"> = ["refused", "ok", "refused", "refused"];
+    let looked = 0;
+    const h = harness({
+      session: async () => {
+        looked++;
+        if (answers.shift() === "refused") throw new ApiError(401, "no_session", null);
+        return SESSION;
+      },
+    });
+    await settle();
+    assert.equal(looked, 1);
+    assert.equal(h.connection.state().status, "connecting", "one no_session ends nothing");
+    // Held: a wake-up does not cut the 3 seconds short.
+    h.env.wake?.();
+    await settle();
+    assert.equal(looked, 1);
+    h.clock.advance(QUESTION.againMs);
+    await settle();
+    assert.equal(looked, 2);
+    assert.equal(h.sockets.length, 1, "it answered, so a socket opened");
+    h.welcome();
+    h.last().serverClose(1006);
+    await h.tick();
+    assert.equal(looked, 3);
+    assert.equal(h.connection.state().status, "connecting", "after an answer, a no_session is a first one again");
+    await h.tick();
+    assert.equal(looked, 4);
+    assert.equal(h.connection.state().status, "ended");
+    assert.equal(h.sockets.length, 1);
+  });
+
+  for (const which of ["session", "recheck", "ask"] as const) {
+    test(`a ${which === "ask" ? "question" : which === "session" ? "session lookup" : "recheck"} that never answers is read as no answer after 8 seconds, and its late answer changes nothing`, async () => {
+      let hang = true;
+      const late: Array<(v: unknown) => void> = [];
+      // Hanging, the request answers only when the test says, and after that at once, as asked.
+      const pending = <T,>(value: T) => (hang ? new Promise<T>((resolve) => late.push(resolve as (v: unknown) => void)) : Promise.resolve(value));
+      const h = harness({
+        ...(which === "session" ? { session: () => pending(SESSION) } : {}),
+        ...(which === "recheck" ? { recheck: () => pending(true) } : {}),
+        ...(which === "ask" ? { ask: () => pending(ROOM) } : {}),
+      });
+      await settle();
+      if (which === "recheck") {
+        h.welcome();
+        h.last().serverClose(CLOSE.ended);
+        await h.tick();
+      }
+      if (which === "ask") {
+        await h.refused();
+        await h.refused();
+      }
+      assert.equal(late.length, 1, "the request is out");
+      const before = h.sockets.length;
+      h.clock.advance(CLIENT_REQUEST_MS - 1);
+      await settle();
+      assert.equal(h.sockets.length, before, "nothing yet");
+      h.clock.advance(1);
+      await settle();
+      if (which === "ask") assert.equal(h.sockets.length, before + 1, "no answer: the try goes on as before");
+      else assert.ok(h.clock.nextAt() !== null, "no answer: asked again after the back-off");
+      hang = false;
+      // The late answer, a refusal or a not_found, ends nothing.
+      late[0]!(which === "session" ? SESSION : which === "recheck" ? false : NOT_FOUND);
+      await settle();
+      assert.equal(h.connection.state().status, "connecting");
+      if (which !== "ask") {
+        await h.tick();
+        assert.equal(h.sockets.length, before + 1, "asked again, it answered, and a socket opened");
+      }
+    });
+  }
 
   test("at most one question a minute, however often the tries fail", async () => {
     const h = harness({ random: () => 0, ask: async () => Promise.reject(new ApiError(0, "network", null)) });
