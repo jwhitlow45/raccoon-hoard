@@ -97,7 +97,16 @@ export function notPlayerWords(who: KnowsWho): string {
 
 /** **Share again**'s accessible name, which starts with its words and names the entry, since a list holds one button for each. */
 export function shareAgainName(title: string, item: string | null = null): string {
-  return `${KNOWS_WORDS.shareAgain}: ${title}${item === null ? "" : `, ${item.charAt(0).toLowerCase()}${item.slice(1)}`}`;
+  return `${KNOWS_WORDS.shareAgain}: ${withItem(title, item)}`;
+}
+
+/** An entry named with its page, for the heading of its picker: "Ledger", or "Ledger, secret: The ledger is forged". */
+export function entryName(entry: Pick<KnowsEntry, "title" | "item" | "excerpt" | "key" | "type">): string {
+  return withItem(entry.title, itemWords(entry));
+}
+
+function withItem(title: string, item: string | null): string {
+  return `${title}${item === null ? "" : `, ${item.charAt(0).toLowerCase()}${item.slice(1)}`}`;
 }
 
 /**

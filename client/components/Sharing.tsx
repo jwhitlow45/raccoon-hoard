@@ -2,13 +2,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, choiceRoom, historyLine, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, choiceRoom, historyLine, onlyYouLine, pickerHeading, shareWithWords } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords } from "../lib/revealWords.ts";
-import { historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
+import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
@@ -215,7 +215,9 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  * **Reveal…** panel of every item too (section 5.12, D-261206-33): `shown`
  * is the item's audience, `subject` names it in the lines, `page` is the
  * page's audience, for the line that says who cannot read the page yet,
- * and `item` picks its history.
+ * and `item` picks its history. **Share again** opens it with its choice
+ * made (`start`) and a button that names who gets it (`naming`,
+ * D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
  * that aimed at another's would share with the wrong person: every Player
@@ -232,7 +234,9 @@ export function AudiencePicker({
   subject,
   page,
   item = { kind: "page" },
+  start,
   primary,
+  naming = false,
   sharing,
   state,
   dmCount,
@@ -245,7 +249,11 @@ export function AudiencePicker({
   subject: string;
   page: PageAudience | null;
   item?: RevealItem;
+  /** The choice it opens with, the audience shown unless another. */
+  start?: AudienceIds;
   primary: string;
+  /** Whether the button names who gets it, "Share with Tamsin", in place of `primary`. */
+  naming?: boolean;
   sharing: Sharing;
   state: SharingState;
   dmCount: number;
@@ -256,8 +264,8 @@ export function AudiencePicker({
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const from = idsOf(shown);
-  const [kind, setKind] = useState<AudienceIds["kind"]>(from.kind);
-  const [picked, setPicked] = useState<readonly string[]>(from.readers);
+  const [kind, setKind] = useState<AudienceIds["kind"]>((start ?? from).kind);
+  const [picked, setPicked] = useState<readonly string[]>((start ?? from).readers);
   const [place, setPlace] = useState<PickerPlace | null>(null);
 
   // The Players and the history are on their way as the picker opens. It waits for both, since what came in later would
@@ -282,6 +290,17 @@ export function AudiencePicker({
     else if (ready) dialog.querySelector("input")?.focus({ preventScroll: true });
     setOpened(true);
   }, [opens, ready]);
+
+  // Another DM's change, read while the picker is open, joins the choice, so a share drops no one they added unsaid.
+  const builtOn = useRef(from);
+  useEffect(() => {
+    const was = builtOn.current;
+    if (sameAudience(was, from)) return;
+    builtOn.current = from;
+    const next = choiceOn(from, was, { kind, readers: kind === "chosen" ? picked : [] });
+    setKind(next.kind);
+    setPicked(next.readers);
+  });
 
   // From 1,024 px the picker hangs under the chip, kept inside the window, moving up over the chip as far as its
   // content needs, and follows the chip when the window moves or its content grows.
@@ -324,7 +343,7 @@ export function AudiencePicker({
   const what = kind === "chosen" && stillPicked.length === 0 ? null : changeKind(from, to);
   const ids = listed.map((p) => p.accountId);
   const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
-  const labelFor = (choice: AudienceIds) => (changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
+  const labelFor = (choice: AudienceIds) => (naming ? shareWithWords(from, choice, names) : changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
   const line = what === null ? null : lineFor(to);
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
@@ -464,6 +483,11 @@ const PICKER_WIDTH = 400;
 
 /** The room under the picker's buttons while its list scrolls below them, a phone's own strip at the bottom included, or the pull that takes it back. */
 const under = (sign: 1 | -1) => `calc(${sign} * (${gap.between}px + env(safe-area-inset-bottom, 0px)))`;
+
+/** Whether two audiences name the same readers, `idsOf()`'s own order of them. */
+function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
+  return a.kind === b.kind && a.readers.join() === b.readers.join();
+}
 
 /**
  * One audience in the picker: a radio whose whole 44 px square takes the

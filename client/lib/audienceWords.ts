@@ -203,6 +203,13 @@ export function fewChosen(listed: readonly string[], names: Names): AudienceIds[
   return eachFew(listed, names).map((readers) => ({ kind: "chosen", readers }));
 }
 
+/** The primary action where the button itself names who gets it (D-261223-41): "Share with the party", "Share with Tamsin". **Hide again** for a narrowing, and **Share** while nothing changes. */
+export function shareWithWords(from: AudienceIds, to: AudienceIds, names: Names): string {
+  const gain = gainers(from, to, names);
+  if (gain === null) return changeKind(from, to) === "hide" ? AUDIENCE_WORDS.hideAgain : AUDIENCE_WORDS.share;
+  return `${AUDIENCE_WORDS.share} with ${"party" in gain ? "the party" : playersWords(gain.players)}`;
+}
+
 /** The line a change leaves by the chip, with **Undo**: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.". */
 export function doneWords(from: AudienceIds, to: AudienceIds, names: Names): string {
   const gain = gainers(from, to, names);

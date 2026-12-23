@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { AudienceInput, HistoryAnswer, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
+import type { AudienceIds, AudienceInput, HistoryAnswer, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { initialPage, reducePage } from "./pageState.ts";
-import { bodyOf, idsOf, namesFrom, pickerPlace, readsHistory, removalHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
+import { bodyOf, choiceOn, idsOf, namesFrom, pickerPlace, readsHistory, removalHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
 
 /**
  * Sharing a page and hiding it again on one page screen
@@ -228,6 +228,20 @@ test("an audience in the form a change sends", () => {
   assert.deepEqual(bodyOf({ kind: "chosen", readers: ["b"] }), { audience: "chosen", readers: ["b"] });
   assert.throws(() => bodyOf({ kind: "author", readers: [] }));
   assert.deepEqual([...namesFrom({ kind: "chosen", readers: [{ id: "z", displayName: "Zed" }] }, [member("b", "Bree")])], [["z", "Zed"], ["b", "Bree"]]);
+});
+
+test("a choice in an open picker goes on from an audience another DM changed: their Players stay in, those they hid stay out (D-261223-41)", () => {
+  const dms: AudienceIds = { kind: "dms", readers: [] };
+  const party: AudienceIds = { kind: "party", readers: [] };
+  const chosen = (...readers: string[]): AudienceIds => ({ kind: "chosen", readers });
+  assert.deepEqual(choiceOn(chosen("c", "d"), chosen("c"), chosen("b", "c")), chosen("b", "c", "d"), "Dana, added since, is not dropped");
+  assert.deepEqual(choiceOn(dms, chosen("c"), chosen("b", "c")), chosen("b"), "Corin, hidden since, is not shared with again");
+  assert.deepEqual(choiceOn(chosen("c", "d"), chosen("b", "c"), chosen("c")), chosen("c", "d"), "an untick stays one");
+  assert.deepEqual(choiceOn(chosen("d"), dms, chosen("b")), chosen("b", "d"));
+  assert.deepEqual(choiceOn(chosen("d"), dms, party), party, "the party picked stays picked");
+  assert.deepEqual(choiceOn(chosen("d"), dms, dms), chosen("d"), "a choice not touched follows the audience");
+  assert.deepEqual(choiceOn(party, dms, chosen("b")), party, "Bree reads it with the party now");
+  assert.deepEqual(choiceOn(dms, chosen("c"), chosen("c")), dms);
 });
 
 test("the page shows the audience a change answered, with a read queued behind any out, and nothing once it closes", () => {

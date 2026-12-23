@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
-import { itemWords, emptyWords, entryLine, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
+import { itemWords, emptyWords, entryLine, entryName, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
 
 /** The words of Who knows what (docs/design/m4-audiences.md, section 5.5, Appendix C). */
 
@@ -68,4 +68,6 @@ test("an item's row says what it is under its page's title, and its Share again 
   assert.equal(itemWords(entry({ item: "field", key: "status" })), "Status");
   assert.equal(shareAgainName("Mira Vell", "Real name"), "Share again: Mira Vell, real name");
   assert.equal(shareAgainName("Mira Vell"), "Share again: Mira Vell");
+  assert.equal(entryName(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Mira Vell, secret: The ledger is forged", "its picker's heading names the page too");
+  assert.equal(entryName(entry({})), "Mira Vell");
 });

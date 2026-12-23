@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, hurried, launchChrome, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -15,13 +17,16 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * opens Bree's list and reads what she reads now, an 80-character title
  * among them, a page shared with five chosen Players, one with a
  * 40-character display name, and one shared before the history kept, and
- * what she no longer reads, with **Share again**. **Share again** moves
- * the page to what she reads now, and its line's **Undo** moves it back.
+ * what she no longer reads, with **Share again**. **Share again** opens
+ * the audience picker with her picked, whose **Share with Bree** moves the
+ * page to what she reads now, and its line's **Undo** moves it back.
  * The party's list says what every Player and Viewer reads. Each state is
  * checked at 320, 360 and 390 px, by taps, and at 768 and 1,280 px, for
  * sideways overflow, cut breadcrumbs and, on the phone, targets under
- * 44 px. Then, at one width each, a Player who left meets the audience
- * route's refusal, **Share again** built on a list another DM or a
+ * 44 px. Then, at one width each, a double tap on **Share again** shares
+ * nothing (D-261223-41), its picker opens with the right choice for a
+ * page, a secret and a value, on a Player's list and the party's, a Player
+ * who left meets the audience route's refusal, **Share again** built on a list another DM or a
  * departure has made stale is refused and builds on the list read again
  * (D-261207-7), a refusal that lands after the DM moved on to another
  * member's list leaves that list as it was, **Show more** goes on and
@@ -99,10 +104,10 @@ async function done(context: BrowserContext): Promise<void> {
   await context.close();
 }
 
-/** The layout checks, after a numbered screenshot. */
-async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
+/** The layout checks, after a numbered screenshot: the window alone while a dialog covers the page. */
+async function layoutOk(page: Page, size: Size, name: string, opts: { dialog?: boolean } = {}): Promise<void> {
   await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
-  await shots.take(page, `m4d-${name}-${size.width}`, { fullPage: true });
+  await shots.take(page, `m4d-${name}-${size.width}`, { fullPage: !opts.dialog });
   assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
   assert.deepEqual(await checkCrumbs(page), [], `${name} at ${size.width} px`);
   if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
@@ -212,6 +217,35 @@ async function fromIndex(page: Page, size: Size): Promise<void> {
   await page.getByRole("heading", { level: 1, name: "Who knows what" }).waitFor();
 }
 
+/** **Share again** opens the audience picker for the entry, which this answers. */
+async function openAgain(page: Page, size: Size, entry: string): Promise<Locator> {
+  await press(size, page.getByRole("button", { name: `Share again: ${entry}`, exact: true }));
+  const picker = page.getByRole("dialog", { name: `Who sees ${entry}`, exact: true });
+  await picker.waitFor();
+  return picker;
+}
+
+/** Runs a check until it holds, for up to 5 seconds. */
+async function poll(check: () => Promise<void>): Promise<void> {
+  for (const until = Date.now() + 5_000; ; await new Promise((r) => setTimeout(r, 50))) {
+    try {
+      return await check();
+    } catch (err) {
+      if (Date.now() > until) throw err;
+    }
+  }
+}
+
+/** The Players the picker has ticked. */
+async function ticked(picker: Locator): Promise<string[]> {
+  const out: string[] = [];
+  for (const name of PLAYER_NAMES) {
+    const box = picker.getByRole("checkbox", { name, exact: true });
+    if ((await box.count()) > 0 && (await box.isChecked())) out.push(name);
+  }
+  return out;
+}
+
 function region(page: Page, name: "Reads now" | "No longer reads"): Locator {
   return page.getByRole("region", { name, exact: true });
 }
@@ -258,8 +292,20 @@ describe("Who knows what, end to end", () => {
         assert.equal(await region(page, "Reads now").getByRole("button", { name: /^Share again/ }).count(), 0, "nothing she reads offers Share again");
         await layoutOk(page, size, "who-knows-what-bree");
 
-        // Share again: the Ledger moves to what she reads now, and the line offers Undo, which moves it back.
-        await press(size, page.getByRole("button", { name: "Share again: Ledger", exact: true }));
+        // Share again shares nothing itself. Its picker has Bree picked, and Cancel leaves the list as it was, with the focus back on the button.
+        let picker = await openAgain(page, size, "Ledger");
+        assert.deepEqual(await ticked(picker), ["Bree"]);
+        await layoutOk(page, size, "who-knows-what-picker", { dialog: true });
+        await press(size, picker.getByRole("button", { name: "Cancel" }));
+        await picker.waitFor({ state: "hidden" });
+        assert.equal(await page.getByRole("button", { name: "Share again: Ledger", exact: true }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "Cancel gives the focus back");
+        assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
+
+        // The picker's own button names her: the Ledger moves to what she reads now, and the line offers Undo, which moves it back.
+        picker = await openAgain(page, size, "Ledger");
+        await press(size, picker.getByRole("button", { name: "Share with Bree", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        assert.equal(await page.getByRole("heading", { level: 2, name: "Bree" }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the focus is back on her list");
         const notice = page.getByRole("status").filter({ hasText: "Shared with Bree." });
         await notice.getByRole("button", { name: "Undo" }).waitFor();
         await region(page, "Reads now").getByRole("link", { name: /^Ledger/ }).waitFor();
@@ -294,17 +340,151 @@ describe("Who knows what, end to end", () => {
   }
 });
 
+describe("Share again asks first (D-261223-41)", () => {
+  test("a double tap on Share again shares nothing, and neither does a tap where its picker's button came up, until a moment later, on a phone", async () => {
+    const w = await campaignWithCast();
+    const p = await seedPages(w, 3);
+    const map = await newPage(w.dm, w.id, "map", "Bree's Map");
+    await share(w.dm, w.id, map.id, { audience: "chosen", readers: [p.ids[0]!] });
+    await share(w.dm, w.id, map.id, { audience: "dms" });
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      let sent = 0;
+      page.on("request", (r) => {
+        if (r.method() === "POST" && r.url().endsWith("/audience")) sent++;
+      });
+      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      const again = page.getByRole("button", { name: /^Share again: / }).first();
+      await again.scrollIntoViewIfNeeded();
+      const middle = async (control: Locator) => {
+        const box = (await control.boundingBox())!;
+        return [box.x + box.width / 2, box.y + box.height / 2] as const;
+      };
+      const spot = await middle(again);
+      await hurried(page);
+      await page.touchscreen.tap(...spot);
+      await page.touchscreen.tap(...spot);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(sent, 0);
+      const picker = page.getByRole("dialog");
+      await picker.waitFor();
+      assert.deepEqual(await stored(map.id), { audience: "dms", readers: 0 });
+      assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
+      await picker.getByRole("checkbox", { name: "Bree", exact: true }).waitFor();
+      await new Promise((r) => setTimeout(r, PRESS_AGAIN_MS));
+      await press(PHONE, picker.getByRole("button", { name: "Cancel" }));
+      await picker.waitFor({ state: "hidden" });
+
+      // The page's clock stands still, so the moment lasts as long as the test needs.
+      await holdClock(page);
+      await page.touchscreen.tap(...spot);
+      await picker.waitFor();
+      const button = await middle(picker.getByRole("button", { name: "Share with Bree", exact: true }));
+      await page.touchscreen.tap(...button);
+      await picker.getByRole("checkbox", { name: "Bree", exact: true }).waitFor();
+      assert.equal(sent, 0, "the tap came before the button takes one");
+      await pastDoubleTap(page);
+      await page.touchscreen.tap(...button);
+      await page.getByRole("status").filter({ hasText: "Shared with Bree." }).waitFor();
+      assert.equal(sent, 1);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("its picker opens with the member picked beside those who read the entry now, for a page, a secret and a value, and with the party on the party's list", async () => {
+    const w = await campaignWithCast();
+    const [bree, corin] = await Promise.all(w.players.map(accountId));
+    const ledger = await newPage(w.dm, w.id, "lore", "Ledger");
+    await share(w.dm, w.id, ledger.id, { audience: "chosen", readers: [bree, corin] });
+    await share(w.dm, w.id, ledger.id, { audience: "chosen", readers: [corin] });
+    // Mira, whose secret and Status Bree read, then all three hidden again.
+    const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const secret = randomUUID();
+    const doc = { type: "doc", content: [{ type: "secret", attrs: { id: secret }, content: [{ type: "paragraph", content: [{ type: "text", text: "The ledgers are forged." }] }] }] };
+    const saved = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/body`, { baseRev: 0, saveId: randomUUID(), doc });
+    assert.equal(saved.status, 200, await saved.clone().text());
+    const valued = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/properties`, { trueValues: { status: "dead" } });
+    assert.equal(valued.status, 200, await valued.clone().text());
+    await share(w.dm, w.id, mira.id, { audience: "party" });
+    for (const item of [{ kind: "secret", id: secret }, { kind: "field", key: "status" }]) {
+      await share(w.dm, w.id, mira.id, { audience: "chosen", readers: [bree], item });
+      await share(w.dm, w.id, mira.id, { audience: "dms", item });
+    }
+    await share(w.dm, w.id, mira.id, { audience: "dms" });
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      for (const [entry, picked] of [
+        ["Ledger", ["Bree", "Corin"]],
+        ["Mira Vell", ["Bree"]],
+        ["Mira Vell, secret: The ledgers are forged.", ["Bree"]],
+        ["Mira Vell, status", ["Bree"]],
+      ] as const) {
+        const picker = await openAgain(page, PHONE, entry);
+        assert.equal(await picker.getByRole("radio", { name: "Chosen players" }).isChecked(), true, entry);
+        assert.deepEqual(await ticked(picker), picked, entry);
+        await picker.getByRole("button", { name: "Share with Bree", exact: true }).waitFor();
+        // The picker's own words stay: an item waits for its page, which Bree can't read.
+        await picker.getByText(/^Bree sees it the next time Bree opens a page/).waitFor();
+        assert.equal(await picker.getByText("Bree can't read this page yet, so Bree sees this once you share the page.", { exact: true }).count(), entry.includes(",") ? 1 : 0, entry);
+        await layoutOk(page, PHONE, `who-knows-what-picker-${entry.replaceAll(/[^A-Za-z]+/g, "-").toLowerCase()}`, { dialog: true });
+        await press(PHONE, picker.getByRole("button", { name: "Cancel" }));
+        await picker.waitFor({ state: "hidden" });
+      }
+      // The secret is shared, and nothing else of the page.
+      const picker = await openAgain(page, PHONE, "Mira Vell, secret: The ledgers are forged.");
+      await press(PHONE, picker.getByRole("button", { name: "Share with Bree", exact: true }));
+      await page.getByRole("status").filter({ hasText: "Shared with Bree." }).waitFor();
+      const { rows } = await db.query<{ audience: string; readers: string[] }>("select audience, readers from page_secrets where id = $1", [secret]);
+      assert.deepEqual(rows, [{ audience: "chosen", readers: [bree] }]);
+      assert.deepEqual(await stored(mira.id), { audience: "dms", readers: 0 });
+
+      await press(PHONE, page.getByRole("button", { name: "Back to Who knows what", exact: true }));
+      await press(PHONE, page.getByRole("button", { name: "The party · every player and Viewer", exact: true }));
+      const party = await openAgain(page, PHONE, "Mira Vell");
+      assert.equal(await party.getByRole("radio", { name: /^The party/ }).isChecked(), true);
+      assert.deepEqual(await ticked(party), []);
+      await press(PHONE, party.getByRole("button", { name: "Share with the party", exact: true }));
+      await page.getByRole("status").filter({ hasText: "Shared with the party." }).waitFor();
+      assert.deepEqual(await stored(mira.id), { audience: "party", readers: 0 });
+    } finally {
+      await done(context);
+    }
+  });
+});
+
 describe("Who knows what, refused and gated", () => {
+  test("a Player who left before their Share again's picker opens is offered no share, and their list closes to the members read again", async () => {
+    const w = await campaignWithCast();
+    const p = await seedPages(w, 4);
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Corin · Player", exact: true }));
+      const again = page.getByRole("button", { name: "Share again: Ledger", exact: true });
+      await again.waitFor();
+      const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[1]!}`);
+      assert.equal(removed.status, 204, await removed.clone().text());
+      await press(PHONE, again);
+      await page.getByText("Corin isn't a player here any more.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Bree · Player", exact: true }).waitFor();
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Corin · Player", exact: true }).count(), 0);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a Player who left meets the audience route's refusal at Share again, and their list closes to the members read again", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 1);
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
       await press(PHONE, page.getByRole("button", { name: "Corin · Player", exact: true }));
-      await page.getByRole("button", { name: "Share again: Ledger", exact: true }).waitFor();
+      const picker = await openAgain(page, PHONE, "Ledger");
       const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[1]!}`);
       assert.equal(removed.status, 204, await removed.clone().text());
-      await press(PHONE, page.getByRole("button", { name: "Share again: Ledger", exact: true }));
+      await press(PHONE, picker.getByRole("button", { name: "Share with Corin", exact: true }));
       // Refused as no Player now, the list closes, as a refused read of it does, and the members are read again without Corin.
       await page.getByText("Corin isn't a player here any more.", { exact: true }).waitFor();
       assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
@@ -333,14 +513,16 @@ describe("Who knows what, refused and gated", () => {
         await route.continue();
       });
       await page.getByRole("button", { name: "Bree · Player", exact: true }).click();
-      await page.getByRole("button", { name: "Share again: Ledger", exact: true }).click();
+      const held = await openAgain(page, LAPTOP, "Ledger");
+      await held.getByRole("button", { name: "Share with Bree", exact: true }).click();
+      await held.getByRole("button", { name: "Cancel" }).click();
       // Bree leaves, so the held share will be refused naming her.
       const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[0]!}`);
       assert.equal(removed.status, 204, await removed.clone().text());
       await page.getByRole("button", { name: "Back to Who knows what", exact: true }).click();
       await page.getByRole("button", { name: "Corin · Player", exact: true }).click();
       await page.getByRole("heading", { level: 2, name: "Corin" }).waitFor();
-      await page.getByRole("button", { name: "Share again: Corin's Map", exact: true }).click();
+      await (await openAgain(page, LAPTOP, "Corin's Map")).getByRole("button", { name: "Share with Corin", exact: true }).click();
       const line = page.getByRole("status").filter({ hasText: "Shared with Corin." });
       await line.getByRole("button", { name: "Undo" }).waitFor();
       const refused = page.waitForResponse((res) => res.url().endsWith(`/pages/${p.ledger.id}/audience`));
@@ -361,59 +543,60 @@ describe("Who knows what, refused and gated", () => {
   });
 
   /**
-   * A page Bree no longer reads, shared with Corin, and with Dana when Dana
-   * is named. The list is read, then the page changes as `change` does,
-   * and **Share again** for Bree is refused as built on a stale read
-   * (D-261207-7). The list reads again, and the next **Share again** builds
-   * on the page as it is now.
+   * A page Bree no longer reads, shared with `before`. The list is read
+   * and **Share again**'s picker opened, then the page changes as `change`
+   * does, and the share is refused as built on a stale read (D-261207-7).
+   * The picker says so and goes on from the page as it is now, with the
+   * Players of `now` ticked, so the next share reaches them and no others
+   * (D-261223-41).
    */
-  async function staleShare(change: (w: Awaited<ReturnType<typeof campaignWithCast>>, ids: string[], pageId: string) => Promise<void>, withDana: boolean, expected: { readers: number; title: string }) {
+  async function staleShare(title: string, before: readonly string[], change: (w: Awaited<ReturnType<typeof campaignWithCast>>, idOf: (name: string) => string, pageId: string) => Promise<void>, now: readonly string[]) {
     const w = await campaignWithCast();
     const ids = await Promise.all(w.players.map(accountId));
-    const made = await newPage(w.dm, w.id, "lore", expected.title);
-    const others = withDana ? [ids[1]!, ids[2]!] : [ids[1]!];
-    await share(w.dm, w.id, made.id, { audience: "chosen", readers: [ids[0]!, ...others] });
-    await share(w.dm, w.id, made.id, { audience: "chosen", readers: others });
+    const idOf = (name: string) => ids[PLAYER_NAMES.findIndex((n) => n === name)]!;
+    const made = await newPage(w.dm, w.id, "lore", title);
+    await share(w.dm, w.id, made.id, { audience: "chosen", readers: ["Bree", ...before].map(idOf) });
+    await share(w.dm, w.id, made.id, { audience: "chosen", readers: before.map(idOf) });
+    const readers = async () => (await db.query<{ readers: string[] }>("select readers from pages where id = $1", [made.id])).rows[0]!.readers.sort();
     const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
     try {
       await page.getByRole("button", { name: "Bree · Player", exact: true }).click();
-      const again = page.getByRole("button", { name: `Share again: ${expected.title}`, exact: true });
-      await again.waitFor();
-      await change(w, ids, made.id);
-      await again.click();
-      await page.getByText(`Who sees ${expected.title} changed since this list was read. Check it, then share it again.`, { exact: true }).waitFor();
-      // Nothing was shared with Corin again, and the list read again offers the page as it is now.
-      assert.deepEqual(await stored(made.id), withDana ? { audience: "chosen", readers: 1 } : { audience: "dms", readers: 0 });
-      await again.click();
+      const picker = await openAgain(page, LAPTOP, title);
+      assert.deepEqual(await ticked(picker), ["Bree", ...before]);
+      await change(w, idOf, made.id);
+      const changed = await readers();
+      await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
+      await picker.getByText(`Who sees ${title} changed since this list was read. Check it, then share it again.`, { exact: true }).waitFor();
+      // The refused share wrote nothing.
+      assert.deepEqual(await readers(), changed);
+      await poll(async () => assert.deepEqual(await ticked(picker), now));
+      await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
       await page.getByRole("status").filter({ hasText: "Shared with Bree." }).getByRole("button", { name: "Undo" }).waitFor();
-      await region(page, "Reads now").getByRole("link", { name: new RegExp(`^${expected.title}`) }).waitFor();
-      assert.deepEqual(await stored(made.id), { audience: "chosen", readers: expected.readers });
-      const { rows } = await db.query<{ readers: string[] }>("select readers from pages where id = $1", [made.id]);
-      assert.ok(!rows[0]!.readers.includes(ids[1]!), "Corin is not shared with again");
+      await region(page, "Reads now").getByRole("link", { name: new RegExp(`^${title}`) }).waitFor();
+      assert.deepEqual(await readers(), now.map(idOf).sort());
     } finally {
       await done(context);
     }
   }
 
-  test("another DM hides a page from Corin after the list was read: Share again for Bree is refused, the list reads again, and the next leaves Corin out", async () => {
+  test("another DM hides a page from Corin while Share again's picker is open: the share for Bree is refused, the list reads again, and the next leaves Corin out", async () => {
+    await staleShare("Hidden Ledger", ["Corin"], async (w, _idOf, pageId) => share(w.dm, w.id, pageId, { audience: "dms" }), ["Bree"]);
+  });
+
+  test("Corin leaves while Share again's picker is open: the share for Bree is refused, and the next keeps Dana and leaves Corin out", async () => {
     await staleShare(
-      async (w, _ids, pageId) => {
-        await share(w.dm, w.id, pageId, { audience: "dms" });
+      "Left Ledger",
+      ["Corin", "Dana"],
+      async (w, idOf) => {
+        const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${idOf("Corin")}`);
+        assert.equal(removed.status, 204, await removed.clone().text());
       },
-      false,
-      { readers: 1, title: "Hidden Ledger" },
+      ["Bree", "Dana"],
     );
   });
 
-  test("Corin leaves after the list was read: Share again for Bree is refused, and the next keeps Dana and leaves Corin out", async () => {
-    await staleShare(
-      async (w, ids) => {
-        const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${ids[1]!}`);
-        assert.equal(removed.status, 204, await removed.clone().text());
-      },
-      true,
-      { readers: 2, title: "Left Ledger" },
-    );
+  test("another DM shares a page with Dana while Share again's picker is open: the share for Bree is refused, and the next keeps Dana", async () => {
+    await staleShare("Shared Ledger", ["Corin"], async (w, idOf, pageId) => share(w.dm, w.id, pageId, { audience: "chosen", readers: ["Corin", "Dana"].map(idOf) }), ["Bree", "Corin", "Dana"]);
   });
 
   test("Show more reads the next 100, and after the page its cursor names is deleted for good, reads the list again from the start", async () => {

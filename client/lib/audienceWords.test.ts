@@ -16,6 +16,7 @@ import {
   pickedGoneWords,
   pickerHeading,
   playersWords,
+  shareWithWords,
   undoneWords,
   whoSeesWords,
 } from "./audienceWords.ts";
@@ -111,7 +112,7 @@ test("a narrowing asks first, naming who it hides from", () => {
   assert.equal(changeLine(party, party, names, "Mira Vell"), null);
 });
 
-test("the picker's room holds the line of every choice from every audience, so none is longer than the room it was given", () => {
+test("the picker's room holds the line and the button of every choice from every audience, so none is longer than the room it was given", () => {
   const five = new Map([...names, ["d", "Dana of the Long Orchard and Old Mills"], ["e", "Eli"]]);
   const ids = [...five.keys()];
   const subsets = Array.from({ length: 2 ** ids.length }, (_, bits) => ids.filter((_, i) => bits & (1 << i)));
@@ -119,15 +120,27 @@ test("the picker's room holds the line of every choice from every audience, so n
   // Two counts of three or more read alike but for the number, and the room holds one of them.
   const uncounted = (words: string) => words.replace(/\d+ players/, "N players");
   for (const from of audiences) {
-    const say = (to: AudienceIds) => changeLine(from, to, five, "Ledger");
-    const held = new Set(choiceRoom(from, ids, five, say).map(uncounted));
-    for (const to of audiences) {
-      const words = say(to);
-      assert.ok(words === null || held.has(uncounted(words)), `${from.kind} ${from.readers} to ${to.kind} ${to.readers}: ${words}`);
+    for (const say of [(to: AudienceIds) => changeLine(from, to, five, "Ledger"), (to: AudienceIds) => shareWithWords(from, to, five)]) {
+      // The picker holds the button's words while nothing changes beside these.
+      const held = new Set([...choiceRoom(from, ids, five, say), "Share"].map(uncounted));
+      for (const to of audiences) {
+        const words = say(to);
+        assert.ok(words === null || held.has(uncounted(words)), `${from.kind} ${from.readers} to ${to.kind} ${to.readers}: ${words}`);
+      }
     }
   }
   const many = new Map(Array.from({ length: 40 }, (_, i) => [`p${i}`, `Player ${"x".repeat(i % 7)}`]));
   assert.ok(choiceRoom(dms, [...many.keys()], many, (to) => changeLine(dms, to, many, "Ledger")).length < 50, "a large campaign holds the room of its longest names alone");
+});
+
+test("a button that names who gets it: the party, the Players a change adds, and Hide again for a narrowing", () => {
+  assert.equal(shareWithWords(dms, party, names), "Share with the party");
+  assert.equal(shareWithWords(dms, chosen("b"), names), "Share with Bree");
+  assert.equal(shareWithWords(chosen("c"), chosen("b", "c"), names), "Share with Bree", "Corin reads it already");
+  assert.equal(shareWithWords(dms, chosen("a", "b"), names), "Share with Ash and Bree");
+  assert.equal(shareWithWords(dms, chosen("a", "b", "c"), names), "Share with 3 players");
+  assert.equal(shareWithWords(party, chosen("b"), names), "Hide again");
+  assert.equal(shareWithWords(chosen("b"), chosen("b"), names), "Share");
 });
 
 test("the line a change leaves, and Undo's", () => {

@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
@@ -48,6 +48,7 @@ import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
+import { useWide } from "../lib/useWide.ts";
 
 /**
  * The editor, in a chunk of its own that loads when a page opens, so the
@@ -87,20 +88,6 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
       </div>
     );
   }
-}
-
-/** The width from which the properties panel stands at the right of the body (docs/design/m3-pages.md, section 8). */
-const WIDE = "(width >= 1024px)";
-
-function useWide(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const list = matchMedia(WIDE);
-      list.addEventListener("change", onChange);
-      return () => list.removeEventListener("change", onChange);
-    },
-    () => matchMedia(WIDE).matches,
-  );
 }
 
 /**

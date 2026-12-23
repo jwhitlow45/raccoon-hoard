@@ -333,7 +333,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
             <Members campaign={campaign} role={role} narrow={narrow} retry={retry} />
           ) : at === WHO_KNOWS ? (
             // Keyed by the archive, so **Share again** shows or goes with it from a fresh read.
-            <WhoKnows key={String(campaign.archived)} campaign={campaign} narrow={narrow} retry={retry} />
+            <WhoKnows key={String(campaign.archived)} campaign={campaign} dmCount={dmCount} narrow={narrow} retry={retry} />
           ) : role === "dm" ? (
             <DayOne campaign={campaign} pages={Object.values(pageCounts).reduce((a, b) => a + b, 0)} dmCount={dmCount} narrow={narrow} retry={retry} />
           ) : (

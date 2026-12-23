@@ -5,14 +5,14 @@ import type { KnowsWho } from "./whoKnowsWords.ts";
 
 /*
  * What **Who knows what** decides on the device (docs/design/m4-audiences.md,
- * section 5.5): which entries offer **Share again**, the audience it asks
- * for, and how a further 100 entries join those shown. The server decides
+ * section 5.5): which entries offer **Share again**, the choice its picker
+ * opens with, and how a further 100 entries join those shown. The server decides
  * every change again through the audience route.
  */
 
 /**
- * The audience **Share again** sends for an entry the open list's member
- * no longer reads, a page or one of its items: the party for the party's
+ * The choice **Share again**'s picker opens with for an entry the open list's
+ * member no longer reads, a page or one of its items: the party for the party's
  * list, and for a Player the entry's chosen Players with them added, or
  * them alone when only the DMs read it. Null when no change of the entry
  * can let them read it: one the party reads already, which they no longer

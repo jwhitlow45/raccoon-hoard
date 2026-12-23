@@ -143,6 +143,23 @@ export function idsOf(audience: PageAudience): AudienceIds {
   return { kind: audience.kind, readers: (audience.readers ?? []).map((r) => r.id).sort() };
 }
 
+/**
+ * The picker's choice once the audience it was made on is read again and
+ * is no longer the same: the DM's own ticks and unticks, made on the
+ * audience as it is now, so a Player another DM added since stays in and
+ * one they hid stays out, and a share never drops anyone unsaid
+ * (D-261223-41). A choice not touched yet follows the audience, and so
+ * does one of chosen Players once the party sees it all.
+ */
+export function choiceOn(is: AudienceIds, was: AudienceIds, choice: AudienceIds): AudienceIds {
+  if (choice.kind !== "chosen") return choice.kind === was.kind ? is : choice;
+  if (is.kind === "party") return is;
+  const added = choice.readers.filter((id) => !was.readers.includes(id));
+  const removed = was.readers.filter((id) => !choice.readers.includes(id));
+  const readers = [...new Set([...is.readers.filter((id) => !removed.includes(id)), ...added])].sort();
+  return readers.length === 0 ? is : { kind: "chosen", readers };
+}
+
 /** The request a change sends for an audience. */
 export function bodyOf(to: AudienceIds): AudienceInput {
   if (to.kind === "author") throw new Error("an only-me page's audience is its owner's");

@@ -1,47 +1,58 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type Ref } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
+import type { PageAudience, RevealItem } from "#shared/pages.ts";
 import { PARTY, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import { Button } from "../components/Button.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { PageEntry } from "../components/PageEntry.tsx";
-import { SharingNotice } from "../components/Sharing.tsx";
-import { ApiError, changeAudience, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
+import { AudiencePicker, SharingNotice } from "../components/Sharing.tsx";
+import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
+import { AUDIENCE_WORDS, pickerHeading } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
+import { itemName } from "../lib/revealWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { idsOf, Sharing, type SharingState } from "../lib/sharing.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { useWide } from "../lib/useWide.ts";
 import { appendEntries, itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
-import { emptyWords, entryWords, itemWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
+import { emptyWords, entryName, entryWords, itemWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
 
 type Members = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; members: KnowsMember[] };
 type Entries = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; entries: KnowsEntry[]; after: string | null; more: "idle" | "asking" };
+/** The entry whose picker is open, and for an item its page's audience, once read, for the line on who cannot read the page yet. */
+type Picking = { entry: KnowsEntry; item: RevealItem; page: PageAudience | null };
 
 /**
  * **Who knows what**, `/c/<id>/who-knows-what`, for a campaign's DMs
  * (docs/design/m4-audiences.md, sections 5.5 and 8, Appendix C,
  * D-261206-16, D-261206-39): each Player, then the party, and for the one
  * opened what they read now, then what they read before and no longer do,
- * 100 at a time, each with **Share again**. **Share again** goes through
- * the audience route with sharing's own controller and its words
- * (client/lib/sharing.ts), as the chip's picker does, so its line offers
- * **Undo** and its refusals read the same. The screen takes its session as
+ * 100 at a time, each with **Share again**. **Share again** shares
+ * nothing itself: it opens the audience picker for the entry with the
+ * member picked beside those who read it now, and the picker's button says
+ * who gets it (D-261223-41). It goes through the audience route with
+ * sharing's own controller and its words (client/lib/sharing.ts), as the
+ * chip's picker does, so its line offers **Undo** and its refusals read
+ * the same. The screen takes its session as
  * it mounts, as every page screen does, reads again when the tab is shown
  * again, and a `409 session_changed` stops it for good (D-261202-34). The
  * member opened is the screen's own state, not a path, so a reload starts
  * at the members.
  */
-export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign, "id" | "archived">; narrow: boolean; retry: () => void }) {
+export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<Campaign, "id" | "archived">; dmCount: number; narrow: boolean; retry: () => void }) {
   const [session] = useState(screenSession);
+  const wide = useWide();
   const [stopped, setStopped] = useState(false);
   const [members, setMembers] = useState<Members>({ status: "loading" });
   const [who, setWho] = useState<KnowsWho | null>(null);
   const [entries, setEntries] = useState<Entries>({ status: "loading" });
   const [message, setMessage] = useState<string | null>(null);
   const [sharing, setSharing] = useState<Sharing | null>(null);
+  const [picking, setPicking] = useState<Picking | null>(null);
   const shared = useSyncExternalStore(sharing?.subscribe ?? noSubscribe, sharing?.snapshot ?? noState);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const stoppedRef = useRef(false);
@@ -50,6 +61,22 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
   const askedEntries = useRef(0);
   const whoRef = useRef<KnowsWho | null>(null);
   whoRef.current = who;
+  const entriesRef = useRef<Entries>(entries);
+  entriesRef.current = entries;
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // What takes the focus back once the picker closes: the Share again that opened it, or after a share the list's
+  // heading, since the entry then leaves its group with its button.
+  const backTo = useRef<HTMLElement | null>(null);
+  const picked = picking === null ? null : entryNow(picking.entry);
+  const pickerShown = picked !== null;
+  useEffect(() => {
+    if (pickerShown) return () => {
+      (backTo.current?.isConnected ? backTo.current : headingRef.current)?.focus({ preventScroll: true });
+      backTo.current = null;
+    };
+    // The list read again holds the entry no more, so there is nothing to pick for.
+    setPicking(null);
+  }, [pickerShown]);
   const sharingRef = useRef<Sharing | null>(null);
 
   /** Stops the screen for good once another sign-in took this tab's over. True when it stopped. */
@@ -133,6 +160,7 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
     sharingRef.current?.end();
     sharingRef.current = null;
     setSharing(null);
+    setPicking(null);
   }
 
   function open(next: KnowsWho) {
@@ -151,56 +179,84 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
     setWho(null);
   }
 
+  function closePicker() {
+    const now = sharingRef.current?.snapshot();
+    if (now !== undefined && (now.notice !== null || now.busy)) backTo.current = headingRef.current;
+    setPicking(null);
+  }
+
+  /** The entry as the list last read it, or null once the list no longer holds it. */
+  function entryNow(entry: KnowsEntry): KnowsEntry | null {
+    const list = entriesRef.current;
+    return list.status === "ready" ? (list.entries.find((e) => e.entry === entry.entry) ?? null) : null;
+  }
+
   /**
-   * **Share again**: the audience route through a sharing controller made
-   * for the entry's page, which leaves its line with **Undo** and reads the
-   * list again after each change. The member opened is a name it knows, so
-   * its line names them, and a refusal does too once they have left.
+   * **Share again**: opens the picker for the entry, over a sharing
+   * controller made for its page, which leaves its line with **Undo** and
+   * reads the list again after each change. The member opened is a name it
+   * knows, so its line names them, and a refusal does too once they have
+   * left.
    */
-  async function shareAgain(entry: KnowsEntry) {
+  function shareAgain(entry: KnowsEntry, button: HTMLElement) {
     const open = whoRef.current;
-    if (open === null) return;
-    const to = shareAgainTo(entry, open);
     const item = itemOf(entry);
     // An item's entry that does not say which item it is changes nothing, never the page in its place (M4C4-OPUS-7).
-    if (to === null || item === null) return;
-    sharingRef.current?.end();
+    if (open === null || item === null || shareAgainTo(entry, open) === null) return;
+    endSharing();
     setMessage(null);
     const fence = fenceNow();
-    // The audience this screen last read of the page, which each change sends as the one it was built on, so a change
+    // The audience this screen last read of the entry, which each change sends as the one it was built on, so a change
     // another DM made since is refused rather than undone (D-261207-7). Undo builds on what the share answered.
-    let read = entry.audience;
-    const made = new Sharing({
+    let answered: PageAudience | null = null;
+    const read = () => answered ?? (entryNow(entry) ?? entry).audience;
+    /** The member opened is no Player now: back to the members, read again, as a refused read of their list does. */
+    const left = () => {
+      close();
+      say(notPlayerWords(open));
+      loadMembers();
+    };
+    const made: Sharing = new Sharing({
       transport: {
         change: async (body) => {
           try {
             // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
-            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item, from: { kind: read.kind, readers: [...idsOf(read).readers] } }));
-            read = audience;
+            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item, from: { kind: read().kind, readers: [...idsOf(read()).readers] } }));
+            answered = audience;
             return audience;
           } catch (err) {
             if (stopsOn(err) || !stands(fence) || !(err instanceof ApiError)) throw err;
             // A refusal that lands after the screen moved on, to the members or another member's list, belongs to a list
             // no longer shown, so it touches nothing there: not the list open now, its words or its controller.
             if (sharingRef.current !== made) throw err;
-            if (err.code === "readers_changed" && open.kind === "player" && Array.isArray(err.detail.ids) && err.detail.ids.includes(open.id)) {
-              // The member opened is no Player now: back to the members, read again, as a refused read of their list does.
-              close();
-              say(notPlayerWords(open));
-              loadMembers();
-            } else if (err.code === "audience_changed" || err.code === "readers_changed") {
-              // The list is read again, so the next tap builds on the page's audience as it is now, and its line says why.
+            if (err.code === "readers_changed" && open.kind === "player" && Array.isArray(err.detail.ids) && err.detail.ids.includes(open.id)) left();
+            else if (err.code === "audience_changed" || err.code === "readers_changed") {
+              // The list is read again, so the next share builds on the page's audience as it is now, and its line says why.
               loadEntries();
               if (err.code === "readers_changed") loadMembers();
             }
             throw err;
           }
         },
-        // The page's own history shows on the page. Here each change reads the member's list again instead.
-        history: async () => ({ changes: [], trimmed: false }),
-        members: () => listMembers(campaign.id),
+        history: () => session.run((id) => getPageHistory(id, campaign.id, entry.pageId)).catch((err: unknown) => {
+          stopsOn(err);
+          throw err;
+        }),
+        members: async () => {
+          const [members, page] = await Promise.all([
+            listMembers(campaign.id),
+            item.kind === "page" ? null : session.run((id) => getPage(id, campaign.id, entry.pageId)),
+          ]).catch((err: unknown) => {
+            stopsOn(err);
+            throw err;
+          });
+          if (sharingRef.current !== made || !stands(fence)) return members;
+          if (open.kind === "player" && !members.some((m) => m.accountId === open.id && m.role === "player")) left();
+          else if (page !== null) setPicking((now) => (now?.entry === entry ? { ...now, page: page.audience } : now));
+          return members;
+        },
       },
-      audience: () => read,
+      audience: read,
       title: () => entry.title,
       changed: () => loadEntries(),
       moved: () => {
@@ -213,7 +269,10 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
     });
     sharingRef.current = made;
     setSharing(made);
-    await made.share(to);
+    backTo.current = button;
+    setPicking({ entry, item, page: null });
+    void made.readHistory();
+    void made.readPlayers();
   }
 
   useEffect(() => {
@@ -254,14 +313,33 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
       {who === null ? (
         <MemberList members={members} open={open} again={loadMembers} />
       ) : (
-        <MemberEntries who={who} entries={entries} archived={campaign.archived} campaignId={campaign.id} sharing={campaign.archived ? null : sharing} shared={shared} back={() => {
+        <MemberEntries who={who} entries={entries} archived={campaign.archived} campaignId={campaign.id} heading={headingRef} sharing={campaign.archived || picking !== null ? null : sharing} shared={shared} back={() => {
           close();
           setMessage(null);
           loadMembers();
         }} more={(after) => loadEntries(after)} again={() => {
           setEntries({ status: "loading" });
           loadEntries();
-        }} shareAgain={(entry) => void shareAgain(entry)} />
+        }} shareAgain={shareAgain} />
+      )}
+      {picking !== null && who !== null && sharing !== null && shared !== null && picked !== null && (
+        <AudiencePicker
+          key={picked.entry}
+          shown={picked.audience}
+          start={shareAgainTo(picked, who) ?? undefined}
+          heading={pickerHeading(entryName(picked))}
+          subject={picking.item.kind === "page" ? picked.title : itemName(picking.item, picked)}
+          page={picking.page}
+          item={picking.item}
+          primary={AUDIENCE_WORDS.share}
+          naming
+          sharing={sharing}
+          state={shared}
+          dmCount={dmCount}
+          wide={wide}
+          anchor={null}
+          onClose={closePicker}
+        />
       )}
     </PageColumn>
   );
@@ -332,6 +410,7 @@ function MemberEntries({
   entries,
   archived,
   campaignId,
+  heading,
   sharing,
   shared,
   back,
@@ -343,12 +422,13 @@ function MemberEntries({
   entries: Entries;
   archived: boolean;
   campaignId: string;
+  heading: Ref<HTMLHeadingElement>;
   sharing: Sharing | null;
   shared: SharingState | null;
   back: () => void;
   more: (after: string) => void;
   again: () => void;
-  shareAgain: (entry: KnowsEntry) => void;
+  shareAgain: (entry: KnowsEntry, button: HTMLElement) => void;
 }) {
   const busy = shared?.busy === true;
   return (
@@ -356,7 +436,9 @@ function MemberEntries({
       <Button onClick={back} style={{ alignSelf: "flex-start" }}>
         {KNOWS_WORDS.allMembers}
       </Button>
-      <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere" }}>{whoWords(who)}</h2>
+      <h2 ref={heading} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere", outline: "none" }}>
+        {whoWords(who)}
+      </h2>
       <SharingNotice sharing={sharing} state={shared} />
       {entries.status === "loading" ? (
         <p role="status" style={muted}>
@@ -378,7 +460,7 @@ function MemberEntries({
   );
 }
 
-function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, after, asking, more }: { who: KnowsWho; entries: readonly KnowsEntry[]; archived: boolean; campaignId: string; busy: boolean; shareAgain: (entry: KnowsEntry) => void; after: string | null; asking: boolean; more: (after: string) => void }) {
+function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, after, asking, more }: { who: KnowsWho; entries: readonly KnowsEntry[]; archived: boolean; campaignId: string; busy: boolean; shareAgain: (entry: KnowsEntry, button: HTMLElement) => void; after: string | null; asking: boolean; more: (after: string) => void }) {
   const now = entries.filter((e) => e.reads);
   const before = entries.filter((e) => !e.reads);
   if (entries.length === 0) return <p style={muted}>{emptyWords(who, false)}</p>;
@@ -401,7 +483,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
           <h3 style={sub}>{KNOWS_WORDS.noLonger}</h3>
           <ul style={list}>
             {before.map((e) => (
-              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} share={sharesAgain(e, who, archived) ? () => shareAgain(e) : null} busy={busy} />
+              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} share={sharesAgain(e, who, archived) ? (button) => shareAgain(e, button) : null} busy={busy} />
             ))}
           </ul>
         </section>
@@ -416,7 +498,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
 }
 
 /** An entry: its title, which opens the page, its line, and **Share again** where it applies. */
-function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; share: (() => void) | null; busy: boolean }) {
+function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; share: ((button: HTMLElement) => void) | null; busy: boolean }) {
   // A secret, a real name or a value says what it is under its page's title (docs/design/m4-audiences.md, section 5.12).
   const item = itemWords(entry);
   return (
@@ -438,7 +520,7 @@ function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; 
         {entry.title}
       </PageEntry>
       {share !== null && (
-        <Button aria-label={shareAgainName(entry.title, item)} aria-busy={busy || undefined} onClick={() => !busy && share()}>
+        <Button aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={busy || undefined} onClick={(e) => !busy && share(e.currentTarget)}>
           {KNOWS_WORDS.shareAgain}
         </Button>
       )}
