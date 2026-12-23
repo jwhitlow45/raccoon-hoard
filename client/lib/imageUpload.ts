@@ -37,7 +37,7 @@ export function checkImageFile(file: Blob): void {
 }
 
 /**
- * An address typed or pasted into **Or paste its address**, trimmed, as
+ * An address typed or pasted into **Paste its address**, trimmed, as
  * the server fetches it (section 5.5): a whole `https:` address of at most
  * 2,048 characters, as typed and as the browser writes it. Everything else
  * the server checks again, with words of its own (`bad_url`). Hoard's copy

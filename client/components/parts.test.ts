@@ -160,6 +160,14 @@ describe("Foot", () => {
     assert.doesNotMatch(foot({ phone: true }).markup, /display:grid/, "in the page a button is as wide as its words");
   });
 
+  test("a way out alone has its letters on the edge the others would stand on", () => {
+    const alone = (over: boolean, phone: boolean) => html(FootOn, { phone, over, leave: createElement("i", null, "Done") });
+    for (const phone of [false, true]) {
+      assert.match(alone(true, phone), /justify-content:flex-end.*margin-right:-12px/);
+      assert.match(alone(false, phone), /justify-content:flex-start.*margin-left:-12px/);
+    }
+  });
+
   test("what takes something away stands at the other end", () => {
     assert.match(foot({ far: "Delete" }).markup, /margin-left:auto[^>]*>Delete/);
   });
@@ -179,6 +187,12 @@ describe("Button", () => {
     assert.equal(drawnButton({}).style["border-color"], color.controlBorder);
     assert.equal(drawnButton({ kind: "remove" }).style["border-color"], color.controlBorder);
     assert.equal(drawnButton({ kind: "main" }).style["background-color"], color.crest);
+  });
+
+  test("a way out has no box and is no smaller to tap", () => {
+    const { style } = drawnButton({ kind: "leave" });
+    assert.deepEqual([style["background-color"], style["border-color"], style.color], ["transparent", "transparent", color.text]);
+    assert.equal(style["min-height"], "44px");
   });
 
   test("off has no color, says so to a screen reader and keeps the keyboard's focus", () => {

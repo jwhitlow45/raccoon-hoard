@@ -3,6 +3,7 @@ import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties } 
 import { HoardImage } from "#shared/editor/extensions.ts";
 import { cleanDescription } from "#shared/pages.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { fieldStyle } from "../components/Field.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
@@ -152,17 +153,22 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
         }}
         style={fieldStyle}
       />
-      <div style={row}>
-        {count !== null && (
-          <span id={counted} aria-live="polite" style={{ ...muted, flex: "1 1 auto" }}>
-            {count}
-          </span>
-        )}
+      {count !== null && (
+        <span id={counted} aria-live="polite" style={muted}>
+          {count}
+        </span>
+      )}
+      <Foot
+        leave={
+          <Button kind="leave" onClick={cancel}>
+            {IMAGE_WORDS.cancel}
+          </Button>
+        }
+      >
         <Button kind="main" type="submit">
           {IMAGE_WORDS.save}
         </Button>
-        <Button onClick={cancel}>{IMAGE_WORDS.cancel}</Button>
-      </div>
+      </Foot>
     </form>
   );
 }

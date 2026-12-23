@@ -513,9 +513,9 @@ describe("adding an image from its address", () => {
       await page.keyboard.type("The harbor at dusk.");
       await page.getByRole("button", { name: "Image", exact: true }).click();
       const add = page.getByRole("group", { name: "Add an image" });
-      const field = add.getByLabel("Or paste its address");
+      const field = add.getByLabel("Paste its address");
       assert.equal(await field.getAttribute("placeholder"), "https://…");
-      assert.ok(await oneLine(add.getByText("Or paste its address", { exact: true })));
+      assert.ok(await oneLine(add.getByText("Paste its address", { exact: true })));
       for (const [typed, words] of [
         ["pictures.example.com/harbor.png", "Paste a whole address that starts with https://"],
         ["http://pictures.example.com/harbor.png", "Paste a whole address that starts with https://"],
@@ -578,7 +578,7 @@ describe("adding an image from its address", () => {
       for (const address of ["https://wrong.example.org/a.png", "https://inward.example.com/a.png"]) {
         await page.getByRole("button", { name: "Image", exact: true }).click();
         const add = page.getByRole("group", { name: "Add an image" });
-        await add.getByLabel("Or paste its address").fill(address);
+        await add.getByLabel("Paste its address").fill(address);
         const asked = stub.lookups.length;
         await add.getByRole("button", { name: "Add", exact: true }).click();
         // An address added clears the last one's words, so the words below are this one's.
@@ -1489,12 +1489,18 @@ describe("narrow screens", () => {
         // Add an image: a sheet from the bottom below 1,024 px, a row under the bar from it.
         await press(size, page.getByRole("button", { name: "Image", exact: true }));
         const add = size.width < 1024 ? page.getByRole("dialog", { name: "Add an image" }) : page.getByRole("group", { name: "Add an image" });
-        await add.getByRole("button", { name: "Choose a picture" }).waitFor();
-        await add.getByLabel("Or paste its address").waitFor();
-        assert.ok(await oneLine(add.getByText("Or paste its address", { exact: true })), `the field's label on one line at ${size.width} px`);
+        const choose = add.getByRole("button", { name: "Choose a picture" });
+        await choose.waitFor();
+        // The sheet gives the focus to its main step, since the address field would open a phone's keyboard over it.
+        if (size.width < 1024) assert.ok(await choose.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), `the focus on Choose a picture at ${size.width} px`);
+        await add.getByLabel("Paste its address").waitFor();
+        // Over the page the steps end at the right: Cancel, then the main step on the content's edge.
+        const [main, out, field] = await Promise.all([choose.boundingBox(), add.getByRole("button", { name: "Cancel" }).boundingBox(), add.getByRole("button", { name: "Add", exact: true }).boundingBox()]);
+        assert.ok(main !== null && out !== null && field !== null && out.x < main.x && Math.abs(main.x + main.width - field.x - field.width) <= 1, `Cancel, then Choose a picture at the right end at ${size.width} px`);
+        assert.ok(await oneLine(add.getByText("Paste its address", { exact: true })), `the field's label on one line at ${size.width} px`);
         await layoutOk(page, size, "add-image");
         // A refusal before sending fits under the field too.
-        await add.getByLabel("Or paste its address").fill("harbor.png");
+        await add.getByLabel("Paste its address").fill("harbor.png");
         await press(size, add.getByRole("button", { name: "Add", exact: true }));
         await add.getByText("Paste a whole address that starts with https://").waitFor();
         await layoutOk(page, size, "add-image-address");
@@ -1528,7 +1534,7 @@ describe("narrow screens", () => {
         const quay = stub.picture("pictures.example.com", `/quay-${size.width}.png`, await picture(900, 300));
         await press(size, editorOf(page).getByText("The harbor."));
         await press(size, page.getByRole("button", { name: "Image", exact: true }));
-        await add.getByLabel("Or paste its address").fill(quay);
+        await add.getByLabel("Paste its address").fill(quay);
         await press(size, add.getByRole("button", { name: "Add", exact: true }));
         const fetching = editorOf(page).locator(".hoard-image-adding");
         await fetching.waitFor();
@@ -1576,8 +1582,8 @@ describe("with adding images by address turned off", () => {
       await page.getByRole("button", { name: "Image", exact: true }).click();
       const add = page.getByRole("group", { name: "Add an image" });
       await add.getByRole("button", { name: "Choose a picture" }).waitFor();
-      assert.equal(await add.getByLabel("Or paste its address").count(), 0);
-      assert.equal(await add.getByText("Or paste its address").count(), 0);
+      assert.equal(await add.getByLabel("Paste its address").count(), 0);
+      assert.equal(await add.getByText("Paste its address").count(), 0);
       await shots.take(page, "m4b4-off-add-image-1280");
       await add.getByRole("button", { name: "Cancel" }).click();
       const asked = stub.lookups.length;

@@ -4,6 +4,7 @@ import { INVITE_WORDS, scanWords } from "../lib/inviteWords.ts";
 import { screenWidth } from "../lib/scale.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { breaksAnywhere } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { QrCode } from "./QrCode.tsx";
@@ -66,9 +67,14 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
               {formatInviteCode(code)}
             </p>
           )}
-          <Button kind="main" onClick={onClose} style={{ alignSelf: "stretch" }}>
-            Done
-          </Button>
+          <Foot
+            over
+            leave={
+              <Button kind="leave" onClick={onClose}>
+                Done
+              </Button>
+            }
+          />
         </div>
       )}
     </dialog>

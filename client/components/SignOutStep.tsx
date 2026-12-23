@@ -1,6 +1,7 @@
 import { signOutStepWords } from "../lib/pageWords.ts";
 import { leading, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { breaksAnywhere } from "./Form.tsx";
 
 /**
@@ -15,12 +16,17 @@ export function SignOutStep({ titles, busy, onAnyway, onStay }: { titles: readon
   return (
     <div role="group" aria-label="Sign out" style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
       <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signOutStepWords(titles)}</p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+      <Foot
+        leave={
+          <Button kind="leave" onClick={onStay}>
+            Stay
+          </Button>
+        }
+      >
         <Button kind="remove" armed onClick={onAnyway} aria-busy={busy || undefined}>
           Sign out anyway
         </Button>
-        <Button onClick={onStay}>Stay</Button>
-      </div>
+      </Foot>
     </div>
   );
 }

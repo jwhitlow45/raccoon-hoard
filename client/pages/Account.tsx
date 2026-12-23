@@ -2,9 +2,10 @@ import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties,
 import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type AccountSso, type SensitiveChange, type ServerConfig, type SessionInfo } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { Link } from "../components/Link.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
-import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, linkAlone, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
+import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError, formFields, linkAlone, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { LookSettings } from "../components/LookSettings.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
@@ -817,25 +818,29 @@ function DeleteCard({ proving }: { proving: Proving }) {
             )}
             <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
             {onlyDm && <OnlyDmWords campaigns={onlyDm} wordsRef={onlyDmRef} />}
-            <div style={buttonRow}>
+            <Foot
+              leave={
+                <Button
+                  kind="leave"
+                  onClick={() => {
+                    cancelled.current = true;
+                    setConfirming(false);
+                    setPassword("");
+                    setError(null);
+                    setOnlyDm(null);
+                    setLapsed(false);
+                  }}
+                >
+                  Cancel
+                </Button>
+              }
+            >
               {formShows(proof) && (
                 <Button kind="remove" armed type="submit" aria-busy={busy || undefined}>
                   Delete my account
                 </Button>
               )}
-              <Button
-                onClick={() => {
-                  cancelled.current = true;
-                  setConfirming(false);
-                  setPassword("");
-                  setError(null);
-                  setOnlyDm(null);
-                  setLapsed(false);
-                }}
-              >
-                Cancel
-              </Button>
-            </div>
+            </Foot>
           </form>
         </>
       )}

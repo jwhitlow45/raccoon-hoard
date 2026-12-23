@@ -555,7 +555,7 @@ describe("Add a cover, Move, Description and Undo", () => {
         await add.getByText("JPEG, PNG, WebP or GIF, up to 10 MB.").waitFor();
         await add.getByText("Or use one from this page").waitFor();
         await add.getByRole("button", { name: "The harbor at dusk" }).locator("img").evaluate((img) => (img as unknown as { decode(): Promise<void> }).decode());
-        await add.getByLabel("Or paste its address").waitFor();
+        await add.getByLabel("Paste its address").waitFor();
         await layoutOk(page, size, "sheet");
 
         // An upload held on its way shows the picture with Uploading… and Cancel, which ends it.
@@ -576,7 +576,7 @@ describe("Add a cover, Move, Description and Undo", () => {
         assert.equal(await sheet(page, "Move").count(), 0, "a cancelled upload's late answer opens nothing");
 
         // The address field's refusal before sending, a fetch held on its way, and a fetch the server refuses (M4B4-FABLE-9).
-        const typed = add.getByLabel("Or paste its address");
+        const typed = add.getByLabel("Paste its address");
         await typed.fill("pictures.example.com/mira.png");
         await press(size, add.getByRole("button", { name: "Add", exact: true }));
         await add.getByText("Paste a whole address that starts with https://").waitFor();
@@ -1559,7 +1559,7 @@ describe("a cover from its address", () => {
       await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
       await (await addCover(page, LAPTOP)).click();
       const add = sheet(page, "Add a cover");
-      const field = add.getByLabel("Or paste its address");
+      const field = add.getByLabel("Paste its address");
       assert.equal(await field.getAttribute("placeholder"), "https://…");
       await field.fill("pictures.example.com/docks.png");
       await add.getByRole("button", { name: "Add", exact: true }).click();
@@ -1610,7 +1610,7 @@ describe("a cover from its address", () => {
         if (asked.length === 1) return route.fulfill({ status: 503, contentType: "application/json", headers: { "Retry-After": "1" }, body: '{"error":"busy"}' });
         await route.continue();
       });
-      await add.getByLabel("Or paste its address").fill(harbor);
+      await add.getByLabel("Paste its address").fill(harbor);
       await add.getByRole("button", { name: "Add", exact: true }).click();
       await add.getByText("Fetching the image…").waitFor();
       const move = sheet(page, "Move");
@@ -1648,7 +1648,7 @@ describe("a cover from its address", () => {
       // On a phone the address field is where a paste lands: a picture there is the sheet's, plain text is the field's.
       await press(PHONE, await addCover(page, PHONE));
       const again = sheet(page, "Add a cover");
-      const field = again.getByLabel("Or paste its address");
+      const field = again.getByLabel("Paste its address");
       await press(PHONE, field);
       assert.equal(await pasteOn(field, { text: other }), false, "plain text goes into the field as typed");
       await sleep(300);
@@ -1664,7 +1664,7 @@ describe("a cover from its address", () => {
       // A fetch the server refuses says so in the sheet and leaves it at its choice.
       await press(PHONE, await coverMenu(page, PHONE).then((menu) => menu.getByRole("button", { name: "Change cover" })));
       const change = sheet(page, "Change cover");
-      await change.getByLabel("Or paste its address").fill("https://pictures.example.com/missing.png");
+      await change.getByLabel("Paste its address").fill("https://pictures.example.com/missing.png");
       await press(PHONE, change.getByRole("button", { name: "Add", exact: true }));
       await change.getByText("That address didn't give an image the server could fetch. Download the image and upload it instead.").waitFor();
       await change.getByRole("button", { name: "Choose a picture" }).waitFor();
@@ -1694,7 +1694,7 @@ describe("a cover with adding images by address turned off", () => {
       await (await addCover(page, LAPTOP)).click();
       const add = sheet(page, "Add a cover");
       await add.getByRole("button", { name: "Choose a picture" }).waitFor();
-      assert.equal(await add.getByLabel("Or paste its address").count(), 0);
+      assert.equal(await add.getByLabel("Paste its address").count(), 0);
       const asked = stub.lookups.length;
       assert.equal(await pasteOn(add, { html: `<img src="${docks}" alt="Docks">` }), true);
       await add.getByText("Some pasted images couldn't be added. Upload them instead.").waitFor();

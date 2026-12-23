@@ -5,21 +5,22 @@ import { layout, space } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 
-/** What a tap on a button does: the main step of its area, something else now, or taking something away. */
-export type ButtonKind = "main" | "act" | "remove";
+/** What a tap on a button does: the main step of its area, something else now, taking something away, or going without changing anything. */
+export type ButtonKind = "main" | "act" | "remove" | "leave";
 
 /**
  * A button, of the kind its tap is (docs/design/ux-pass.md, section 6).
  * `main` does what the area is for: crest yellow, one per area (rule 5).
  * `remove` takes something away: red words, and with `armed`, the step that
  * acts, a red edge and tint as well, so the tap that acts never looks like
- * the tap that asks, as RaccoonVTT's `dangerLook` does. Every other button
- * is an `act`. Labels never wrap: a label that does not fit gets a shorter
- * word, never a second line (rule 11). Only where a larger interface size
- * lays a small phone out under 320 px, which a word like "password" fills
- * half of, does a label wider than its whole row take one. `sign` is an icon
- * before the label that says what the tap does, one meaning to each
- * (Icon.tsx, `SignName`).
+ * the tap that asks, as RaccoonVTT's `dangerLook` does. `leave` changes
+ * nothing, such as **Cancel**: words without a box, which `Foot` puts in
+ * their place. Every other button is an `act`. Labels never wrap: a label
+ * that does not fit gets a shorter word, never a second line (rule 11). Only
+ * where a larger interface size lays a small phone out under 320 px, which a
+ * word like "password" fills half of, does a label wider than its whole row
+ * take one. `sign` is an icon before the label that says what the tap does,
+ * one meaning to each (Icon.tsx, `SignName`).
  *
  * `disabled` takes no tap and has no color. The keyboard still reaches it,
  * so words beside it that say what is missing can be its description. While

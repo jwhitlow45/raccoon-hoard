@@ -4,6 +4,7 @@ import { formatInviteCode } from "#shared/inviteCode.ts";
 import { Button, ButtonLink } from "../components/Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { HANG, SIGN_INSET } from "../lib/kinds.ts";
 import { useTitleStyle } from "../components/PageColumn.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
@@ -311,13 +312,16 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
           </>
         )}
         <Button
+          kind="leave"
+          sign="arrow-left"
+          data-hangs=""
           onClick={() => {
             outcomeReplacesControl();
             setCode("");
             setError(null);
             step(anotherCode(flowRef.current));
           }}
-          style={{ alignSelf: "flex-start" }}
+          style={{ alignSelf: "flex-start", marginLeft: -(HANG + SIGN_INSET) }}
         >
           {INVITE_WORDS.anotherCode}
         </Button>

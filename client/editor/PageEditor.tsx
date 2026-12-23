@@ -8,6 +8,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
 import { OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
@@ -865,12 +866,17 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       confirming === "discard" ? (
         <Line
           actions={
-            <>
+            <Foot
+              leave={
+                <Button kind="leave" onClick={() => setConfirming(null)}>
+                  Cancel
+                </Button>
+              }
+            >
               <Button kind="remove" armed onClick={() => void discardAndEditHere()}>
                 {EDITOR_WORDS.editHereAnyway}
               </Button>
-              <Button onClick={() => setConfirming(null)}>Cancel</Button>
-            </>
+            </Foot>
           }
         >
           {EDITOR_WORDS.discardStep}
@@ -1036,7 +1042,7 @@ const noView = (): SessionView | null => null;
 /** A line above the body, with what can be done about it. */
 function Line({ children, actions, tone = "warning" }: { children: ReactNode; actions?: ReactNode; tone?: "warning" | "quiet" }) {
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
+    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{children}</p>
       {actions && <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>{actions}</div>}
     </div>
@@ -1441,12 +1447,17 @@ function EditorSurface({
     haltLine = confirming ? (
       <Line
         actions={
-          <>
+          <Foot
+            leave={
+              <Button kind="leave" onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+            }
+          >
             <Button kind="remove" armed onClick={useNewer}>
               {EDITOR_WORDS.deleteMine}
             </Button>
-            <Button onClick={() => setConfirming(false)}>Cancel</Button>
-          </>
+          </Foot>
         }
       >
         {EDITOR_WORDS.useNewerStep}

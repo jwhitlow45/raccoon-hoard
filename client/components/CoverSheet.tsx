@@ -14,6 +14,7 @@ import { safeArea, screenHeight, screenWidth, steadyHeight, useLayoutFrom } from
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { fieldStyle } from "./Field.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 
@@ -229,7 +230,6 @@ const dialogBox: CSSProperties = {
 };
 
 const muted: CSSProperties = { margin: 0, fontSize: font.small, lineHeight: leading.body, color: color.textMuted };
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2) };
 
 /** Choosing a picture: **Choose a picture**, the kinds it takes, the page's own pictures, and the picture on its way with **Cancel**. */
 function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, address, pick, cancel, cancelUpload, error }: { first: (el: HTMLElement | null) => void; uploading: boolean; fetching: boolean; blob: string | null; tiles: ReturnType<typeof bodyPictures>; campaignId: string; choose: (file: File) => void; address: ((address: string) => string | null) | null; pick: (tile: ReturnType<typeof bodyPictures>[number]) => void; cancel: () => void; cancelUpload: () => void; error: string | null }) {
@@ -244,23 +244,19 @@ function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, a
             {fetching ? IMAGE_WORDS.fetching : IMAGE_WORDS.uploading}
           </span>
         </div>
-        <Button onClick={cancelUpload} style={{ alignSelf: "flex-start" }}>
-          {COVER_WORDS.cancel}
-        </Button>
+        <Foot
+          over
+          leave={
+            <Button kind="leave" onClick={cancelUpload}>
+              {COVER_WORDS.cancel}
+            </Button>
+          }
+        />
       </div>
     );
   }
   return (
     <>
-      <div style={row}>
-        <Button ref={first} kind="main" onClick={() => input.current?.click()}>
-          {IMAGE_WORDS.choose}
-        </Button>
-        <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
-      </div>
-      <p id={hint} role={error !== null ? "status" : undefined} style={{ ...muted, margin: `${gap.within - gap.between}px 0 0`, color: error !== null ? color.dangerText : color.textMuted, overflowWrap: "anywhere" }}>
-        {error ?? IMAGE_WORDS.kinds}
-      </p>
       {address !== null && <AddressField add={address} />}
       {tiles.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
@@ -276,6 +272,21 @@ function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, a
           </ul>
         </div>
       )}
+      <p id={hint} role={error !== null ? "status" : undefined} style={{ ...muted, color: error !== null ? color.dangerText : color.textMuted, overflowWrap: "anywhere" }}>
+        {error ?? IMAGE_WORDS.kinds}
+      </p>
+      <Foot
+        over
+        leave={
+          <Button kind="leave" onClick={cancel}>
+            {COVER_WORDS.cancel}
+          </Button>
+        }
+      >
+        <Button ref={first} kind="main" onClick={() => input.current?.click()}>
+          {IMAGE_WORDS.choose}
+        </Button>
+      </Foot>
       <input
         ref={input}
         type="file"
@@ -409,12 +420,18 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
           {error}
         </p>
       )}
-      <div style={row}>
+      <Foot
+        over
+        leave={
+          <Button kind="leave" onClick={cancel}>
+            {COVER_WORDS.cancel}
+          </Button>
+        }
+      >
         <Button kind="main" type="submit" aria-busy={busy || undefined}>
           {COVER_WORDS.save}
         </Button>
-        <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
-      </div>
+      </Foot>
     </form>
   );
 }
@@ -481,12 +498,18 @@ function Describe({ first, initial, busy, error, save, cancel }: { first: (el: H
           {error}
         </p>
       )}
-      <div style={row}>
+      <Foot
+        over
+        leave={
+          <Button kind="leave" onClick={cancel}>
+            {COVER_WORDS.cancel}
+          </Button>
+        }
+      >
         <Button kind="main" type="submit" aria-busy={busy || undefined}>
           {COVER_WORDS.save}
         </Button>
-        <Button onClick={cancel}>{COVER_WORDS.cancel}</Button>
-      </div>
+      </Foot>
     </form>
   );
 }

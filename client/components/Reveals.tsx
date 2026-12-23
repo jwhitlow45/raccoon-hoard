@@ -12,6 +12,7 @@ import { idsOf, namesFrom, sharesPage, type Sharing, type SharingState } from ".
 import { color, gap, leading } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { AudiencePicker, SharingNotice } from "./Sharing.tsx";
 
 /*
@@ -183,9 +184,15 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
         )}
       </div>
       {asking && step !== null && (
-        <div role="group" aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} style={column}>
+        <div role="group" aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} style={{ ...column, gap: gap.between }}>
           <p style={line}>{step}</p>
-          <div style={row}>
+          <Foot
+            leave={
+              <Button kind="leave" onClick={() => setAsking(false)}>
+                {REVEAL_WORDS.cancel}
+              </Button>
+            }
+          >
             <Button
               kind="main"
               aria-busy={busy || undefined}
@@ -196,8 +203,7 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
             >
               {REVEAL_WORDS.hideAgain}
             </Button>
-            <Button onClick={() => setAsking(false)}>{REVEAL_WORDS.cancel}</Button>
-          </div>
+          </Foot>
         </div>
       )}
     </div>

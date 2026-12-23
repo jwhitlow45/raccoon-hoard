@@ -26,6 +26,7 @@ import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { shortDayWords } from "../lib/trashWords.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { selectStyle } from "./Field.tsx";
 import { breaksAnywhere, card, cardRow, Checkbox, muted, StatusLine } from "./Form.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
@@ -309,12 +310,17 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                       <p id={questionId(seat.id)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
                         {freeSeatWords(seat.displayName)}
                       </p>
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+                      <Foot
+                        leave={
+                          <Button kind="leave" onClick={cancel}>
+                            Cancel
+                          </Button>
+                        }
+                      >
                         <Button kind="remove" armed aria-busy={busy || undefined} onClick={() => void free(seat)}>
                           {MEMBER_WORDS.freeSeat}
                         </Button>
-                        <Button onClick={cancel}>Cancel</Button>
-                      </div>
+                      </Foot>
                     </div>
                   )}
                 </li>
@@ -377,7 +383,13 @@ function ConfirmStep({
       {step.kind === "remove" && shared !== 0 && !step.endShared && <p style={{ ...muted, ...breaksAnywhere }}>{keepSharedWords(name)}</p>}
       {step.kind === "remove" && forOne && <p style={{ ...muted, ...breaksAnywhere }}>{onePersonWords(name)}</p>}
       {step.kind === "remove" && <p style={{ ...muted, ...breaksAnywhere }}>{removePagesWords(name)}</p>}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+      <Foot
+        leave={
+          <Button kind="leave" onClick={onCancel}>
+            Cancel
+          </Button>
+        }
+      >
         {step.kind === "remove" ? (
           <Button kind="remove" armed aria-busy={busy || undefined} onClick={onAct}>
             {MEMBER_WORDS.remove}
@@ -390,8 +402,7 @@ function ConfirmStep({
             </Button>
           )
         )}
-        <Button onClick={onCancel}>Cancel</Button>
-      </div>
+      </Foot>
     </div>
   );
 }

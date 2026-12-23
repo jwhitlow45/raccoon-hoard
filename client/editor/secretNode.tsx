@@ -2,11 +2,12 @@ import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, useEditorState
 import { useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SecretBlock } from "#shared/editor/extensions.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { secretBox } from "../components/secretBox.ts";
 import { SecretHead, SecretLine } from "../components/SecretFrame.tsx";
 import { pastPageWords, SECRET_WORDS, secretLabel } from "../lib/secretWords.ts";
-import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, touch } from "../lib/theme.ts";
 import type { SecretFacts } from "./secretFacts.ts";
 
 /*
@@ -97,12 +98,17 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
       {editable && menu === "step" && (
         <div contentEditable={false} suppressContentEditableWarning data-secret-control role="group" aria-label={SECRET_WORDS.deleteSecret} onMouseDown={keepFocus} style={step}>
           <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{SECRET_WORDS.deleteStep}</p>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+          <Foot
+            leave={
+              <Button kind="leave" onClick={() => setMenu("closed")}>
+                {SECRET_WORDS.cancel}
+              </Button>
+            }
+          >
             <Button kind="remove" armed onClick={() => deps.remove(id)}>
               {SECRET_WORDS.deleteSecret}
             </Button>
-            <Button onClick={() => setMenu("closed")}>{SECRET_WORDS.cancel}</Button>
-          </div>
+          </Foot>
         </div>
       )}
       <NodeViewContent className="hoard-secret-content" />
@@ -133,7 +139,7 @@ const step: CSSProperties = {
   display: "flex",
   flexWrap: "wrap",
   alignItems: "center",
-  gap: gap.within,
+  gap: gap.between,
   marginTop: gap.within,
   padding: gap.between,
   borderRadius: radius.md,

@@ -1,10 +1,10 @@
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from "react";
-import { drawn, HANG, kinds, PLUS_INSET } from "../lib/kinds.ts";
+import { drawn, HANG, kinds, SIGN_INSET } from "../lib/kinds.ts";
 import { space } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 
 /** How far an Add stands past the edge its plus is painted on. */
-const PULL = HANG + PLUS_INSET;
+const PULL = HANG + SIGN_INSET;
 
 /**
  * Puts in an empty place to fill, and saves nothing yet: a plus and quiet

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { AddressField } from "../components/AddressField.tsx";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { useSheetGuard } from "../components/rowsInPlace.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
@@ -10,7 +11,7 @@ import { color, font, gap, leading, radius, space, weight } from "../lib/theme.t
 /*
  * **Add an image** (docs/design/m4b-images.md, sections 5.5, 5.6 and 8,
  * Appendix C): **Choose a picture**, which opens the device's picker, the
- * types and the size it takes, **Or paste its address** with **Add**
+ * types and the size it takes, **Paste its address** with **Add**
  * while the server fetches images by address, and **Cancel**. A sheet from
  * the bottom on a phone and a tablet, and a row under the formatting bar
  * from 1,024 px, as the link field is. Words that refuse a file or an
@@ -34,19 +35,11 @@ export function usePopover(): boolean {
 export function AddImage({ close, choose, address = null }: { close: () => void; choose: (file: File) => string | null; address?: ((address: string) => string | null) | null }) {
   const popover = usePopover();
   const input = useRef<HTMLInputElement>(null);
+  const main = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
   const content = (
     <>
       <p style={{ margin: 0, fontWeight: weight.strong, fontSize: font.body14 }}>{IMAGE_WORDS.addTitle}</p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-        <Button kind="main" onClick={() => input.current?.click()}>
-          {IMAGE_WORDS.choose}
-        </Button>
-        <Button onClick={close}>{IMAGE_WORDS.cancel}</Button>
-      </div>
-      <p id="add-image-hint" role={error ? "status" : undefined} style={{ margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
-        {error ?? IMAGE_WORDS.kinds}
-      </p>
       {address !== null && (
         <AddressField
           add={(url) => {
@@ -56,6 +49,21 @@ export function AddImage({ close, choose, address = null }: { close: () => void;
           }}
         />
       )}
+      <p id="add-image-hint" role={error ? "status" : undefined} style={{ margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
+        {error ?? IMAGE_WORDS.kinds}
+      </p>
+      <Foot
+        over
+        leave={
+          <Button kind="leave" onClick={close}>
+            {IMAGE_WORDS.cancel}
+          </Button>
+        }
+      >
+        <Button ref={main} kind="main" onClick={() => input.current?.click()}>
+          {IMAGE_WORDS.choose}
+        </Button>
+      </Foot>
       <input
         ref={input}
         type="file"
@@ -81,7 +89,11 @@ export function AddImage({ close, choose, address = null }: { close: () => void;
       </div>
     );
   }
-  return <Sheet close={close}>{content}</Sheet>;
+  return (
+    <Sheet close={close} first={main}>
+      {content}
+    </Sheet>
+  );
 }
 
 const row: CSSProperties = { display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px ${space(3)}px`, borderTop: `1px solid ${color.border}` };
@@ -90,14 +102,17 @@ const row: CSSProperties = { display: "flex", flexDirection: "column", gap: spac
  * A modal sheet from the window's bottom: showModal gives it the browser's
  * focus trap, Escape and top layer, its backdrop is styled in editor.css,
  * which an inline style cannot reach, and a tap on the backdrop closes it.
+ * `first` takes the focus as it opens. The browser would give it to the
+ * address field, which opens a phone's keyboard over the sheet.
  */
-function Sheet({ close, children }: { close: () => void; children: ReactNode }) {
+function Sheet({ close, first, children }: { close: () => void; first: RefObject<HTMLElement | null>; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
     if (dialog !== null && !dialog.open) dialog.showModal();
+    first.current?.focus({ preventScroll: true });
     return () => dialog?.close();
-  }, []);
+  }, [first]);
   const guard = useSheetGuard(true);
   return (
     <dialog

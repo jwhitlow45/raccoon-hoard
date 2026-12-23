@@ -12,6 +12,7 @@ import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { titleProblemWords } from "../lib/pageWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
@@ -102,7 +103,13 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
             {error}
           </p>
         )}
-        <div style={row}>
+        <Foot
+          leave={
+            <Button kind="leave" onClick={close}>
+              {valueWords.cancel}
+            </Button>
+          }
+        >
           <Button
             kind="main"
             disabled={!valid}
@@ -114,8 +121,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
           >
             {valueWords.useAlias}
           </Button>
-          <Button onClick={close}>{valueWords.cancel}</Button>
-        </div>
+        </Foot>
       </div>
     );
   }
@@ -135,14 +141,20 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
     <div {...guard} style={column}>
       <p style={line}>{valueWords.playersSee(alias)}</p>
       {open === "remove" ? (
-        <div role="group" aria-label={valueWords.removeAlias} style={column}>
+        <div role="group" aria-label={valueWords.removeAlias} style={asks}>
           <p style={line}>{valueWords.removeStep(page.title)}</p>
           {error !== null && (
             <p role="status" style={{ ...line, color: color.dangerText }}>
               {error}
             </p>
           )}
-          <div style={row}>
+          <Foot
+            leave={
+              <Button kind="leave" onClick={close}>
+                {valueWords.cancel}
+              </Button>
+            }
+          >
             <Button
               kind="main"
               aria-busy={state.busy || undefined}
@@ -152,8 +164,7 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
             >
               {valueWords.removeAlias}
             </Button>
-            <Button onClick={close}>{valueWords.cancel}</Button>
-          </div>
+          </Foot>
         </div>
       ) : (
         <div style={row}>
@@ -450,14 +461,19 @@ export function OnlyYouValue({
 /** The step before a value with a reveal history is removed: its words, **Remove** and **Cancel** (B4-FABLE-4). */
 function RemoveStep({ name, go }: { name: string; go: (go: boolean) => void }) {
   return (
-    <div role="group" aria-label={`${valueWords.remove} ${name}`} style={column}>
+    <div role="group" aria-label={`${valueWords.remove} ${name}`} style={asks}>
       <p style={line}>{valueWords.removeValueStep}</p>
-      <div style={row}>
+      <Foot
+        leave={
+          <Button kind="leave" onClick={() => go(false)}>
+            {valueWords.cancel}
+          </Button>
+        }
+      >
         <Button kind="remove" armed onClick={() => go(true)}>
           {valueWords.remove}
         </Button>
-        <Button onClick={() => go(false)}>{valueWords.cancel}</Button>
-      </div>
+      </Foot>
     </div>
   );
 }
@@ -481,5 +497,7 @@ export function shown(field: TypeField, value: FieldValue): string {
 }
 
 const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 };
+/** A step that asks: its words, then its buttons a step further off. */
+const asks: CSSProperties = { ...column, gap: gap.between };
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, width: "100%" };
 const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" };

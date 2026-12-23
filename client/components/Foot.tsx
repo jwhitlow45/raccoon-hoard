@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { HANG } from "../lib/kinds.ts";
 import { gap } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
@@ -14,8 +14,9 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * the way out's letters stand on the content's edge.
  *
  * `leave` is the way out, words without a box, whose target reaches 12 px
- * past them. `children` are the other steps, the main one first. `far` is a
- * Remove, which stands at the other end, never beside the main step.
+ * past them. Alone it stands on the edge the others would. `children` are
+ * the other steps, the main one first. `far` is a Remove, which stands at
+ * the other end, never beside the main step.
  */
 export function Foot(props: FootParts) {
   return <FootOn phone={useNarrow()} {...props} />;
@@ -25,13 +26,17 @@ type FootParts = { over?: boolean; leave?: ReactNode; far?: ReactNode; children?
 
 /** The same on a window known to be a phone's or not. */
 export function FootOn({ phone, over = false, leave, far, children }: FootParts & { phone: boolean }) {
+  const alone = children === undefined || children === null || children === false;
   const fills = over && phone;
+  // The end of the way out that stands on the content's edge, or past it once the row is full.
+  const edge = over ? (alone ? "right" : phone ? "left" : null) : alone ? "left" : "right";
+  const hangs: CSSProperties = edge === null ? {} : edge === "left" ? { marginLeft: -HANG } : { marginRight: -HANG };
   const out = leave !== undefined && (
-    <span key="leave" data-hangs="" style={{ display: "flex", flex: "0 0 auto", ...(over ? { marginLeft: phone ? -HANG : 0 } : { marginRight: -HANG }) }}>
+    <span key="leave" data-hangs="" style={{ display: "flex", flex: "0 0 auto", ...hangs }}>
       {leave}
     </span>
   );
-  const steps = children !== undefined && (
+  const steps = !alone && (
     <span key="steps" style={{ display: fills ? "grid" : "flex", flexWrap: "wrap", gap: gap.within, minWidth: 0, ...(fills ? { flex: "1 1 auto" } : {}) }}>
       {children}
     </span>

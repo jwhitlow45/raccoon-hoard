@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { TrashRow } from "#shared/pages.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { PageEntry } from "../components/PageEntry.tsx";
@@ -197,12 +198,17 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                   <p ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", overflowWrap: "anywhere" }}>
                     {deleteNowWords(row.title)}
                   </p>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: space(2) }}>
+                  <Foot
+                    leave={
+                      <Button kind="leave" onClick={() => setStep(null)}>
+                        Cancel
+                      </Button>
+                    }
+                  >
                     <Button kind="remove" armed aria-busy={busy.get(row.id) === "delete" || undefined} onClick={() => void act(row, "delete")}>
                       {TRASH_WORDS.deleteForGood}
                     </Button>
-                    <Button onClick={() => setStep(null)}>Cancel</Button>
-                  </div>
+                  </Foot>
                 </div>
               )}
             </li>

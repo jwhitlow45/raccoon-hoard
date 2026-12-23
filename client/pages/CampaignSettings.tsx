@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
-import { breaksAnywhere, buttonRow, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
+import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
@@ -428,22 +429,26 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
                 </>
               )}
               <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
-              <div style={buttonRow}>
+              <Foot
+                leave={
+                  <Button
+                    kind="leave"
+                    onClick={() => {
+                      cancelled.current = true;
+                      setConfirming(false);
+                      setHeir("");
+                      setDeletePages(false);
+                      setError(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                }
+              >
                 <Button ref={actRef} kind="remove" armed type="submit" aria-busy={busy || undefined}>
                   {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
                 </Button>
-                <Button
-                  onClick={() => {
-                    cancelled.current = true;
-                    setConfirming(false);
-                    setHeir("");
-                    setDeletePages(false);
-                    setError(null);
-                  }}
-                >
-                  Cancel
-                </Button>
-              </div>
+              </Foot>
             </form>
           )}
         </>
@@ -529,21 +534,25 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
         <form noValidate onSubmit={submit} style={formFields}>
           <TextField id="deleteName" label={CAMPAIGN_WORDS.confirmName} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} error={error} inputRef={typedRef} />
           <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-          <div style={buttonRow}>
+          <Foot
+            leave={
+              <Button
+                kind="leave"
+                onClick={() => {
+                  cancelled.current = true;
+                  setConfirming(false);
+                  setTyped("");
+                  setError(null);
+                }}
+              >
+                Cancel
+              </Button>
+            }
+          >
             <Button kind="remove" armed type="submit" aria-busy={busy || undefined}>
               Delete for everyone
             </Button>
-            <Button
-              onClick={() => {
-                cancelled.current = true;
-                setConfirming(false);
-                setTyped("");
-                setError(null);
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
+          </Foot>
         </form>
       )}
     </Card>

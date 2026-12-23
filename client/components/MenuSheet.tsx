@@ -1,7 +1,7 @@
 import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
 import { inLayout, safeArea, screenHeight, screenWidth } from "../lib/scale.ts";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
-import { Icon } from "./Icon.tsx";
+import { color, space } from "../lib/theme.ts";
+import { IconButton } from "./IconButton.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 import { liftsClick, pullCloses, pullOffset, swipeIntent, type SheetClick } from "./sheetSwipe.ts";
 
@@ -137,30 +137,10 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
       }}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: space(2), minHeight: "100%", boxSizing: "border-box", padding: `${space(3)}px ${space(2.5)}px calc(${space(4)}px + ${safeArea("bottom")})` }}>
-        <button
-          type="button"
-          onClick={dismiss}
-          style={{
-            cursor: "pointer",
-            alignSelf: "flex-end",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: space(2),
-            minHeight: touch,
-            minWidth: touch,
-            padding: `0 ${space(3)}px`,
-            borderRadius: radius.md,
-            border: `1px solid ${color.border}`,
-            background: color.bg,
-            color: color.text,
-            fontSize: font.body14,
-            fontWeight: weight.strong,
-            whiteSpace: "nowrap",
-          }}
-        >
-          <Icon name="close" size={16} />
-          Close
-        </button>
+        {/* The box around it ends where the rows' counts end, so the cross stands over them. */}
+        <div style={{ display: "flex", justifyContent: "flex-end", paddingRight: space(2.5) }}>
+          <IconButton icon="close" label="Close" kind="leave" onClick={dismiss} />
+        </div>
         {children}
       </div>
     </dialog>

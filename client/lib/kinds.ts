@@ -26,8 +26,8 @@ export const KIND_COLORS: KindColors = {
 /** The 12 px that words without a box reach past their letters. The first of them in a line stands that far past the column's edge, so its letters stand on it. */
 export const HANG = KIND_SIZES.hang;
 
-/** A plus is painted this far inside its own 16 px box, so what starts with one hangs by it as well. */
-export const PLUS_INSET = 3;
+/** A plus and an arrow to the left are painted this far inside their own 16 px box, so what starts with one hangs by it as well. */
+export const SIGN_INSET = 3;
 
 /** An icon that is a control by itself is drawn this large. */
 export const ICON_ALONE = 18;

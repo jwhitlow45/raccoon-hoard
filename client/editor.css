@@ -158,12 +158,14 @@ img.ProseMirror-separator {
   font-size: 14px;
 }
 
+/* Words without a box, as Button's own way out, its letters 8 px from the box's edge as the picture is. */
 .hoard-image-adding-cancel {
   min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid #3a3a44;
+  margin-inline-end: -12px;
+  padding: 0 12px;
+  border: 0;
   border-radius: 6px;
-  background: #2a2a32;
+  background: transparent;
   color: #f1efe9;
   font: inherit;
   font-size: 14px;
