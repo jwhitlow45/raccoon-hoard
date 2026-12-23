@@ -498,7 +498,7 @@ Every message is a JSON object with `t`, checked by a strict zod object per type
 | One part of a tab's changes not applied | "Some of your changes weren't applied: those to {the page's text, or the secret that starts "…"}. Copy them back where they belong." with **Copy my text** |
 | The first `Ctrl+Z` after a secret action | "Secret changes aren't undone here. Move the text yourself to change it back." |
 | A mention removed | 4c's line for a mention the server cannot keep, with **Copy my text** |
-| Turned read-only, an archive or the account's own page | "You can't edit this page any more. Your unsaved changes are kept on this device." with **Copy my text** and **Discard my changes** |
+| Turned read-only, an archive or the account's own page | "You can't edit this page any more. Your unsaved changes are kept on this device." with **Copy my text** and **Discard my changes**, which asks first as milestone 3's Appendix G has it (D-261223-27) |
 | No longer a DM | D-261206-42's words, the copy deleted |
 | A page in the trash under a writer | milestone 3's trashed lines, the page read-only |
 | A page gone under a reader | the words a missing page shows today |

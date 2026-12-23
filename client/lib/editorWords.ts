@@ -53,8 +53,8 @@ export const EDITOR_WORDS = {
   discardMine: "Discard my changes",
   discardMineStep: "Discard your changes to this page? They can't come back.",
   discard: "Discard",
-  /** The step before what this device kept of one field goes: a change that wasn't saved, or a value the page's type no longer has. */
-  discardKeptStep: (label: string, change: boolean) => `Discard this ${change ? "change to" : "value of"} ${label}? It can't come back.`,
+  /** The step before what this device kept of one field goes, which is a change that wasn't saved, whatever kept it from it. */
+  discardKeptStep: (label: string) => `Discard this change to ${label}? It can't come back.`,
   copied: "Your text is copied.",
   invalid: "This page holds something it can't save. Undo your last change, then keep writing.",
   reload: "Your last changes can't be saved. Copy your text, then reload the page.",

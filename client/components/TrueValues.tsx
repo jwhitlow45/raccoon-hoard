@@ -420,7 +420,7 @@ export function OnlyYouValue({
       {valueWords.remove}
     </Button>
   ) : (
-    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} aria-label={label} onAct={() => !state.busy && remove()} />
+    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} lost={valueWords.lost} aria-label={label} onAct={() => !state.busy && remove()} />
   );
   return (
     <div style={{ ...column, width: "100%" }}>

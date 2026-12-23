@@ -860,7 +860,7 @@ Round 1 of commit 4's review, with the owner's decisions on its questions. Each 
   - **Remove**, emptying its field and removing a pages field value's last entry each show "Remove this value? Its reveal history goes with it." with **Remove** and **Cancel**, which shows the stored value again.
   - **Change type**'s step adds "Its reveal history goes with it." when it drops such a value, "Their reveal history goes with them." for several, and "The reveal history of Status goes with it." when it also drops values never shared.
   - The page's history is read again after each item's change on the screen, so a value shown and hidden there counts. Until that history is read, the value's audience now decides.
-  - A value never shared goes at once, as before.
+  - **Remove** of a value never shared asks on its own spot, "Remove?", since nothing brings the value back, and a screen reader hears "It can't be brought back." with it (D-261223-27). Emptying its field still removes it at once, since the DM took the text out.
 - **Chips' keys** (B4-FABLE-9). Each chip under a DM's title is keyed by its audience, its Players' IDs and what it counts, since two chips can read alike: "1 shared with 3 players" twice, or two Players of one name.
 - **An item's history when none is kept** (B4-FABLE-12). The page's 500 kept changes now include its items' changes. So an item, or the page itself, can have none of its changes kept while it is shared. Its list then says:
   - "Shared before the history kept." while anyone but the DMs reads it, as **Who knows what** says of a page.

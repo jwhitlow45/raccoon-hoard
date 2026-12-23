@@ -47,7 +47,10 @@ second page.
    three steps. There is no tour to click through.
 8. **Forgiving.** Undo on reveals and deletions, a 30-day trash, autosave.
    A reveal's undo hides the content again and says plainly that readers
-   may remember it.
+   may remember it. A tap that takes something away for good with no Undo
+   asks first: in a step that says what is lost, as **Discard my changes**
+   does, or on its own spot for what takes a moment to make again, as
+   **Revoke** of an invite does (D-261223-27).
 9. **The same pattern everywhere.** Tabs under a title, a properties panel
    on the right, chips for audiences, the same controls on phone and
    laptop.

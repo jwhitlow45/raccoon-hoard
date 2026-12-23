@@ -16,7 +16,8 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * `leave` is the way out, words without a box, whose target reaches 12 px
  * past them. Alone it stands on the edge the others would. `children` are
  * the other steps, the main one first. `far` is a Remove, which stands at
- * the other end, never beside the main step.
+ * the other end, never beside the main step, or once a Remove asks what
+ * must stay in reach meanwhile.
  */
 export function Foot(props: FootParts) {
   return <FootOn phone={useNarrow()} {...props} />;

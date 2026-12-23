@@ -93,4 +93,5 @@ describe("a second tap on the same spot", () => {
 test("the question is said with what a second tap does", () => {
   assert.equal(askWords("Revoke"), "Revoke? Tap again to revoke.");
   assert.equal(askWords("Remove", "Warden of the Tarn"), "Remove? Tap again to remove Warden of the Tarn.");
+  assert.equal(askWords("Remove", "Status, only you", "It can't be brought back."), "Remove? Tap again to remove Status, only you. It can't be brought back.");
 });

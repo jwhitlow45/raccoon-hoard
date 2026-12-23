@@ -67,14 +67,14 @@ function Said({ words }: { words: string }) {
  * and as wide, and the next tap acts. For what takes little to make again.
  * What is lost for good opens a step that says so instead.
  */
-export function AskTwiceButton({ word, of, onAct, sign = "trash-2", ...rest }: Omit<ComponentProps<typeof Button>, "children" | "kind" | "armed" | "onClick" | "ref"> & { word: string; /** What it takes away, said to a screen reader with the question. */ of?: string; onAct: () => void }) {
+export function AskTwiceButton({ word, of, onAct, lost, sign = "trash-2", ...rest }: Omit<ComponentProps<typeof Button>, "children" | "kind" | "armed" | "onClick" | "ref"> & { word: string; /** What it takes away, said to a screen reader with the question. */ of?: string; /** What a screen reader says of the loss after it, where the line has no room to show it. */ lost?: string; onAct: () => void }) {
   const { armed, button, on } = useSecondTap(onAct);
   return (
     <>
       <Button {...rest} {...on} ref={button} kind="remove" armed={armed} sign={sign} widest={`${word}?`}>
         {armed ? `${word}?` : word}
       </Button>
-      <Said words={armed ? askWords(word, of) : ""} />
+      <Said words={armed ? askWords(word, of, lost) : ""} />
     </>
   );
 }

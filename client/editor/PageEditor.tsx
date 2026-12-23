@@ -1060,19 +1060,21 @@ function Line({ children, actions, far, tone = "warning" }: { children: ReactNod
  * The step before something goes for good, in the line's place: a question,
  * the red button that acts, and **Cancel**. The question takes the focus,
  * which the button that asked had, so a keyboard and a screen reader go on
- * from it.
+ * from it. `also` keeps the line's harmless button in reach, as **Copy my
+ * text**, where the button that asked stood, and `said` is what it did.
  */
-function AskLine({ question, act, onAct, onCancel }: { question: string; act: string; onAct: () => void; onCancel: () => void }) {
+function AskLine({ question, act, onAct, onCancel, also, said = null }: { question: string; act: string; onAct: () => void; onCancel: () => void; also?: ReactNode; said?: string | null }) {
   const id = useId();
   const words = useRef<HTMLParagraphElement>(null);
   useEffect(() => words.current?.focus({ preventScroll: true }), []);
   return (
     <div role="group" aria-labelledby={id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
-      <p id={id} ref={words} tabIndex={-1} style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere", outline: "none" }}>
-        {question}
+      <p ref={words} tabIndex={-1} style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere", outline: "none" }}>
+        <span id={id}>{question}</span> <span role="status">{said}</span>
       </p>
-      <div style={{ flex: "0 1 auto", minWidth: 0 }}>
+      <div style={{ flex: also ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
         <Foot
+          far={also}
           leave={
             <Button kind="leave" onClick={onCancel}>
               Cancel
@@ -1514,6 +1516,8 @@ function EditorSurface({
     haltLine = (
       <AskLine
         question={EDITOR_WORDS.discardMineStep}
+        said={copied ? EDITOR_WORDS.copied : null}
+        also={copyMine}
         act={EDITOR_WORDS.discardMine}
         onAct={() => {
           setDiscarding(false);
@@ -1664,10 +1668,13 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
     field.key === TITLE && typeof field.value === "string" && field.why !== undefined
       ? keptTitleWords(field.value, field.why)
       : keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled);
+  const copy = !cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
   if (asking && drop !== null) {
     return (
       <AskLine
-        question={EDITOR_WORDS.discardKeptStep(field.label, cleared || field.why !== undefined || field.removed !== undefined || added !== undefined)}
+        question={EDITOR_WORDS.discardKeptStep(field.label)}
+        said={copied ? EDITOR_WORDS.copied : null}
+        also={copy}
         act={EDITOR_WORDS.discard}
         onAct={() => drop(field.key)}
         onCancel={() => {
@@ -1679,7 +1686,7 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
   }
   return (
     <Line
-      actions={!cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>}
+      actions={copy}
       far={
         drop !== null && (
           <Button ref={asker.ref} kind="remove" sign="trash-2" onClick={() => setAsking(true)}>

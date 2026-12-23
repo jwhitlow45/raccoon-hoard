@@ -121,6 +121,11 @@ async function kept(page: Page): Promise<{ epoch: boolean; copies: string[]; rec
   });
 }
 
+/** The words of what holds the keyboard's focus. */
+async function focusedText(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent?.trim());
+}
+
 /** A copy that holds `text`, as this device keeps it. */
 async function copyHolds(page: Page, text: string): Promise<boolean> {
   return (await kept(page)).copies.some((c) => c.includes(text));
@@ -454,10 +459,11 @@ describe("unsaved edits kept on the device", () => {
       const step = page.getByRole("group", { name: "Discard your changes to this page? They can't come back." });
       await step.waitFor();
       assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Discard your changes to this page? They can't come back.", "the question has the focus");
+      await step.getByRole("button", { name: "Copy my text" }).waitFor();
       await layoutOk(page, PHONE, "read-only-discard");
       await step.getByRole("button", { name: "Cancel" }).tap();
       await step.waitFor({ state: "detached" });
-      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Discard my changes");
+      assert.equal(await focusedText(page), "Discard my changes");
       assert.ok(await copyHolds(page, "Before the change."), "Cancel keeps it");
       await page.getByRole("button", { name: "Discard my changes" }).tap();
       await step.getByRole("button", { name: "Discard my changes" }).tap();
@@ -998,9 +1004,14 @@ describe("unsaved edits kept on the device", () => {
       await again.getByRole("button", { name: "Copy my text" }).waitFor();
       await layoutOk(again, PHONE, "field-kept-apart");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();
-      const step = again.getByRole("group", { name: "Discard this change to Status? It can't come back." });
+      const question = "Discard this change to Status? It can't come back.";
+      const step = again.getByRole("group", { name: question });
+      await step.waitFor();
+      assert.equal(await focusedText(again), question);
+      await step.getByRole("button", { name: "Copy my text" }).waitFor();
       await step.getByRole("button", { name: "Cancel" }).tap();
       await again.getByText(words).waitFor();
+      assert.equal(await focusedText(again), "Discard");
       assert.equal((await kept(again)).copies.length, 1, "Cancel keeps it");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();
       await layoutOk(again, PHONE, "field-discard");
@@ -1861,8 +1872,8 @@ describe("unsaved edits kept on the device", () => {
       assert.equal(await panel.getByText("waiting to save").count(), 0);
       await panel.getByText("Old", { exact: true }).waitFor();
       await panel.getByRole("button", { name: "Add a name" }).click();
-      await panel.getByLabel("Other name").fill("Ash");
-      await panel.getByLabel("Other name").press("Enter");
+      await panel.getByRole("textbox", { name: "Other name" }).fill("Ash");
+      await panel.getByRole("textbox", { name: "Other name" }).press("Enter");
       await waitFor("both names stored", async () => {
         const stored = await storedField(made.id, "other_names");
         return JSON.stringify(stored) === JSON.stringify(["Old", "Ash"]) || null;
@@ -1890,7 +1901,7 @@ describe("unsaved edits kept on the device", () => {
       });
       const panel = page.getByRole("complementary", { name: "Properties" });
       await panel.getByRole("button", { name: "Add a name" }).click();
-      await panel.getByLabel("Other name").fill("Ash");
+      await panel.getByRole("textbox", { name: "Other name" }).fill("Ash");
       // The other tab adds Old, whose save waits, and its copy holds its list meanwhile: this tab's names lock.
       let release = () => {};
       const held = new Promise<void>((resolve) => (release = resolve));
@@ -1900,12 +1911,12 @@ describe("unsaved edits kept on the device", () => {
       });
       const theirs = other.getByRole("complementary", { name: "Properties" });
       await theirs.getByRole("button", { name: "Add a name" }).click();
-      await theirs.getByLabel("Other name").fill("Old");
-      await theirs.getByLabel("Other name").press("Enter");
+      await theirs.getByRole("textbox", { name: "Other name" }).fill("Old");
+      await theirs.getByRole("textbox", { name: "Other name" }).press("Enter");
       await panel.getByText("Ash isn't saved yet. It's added once these names can be changed.").waitFor();
       await panel.getByText("This device has earlier changes to these names waiting to save. You can change them once they're saved.").waitFor();
-      assert.equal(await panel.getByLabel("Other name").inputValue(), "Ash");
-      assert.equal(await panel.getByLabel("Other name").getAttribute("readonly"), "");
+      assert.equal(await panel.getByRole("textbox", { name: "Other name" }).inputValue(), "Ash");
+      assert.equal(await panel.getByRole("textbox", { name: "Other name" }).getAttribute("readonly"), "");
       await layoutOk(page, LAPTOP, "name-held");
       // This tab leaves the page with the name still typed, and nothing of it goes.
       await goWithin(page, `/c/${campaign.id}`);
@@ -1951,7 +1962,7 @@ describe("unsaved edits kept on the device", () => {
       });
       const panel = page.getByRole("complementary", { name: "Properties" });
       await panel.getByRole("button", { name: "Add a name" }).click();
-      await panel.getByLabel("Other name").fill("Ash");
+      await panel.getByRole("textbox", { name: "Other name" }).fill("Ash");
       // The other tab adds Old, whose save waits, and its copy holds its list meanwhile: this tab's names lock over Ash.
       let release = () => {};
       const held = new Promise<void>((resolve) => (release = resolve));
@@ -1961,8 +1972,8 @@ describe("unsaved edits kept on the device", () => {
       });
       const theirs = other.getByRole("complementary", { name: "Properties" });
       await theirs.getByRole("button", { name: "Add a name" }).click();
-      await theirs.getByLabel("Other name").fill("Old");
-      await theirs.getByLabel("Other name").press("Enter");
+      await theirs.getByRole("textbox", { name: "Other name" }).fill("Old");
+      await theirs.getByRole("textbox", { name: "Other name" }).press("Enter");
       await panel.getByText("Ash isn't saved yet. It's added once these names can be changed.").waitFor();
       // The other tab signs out, which deletes its copy and so opens these names, and the server refuses.
       const epochOf = (tab: Page) => tab.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch"));
