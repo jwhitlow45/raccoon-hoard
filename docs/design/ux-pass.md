@@ -58,7 +58,9 @@ second page.
     - Tab rows, the session lane and chip rows scroll sideways instead of
       wrapping onto a second line.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
-      word from the glossary, never a second line.
+      word from the glossary, never a second line. The one exception is a
+      button that names the sign-in provider, since the owner chose that
+      name and it can be 40 characters long.
     - Headings balance their lines (`text-wrap: balance`), and paragraphs
       avoid a lone last word (`text-wrap: pretty`).
     - A long title ends with an ellipsis in breadcrumbs and lists. The page

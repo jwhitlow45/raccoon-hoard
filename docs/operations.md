@@ -1605,7 +1605,8 @@ of them in 10 seconds, beside the 30 sign-ins an hour under
   delete it with `delete-account` if nobody wants it.
 
 - **Turning single sign-on off** keeps the links for later. An account
-  with no password then can't sign in until it gets a `reset-link`, and
+  with no password then can't sign in until it sets one, with **Forgot
+  password** where the server sends email or with a `reset-link`, and
   each start logs how many can't. Unset `OIDC_PASSWORD_LOGIN` with
   `OIDC_ISSUER`, since the server refuses to start with neither way in.
 - **Another provider, or another `OIDC_ISSUER`**, knows nobody yet. When
