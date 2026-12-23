@@ -5,6 +5,7 @@ import type { PageType } from "#shared/pageTypes.ts";
 import { AudienceWord } from "../components/AudienceChip.tsx";
 import { Button, ButtonLink } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
+import { Choose, type Choice } from "../components/Choose.tsx";
 import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { visuallyHidden } from "../components/Index.tsx";
@@ -191,22 +192,15 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
       >
         {section.label}
       </PageTitle>
-      <div role="group" aria-label="Order" style={{ display: "flex", gap: space(2) }}>
-        {(["name", "changed"] as const).map((s) => (
-          <button
-            key={s}
-            type="button"
-            aria-pressed={sort === s}
-            onClick={() => {
-              setRestarted(false);
-              setSort(s);
-            }}
-            style={sortButton(sort === s)}
-          >
-            {s === "name" ? "Name" : "Last changed"}
-          </button>
-        ))}
-      </div>
+      <Choose
+        label="Order"
+        value={sort}
+        choices={SORTS}
+        onPick={(picked) => {
+          setRestarted(false);
+          setSort(picked);
+        }}
+      />
       {trashing !== null && !preview && <TrashNotice trashing={trashing} undo={() => void undoDelete(session, retry)} />}
       {restarted && (
         <p role="status" style={muted}>
@@ -345,20 +339,10 @@ function OnlyYourStatus({ words }: { words: string }) {
   );
 }
 
+/** The orders a list reads in. */
+const SORTS: ReadonlyArray<Choice<PageSort>> = [
+  { value: "name", label: "Name" },
+  { value: "changed", label: "Last changed" },
+];
+
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
-
-
-function sortButton(on: boolean): CSSProperties {
-  return {
-    cursor: "pointer",
-    minHeight: touch,
-    padding: `0 ${space(3)}px`,
-    borderRadius: radius.pill,
-    border: `1px solid ${on ? color.crest : color.border}`,
-    background: on ? color.surfaceRaised : color.bg,
-    color: color.text,
-    fontSize: font.body14,
-    fontWeight: on ? weight.strong : weight.regular,
-    whiteSpace: "nowrap",
-  };
-}

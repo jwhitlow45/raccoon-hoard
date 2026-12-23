@@ -22,7 +22,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useScale } from "../lib/scale.ts";
-import { besideLetters, color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { besideLetters, color, font, gap, leading, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { AddImage } from "./AddImage.tsx";
@@ -195,8 +195,8 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
         }}
       >
         <div style={iconRow(narrow, floating)}>
-          <BarButton icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
-          <BarButton icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
+          <BarButton kind="act" icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
+          <BarButton kind="act" icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
           <select
             aria-label="Text style"
             value={state.style}
@@ -212,27 +212,27 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
               </option>
             ))}
           </select>
-          <BarButton icon="bold" label="Bold" beside={narrow} pressed={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} />
-          <BarButton icon="italic" label="Italic" beside={narrow} pressed={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} />
+          <BarButton kind="turnOn" icon="bold" label="Bold" beside={narrow} on={state.bold} onMouseDown={keep} onClick={() => editor.chain().focus().toggleBold().run()} />
+          <BarButton kind="turnOn" icon="italic" label="Italic" beside={narrow} on={state.italic} onMouseDown={keep} onClick={() => editor.chain().focus().toggleItalic().run()} />
           {BLOCKS.filter(hasIcon)
             .filter((b) => b.key !== "table" && b.key !== "divider")
             .map((b) => (
-              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+              <BarButton key={b.key} kind="turnOn" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} on={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
             ))}
-          <BarButton icon="link" label="Link" beside={narrow} guard={linkGuard} pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-          {secret !== null && <BarButton icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={!state.makesSecret} onMouseDown={keep} onClick={secret.make} />}
+          <BarButton kind="open" icon="link" label="Link" beside={narrow} guard={linkGuard} on={showLink} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
+          {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={!state.makesSecret} onMouseDown={keep} onClick={secret.make} />}
           {BLOCKS.filter(hasIcon)
             .filter((b) => b.key === "table")
             .map((b) => (
-              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b) && setTablesMade(tablesMade + 1)} />
+              <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b) && setTablesMade(tablesMade + 1)} />
             ))}
           {image !== null && (
-            <BarButton icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} pressed={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
+            <BarButton kind="open" icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} on={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
           )}
           {BLOCKS.filter(hasIcon)
             .filter((b) => b.key === "divider")
             .map((b) => (
-              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+              <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
             ))}
         </div>
         <div onClickCapture={rowsGuard.onClickCapture}>
@@ -288,22 +288,29 @@ function hasIcon(block: BlockItem): block is IconBlock {
 
 /**
  * One of the bar's buttons: its icon alone, with its words as its name and
- * in a tooltip (D-261207-1). Undo and Redo with nothing to take back, and
- * Make secret with nothing it can move, stay focusable and named,
- * `aria-disabled` rather than `disabled`, so their names still show on
- * hover, focus and a long press, and a click does nothing, or `whenOff`, as
- * Image offline says why. A long press is for the name, so it neither
- * selects nor calls up the system's menu. `guard` is for a button that
- * opens one of the bar's rows.
+ * in a tooltip (D-261207-1). `kind` says what a tap does: it acts once, as
+ * Undo and Table do, turns the writing under the cursor one way or back, as
+ * Bold does, whose icon lights up in a yellow ring while `on`, or opens a
+ * row over the bar, as Link and Image do, which shows a light edge while
+ * open. Undo and Redo with nothing to take back, and Make secret with
+ * nothing it can move, stay focusable and named, `aria-disabled` rather
+ * than `disabled`, so their names still show on hover, focus and a long
+ * press, and a click does nothing, or `whenOff`, as Image offline says why.
+ * A long press is for the name, so it neither selects nor calls up the
+ * system's menu. `guard` is for a button that opens one of the bar's rows.
  */
-function BarButton({ icon, label, beside, guard, pressed, disabled = false, whenOff, onClick, onMouseDown }: { icon: BarIconName; label: string; beside: boolean; guard?: Guard; pressed?: boolean; disabled?: boolean; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
+function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whenOff, onClick, onMouseDown }: { kind: "act" | "turnOn" | "open"; icon: BarIconName; label: string; beside: boolean; guard?: Guard; on?: boolean; disabled?: boolean; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
   const tooltip = useTooltip(label, beside);
+  const state = stateOf({ off: disabled, chosen: on === true });
+  // One that is off stands beside those that act, so it is as bright as they are: a dim icon here means it can't be tapped.
+  const bright = kind === "turnOn" && state === "rest" ? { color: color.text } : {};
   return (
     <>
       <button
         type="button"
         aria-label={label}
-        aria-pressed={pressed}
+        aria-pressed={kind === "turnOn" ? on : undefined}
+        aria-expanded={kind === "open" ? on : undefined}
         aria-disabled={disabled || undefined}
         {...tooltip.anchor}
         onClickCapture={(e) => {
@@ -317,22 +324,7 @@ function BarButton({ icon, label, beside, guard, pressed, disabled = false, when
           if (!disabled) onClick();
           else whenOff?.();
         }}
-        style={{
-          cursor: disabled ? "default" : "pointer",
-          flex: "0 0 auto",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          minHeight: touch,
-          minWidth: touch,
-          padding: 0,
-          borderRadius: radius.md,
-          border: `1px solid ${pressed ? color.controlBorder : "transparent"}`,
-          background: pressed ? color.surfaceRaised : "transparent",
-          color: disabled ? color.textMuted : color.text,
-          userSelect: "none",
-          WebkitTouchCallout: "none",
-        }}
+        {...drawn(kinds[`${kind}Icon`], state, { ...bright, userSelect: "none", WebkitTouchCallout: "none" })}
       >
         <Icon name={icon} size={20} />
       </button>

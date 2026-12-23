@@ -180,6 +180,13 @@ function editorOf(page: Page) {
   return page.getByRole("textbox", { name: "Page text" });
 }
 
+/** The ring around what is picked or on (docs/design/ux-pass.md, section 6). */
+const CREST = "rgb(247, 223, 0)";
+
+function edgeOf(target: ReturnType<Page["getByRole"]>): Promise<string> {
+  return target.evaluate((el) => (globalThis as unknown as { getComputedStyle(e: unknown): { borderTopColor: string } }).getComputedStyle(el).borderTopColor);
+}
+
 async function status(page: Page): Promise<string> {
   return ((await page.getByRole("status", { name: "Autosave" }).textContent()) ?? "").trim();
 }
@@ -670,7 +677,11 @@ describe("outside links", () => {
       // The link field: select the last word, make it a link.
       await page.keyboard.press("Backspace");
       for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowLeft");
-      await page.getByRole("button", { name: "Link", exact: true }).tap();
+      const link = page.getByRole("button", { name: "Link", exact: true });
+      assert.equal(await link.getAttribute("aria-expanded"), "false");
+      await link.tap();
+      assert.equal(await link.getAttribute("aria-expanded"), "true");
+      assert.notEqual(await edgeOf(link), CREST, "open is not on, so it never wears that ring");
       const field = page.getByRole("combobox", { name: "Address or page" });
       await field.fill("http://insecure.example");
       await page.getByRole("button", { name: "Save link" }).tap();
@@ -2491,6 +2502,7 @@ describe("the bar's icons and their names", () => {
       await bold.click();
       assert.equal(await bold.getAttribute("aria-pressed"), "true");
       assert.equal(await tip.count(), 0, "a click puts the name away");
+      assert.equal(await edgeOf(bold), CREST, "one that is on wears the ring of what is picked");
       await page.mouse.move(0, 0);
       // Keyboard focus shows the name, and Escape puts it away.
       await page.keyboard.press("Shift+Tab");

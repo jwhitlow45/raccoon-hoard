@@ -291,6 +291,14 @@ describe("a DM's pages, end to end", () => {
       await page.getByRole("main").getByText("1 page", { exact: true }).waitFor();
       await page.getByText("also Harbormaster").waitFor();
       await layoutOk(page, PHONE, "places-list");
+      // One order of two, in one frame.
+      const order = page.getByRole("radiogroup", { name: "Order" });
+      assert.deepEqual(await order.getByRole("radio", { checked: true }).allTextContents(), ["Name"]);
+      const changed = page.waitForResponse((res) => new URL(res.url()).searchParams.get("sort") === "changed");
+      await order.getByRole("radio", { name: "Last changed" }).tap();
+      assert.equal((await changed).status(), 200);
+      assert.deepEqual(await order.getByRole("radio", { checked: true }).allTextContents(), ["Last changed"]);
+      await page.getByText("also Harbormaster").waitFor();
     } finally {
       await context.close();
     }

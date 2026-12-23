@@ -3,9 +3,10 @@ import { normalizeEmail } from "#shared/accounts.ts";
 import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type Role } from "#shared/campaigns.ts";
 import { AskTwiceButton } from "../components/AskTwice.tsx";
 import { Button } from "../components/Button.tsx";
+import { Choose, type Choice } from "../components/Choose.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Field, fieldStyle, selectStyle } from "../components/Field.tsx";
-import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
+import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
 import { MemberList, type InvitesState } from "../components/MemberList.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
@@ -96,7 +97,7 @@ function Card({ id, title, children }: { id: string; title: string; children: Re
 }
 
 /** The roles in the order the panel offers them (Appendix F). */
-const ROLE_CHOICES: readonly Role[] = ["player", "viewer", "dm"];
+const ROLES: ReadonlyArray<Choice<Role>> = (["player", "viewer", "dm"] as const).map((role) => ({ value: role, label: roleWord(role) }));
 const DAY_CHOICES = Array.from({ length: INVITE_DAYS.max - INVITE_DAYS.min + 1 }, (_, i) => INVITE_DAYS.min + i);
 
 /**
@@ -154,24 +155,11 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
   return (
     <>
       <form noValidate onSubmit={submit} style={formFields}>
-        {/* Toggle buttons rather than radios, so each choice is a whole 44 px target with its name on it. */}
-        <div role="group" aria-labelledby="invite-role-label" style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
           <span id="invite-role-label" style={{ fontSize: font.small, color: color.textMuted }}>
             {INVITE_WORDS.roleLabel}
           </span>
-          <div style={buttonRow}>
-            {ROLE_CHOICES.map((r) => (
-              <Button
-                key={r}
-                aria-pressed={role === r}
-                onClick={() => setRole(r)}
-                // The whole border each time: a border color alone, once dropped, leaves the shorthand's color reset to the text's.
-                style={role === r ? { border: `1px solid ${color.crest}`, boxShadow: `inset 0 0 0 1px ${color.crest}` } : { border: `1px solid ${color.border}`, background: color.bg, fontWeight: weight.regular }}
-              >
-                {roleWord(r)}
-              </Button>
-            ))}
-          </div>
+          <Choose labelledBy="invite-role-label" value={role} choices={ROLES} onPick={setRole} />
           <p style={{ ...muted, fontSize: font.small }}>{roleHint(role)}</p>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: gap.between, alignItems: "flex-start" }}>

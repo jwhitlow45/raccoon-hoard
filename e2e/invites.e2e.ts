@@ -112,7 +112,6 @@ function pathOf(link: string): string {
 
 /** The theme's outlines, as the browser reports them: a field's (`controlBorder`) and a card's or a button's (`border`). */
 const CONTROL_BORDER = "rgb(118, 116, 127)";
-const BORDER = "rgb(58, 58, 68)";
 
 /** An element's top border color, as drawn. */
 function borderColor(target: ReturnType<Page["getByRole"]>): Promise<string> {
@@ -396,7 +395,7 @@ describe("inviting and joining, end to end", () => {
       await page.clock.install();
       const panel = page.getByRole("region", { name: "Invite people" });
       // A DM invite has no code, so its own end is the only one the page waits for.
-      await panel.getByRole("button", { name: "DM", exact: true }).tap();
+      await panel.getByRole("radio", { name: "DM", exact: true }).tap();
       await panel.getByLabel("Works for").selectOption({ label: "30 days" });
       await panel.getByRole("button", { name: "Make invite" }).tap();
       const made = panel.getByText(/^Anyone with this link can join as a DM until /);
@@ -525,9 +524,16 @@ describe("narrow screens", () => {
         await live.getByText("Player · 0 of 6 joined").nth(1).waitFor();
         await panel.locator("#invite-uses-error").waitFor({ state: "detached" });
         assert.equal(await borderColor(panel.getByLabel("How many people")), CONTROL_BORDER);
-        await press(size, panel.getByRole("button", { name: "DM", exact: true }));
-        // The role given up keeps its own outline, not the text's color.
-        assert.equal(await borderColor(panel.getByRole("button", { name: "Player", exact: true })), BORDER);
+        // One of three, in one frame: a tap moves the pick, and so do the arrow keys, from the one place Tab stops at.
+        const roles = panel.getByRole("radiogroup", { name: "Join as" });
+        const picked = () => roles.getByRole("radio", { checked: true }).allTextContents();
+        assert.deepEqual(await picked(), ["Player"]);
+        await press(size, roles.getByRole("radio", { name: "Viewer", exact: true }));
+        assert.deepEqual(await picked(), ["Viewer"]);
+        await page.keyboard.press("ArrowRight");
+        assert.deepEqual(await picked(), ["DM"]);
+        assert.equal(await roles.locator(":focus").textContent(), "DM", "the focus goes with the pick");
+        assert.equal(await roles.locator('[tabindex="0"]').count(), 1);
         await panel.getByText("A DM reads and changes everything, your secrets included. A DM invite works for one person, as a link only.").waitFor();
         assert.equal(await panel.getByLabel("How many people").inputValue(), "1");
         await press(size, panel.getByRole("button", { name: "Make invite" }));
