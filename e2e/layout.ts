@@ -7,7 +7,7 @@ import type { Page } from "playwright-core";
  * as source, so it uses nothing from this module's scope.
  */
 
-type Rect = { left: number; right: number; width: number; height: number };
+type Rect = { left: number; right: number; top: number; bottom: number; width: number; height: number };
 type El = {
   tagName: string;
   id: string;
@@ -100,6 +100,30 @@ export function smallTargets(): string[] {
 }
 
 /**
+ * Two controls whose targets overlap, where a tap near the edge of one
+ * lands on the other. A target can reach past the line it is drawn on
+ * (docs/design/ux-pass.md, section 5), which `smallTargets()` cannot see.
+ * A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows.
+ */
+export function overlappingTargets(): string[] {
+  const w = globalThis as unknown as Win;
+  const targets = Array.from(w.document.querySelectorAll("a[href], button, input, select, textarea, [role=button], [role=tab]")).filter((el) => {
+    const box = el.getBoundingClientRect();
+    return w.getComputedStyle(el).visibility !== "hidden" && box.width > 1 && box.height > 1 && !(el.tagName === "A" && el.closest(".hoard-editor, .hoard-body") !== null);
+  });
+  const name = (el: El) => `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40)}"`;
+  return targets.flatMap((el, i) => {
+    const a = el.getBoundingClientRect();
+    return targets.slice(i + 1).flatMap((other) => {
+      const b = other.getBoundingClientRect();
+      const wide = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const tall = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      return wide > 0.5 && tall > 0.5 ? [`${name(el)} and ${name(other)} overlap by ${Math.round(wide)} by ${Math.round(tall)} px`] : [];
+    });
+  });
+}
+
+/**
  * Breadcrumbs that lose a crumb (docs/design/m2-campaigns.md, section 8,
  * and docs/design/ux-pass.md, rule 11): a crumb of more than 3 characters
  * drawn narrower than 3ch, about one character and its ellipsis, or than
@@ -174,6 +198,10 @@ export async function checkSideways(page: Page): Promise<string[]> {
 
 export function checkTargets(page: Page): Promise<string[]> {
   return page.evaluate(smallTargets);
+}
+
+export function checkOverlaps(page: Page): Promise<string[]> {
+  return page.evaluate(overlappingTargets);
 }
 
 export function checkCrumbs(page: Page): Promise<string[]> {

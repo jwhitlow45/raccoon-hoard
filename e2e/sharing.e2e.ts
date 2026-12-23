@@ -6,7 +6,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
-import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * Sharing a page in the browser (docs/design/m4-audiences.md, sections
@@ -96,6 +96,8 @@ async function layoutOk(page: Page, size: Size, name: string, opts: { dialog?: b
   assert.deepEqual(await checkSideways(page), [], `${name} at ${size.width} px`);
   assert.deepEqual(await checkCrumbs(page), [], `${name} at ${size.width} px`);
   if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
+  // An open picker covers the page's own controls.
+  if (!opts.dialog) assert.deepEqual(await checkOverlaps(page), [], `${name} at ${size.width} px`);
 }
 
 /** Taps on a phone and clicks elsewhere, as a person would. */

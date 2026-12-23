@@ -425,9 +425,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           {previewAs}
         </div>
       )}
-      {/* Its lines are as tall as a chip, so chips that wrap stand as close above each other as beside each other. A target
-          in it reaches past its line. */}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
+      {/* Its lines are as tall as a chip, and a target in it reaches 8 px past its line on each side, so lines that wrap
+          stand far enough apart that no two targets overlap. */}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.between}px ${gap.within}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
         {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
         <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), marginBlock: chipTargetPull, minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
