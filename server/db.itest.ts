@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
-import { runSchemaOn } from "./db.ts";
+import { runSchema as runSchemaWith, runSchemaOn } from "./db.ts";
 import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE } from "./itesting.ts";
 
 /** Milestone 0's db/schema.sql, word for word: the file a database of format 1 was first set up with. */
@@ -464,6 +465,42 @@ describe("db/schema.sql on milestone 1's database", () => {
     assert.deepEqual(facts.rows, [{ database_format: 1 }]);
     assert.deepEqual((await pool.query("select email from users where id = $1", [id])).rows, [{ email: "bree@example.com" }]);
     assert.deepEqual(await signupMode(pool), [{ signup_mode: "closed" }]);
+  });
+
+  test("a later run locks no account table whole, so requests read their sessions while an owner's command runs it", async () => {
+    await pool.query(await milestone1Schema());
+    await runSchema(pool);
+    const client = await pool.connect();
+    try {
+      await client.query("begin");
+      await runSchemaWith(client, TEST_APP_ROLE);
+      const { rows } = await client.query<{ table: string }>("select relation::regclass::text as table from pg_locks where pid = pg_backend_pid() and mode = 'AccessExclusiveLock' and relation is not null and granted");
+      const whole = rows.map((row) => row.table);
+      assert.deepEqual(Object.keys(ACCOUNT_COLUMNS).filter((table) => whole.includes(table)), []);
+      assert.ok(whole.includes("campaigns"), "the query finds the campaign tables, whose policies each run makes again");
+    } finally {
+      await client.query("rollback");
+      client.release();
+    }
+  });
+
+  test("a later run waits for no transaction open on users, such as one that goes on to end the account's sessions", { timeout: 60_000 }, async () => {
+    await pool.query(await milestone1Schema());
+    await runSchema(pool);
+    const hold = await pool.connect();
+    try {
+      await hold.query("begin");
+      await hold.query("update users set display_name = display_name");
+      const run = runSchema(pool);
+      const waited = new AbortController();
+      const ended = await Promise.race([run.then(() => true), sleep(15_000, false, { signal: waited.signal })]);
+      waited.abort();
+      await hold.query("rollback");
+      await run;
+      assert.ok(ended, "the run ended while the transaction was open");
+    } finally {
+      hold.release();
+    }
   });
 
   test("milestone 1's file still applies to it, going back", async () => {

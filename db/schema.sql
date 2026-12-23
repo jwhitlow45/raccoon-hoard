@@ -6,6 +6,15 @@
 -- rather than an edit to a create statement above, because an existing
 -- database never re-runs a create.
 --
+-- The admin command's run comes while the site serves, and a run holds each
+-- lock it takes until its end. An `alter table` locks its table whole, reads
+-- included, even when it changes nothing. So on the account tables, which
+-- every request reads, each one runs only while its change is missing.
+-- Otherwise one open transaction on another table would hold every request
+-- behind the run, and one that goes on to a table the run holds would wait
+-- for it in turn. Each run still locks the campaign tables whole, since their
+-- policies and triggers are dropped and made again below.
+--
 -- The file runs as one query, which Postgres runs as one transaction. Two
 -- servers booting at once against one database would race on the creates,
 -- so the first statement takes a lock that the rest of the run holds.
@@ -71,8 +80,12 @@ create table if not exists auth_sessions (
 create index if not exists auth_sessions_user on auth_sessions (user_id, last_seen_at);
 -- A password change's rotation keeps the token it replaced, which can sign
 -- the session out for 2 minutes and do nothing else (D-261129-40).
-alter table auth_sessions add column if not exists previous_token_hash bytea;
-alter table auth_sessions add column if not exists rotated_at timestamptz;
+do $$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = 'public.auth_sessions'::regclass and attname = 'rotated_at' and not attisdropped) then
+    alter table auth_sessions add column if not exists previous_token_hash bytea, add column rotated_at timestamptz;
+  end if;
+end $$;
 create index if not exists auth_sessions_previous on auth_sessions (previous_token_hash) where previous_token_hash is not null;
 
 create table if not exists signup_invites (
@@ -113,10 +126,20 @@ create index if not exists rate_events_key_at on rate_events (key, at);
 -- no password, refusing only its password sign-in, so the format stays 1.
 
 -- An account made from the provider has no password until it sets one.
-alter table users alter column password_hash drop not null;
+do $$
+begin
+  if exists (select 1 from pg_attribute where attrelid = 'public.users'::regclass and attname = 'password_hash' and attnotnull) then
+    alter table users alter column password_hash drop not null;
+  end if;
+end $$;
 -- A reset link the owner's command made. While passwords are off only those work, since such a link then signs in.
-alter table email_tokens add column if not exists by_owner boolean not null default false
-  constraint email_tokens_by_owner_resets check (not by_owner or purpose = 'reset');
+do $$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = 'public.email_tokens'::regclass and attname = 'by_owner' and not attisdropped) then
+    alter table email_tokens add column by_owner boolean not null default false
+      constraint email_tokens_by_owner_resets check (not by_owner or purpose = 'reset');
+  end if;
+end $$;
 
 create table if not exists sso_identities (
   issuer text not null,                   -- OIDC_ISSUER, exactly as written
@@ -213,7 +236,12 @@ create table if not exists campaign_invites (
 create index if not exists campaign_invites_campaign on campaign_invites (campaign_id);
 
 -- A sign-up link can carry a campaign invite instead of a sign-up invite (m1-accounts.md, Appendix G).
-alter table email_tokens add column if not exists campaign_invite_id uuid references campaign_invites on delete cascade;
+do $$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = 'public.email_tokens'::regclass and attname = 'campaign_invite_id' and not attisdropped) then
+    alter table email_tokens add column campaign_invite_id uuid references campaign_invites on delete cascade;
+  end if;
+end $$;
 
 -- `add constraint` has no `if not exists`, so the check goes in once, by its name.
 do $$

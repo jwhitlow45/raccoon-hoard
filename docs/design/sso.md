@@ -26,7 +26,7 @@ The redirect address to register at the provider is `<PUBLIC_ORIGIN>/api/sso/cal
 
 ## 2. Data model
 
-`users.password_hash` loses its `not null`. Null means the account has no password. An older build still starts on the database, so its format stays 1, and it answers such an account's sign-in `401 wrong_sign_in`.
+`users.password_hash` loses its `not null`. It drops only while it is there: after its first run, `db/schema.sql` locks no account table whole. The owner's commands run the file while the site serves, an `alter table` locks its table whole even when it changes nothing, and the run holds that lock until its end. A request that held a row of `users` and went on to its sessions would wait for the command, and the command for the request. Null means the account has no password. An older build still starts on the database, so its format stays 1, and it answers such an account's sign-in `401 wrong_sign_in`.
 
 ```sql
 create table if not exists sso_identities (
