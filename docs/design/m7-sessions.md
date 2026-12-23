@@ -523,7 +523,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-2
 - **D-261222-353, amended in round 3 (M7D-ASTRA-30, M7D-OPUS-60, M7D-FABLE-52, M7D-FABLE-59). The recap's ID stays on its session when its secret is deleted, with its marks, count and revision, and Undo of the deletion, an add that names the deleted recap's ID in `restores`, brings it back as the recap only while no draft came since** (M7D-FABLE-39, M7-SOL-12, M7D-ASTRA-27, M7D-OPUS-47). Rejected: an Undo that names nothing, which milestone 5's `edit` sends today, so the store cannot tell a restored recap from a new secret, a resend after a lost answer refused as replaced, which tells the DM their own Undo failed, `recap_id` set to null with the marks and the count cleared, under which milestone 4c's **Undo** brought the recap back as a plain secret with no check, no **Share with the party** and no place on a Player's home, no Undo for a recap, which milestone 4c gives every secret, an Undo that checks only that `recap_id` is empty, which restores an old draft with a later one's marks once that one is deleted too, and a draft number beside the ID, which the kept ID already gives, since each draft replaces it and nothing else does. Why: a recap deleted by mistake comes back whole, and never over a later draft.
 - **D-261222-354. Each entry carries its own link facts, in every answer, message and tab cache** (M7D-ASTRA-29). Rejected: one link map for a read or a message, keyed by handle, which milestone 6's key, giving each entry a handle space of its own, lets two entries fill with different targets for one handle, so one entry's mention would open another's target. Why: a handle means something only inside its entry, and the 1 MiB of a read counts what it sends.
 - **D-261222-355. Every time a screen sends back to be compared, `started_at`, `ended_at` and an entry's `at`, is stored at milliseconds, set by one expression and held by a check** (M7D-ASTRA-28, M7D-FABLE-55). Rejected: microseconds as Postgres keeps them, which `pg` reads into a JavaScript `Date` of milliseconds, so the `endedAt` a screen read never equals the stored `ended_at` and every Undo of End is refused, and a cursor's `at` never equals its entry's, and a comparison truncated in each query alone, which every later query must remember. Why: what a screen read compares equal to what is stored. The other times this note sends, a reveal's `at`, a tick's `done.at` and history's times, are shown and never sent back, so they keep the clock's precision, and `created_at` is never sent.
-- **D-261222-356, amended in round 4 (OPUS-68, ASTRA-37, FABLE-67). Every write that is a hold waits as milestone 5's do, and a write with no hold waits on the campaign's lock while a hide runs, as it does today** (M7D-OPUS-56, M7D-FABLE-54). Rejected: every other write of the campaign refused in memory before its session is read, which tells a removed member that a hide runs, `429 busy` for a write with no hold while a hold takes the lock exclusively, which a hide held to 5 s does not need and which every helper that takes the lock in shared mode would have to carry, and an entry's write refused like the rest, which a phone's queue meets at every hide. Why: a hide is held to 5 s, as milestone 4c's already is with every write of the campaign waiting on it, so waiting adds no answer a member can meet.
+- **D-261222-356, amended in round 4 (M7D-OPUS-68, M7D-ASTRA-37, M7D-FABLE-67). Every write that is a hold waits as milestone 5's do, and a write with no hold waits on the campaign's lock while a hide runs, as it does today** (M7D-OPUS-56, M7D-FABLE-54). Rejected: every other write of the campaign refused in memory before its session is read, which tells a removed member that a hide runs, `429 busy` for a write with no hold while a hold takes the lock exclusively, which a hide held to 5 s does not need and which every helper that takes the lock in shared mode would have to carry, and an entry's write refused like the rest, which a phone's queue meets at every hide. Why: a hide is held to 5 s, as milestone 4c's already is with every write of the campaign waiting on it, so waiting adds no answer a member can meet.
 
 ## Appendix A. Routes and messages
 
@@ -727,11 +727,15 @@ create policy game_sessions_read on game_sessions for select using (
   and exists (select 1 from pages p where p.campaign_id = game_sessions.campaign_id and p.id = game_sessions.page_id));
 drop policy if exists game_sessions_make on game_sessions;
 create policy game_sessions_make on game_sessions for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = game_sessions.campaign_id and p.id = game_sessions.page_id
                 and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
                 and (select hoard_role(hoard_campaign_id())) = 'dm'));
 -- game_sessions_change (update, using and with check) and game_sessions_delete are the same predicate.
+
+-- Every insert, update and delete policy below starts with (select hoard_no_preview()), as the schema's other write
+-- policies do (m4-audiences.md), so a preview writes nothing. The functions this note adds or extends are trigger functions, which run only for a row a policy
+-- let through, so previewWrites.itest.ts's lists of definers gain none.
 
 -- Entries, read as a secret is: the page's R, then the entry's own audience. Written by a DM who writes the page.
 alter table session_log enable row level security;
@@ -744,7 +748,7 @@ create policy log_read on session_log for select using (
     or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))));
 drop policy if exists log_make on session_log;
 create policy log_make on session_log for insert with check (
-  campaign_id = (select hoard_campaign_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
   and exists (select 1 from pages p where p.campaign_id = session_log.campaign_id and p.id = session_log.page_id
                 and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
                 and (select hoard_role(hoard_campaign_id())) = 'dm'));
@@ -760,8 +764,8 @@ create policy clues_read on session_clues for select using (
                                           and t.id = session_clues.target_page_id)));
 drop policy if exists clues_make on session_clues;
 create policy clues_make on session_clues for insert with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
-  and (select hoard_role(hoard_campaign_id())) = 'dm' and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm'
   and (target_page_id is null or exists (select 1 from pages t where t.campaign_id = session_clues.campaign_id
                                           and t.id = session_clues.target_page_id
                                           -- milestone 6's S: a DM page, or a Player's Character page the DMs read
