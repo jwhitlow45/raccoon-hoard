@@ -14,7 +14,7 @@ import { sha256 } from "#core/server/tokens.ts";
 import { buildApp } from "./app.ts";
 import { seedCampaign, seedInvite } from "./campaigns/fixtures.ts";
 import { loadConfig } from "./config.ts";
-import { prepareDatabase, runSchemaOn, STARTUP_LOCK_HELD, STARTUP_LOCK_WAIT_MS, tryServingLock } from "./db.ts";
+import { prepareDatabase, runSchemaOn, STARTUP_LOCK_HELD, STARTUP_LOCK_KEY, STARTUP_LOCK_WAIT_MS, STARTUP_LOCKS, tryServingLock } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
 import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
@@ -153,6 +153,22 @@ async function markPending(): Promise<void> {
 
 async function pendingNow(): Promise<{ row: boolean; file: boolean }> {
   return { row: (await count("select 1 from restore_pending")) === 1, file: existsSync(restorePendingFile(dir)) };
+}
+
+/**
+ * The backend holding the serving lock, found by its key, since the schema
+ * run holds an advisory lock of its own. pg_locks shows a bigint key's high
+ * half as `classid` and its low half as `objid`, with `objsubid` 1.
+ */
+async function servingHolder(): Promise<number | null> {
+  const { rows } = await owner.query<{ pid: number }>(
+    `select l.pid from pg_locks l
+      where l.locktype = 'advisory' and l.granted and l.objsubid = 1
+        and l.database = (select oid from pg_database where datname = current_database())
+        and ((l.classid::bigint << 32) | l.objid::bigint) = ${STARTUP_LOCK_KEY}`,
+    [STARTUP_LOCKS.serving],
+  );
+  return rows.length === 1 ? rows[0]!.pid : null;
 }
 
 /** Every staged restore starts from records of its own: the file and the table hold only what the test puts there. */
@@ -733,10 +749,7 @@ describe("finish-restore (Appendix J)", () => {
       const holder = await waitForValue(async () => {
         const waiting = await count("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and pid <> pg_backend_pid()");
         if (waiting === 0) return null;
-        const { rows } = await owner.query<{ pid: number }>(
-          "select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid where l.locktype = 'advisory' and l.granted and a.datname = current_database()",
-        );
-        return rows.length === 1 ? rows[0]!.pid : null;
+        return servingHolder();
       });
       await owner.query("select pg_terminate_backend($1)", [holder]);
       // Still blocked, the run can end only by itself, so one that went on waiting is seen here, not as a hang.
@@ -755,6 +768,32 @@ describe("finish-restore (Appendix J)", () => {
     const again = await admin(["finish-restore"]);
     assert.equal(again.code, 0, again.stderr);
     assert.equal(await exists(gone), false);
+    assert.deepEqual(await pendingNow(), { row: false, file: false });
+  });
+
+  test("goes on to its end when the connection holding its lock is lost once both marks are gone, as the image files move", async () => {
+    await clearRecords();
+    const gone = await insertAccount(owner);
+    writeFileSync(deletedAccountsFile(dir), `${gone}\n`);
+    await markPending();
+    // A long queue of files already gone from their places, so the mover is still at work well after the marks go.
+    const queued = 30_000;
+    const campaign = randomUUID();
+    await owner.query("insert into image_files_gone (campaign_id, id, pipeline, phone) select $1, gen_random_uuid(), 1, false from generate_series(1, $2::int)", [campaign, queued]);
+    let ended = false;
+    const run = admin(["finish-restore"]);
+    void run.then(() => (ended = true));
+    const holder = await waitForValue(async () => {
+      if (ended) throw new Error("the run ended before the test could cut its lock: the queue needs to be longer");
+      // The mover took its first batch, which it does only after both marks are gone.
+      if ((await count("select 1 from image_files_gone where campaign_id = $1", [campaign])) === queued) return null;
+      return servingHolder();
+    });
+    await owner.query("select pg_terminate_backend($1)", [holder]);
+    const out = await run;
+    assert.equal(out.code, 0, out.stderr);
+    assert.ok(!out.stderr.includes(RESTORE_LOCK_LOST), out.stderr);
+    assert.equal(await count("select 1 from image_files_gone where campaign_id = $1", [campaign]), 0, "the mover went on to its end");
     assert.deepEqual(await pendingNow(), { row: false, file: false });
   });
 
