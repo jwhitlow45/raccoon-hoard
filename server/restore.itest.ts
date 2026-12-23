@@ -452,7 +452,7 @@ describe("finish-restore (Appendix J)", () => {
       await clearRecords();
       await owner.query("delete from sso_identities");
       const [kept, gone] = [await insertAccount(owner), await insertAccount(owner)];
-      for (const id of [kept, gone]) await owner.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $2, 'bree')", [provider.OIDC_ISSUER, id]);
+      for (const id of [kept, gone]) await owner.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2::text, $2::text::uuid, 'bree')", [provider.OIDC_ISSUER, id]);
       await owner.query("update users set password_hash = null where id = $1", [kept]);
       await owner.query("insert into deleted_accounts (id) values ($1)", [gone]);
       await markPending();

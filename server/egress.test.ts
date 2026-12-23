@@ -470,6 +470,8 @@ describe("the egress service", () => {
 function runEntrypoint(env: Record<string, string>, args = ["-f", "/etc/squid/squid.conf", "-NYC"]) {
   const run = spawnSync("/bin/sh", [path.join(ROOT, "docker/egress-entrypoint.sh"), ...args], {
     env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOARD_EGRESS_DIR: path.join(work, "run"), ...env },
+    // Beside a file with a host's name, which a `*` in a setting must never turn into.
+    cwd: path.join(work, "beside"),
     encoding: "utf8",
   });
   const list = (name: string) => (existsSync(path.join(work, "run", name)) ? readFileSync(path.join(work, "run", name), "utf8") : null);
@@ -487,7 +489,8 @@ before(() => {
   work = mkdtempSync(path.join(tmpdir(), "hoard-egress-"));
   fakeBin = path.join(work, "bin");
   execLog = path.join(work, "exec.log");
-  spawnSync("mkdir", [fakeBin]);
+  spawnSync("mkdir", [fakeBin, path.join(work, "beside")]);
+  writeFileSync(path.join(work, "beside", "evil.googleapis.com"), "");
   writeFileSync(path.join(fakeBin, "entrypoint.sh"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${execLog}'\n`);
   chmodSync(path.join(fakeBin, "entrypoint.sh"), 0o755);
 });

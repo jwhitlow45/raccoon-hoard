@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, beforeEach, describe, mock, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { z } from "zod";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
-import * as bodies from "#shared/accounts.ts";
+import * as accountBodies from "#shared/accounts.ts";
 import type { Account, SsoFinished } from "#shared/accounts.ts";
+import * as campaignBodies from "#shared/campaigns.ts";
+import * as pageBodies from "#shared/pages.ts";
 import { mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
@@ -71,6 +73,7 @@ const STILL_OPEN = new Map([
   ["POST /api/sign-up-invites/check", "says whether an invite still works"],
   ["POST /api/campaign-invites/check", "says what an invite is to"],
   ["DELETE /api/session", "signs out"],
+  ["POST /api/campaigns/:id/pages/:pageId/images", "refuses what is not a picture before it asks for a session"],
 ]);
 /** The two of them that take one, each in its own way. */
 const WITH_A_PASSWORD = ["POST /api/password/reset", "POST /api/sso/start"];
@@ -82,36 +85,62 @@ function hasPassword(schema: unknown): boolean {
   return schema instanceof z.ZodPipe && hasPassword(schema.in);
 }
 
+/**
+ * Stands in for the check of these schemas until `restore()`: `checked()`
+ * counts the bodies, and while `pass` is set every body passes as it is.
+ * zod gives a schema its `safeParse` as it is first read, so
+ * `mock.method()` finds none to replace.
+ */
+function standIn(schemas: readonly z.ZodType[]): { checked: () => number; pass: boolean; restore: () => void } {
+  let checked = 0;
+  const own = schemas.map((schema) => ({ schema, real: schema.safeParse }));
+  const put = (schema: z.ZodType, safeParse: unknown) => Object.defineProperty(schema, "safeParse", { value: safeParse, configurable: true, writable: true, enumerable: true });
+  const now = { checked: () => checked, pass: false, restore: () => own.forEach(({ schema, real }) => put(schema, real)) };
+  for (const { schema, real } of own) {
+    put(schema, (body: unknown) => {
+      checked++;
+      return now.pass ? { success: true, data: body } : real.call(schema, body);
+    });
+  }
+  return now;
+}
+const schemasIn = (modules: readonly object[]): z.ZodType[] => modules.flatMap((module) => Object.values(module)).filter((value) => value instanceof z.ZodType);
+
 describe("the ways in with a password", () => {
   test("every route the app registers that takes one from a browser with no session, or mails a link to set one, is off", async () => {
-    const { app: mailing } = await bench.server({ email: true });
-    const { app, routes } = await withRoutes(() => buildApp({ config: bench.configOf({ email: true, passwordLogin: false }), pool: bench.pool, log: bench.log, dist: null, hasher: bench.hasher, transport: new FakeTransport() }));
     // Which route reads a password is told by the schema it checks its body with, while passwords are on.
-    const schemas = (Object.values(bodies) as unknown[]).filter((value): value is z.ZodType => hasPassword(value));
-    const checks = schemas.map((schema) => mock.method(schema, "safeParse"));
-    const checked = () => checks.reduce((n, check) => n + check.mock.callCount(), 0);
-    const [offNow, open, taking]: [string[], string[], string[]] = [[], [], []];
-    try {
-      for (const key of keysOf(routes).filter((route) => !/^(GET|HEAD) /.test(route))) {
-        const [method, route] = key.split(" ") as ["POST" | "DELETE", string];
-        const url = route.replace(/:[A-Za-z]+/g, () => randomUUID());
-        const before = checked();
-        const on = code(await call(mailing, method, url, { body: {} }));
-        if (checked() > before) taking.push(key);
-        const answer = code(await call(app, method, url, { body: {} }));
-        if (answer === "403 password_login_off") offNow.push(key);
-        else {
+    const all = schemasIn([accountBodies, campaignBodies, pageBodies]);
+    const [open, taking] = [new Set<string>(), new Set<string>()];
+    // Some routes are there only on a server that sends email, and one only on a server that doesn't.
+    for (const email of [true, false]) {
+      const { app: before } = await bench.server({ email });
+      const { app, routes } = await withRoutes(() => buildApp({ config: bench.configOf({ email, passwordLogin: false }), pool: bench.pool, log: bench.log, dist: null, hasher: bench.hasher, transport: new FakeTransport() }));
+      const [withPassword, others] = [standIn(all.filter(hasPassword)), standIn(all.filter((schema) => !hasPassword(schema)))];
+      try {
+        for (const key of keysOf(routes).filter((route) => !/^(GET|HEAD) /.test(route))) {
+          const [method, route] = key.split(" ") as ["POST" | "DELETE", string];
+          const url = route.replace(/:[A-Za-z]+/g, () => randomUUID());
+          const checked = withPassword.checked();
+          const on = code(await call(before, method, url, { body: {} }));
+          if (withPassword.checked() > checked) taking.add(key);
+          const answer = code(await call(app, method, url, { body: {} }));
+          if (answer === "403 password_login_off") continue;
           assert.equal(answer, on, `${key} answers as it does with passwords on`);
-          if (on !== "401 no_session") open.push(key);
+          // Some check the body before the session, so a body that passes shows whether they ask for one.
+          withPassword.pass = others.pass = true;
+          const passed = code(await call(app, method, url, { body: {} }));
+          withPassword.pass = others.pass = false;
+          if (passed !== "401 no_session") open.add(key);
         }
+      } finally {
+        withPassword.restore();
+        others.restore();
+        await app.close();
       }
-    } finally {
-      for (const check of checks) check.mock.restore();
-      await app.close();
     }
-    assert.deepEqual(open.sort(), [...STILL_OPEN.keys()].sort());
-    assert.deepEqual(taking.filter((key) => !offNow.includes(key)).sort(), WITH_A_PASSWORD);
-    assert.ok(schemas.length >= 8 && taking.length > WITH_A_PASSWORD.length && offNow.length > 0, "the test finds the schemas and the routes");
+    assert.deepEqual([...open].sort(), [...STILL_OPEN.keys()].sort());
+    assert.deepEqual([...taking].filter((key) => open.has(key)).sort(), WITH_A_PASSWORD);
+    assert.ok(taking.size > WITH_A_PASSWORD.length, "the test finds the schemas and the routes");
   });
 
   test("each of the five routes answers 403 password_login_off, makes and mails nothing, and takes nothing of a budget", async () => {

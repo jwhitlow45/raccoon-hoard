@@ -470,7 +470,7 @@ describe("an invite's share", () => {
     assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "notice" })));
     assert.ok(queue.enqueue(job("confirm", { to: member.email, account: member, marker: "member" })));
     // Spread over accounts and kinds, so none passes its one waiting notice of a kind.
-    const others = await Promise.all(Array.from({ length: (LANE_SIZE - INVITED_PLACES - 2) / NOTICES.length }, () => account()));
+    const others = await Promise.all(Array.from({ length: Math.ceil((LANE_SIZE - INVITED_PLACES - 2) / NOTICES.length) }, () => account()));
     for (let i = 2; i < LANE_SIZE - INVITED_PLACES; i++) {
       const m = others[(i - 2) % others.length]!;
       assert.ok(queue.enqueue(job(NOTICES[Math.floor((i - 2) / others.length)]!, { to: m.email, account: m })), String(i));
@@ -636,8 +636,9 @@ describe("an invite's share", () => {
     assert.ok(queue.enqueue(job("password_changed", { to: member.email, account: member, marker: "after" })), "a sent notice frees its place");
     await drain();
     const subjects = transport.sent.map((m) => m.email.subject);
-    for (const subject of ["notice 0", "notice 1", "notice 2", "link", "other", "after"]) assert.ok(subjects.includes(subject), subject);
-    assert.equal(subjects.length, 7, "the held send and those six, none of the dropped");
+    const wanted = [...NOTICES.keys()].map((i) => `notice ${i}`).concat("link", "other", "after");
+    for (const subject of wanted) assert.ok(subjects.includes(subject), subject);
+    assert.equal(subjects.length, wanted.length + 1, "the held send and those, none of the dropped");
   });
 
   // SEC-17: whoever has taken an account can change its password at will, and must not be able to keep the email change notice from the old address.

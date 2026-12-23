@@ -177,34 +177,40 @@ describe("the route catalog", () => {
     assert.deepEqual(unplaced(routes), ["GET /api/campaigns/:id/pages/:pageId/new-view", "HEAD /api/campaigns/:id/pages/:pageId/new-view", "POST /api/account/new-thing"]);
   });
 
-  test("the preview's header reaches only the hook's routes, each in the twin catalog, and every other route, one added anywhere included, answers 400 previewing before it runs (OPUS-13)", async () => {
+  test("the preview's header reaches only the hook's routes, each in the twin catalog, and every other route, one added anywhere included, answers 400 previewing before it runs, with email or a sign-in provider and without (OPUS-13)", async () => {
     for (const route of PREVIEW_ROUTES) assert.ok((TWIN_ROUTES as readonly string[]).includes(route), `${route} is in the twin catalog, which calls it under a preview`);
-    const { app, routes } = await withRoutes(builds.plain, (fastify) => {
-      void fastify.register(async (r) => {
-        r.get("/api/campaigns/:id/pages/:pageId/new-view", async () => ({ leaked: true }));
-        r.post("/api/account/new-thing", async () => ({ leaked: true }));
+    const refused = new Set<string>();
+    for (const build of Object.values(builds)) {
+      const { app, routes } = await withRoutes(build, (fastify) => {
+        void fastify.register(async (r) => {
+          r.get("/api/campaigns/:id/pages/:pageId/new-view", async () => ({ leaked: true }));
+          r.post("/api/account/new-thing", async () => ({ leaked: true }));
+        });
       });
-    });
-    try {
-      await app.ready();
-      const keys = keysOf(routes);
-      assert.ok(keys.includes("GET /api/campaigns/:id/pages/:pageId/new-view"), "the added route is among them");
-      for (const key of keys) {
-        const [method, route] = key.split(" ") as [string, string];
-        // A list's query is asked for before the session, so it is given, and every other route ignores it.
-        const url = `${route.replace(/:[A-Za-z]+/g, "00000000-0000-4000-8000-000000000000").replace("*", "anything")}?type=person&sort=name`;
-        const res = await app.inject({ method: method as "GET", url, headers: { "sec-fetch-site": "same-origin", [PREVIEW_HEADER]: "party", ...(method === "GET" || method === "HEAD" ? {} : { "content-type": "application/json" }) }, ...(method === "GET" || method === "HEAD" ? {} : { payload: key.endsWith("/pages/match") ? '{"q":""}' : "{}" }) });
-        if (PREVIEW_ROUTES.has(key)) {
-          assert.equal(res.statusCode, 401, `${key} lets the header through to its session check: ${res.body}`);
-          continue;
+      try {
+        await app.ready();
+        const keys = keysOf(routes);
+        assert.ok(keys.includes("GET /api/campaigns/:id/pages/:pageId/new-view"), "the added route is among them");
+        for (const key of keys) {
+          const [method, route] = key.split(" ") as [string, string];
+          // A list's query is asked for before the session, so it is given, and every other route ignores it.
+          const url = `${route.replace(/:[A-Za-z]+/g, "00000000-0000-4000-8000-000000000000").replace("*", "anything")}?type=person&sort=name`;
+          const res = await app.inject({ method: method as "GET", url, headers: { "sec-fetch-site": "same-origin", [PREVIEW_HEADER]: "party", ...(method === "GET" || method === "HEAD" ? {} : { "content-type": "application/json" }) }, ...(method === "GET" || method === "HEAD" ? {} : { payload: key.endsWith("/pages/match") ? '{"q":""}' : "{}" }) });
+          if (PREVIEW_ROUTES.has(key)) {
+            assert.equal(res.statusCode, 401, `${key} lets the header through to its session check: ${res.body}`);
+            continue;
+          }
+          assert.equal(res.statusCode, 400, `${key}: ${res.body}`);
+          if (method !== "HEAD") assert.deepEqual(res.json(), { error: "previewing" }, key);
+          refused.add(key);
         }
-        assert.equal(res.statusCode, 400, `${key}: ${res.body}`);
-        if (method !== "HEAD") assert.deepEqual(res.json(), { error: "previewing" }, key);
+        const unknown = await app.inject({ method: "GET", url: "/api/no-such-route", headers: { [PREVIEW_HEADER]: "party" } });
+        assert.equal(unknown.statusCode, 400, "a path no route has");
+      } finally {
+        await app.close();
       }
-      const unknown = await app.inject({ method: "GET", url: "/api/no-such-route", headers: { [PREVIEW_HEADER]: "party" } });
-      assert.equal(unknown.statusCode, 400, "a path no route has");
-    } finally {
-      await app.close();
     }
+    // The routes that write the tables no policy binds, which a preview's transaction would not stop (server/campaigns/previewWrites.itest.ts).
+    for (const key of ["POST /api/sso/start", "GET /api/sso/callback", "POST /api/sso/finish", "POST /api/sso/answer", "DELETE /api/account/sso", "POST /api/password/forgot", "POST /api/sign-in"]) assert.ok(refused.has(key), `${key} is refused`);
   });
 });

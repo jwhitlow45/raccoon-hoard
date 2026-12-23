@@ -29,13 +29,16 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest();
 /**
  * The tables the app's role writes without row-level security. No policy
  * binds them, so they take writes in a preview, the named exception to the
- * rule. They hold accounts, sessions and the server's own rows. Only `users`
- * reaches a campaign's rows, through its foreign keys' actions when an
- * account is deleted, which hoard_account_gone() refuses in a preview. A
+ * rule. They hold accounts, sessions, the sign-in provider's links and
+ * trips, and the server's own rows. Only `users` reaches a campaign's rows,
+ * through its foreign keys' actions when an account is deleted, which
+ * hoard_account_gone() refuses in a preview. No route that writes one runs
+ * in a preview: each answers `400 previewing` first, on a server with email
+ * or a sign-in provider and on one without (server/http/routes.itest.ts). A
  * previewed request's session refresh writes `auth_sessions` before its
  * read-only transaction begins, with no preview set.
  */
-const ACCOUNT_TABLES = ["auth_sessions", "email_tokens", "rate_events", "server_settings", "signup_invites", "users"];
+const ACCOUNT_TABLES = ["auth_sessions", "email_tokens", "rate_events", "server_settings", "signup_invites", "sso_flows", "sso_identities", "sso_proofs", "users"];
 
 /** How Postgres writes the helper as the first condition of a policy's `using` or `with check`. */
 const FIRST = "(( SELECT hoard_no_preview() AS hoard_no_preview) AND ";

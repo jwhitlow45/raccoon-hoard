@@ -7,10 +7,9 @@ import { SENSITIVE_CHANGES, type AccountSso, type SensitiveChange } from "#share
 import { buildApp } from "../app.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
-import { loadConfig } from "../config.ts";
 import { assertUnlogged, call, code, cookieSet, PASSWORD, startSsoBench, type Member, type SsoBench } from "../fixtures/ssoBench.ts";
 import { finishTrip, linkIdentity, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
-import { linkToken, TEST_APP_ROLE } from "../itesting.ts";
+import { linkToken } from "../itesting.ts";
 import { PROOF_SECONDS, pruneProofs } from "../sso/proofs.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -126,8 +125,7 @@ describe("a fresh sign-in", () => {
   });
 
   test("in production, the proof's cookie is Secure and __Host-", async () => {
-    const env = { NODE_ENV: "production", PUBLIC_ORIGIN: "https://hoard.example.com", DATABASE_URL: "postgres://x:y@localhost/z", DATABASE_APP_ROLE: TEST_APP_ROLE };
-    const config = { ...loadConfig(env), sso: { ...bench.configOf().sso!, redirectUri: "https://hoard.example.com/api/sso/callback" } };
+    const config = { ...bench.configOf(), production: true, publicOrigin: "https://hoard.example.com", EGRESS_STRICT_PROXY: "http://egress:3128", EGRESS_PUBLIC_PROXY: "http://egress:3129" };
     const strict = await buildApp({ config, pool: bench.pool, log: new LogCapture(), dist: null, hasher: bench.hasher });
     try {
       const browser = await linkedOnly();

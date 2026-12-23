@@ -333,7 +333,14 @@ describe("the trip", () => {
     ] as const) {
       assert.deepEqual((await finishTrip(app, { token: made.token, returned: body })).json(), { error: "invalid_body", field });
     }
-    for (const body of [{}, { kind: "sign_up" }, { kind: "link" }]) assert.deepEqual((await startTrip(app, {}, body)).json(), { error: "invalid_body", field: "kind" });
+    for (const [body, field] of [
+      [{}, "kind"],
+      [{ kind: "sign_up" }, "kind"],
+      [{ kind: "link" }, "password"],
+      [{ kind: "confirm" }, "change"],
+    ] as const) {
+      assert.deepEqual((await startTrip(app, {}, body)).json(), { error: "invalid_body", field });
+    }
     assert.equal((await finishTrip(app, made)).statusCode, 200);
     assert.equal(await sessionsOf(id), 1);
   });

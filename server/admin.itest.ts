@@ -1071,7 +1071,7 @@ describe("reset-link", () => {
     canaries.push(email);
     const id = await insertAccount(pool, { email });
     await pool.query("update users set password_hash = null where id = $1", [id]);
-    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $2, 'forgetful')", [provider.OIDC_ISSUER, id]);
+    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2::text, $2::text::uuid, 'forgetful')", [provider.OIDC_ISSUER, id]);
     const rowOf = async (env: Record<string, string>) => (await admin(["accounts"], db.url, env)).stdout.split("\n").find((l) => l.startsWith(id))?.split("\t").slice(-2);
     assert.deepEqual([await rowOf({}), await rowOf(provider)], [["no", "no"], ["no", "yes"]]);
 

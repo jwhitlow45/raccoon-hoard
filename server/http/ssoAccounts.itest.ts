@@ -152,8 +152,8 @@ async function whileHeld<T>(hold: (tx: Queryable) => Promise<unknown>, work: () 
 /** The transaction that holds a budget's lock, so whoever takes a slot of it waits. */
 const heldBudget = (key: string) => (tx: Queryable) => new SlowLimits(owner).lockedDelay(tx, key);
 
-/** A server whose answer waits, once, as it first reads one of `table`, while `meanwhile` runs. */
-async function pausedAt(table: "signup_invites" | "campaign_invites", meanwhile: () => Promise<void>, env: Record<string, string> = {}): Promise<FastifyInstance> {
+/** A server whose answer waits, once, as it first reads `table` outside a transaction, while `meanwhile` runs. An answer with a campaign invite reads the sign-up mode just before the invite. */
+async function pausedAt(table: "signup_invites" | "server_settings", meanwhile: () => Promise<void>, env: Record<string, string> = {}): Promise<FastifyInstance> {
   let left = 1;
   const paused = new Proxy(pool, {
     get(target, prop) {
@@ -414,14 +414,16 @@ describe("an address an account here already has", () => {
     assert.equal(await slots(limitKey.signinIp(ip)), 0);
   });
 
-  test("past the free failures from one client address, an answer waits before it looks, and leaves the question", async () => {
-    const person = someoneNew();
-    await insertAccount(owner, { email: person.email });
+  test("past the free failures from one client address, an answer waits before it looks, so a free address and a taken one answer alike, and leaves the question", async () => {
     const ip = freshIp();
     await fill(limitKey.signinIp(ip), 25);
-    const q = await question();
-    assert.equal(code(await answerTrip(app, q, yes({ invite: (await signupInvite()).token }), { ip })), "429 rate_limited");
-    assert.deepEqual([await waits(q), await slots(limitKey.signinIp(ip))], [true, 25]);
+    for (const taken of [true, false]) {
+      const person = someoneNew();
+      if (taken) await insertAccount(owner, { email: person.email });
+      const q = await question();
+      assert.equal(code(await answerTrip(app, q, yes({ invite: (await signupInvite()).token }), { ip })), "429 rate_limited", `taken: ${taken}`);
+      assert.deepEqual([await waits(q), await slots(limitKey.signinIp(ip)), await accountsAt(person.email)], [true, 25, taken ? 1 : 0]);
+    }
   });
 });
 
@@ -541,7 +543,7 @@ describe("two at once", () => {
     const [once, twice] = [await signupInvite(), await signupInvite(2)];
     for (const [what, table, fields, env, left] of [
       ["the last use", "signup_invites", { invite: once.token }, {}, REDEEM_IP.limit],
-      ["the last seat", "campaign_invites", { campaignInvite: seat.token, campaignId: campaign }, { MEMBERS_PER_CAMPAIGN: "2" }, REDEEM_IP.limit],
+      ["the last seat", "server_settings", { campaignInvite: seat.token, campaignId: campaign }, { MEMBERS_PER_CAMPAIGN: "2" }, REDEEM_IP.limit],
       ["the last slot", "signup_invites", { invite: twice.token }, {}, 1],
     ] as const) {
       const person = someoneNew();

@@ -971,7 +971,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     // The DM has the sign-in provider alone for a way in, which is worth no less for a restore than a password.
     await withDb(async (db) => {
       await db.query("update users set password_hash = null where id = $1", [dm.id]);
-      for (const { id } of [dm, player]) await db.query("insert into sso_identities (issuer, subject, user_id, label) values ('https://id.example.com', $1, $1, 'bree')", [id]);
+      for (const { id } of [dm, player]) await db.query("insert into sso_identities (issuer, subject, user_id, label) values ('https://id.example.com', $1::text, $1::text::uuid, 'bree')", [id]);
     });
     const linked = () => withDb(async (db) => (await db.query<{ user_id: string }>("select i.user_id from sso_identities i join users u on u.id = i.user_id where i.user_id = any($1) and i.subject = i.user_id::text and i.label = 'bree' and (u.password_hash is null) = (u.id = $2)", [[dm.id, player.id], dm.id])).rows.map((r) => r.user_id).sort());
     const [stays, swept] = await addImages(c, 2);

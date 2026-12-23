@@ -408,7 +408,7 @@ describe("the link and the password", () => {
 
       let token: string;
       if (by === "mail") {
-        assert.equal(code(await call(mailing.app, "POST", "/api/password/forgot", { body: { email } })), "204");
+        assert.equal(code(await call(mailing.app, "POST", "/api/password/forgot", { body: { email } })), "202");
         token = linkToken((await bench.mailTo(mailing, email!)).at(-1), "/reset");
       } else {
         token = (await withTx(bench.pool, (tx) => mintResetLink(tx, who.id, 60, { byOwner: true })))!.token;
