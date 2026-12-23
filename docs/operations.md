@@ -27,7 +27,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices, its last use, whether it has a password, and whether it is linked to the provider of [Single sign-on](#single-sign-on) |
 | `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and ends the account's older reset links. While it is unused, whoever is signed in to the account can end it by changing the account, so use `recover` where that is somebody else. Using it signs out every device and unlinks the sign-in provider. With passwords off it also signs the person in (see [Turning passwords off](#turning-passwords-off)). It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
 | `sign-out <email>` | signs out every device of the account that uses that address. Page edits a device kept unsaved stay on it, and save once the same person signs in there again |
-| `recover <email>` | takes the account that uses that address back from somebody else who gets into it. It ends the account's password, its link to the provider of [Single sign-on](#single-sign-on), every signed-in device and every link sent for it, all at once, and prints a link that sets a new password, as `reset-link` does. The account's pages and campaigns stay as they are. It works on every server, with single sign-on or without |
+| `recover <email> [<new address>]` | takes the account that uses that address back from somebody else who gets into it. It ends the account's password, its link to the provider of [Single sign-on](#single-sign-on), every signed-in device and every link sent for it, all at once, and prints a link that sets a new password, as `reset-link` does. The account's pages and campaigns stay as they are. A new address, the person's own, takes the place of the account's, for one whose address somebody changed (see [Password resets](#password-resets)). It works on every server, with single sign-on or without |
 | `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account. While the account is the only DM of a campaign it deletes nothing, prints each such campaign's ID and name, and exits with 2, since another member must become a DM of it, or it must be deleted, first (see [Removing a spam account](#removing-a-spam-account)) |
 | `campaigns` | every campaign, one per line: its ID, name, number of members, when it was archived or `no`, and when it was made |
 | `delete-campaign <id>` | deletes the campaign with that ID, with its members' access, its invites and everything in it, for everyone, once you type its name again, exactly as `campaigns` shows it, though spaces around it don't count. It can't be undone. Any other name deletes nothing and exits with 2 |
@@ -1305,20 +1305,34 @@ hours. Every device is signed out when it is used:`, then the link. A server tha
 accounts, and each one is asked to confirm its address with a banner
 until it does.
 
-When somebody else gets into an account, take it back for its person:
+When somebody else gets into an account, take it back for its person with
+`recover`. First look at the address that `accounts` shows for it. When it
+isn't the person's own any longer, give the command that address, then the
+person's own:
+
+```bash
+docker compose -f docker-compose.server.yml exec hoard node server/admin.ts recover changed@example.net bree@example.com
+```
+
+When it still is the person's own, that address is enough:
 
 ```bash
 docker compose -f docker-compose.server.yml exec hoard node server/admin.ts recover bree@example.com
 ```
 
-It ends every way in that the account has, and prints a link that sets a
+Both end every way in that the account has, and print a link that sets a
 new password. Send the link to the person at their own address or in
 person. A `reset-link` isn't enough here, since whoever is in the account
-can change it and so end that link before it is used. Whoever reads the
-mail at the account's address can always get in with **Forgot password**.
-So when `accounts` shows that the address was changed to one of theirs,
-have the person change it back on the Account page as soon as they are in.
-For an account that nobody wants, `delete-account` is the other way.
+can change it and so end that link before it is used.
+
+A new address counts at once, and no mail goes to it or to the old one.
+You vouch that it is the person's, so check it with them. An address that
+another account uses is refused, and nothing changes. Without a new
+address, on a server that sends email and takes passwords, whoever reads
+the mail at the account's address can still get in with **Forgot
+password**, and the mail that says the link was used goes there too. The
+command says so. For an account that nobody wants, `delete-account` is
+the other way.
 
 ## Email changes
 
@@ -1343,9 +1357,10 @@ only after the current password, and each such answer counts against the
 address's sign-in limits as a wrong password does (see
 [Sign-in limits](#sign-in-limits)).
 
-The admin command has no command that changes an address: `accounts`
-shows the address an account uses now, and `reset-link`, `sign-out`,
-`recover` and `delete-account` take it. The server's log notes `email change requested`
+With the admin command, only `recover` changes an address, for an account
+that somebody else got into (see [Password resets](#password-resets)).
+`accounts` shows the address an account uses now, and `reset-link`,
+`sign-out`, `recover` and `delete-account` take it. The server's log notes `email change requested`
 and `email changed` with the account's ID, never an address.
 
 ## Single sign-on

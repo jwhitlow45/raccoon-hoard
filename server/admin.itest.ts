@@ -1162,6 +1162,44 @@ describe("recover", () => {
     assert.deepEqual(await left(other.id), { passwords: 1, links: 1, sessions: 1 });
   });
 
+  test("with a new address moves the account there, and refuses one another account uses, or that is no address, changing nothing", async () => {
+    const mailDir = mkdtempSync(path.join(tmpdir(), "hoard-recover-"));
+    try {
+      const [a, other] = [await overrun(1), await overrun(0)];
+      const own = `own-${randomUUID().slice(0, 8)}@example.com`;
+      canaries.push(own);
+      const before = await pool.query("select * from users where id = $1", [a.id]);
+      for (const [typed, words] of [
+        [other.email, "Another account uses the new address, so nothing was changed."],
+        ["bree", "That is not an email address."],
+        [` ${a.email.toUpperCase()}`, "Both addresses are the same. To keep the address the account has, give it once."],
+      ] as const) {
+        const refused = await admin(["recover", a.email, typed], db.url, { DEV_MAIL_DIR: mailDir });
+        assert.deepEqual([refused.code, refused.stdout, refused.stderr], [2, "", `${words}\n`]);
+      }
+      assert.deepEqual([(await pool.query("select * from users where id = $1", [a.id])).rows, await left(a.id)], [before.rows, { passwords: 1, links: 1, sessions: 1 }]);
+
+      const out = await admin(["recover", a.email, ` ${own.toUpperCase()} `], db.url, { DEV_MAIL_DIR: mailDir });
+      assert.equal(out.code, 0, out.stderr);
+      canaries.push(/#token=([A-Za-z0-9_-]{43})$/m.exec(out.stdout)?.[1] ?? "");
+      const [ended, moved, link] = out.stdout.split("\n");
+      assert.ok(ended!.startsWith(`Ended every way into the account of ${a.email}: `));
+      assert.deepEqual([moved, link], [`Its address is ${own} now.`, `A link that sets a new password for ${own}, for 24 hours. Every device is signed out when it is used:`]);
+      assert.doesNotMatch(out.stdout, /Forgot password/, "nobody else reads the mail there");
+      assert.deepEqual(records(out.stderr).map(({ msg }) => msg), ["email changed", "sessions ended", "account recovered"]);
+      assert.deepEqual((await pool.query("select email, email_confirmed_at from users where id = $1", [a.id])).rows, [{ email: own, email_confirmed_at: null }]);
+      assert.equal(readdirSync(mailDir).length, 0, "it sends no mail");
+
+      // With the address kept, whoever reads the mail there can still ask for a link, where Forgot password works.
+      const warned = /\nWhoever reads the mail at that address can still get in with Forgot password, and gets a mail when the link is used\. If somebody changed the address, run `recover` again with the person's own address after it\.\n$/;
+      assert.match((await admin(["recover", own], db.url, { DEV_MAIL_DIR: mailDir })).stdout, warned);
+      assert.doesNotMatch((await admin(["recover", own], db.url, { ...provider, OIDC_PASSWORD_LOGIN: "false", DEV_MAIL_DIR: mailDir })).stdout, /Forgot password/);
+      assert.doesNotMatch((await admin(["recover", own])).stdout, /Forgot password/, "nor without mail");
+    } finally {
+      rmSync(mailDir, { recursive: true, force: true });
+    }
+  });
+
   test("works on an account with nothing left to end, and refuses an address no account uses", async () => {
     const a = await overrun(0);
     await admin(["recover", a.email]);

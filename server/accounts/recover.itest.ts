@@ -16,9 +16,10 @@ import { recoverAccount } from "./recover.ts";
 
 /**
  * Taking an account back with the admin command's `recover`
- * (docs/design/sso.md, D-261223-517): what somebody else who gets into the
- * account holds, or is doing as it runs, is worth nothing after it, and
- * they can't end the link it made.
+ * (docs/design/sso.md, D-261223-517 and 518): what somebody else who gets
+ * into the account holds, or is doing as it runs, is worth nothing after
+ * it, and they can't end the link it made. With the person's own address,
+ * the mailbox somebody moved the account to is worth nothing either.
  */
 
 const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
@@ -51,11 +52,18 @@ after(async () => {
 /** The lines `recover` writes. */
 const lines: Record<string, unknown>[] = [];
 const log: SessionLog = { info: (fields, msg) => void lines.push({ msg, ...fields }) };
-const recover = (who: Member) => withTx(bench.owner, (tx) => recoverAccount(tx, who.id, ADMIN_RESET_MINUTES, log));
+const recover = (who: Member, email?: string) => withTx(bench.owner, (tx) => recoverAccount(tx, who.id, ADMIN_RESET_MINUTES, log, { email }));
+const newAddress = (): string => {
+  const address = `own-${randomUUID().slice(0, 8)}@example.com`;
+  bench.canaries.push(address);
+  return address;
+};
 const epochOf = async (who: Member): Promise<number> => (await bench.owner.query<{ auth_epoch: number }>("select auth_epoch from users where id = $1", [who.id])).rows[0]!.auth_epoch;
 const sessionOf = async (who: Member): Promise<string> => (await bench.owner.query<{ id: string }>("select id from auth_sessions where user_id = $1 limit 1", [who.id])).rows[0]!.id;
 const open = (app: FastifyInstance, token: string, purpose: "reset" | "confirm") => call(app, "POST", "/api/email-links/check", { body: { token, purpose } });
 const reset = (app: FastifyInstance, token: string) => call(app, "POST", "/api/password/reset", { body: { token, password: NEW_PASSWORD } });
+const forgot = (email: string) => call(mailing.app, "POST", "/api/password/forgot", { body: { email } });
+const addressOf = async (who: Member): Promise<string> => (await bench.owner.query<{ email: string }>("select email from users where id = $1", [who.id])).rows[0]!.email;
 const signIn = (app: FastifyInstance, who: Member, password = PASSWORD) => call(app, "POST", "/api/sign-in", { body: { email: who.email, password } });
 const changeLink = async (who: Member): Promise<string> => {
   const change = { accountId: who.id, epoch: await epochOf(who), sessionId: await sessionOf(who) };
@@ -215,12 +223,13 @@ describe("what somebody in the account does as it runs", () => {
 
   for (const [doing, { member, begin }] of Object.entries(DOING)) {
     test(`${doing}: before it or after it, only the owner's link is left`, { timeout: 60_000 }, async () => {
-      for (const before of [true, false]) {
+      for (const [before, moves] of [[true, false], [false, false], [true, true], [false, true]]) {
         bench.someoneNew();
         const who = await bench.member(member);
         const act = await begin(who, await bench.device(who));
         let token = "";
-        const recovering = async () => void ({ token } = await recover(who));
+        const own = moves ? newAddress() : undefined;
+        const recovering = async () => void ({ token } = await recover(who, own));
         await inTurn(who, before ? act : recovering, before ? recovering : act);
         bench.canaries.push(token);
         assert.deepEqual(await waysIn(who), ONLY_THE_LINK, before ? "it came first" : "it came second");
@@ -229,28 +238,90 @@ describe("what somebody in the account does as it runs", () => {
         await act();
         await mailSettled(mailing.app);
         assert.deepEqual([await waysIn(who), code(await open(on, token, "reset"))], [ONLY_THE_LINK, "200"], "again after it");
+        if (own !== undefined) assert.equal(await addressOf(who), own, "and moves the address nowhere");
       }
     });
   }
+
+  test("a request for a link by mail, from whoever reads the mail at the address it takes away", { timeout: 60_000 }, async () => {
+    for (const before of [true, false]) {
+      const who = await bench.member();
+      const own = newAddress();
+      let token = "";
+      const act = async () => assert.equal(code(await forgot(who.email)), "202");
+      const recovering = async () => void ({ token } = await recover(who, own));
+      await inTurn(who, before ? act : recovering, before ? recovering : act);
+      bench.canaries.push(token);
+      const mailed = (await bench.mailTo(mailing, who.email)).map((mail) => linkToken(mail, "/reset"));
+      bench.canaries.push(...mailed);
+      assert.equal(mailed.length, before ? 1 : 0);
+      for (const link of mailed) assert.equal(code(await open(on, link, "reset")), "410 link_gone");
+      assert.deepEqual([await waysIn(who), code(await open(on, token, "reset"))], [ONLY_THE_LINK, "200"]);
+    }
+  });
+});
+
+test("with the person's own address, nobody at the old one can ask for a link, and the owner's opens the account at the new one", async () => {
+  const who = await bench.member({ linked: true });
+  const own = newAddress();
+  lines.length = 0;
+  const { token } = await recover(who, own);
+  bench.canaries.push(token);
+  assert.deepEqual(lines.map(({ msg }) => msg), ["email changed", "account recovered"]);
+  assert.equal(await bench.count("users where id = $1 and email = $2 and email_confirmed_at is null", [who.id, own]), 1, "the owner alone vouches for it");
+  assert.deepEqual([(await bench.mailTo(mailing, who.email)).length, (await bench.mailTo(mailing, own)).length], [0, 0], "nobody is told");
+
+  // Whoever reads the mail at the old address is answered as anybody is who gives an address with no account.
+  const unknown = newAddress();
+  const [atOld, atUnknown] = [await forgot(who.email), await forgot(unknown)];
+  assert.deepEqual([atOld.statusCode, atOld.body], [atUnknown.statusCode, atUnknown.body]);
+  assert.deepEqual([(await bench.mailTo(mailing, who.email)).length, (await bench.mailTo(mailing, unknown)).length], [0, 0]);
+  assert.deepEqual(await waysIn(who), ONLY_THE_LINK);
+
+  assert.equal(code(await reset(mailing.app, token)), "204");
+  assert.deepEqual([(await bench.mailTo(mailing, who.email)).length, (await bench.mailTo(mailing, own)).length], [0, 1], "the mail about the reset goes to the person");
+  assert.equal(code(await signIn(on, who, NEW_PASSWORD)), "401 wrong_sign_in", "the old address signs nobody in");
+  assert.equal(code(await signIn(on, { ...who, email: own }, NEW_PASSWORD)), "200");
+});
+
+test("an address another account uses, or a failure after the move, changes nothing at all and logs nothing", async () => {
+  const [who, other] = [await bench.member({ linked: true }), await bench.member()];
+  await bench.device(who);
+  await resetLinkOf(who);
+  const rowOf = async () => (await bench.owner.query("select * from users where id = $1", [who.id])).rows[0];
+  const before = [await rowOf(), await waysIn(who)];
+  lines.length = 0;
+  await assert.rejects(recover(who, other.email), { code: "email_taken" });
+  assert.deepEqual([await rowOf(), await waysIn(who), lines], [...before, []]);
+
+  // Nor does one that fails at the very end, and the log tells of nothing that was rolled back.
+  await assert.rejects(
+    withTx(bench.owner, async (tx) => {
+      await recoverAccount(tx, who.id, ADMIN_RESET_MINUTES, log, { email: newAddress() });
+      throw new Error("the commit never came");
+    }),
+    { message: "the commit never came" },
+  );
+  assert.deepEqual([await rowOf(), await waysIn(who), lines], [...before, []]);
 });
 
 test("Forgot password, which anybody who knows the address can press, leaves the owner's link working beside the one it mails", async () => {
   const who = await bench.member();
   const { token } = await recover(who);
   bench.canaries.push(token);
-  const forgot = async (): Promise<string> => {
-    assert.equal(code(await call(mailing.app, "POST", "/api/password/forgot", { body: { email: who.email } })), "202");
+  const mail = async (): Promise<string> => {
+    assert.equal(code(await forgot(who.email)), "202");
     const mailed = linkToken((await bench.mailTo(mailing, who.email)).at(-1), "/reset");
     bench.canaries.push(mailed);
     return mailed;
   };
-  const [first, second] = [await forgot(), await forgot()];
+  const [first, second] = [await mail(), await mail()];
   const works = async () => Promise.all([token, first, second].map(async (link) => code(await open(on, link, "reset"))));
   assert.deepEqual(await works(), ["200", "410 link_gone", "200"], "a newer mail ends the one before it alone");
   assert.equal(code(await reset(on, second)), "204");
   assert.deepEqual(await works(), ["410 link_gone", "410 link_gone", "410 link_gone"], "and a reset ends them all");
   const printed = await resetLinkOf(who, true);
-  const mailed = await forgot();
+  const mailed = await mail();
   const newer = await resetLinkOf(who, true);
   bench.canaries.push(printed, newer);
   assert.deepEqual(await Promise.all([printed, mailed, newer].map(async (link) => code(await open(on, link, "reset")))), ["410 link_gone", "410 link_gone", "200"], "the owner's next link ends every one before it");

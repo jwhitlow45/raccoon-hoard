@@ -2188,6 +2188,8 @@ network that the two stacks share.
   for 24 hours and spends no mail budget
   ([D-261129-15](design/m1-accounts.md#14-decisions)), signs out every
   device of one, takes one back from somebody else who gets into it, and
+  puts back its person's own address if that was changed
+  ([D-261223-518](design/sso.md#12-decisions)), and
   deletes one, and lists campaigns and deletes one
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
   [operations.md](operations.md#the-admin-command)). It runs in the app's

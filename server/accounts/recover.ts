@@ -1,6 +1,7 @@
 import { endSessions, type SessionLog } from "../auth/sessions.ts";
 import { afterCommit, type Queryable } from "../auth/tx.ts";
 import { unlink } from "../sso/identities.ts";
+import { setEmail } from "./account.ts";
 import { mintResetLink } from "./emailLinks.ts";
 
 /**
@@ -11,12 +12,21 @@ import { mintResetLink } from "./emailLinks.ts";
  * by one is not enough: whoever keeps a password, a link or a session can
  * change the account with it, and each change ends the owner's link.
  *
+ * `email` is its person's own address, for an account that somebody moved
+ * to a mailbox of theirs, where **Forgot password** would open it to them
+ * again (D-261223-518). It is not confirmed, since the owner alone vouches
+ * for it. An address another account uses answers `409 email_taken`.
+ *
  * The new epoch refuses what was checked under the old one and has not
  * committed yet, such as a sign-in that waits for the lock. The sessions
  * take their trips to the sign-in provider and their fresh sign-ins there
  * with them, by the tables' own `on delete cascade`.
  */
-export async function recoverAccount(tx: Queryable, accountId: string, minutes: number, log: SessionLog): Promise<{ token: string; devices: number }> {
+export async function recoverAccount(tx: Queryable, accountId: string, minutes: number, log: SessionLog, { email }: { email?: string } = {}): Promise<{ token: string; devices: number }> {
+  if (email !== undefined) {
+    await setEmail(tx, accountId, email, { confirmed: false });
+    afterCommit(tx, () => log.info({ accountId }, "email changed"));
+  }
   await tx.query("update users set password_hash = null, auth_epoch = auth_epoch + 1 where id = $1", [accountId]);
   await unlink(tx, accountId);
   const ended = await endSessions(tx, accountId, { all: true }, "recovered", log);

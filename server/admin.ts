@@ -12,6 +12,7 @@ import { everyCampaign, readCampaign } from "./campaigns/campaigns.ts";
 import { deleteNamedCampaign } from "./campaigns/deletion.ts";
 import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "./campaigns/membership.ts";
 import { lockCampaign } from "./campaigns/scope.ts";
+import { HttpError } from "./auth/http.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
 import { hasEmail, loadConfig, type Config } from "./config.ts";
 import { ImageCleanup, type CleanupLog } from "./images/cleanup.ts";
@@ -56,8 +57,9 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
                                               whether it has a password and is linked to the sign-in provider
   reset-link <email>                          print a link that sets a new password
   sign-out <email>                            sign out every device of an account
-  recover <email>                             end every way into an account that somebody else gets into, and print a link
-                                              that sets a new password
+  recover <email> [<new address>]             end every way into an account that somebody else gets into, and print a link
+                                              that sets a new password. The new address is its person's own, for an account
+                                              whose address somebody changed
   delete-account <email>                      delete an account, after typing its address again
   campaigns                                   every campaign: id, name, members, archived, made
   delete-campaign <id>                        delete a campaign, after typing its name again
@@ -353,16 +355,26 @@ async function main(argv: string[]): Promise<void> {
       }
       case "recover": {
         const email = emailArg(rest[0]);
+        const own = rest[1] === undefined ? undefined : emailArg(rest[1]);
+        if (own === email) throw new UsageError("Both addresses are the same. To keep the address the account has, give it once.");
         const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
         const accountId = rows[0]?.id;
         if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
         // recoverAccount() writes the stderr lines once this commits.
         const done = await withTx(pool, async (tx) => {
           await lockAtAddress(tx, accountId, email);
-          return recoverAccount(tx, accountId, ADMIN_RESET_MINUTES, stderrLog);
+          return recoverAccount(tx, accountId, ADMIN_RESET_MINUTES, stderrLog, { email: own });
+        }).catch((err: unknown) => {
+          if (err instanceof HttpError && err.code === "email_taken") throw new UsageError("Another account uses the new address, so nothing was changed.");
+          throw err;
         });
         console.log(`Ended every way into the account of ${email}: its password, its link to a sign-in provider, every link sent for it, and ${plural(done.devices, "signed-in device", "signed-in devices")}. Its pages and campaigns are as they were.`);
-        printResetLink(config, email, done.token);
+        if (own !== undefined) console.log(`Its address is ${own} now.`);
+        printResetLink(config, own ?? email, done.token);
+        // A reset by mail is a way in too, which nothing here can end while the address stays.
+        if (own === undefined && config.passwordLogin && hasEmail(config)) {
+          console.log("Whoever reads the mail at that address can still get in with Forgot password, and gets a mail when the link is used. If somebody changed the address, run `recover` again with the person's own address after it.");
+        }
         break;
       }
       case "delete-account": {
