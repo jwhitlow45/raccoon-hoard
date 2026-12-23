@@ -51,8 +51,9 @@ const POLICIES_WITHOUT: Readonly<Record<string, string>> = {};
  * on one of two lists, so a new one fails here until it is placed. Those
  * that write, lock rows for a write or call one that does must refuse in a
  * preview. Those that only read need not. The app's role cannot call a
- * trigger function, and a row trigger on a campaign table runs only for a
- * row that a policy, a definer or an account's deletion let through.
+ * trigger function, and a row trigger on a campaign table keeps a write
+ * only for a row that a policy, a definer or an account's deletion let
+ * through.
  */
 const WRITING_DEFINERS = [
   "hoard_files_moved(uuid,uuid[])",
@@ -268,16 +269,17 @@ describe("in a preview the database writes no campaign row, through a policy, a 
       [],
       "no rule on a table",
     );
-    assert.deepEqual(
-      await rows(
+    // hoard_account_gone() refuses a deletion in a preview, but nothing refuses a change to a key, and the app's role
+    // may update every column of users, its ID included. So only a deletion may act on a campaign's rows.
+    const actions = (action: "confdeltype" | "confupdtype") =>
+      rows(
         `select distinct f.relname as table from pg_constraint k join pg_class r on r.oid = k.conrelid join pg_class f on f.oid = k.confrelid
           where k.contype = 'f' and r.relnamespace = 'public'::regnamespace and r.relrowsecurity and f.relname = any($1::text[])
-            and (k.confdeltype in ('c', 'n', 'd') or k.confupdtype in ('c', 'n', 'd'))`,
+            and k.${action} in ('c', 'n', 'd')`,
         [ACCOUNT_TABLES],
-      ),
-      [{ table: "users" }],
-      "the account tables whose rows' deletion or change acts on a campaign's",
-    );
+      );
+    assert.deepEqual(await actions("confdeltype"), [{ table: "users" }], "the account tables whose rows' deletion acts on a campaign's");
+    assert.deepEqual(await actions("confupdtype"), [], "the account tables whose keys' change acts on a campaign's");
   });
 
   test("as the app's role in a preview of the party or of a Player, every table with row-level security refuses an insert and touches no row by an update or a delete, each of which passes with no preview", async () => {
