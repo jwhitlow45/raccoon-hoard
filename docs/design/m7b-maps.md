@@ -218,6 +218,17 @@ end $$;
 -- paths, by rank within each group, since seq is one number the page's rows share.
 create index if not exists reveals_page_own on reveals (page_id, seq) where pin_id is null and path_id is null;
 create index if not exists reveals_page_marks on reveals (page_id, seq) where pin_id is not null or path_id is not null;
+
+-- Commit 8. The 3,000 ceiling's count: the own pins a member placed and did not remove themselves, kept while their
+-- seat lasts, a held one included, and deleted when it ends (section 5.6). Its member alone reads it, and only its
+-- triggers and the DMs' reset write it.
+create table if not exists map_pins_placed (
+  campaign_id uuid not null references campaigns on delete cascade,
+  account_id uuid not null references users on delete cascade,
+  placed int not null default 0,
+  primary key (campaign_id, account_id),
+  constraint map_pins_placed_ceiling check (placed between 0 and 3000)
+);
 ```
 
 - **The map is a use (D-261222-502).** A page's map is a row of `asset_uses` with part `map`, as the covers note planned ([m4b-covers.md section 11](m4b-covers.md#11-hooks-for-later-milestones)), with a description of at most 300 code points that is the map's text for screen readers. Its image's files are read under 4b's I and its tiles only by readers of a map use of it and its budget's writers (D-261222-554), it counts in its budget, and the sweep takes it 48 hours after its last use goes. `assets.width` and `height` stay the full file's, at most 2,048, so every reader of them, `srcset`, covers and lists, stays right. `map_width` and `map_height` are the pack's base level, set only when the upright image is larger than 2,048 px on a side and added as a DMs' map, and fix the pack's levels, their sizes and their tile counts. `pack_state` is the pack's job, `pending` while its original waits, `made`, or `failed` with `pack_error`, and the pending rows are the jobs' queue, with no second table. `pack_since` is the job's start, the upload's time, which the 24 hours run from and which names the job to every later step, so a late step of an earlier job changes nothing. `pack_unused_since` is the time since which no DMs' page has used a pending image as its map, set by the upload unless one does already and kept by `hoard_map_use_moved()`, and `pack_by` the account that asked, whose allowance pays (section 5.2). `pack_name` is the pack file's random part, and `pack_bytes` its size, counted in `assets.bytes` rounded to 4 KiB like every file once it is made, so the DMs' `image_bytes` grows by it in the same transaction (D-261222-571). An image smaller than that is a map with no pack, its full file its deepest level.
@@ -226,6 +237,7 @@ create index if not exists reveals_page_marks on reveals (page_id, seq) where pi
 - **Take-down (D-261222-539).** `taken_down_at` marks a member's shared pin that a DM took down to its owner's **Only me**, and `down_audience` and `down_readers` keep what it had for the DM's **Undo** in the toast's few seconds. Only the take-down steps set them, and the owner's sharing clears them (section 5.6).
 - **Paths (D-261222-513)** are DMs' only, on DM pages, with `dms`, `party` or `chosen`, and hold 2 to 500 points as one array, so a path is one row read and written whole.
 - **Counted bytes (D-261222-562).** A DM pin counts 256 bytes, a path 128 bytes and 8 a point, and a DM map's scale 64 bytes, among the map's DMs' parts, its `dm_bytes`, in milestone 6's `hoard_count_page()`, in every recount and in the recount after a pass. So a DM map the party edits keeps its marks in the DMs' row while its own parts move to the party's. The scale of an owned map is its owner's, 64 bytes among the map's own parts. A pass never refuses, so pins passed to the DMs may put the DMs' budget past its limit, as milestone 6's passed parts do. DM pins and paths sit only on DM maps, so no DMs' part of this milestone ever sits on an owned page, and milestone 6's rule for the DMs' parts of a hidden owned page never meets one. A member's own pin counts in no budget, since its caps bound it and a charge would move when a map hidden from its owner is deleted (D-261222-535). History rows count in `history_bytes` as milestone 4's do.
+- **Pins placed (D-261222-564).** `map_pins_placed` holds, for each seat with own pins, the own pins its member placed in the campaign and did not remove themselves, at most 3,000 by its check. Only Appendix E's triggers and the DMs' reset write it, its member alone reads it, and the seat's end deletes it.
 - **Writes no hold made.** `mark_outside_writes` holds one count a campaign, raised only by Appendix E's triggers and read only by the 60-second check on the campaign's executor (section 5.8).
 - **Keys with their campaign.** History rows, checklist items and shares name a pin or path with its campaign, `(campaign_id, pin_id)`, so no row reaches into another campaign. Milestone 6's shares take a pin as a third kind of item, with its check and its key widened to `pin_id`, since two pins' rows would otherwise collide on a key of page and note alone.
 
@@ -252,6 +264,7 @@ Each table follows m2-campaigns.md section 2's template, with milestone 4's view
 - `hoard_map_owners()` lists the owners of a map's shared own pins who read it, as the caller's transaction sees it, for a hold that changes the map's audience, readers or trash (section 5.8).
 - `hoard_forget_map_reader()`, a trigger on `campaign_members` alone beside milestone 6's `hoard_forget_reader()`, takes a member who leaves or stops being a Player off `map_pins.readers`, `down_readers` and `map_paths.readers`, an emptied `chosen` falling back to `dms` as everywhere: **Only you** on a DM pin and a path, **Me and the DM** on an own pin. Milestone 4's `hoard_check_readers()`, written whole in Appendix E with milestone 6's tables and these two added, checks every list a pin or path is given: current Players of the campaign, each once, under the campaign's lock in shared mode, so a removal cannot commit between the check and the write.
 - `hoard_pass_map_pins()`, which milestone 6's `hoard_pass_to_dms()` calls after the leaver's pages pass, in the transaction that ends the seat, and which marks each pin it passes with `passed_at` (section 5.10, D-261222-536). `hoard_map_passed_full()` is the join's term for passed pins.
+- `hoard_pins_placed_moved()`, a trigger on `map_pins` and `pages`, raises a member's count in `map_pins_placed` with each own pin they place and lowers it with each they remove, a delete by the app's role, which only a pin's owner may make. It lowers it as well by their own pins on an owned map of theirs that is deleted. A foreign key's cascade and the pass run as the table's owner, which `hoard_acting_as_owner()` reads in the trigger's condition, so no hiding, showing or deletion by someone else and no take-down moves it. `hoard_reset_pins_placed()` is the DMs' **Let them place more pins**, and `hoard_pass_map_pins()` deletes the row with the seat (section 5.6).
 - `hoard_trim_history()` trims a page's own changes and its map's pin and path changes apart (section 5.9).
 - `hoard_count_page()` counts a DM map's pins, paths and scale among its DMs' parts, and an owned map's scale among its own.
 - The pack's steps, each a definer the app's role runs, each under the image's row lock and each refusing an image outside `hoard_campaign_id()` (D-261222-572). `hoard_start_pack()` is the upload's, by a DM who writes: it starts the job, or starts it again for an image whose job failed in a way the same bytes can get past, and answers whether the upload's original becomes the waiting one. The rest are the job's, in the image's campaign's scope with no account, as the purge runs, each naming its job by `pack_since`: `hoard_pending_packs()` reads the queue, `hoard_pack_try()` counts a try and fails the second with `tries`, `hoard_fail_unused_pack()` fails a job with no map use for the time it is given, `hoard_finish_pack()` records the end, and `hoard_fail_packs_restored()` fails every pending job at a restore. `hoard_finish_pack()` takes the image's row lock and then its budget's, in the transaction that deletes the original before it commits, and sets `made` with the pack's name and bytes or `failed` with `space` past the budget the server passes, or with the reason the job gives. Each answers the state it leaves, `stale` for a job that is no longer the image's, or `gone`.
@@ -353,7 +366,9 @@ Every page's menu has **Place on a map** for anyone who may place a pin on some 
 
 A Player places their own pins, with **Add pin** on any map they read and **Place on a map** from any page they read, and writes them alone (D-261222-517). Their audiences are a note's: **Only me** ("Only me. Not even the DM sees this."), **Me and the DM**, **The party** and chosen players, starting at their last note choice in the campaign from `note_choices`, which each change of a pin's audience updates as a note's does, and a pin's picker says "Only those who can open this map see it." on a map the party does not read. Others see "Bree's pin" in the card and "Your pin" for its owner. A Viewer places none, as they write no notes (D-261222-226). A Player made a Viewer still reads their own pins and writes none, and a Player made a DM keeps their own pins and writes them, as milestone 6 keeps a promoted DM's notes. A DM never changes an own pin's text, place or audience. Own pins keep no history (D-261222-208) and count against their owner's caps, 100 a map and 1,000 a campaign over the maps the member reads now, and 3,000 a campaign over every map.
 
-**Its owner's map (D-261222-534, D-261222-535).** Others read an own pin only while its owner still reads its map, so no pin stays on a map its owner cannot open. When a DM hides a map from Bree, her pins leave every other screen at once, which hints to Cal that she lost the map. That is a difference from milestone 6's notes, which stay on a page hidden from their author, and it follows from the next rule: a map deleted for good takes every own pin on it. The box that deletes a map always says "Players' pins on this map are deleted too." with no count, since a count would take in pins only their owners read. A pin on a map hidden from its owner counts in neither of those caps, so to the owner a hidden map and a deleted one look alike while they hold fewer than about 2,000 pins on hidden maps. Any hiding can leave a member past 1,000 own pins in a campaign, a DM's or another Player's who hides their own map, so a ceiling of 3,000 own pins a member in a campaign counts every map, hidden ones included, and answers the same `409 map_pin_limit` (D-261222-564). 100 a map still holds, and a map already past a lowered cap keeps its pins and refuses new ones. Section 7 gives the most rows and bytes these allow.
+**Its owner's map (D-261222-534, D-261222-535).** Others read an own pin only while its owner still reads its map, so no pin stays on a map its owner cannot open. When a DM hides a map from Bree, her pins leave every other screen at once, which hints to Cal that she lost the map. That is a difference from milestone 6's notes, which stay on a page hidden from their author, and it follows from the next rule: a map deleted for good takes every own pin on it. The box that deletes a map always says "Players' pins on this map are deleted too." with no count, since a count would take in pins only their owners read. A pin on a map hidden from its owner counts in neither of those caps, so there a hidden map and a deleted one look alike to its owner. Any hiding can leave a member past 1,000 own pins in a campaign, a DM's or another Player's who hides their own map, so a ceiling bounds what a member stores: 3,000 own pins **placed** in the campaign and not removed by the member, counted in `map_pins_placed` and kept through a departure until the seat ends (D-261222-564). It falls only when the member removes a pin of theirs, or deletes an owned map of theirs with their pins on it, which they see go. A map hidden, shown again or deleted by someone else, and a DM's take-down, never move it, so a hidden map and a deleted one give the same answer, and nothing counts pins their owner cannot read. At the ceiling a placement answers `409 map_pin_limit` with "You've placed 3,000 pins in this campaign. Remove some of yours to place more."
+
+A member whose pins sit on maps hidden from them cannot remove those, so the DMs have the way out: **Let them place more pins**, in a member's menu in Members, sets that member's count to their own pins on the maps they read now. It deletes nothing and shows no number. It is refused with `409 map_pins_kept` while 3,000 or more of their pins exist, so a seat stores under 6,000 own pins. A map hidden and one deleted still answer alike after it, since it counts only what the member reads. The member learns nothing until they place a pin. One way out is enough for a case this rare, so a member's own removal of all their pins at once is not offered: it would throw away the pins they can use. 100 a map still holds, and a map already past a lowered cap keeps its pins and refuses new ones. Section 7 gives the most rows and bytes these allow.
 
 **Take it down (D-261222-539).** A DM removes a member's shared pin they read with **Take it down** in its card. `hoard_take_down_pin()` makes it its owner's **Only me**, marked with `taken_down_at`, so the DMs and every other reader lose it at once and its owner keeps it, with "A DM took this pin down. Only you can see it." in its card. The DM gets **Undo** in the toast's few seconds, through `hoard_undo_take_down_pin()`, while the pin is unchanged since. After that no DM reads it again unless its owner shares it, which clears the mark. Pins differ from milestone 6's take-down of notes in two ways: a pin has no trash, so it stays on the map as its owner's only-me pin, and no DM restores it later.
 
@@ -451,7 +466,7 @@ The randomized test for section 12's Live maps row runs pin and path writes from
 | A pack job | one at a time on the server, steps of 4b's 30 seconds in fresh children under milestone 5's decode gate, 2 tries, the uploader's hourly new images by its seconds | the pack `failed`, the map at 2,048 px |
 | A map's files | the full, phone and small files and a pack of at most 320 tiles and 64 MiB, counted in the DMs' image budget | `409 image_space` for the upload, the pack `failed` with `space` |
 | DM pins | 500 a map | `409 map_pin_limit` with `cap: "map"` |
-| A member's own pins | 100 a map and 1,000 a campaign over the maps the member reads, 3,000 a campaign over every map, and one a map for each page it links | `409 map_pin_limit` with `cap: "member"`, `409 map_pin_exists` |
+| A member's own pins | 100 a map and 1,000 a campaign over the maps the member reads, 3,000 placed in a campaign and not removed by the member, and one a map for each page it links | `409 map_pin_limit` with `cap: "member"`, `409 map_pin_exists` |
 | Passed pins | none at the pass. More than 5,000 in a campaign closes the door to new members and freed seats' rejoins | milestone 6's `409 campaign_storage` at the join |
 | Paths | 50 a map, each 2 to 500 points | `409 map_path_limit`, `400 invalid_body` |
 | A label | 80 code points, one line, `storable()` | `400 invalid_body` |
@@ -463,7 +478,7 @@ The randomized test for section 12's Live maps row runs pin and path writes from
 | A hold's marks | an ID and an 8-byte keyed hash a mark a view between its two reads, at most 501 a view, in one buffer | a view past 500 reads a count and a sum |
 | The 60-second check | 512 bytes of sums a view, one part of 16 a minute, all 16 of every view of a campaign when its count of writes no hold made moved | `reset` to a view that differs, its next wait doubled up to 16 minutes when it had just read |
 
-**The most rows and bytes.** A campaign holds at most 3,000 own pins for each seat, members and held seats together within `MEMBERS_PER_CAMPAIGN`, the passed pins of the paragraph above, and 500 DM pins on each DM map, which count in the DMs' budget. A pin's row came to about 350 bytes with an 80-character label and no reader, and 8,304 bytes with a list of 498 readers, of which 7,988 are the list, plus its index entries, about 10 KB in all. At the default 50 members that is at most 150,000 own pins and about 225 MB, and at 500 members 1.5 million and, with every list full, about 15 GB, with up to 5,000 passed pins on top and 55,500 pins on one map. docs/operations.md records these with the settings that set them.
+**The most rows and bytes.** A campaign holds at most 3,000 own pins for each seat, and under 6,000 for a seat whose member a DM let place more, with members and held seats together up to twice `MEMBERS_PER_CAMPAIGN`, as milestone 3's join allows. It holds the passed pins of the paragraph above, which come out of those seats' own, and 500 DM pins on each DM map, which count in the DMs' budget. A pin's row came to about 350 bytes with an 80-character label and no reader, and 8,304 bytes with a list of 498 readers, of which 7,988 are the list, plus its index entries, about 10 KB in all. At the default 50 members that is at most 300,000 own pins in 100 seats and about 450 MB. At 500 members it is 3 million and, with every list full, about 30 GB, which docs/operations.md gives beside `MEMBERS_PER_CAMPAIGN`, and twice that only where a DM let every member place more. One map holds at most its 500 DM pins, 5,000 passed ones and 100 for each of 1,000 seats, 105,500. A placement under the free-disk floor answers milestone 3's `507 storage_full`, as a page's growth does.
 
 ## 8. Screens
 
@@ -510,7 +525,7 @@ A map's processing is one info line with the image's ID, its sizes, the pack's t
 | Scale, paths and travel | Distance invariant under the map's size, the SRD table's numbers for every pace and mode, every day and hour boundary and the 8-hour rest, a rest of exactly zero taking no hours, a fast-check over random maps, lengths and scales, the schema's smallest and largest included, that a calibrated length of up to 5 digits measures back as typed, that a longer path never shows a shorter time and that a positive path takes at least a minute, one calculation giving a writer and a Player the same length, minutes under an hour, feet in minutes, segment sums, and a reader's answers carrying no scale point | unit, integration |
 | History and sessions | `reveals` rows for DM pins and paths and for a change of link, none for own pins, 600 pin changes leaving the page's own 500, **Save for Session 12** and its tick, `revealed`, **New for you** for a DM pin and a shared own pin, no entry for a pin shown by its page or map, and none in a preview | integration |
 | Duplicate, trash and deletion | **Duplicate**'s narrow copies and kept links, the trash and **Restore**, **Delete now** and the purge of a target with a labelled party pin on it, a map's deletion taking own pins, campaign and account deletion, and a departure with pins on the party's map, the leaver's own map and a chosen map, the row's 30 days and a freed seat still holding them up, then the transaction that ends the seat, the purge's, a freed seat's rejoin's and an account's deletion's, passing only what section 5.10 says with `passed_at` and bringing back nothing, and a rejoin inside a held seat passing nothing | integration |
-| Passed pins and the ceiling | 5,000 passed pins letting a member join and 5,001 refusing a new member and a freed seat's rejoin with `campaign_storage`, the rejoin's pass run before the count, leaving, removal and account deletion never refused, the app never setting `passed_at`, and the 3,000 ceiling counting pins on hidden maps with its words, twinned against a member under it | integration |
+| Passed pins and the ceiling | 5,000 passed pins letting a member join and 5,001 refusing a new member and a freed seat's rejoin with `campaign_storage`, the rejoin's pass run before the count, leaving, removal and account deletion never refused, the app never setting `passed_at`, and the count of pins placed: raised by each placement and refused past 3,000 with its words, lowered by the member's own removal once however often it is sent and by their own map's deletion, kept by a hiding, a showing, another's deletion of the map and a take-down, so twin campaigns where a DM hides the map in one and deletes it in the other answer alike before and after **Let them place more pins**, the reset counting only the maps the member reads and refused at 3,000 pins, refused for a Player, a preview and an account outside the campaign, the row read by its member alone, kept through a held seat and a rejoin into it, and gone at the seat's end | integration |
 | Logs | The canaries of section 9 through every route and message | integration |
 | Backups | A backup holds each map's pack beside its three files and no original, its whole-file check reads a pack's header, a restore puts all four back and fails every pending job with `restore`, and the sweep deletes an orphan pack no row names | integration |
 | Viewer | The camera's zoom about a point, its clamps, the level for each zoom and device, the tiles for a view, the 64 in view and the coarser level past them, and the eviction order, as unit tests, and in the browser touch pans and pinches through CDP, a pinch while the page is zoomed going to the browser, a plain wheel scrolling the page and Ctrl or Cmd with it zooming, every key, placing, drawing and the scale by keyboard, the buttons, the full-screen overlay, reduced motion, interface sizes, and no blank tile while a level loads, in Chromium and in WebKit for the camera's math, the page's own zoom and the gesture guard | unit, browser |
@@ -561,7 +576,7 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-521. Measure, for every reader of a map with a scale, writes nothing.** Rejected: DMs only. Why: players plan routes, and RaccoonVTT's ruler is everyone's.
 - **D-261222-522. A DM pin's and a path's audience changes, a pin's change of link among them, are history rows, Who knows what entries, Save for Session items, `revealed` notices and New for you rows. Own pins keep no history and stay out of Who knows what and Save for Session.** Rejected: pins outside history. Why: milestone 4's "every change of an audience", milestone 7's "every Reveal… panel", and milestone 6's rule for owned items.
 - **D-261222-523. Duplicate copies the map, its DM pins and paths as Only you and its scale, keeping a link only where the copier reads the target, and copies no own pin.** Why: milestone 4's narrow copies (D-261206-48) and milestone 6's notes, which **Duplicate** never copies.
-- **D-261222-524. 500 DM pins a map, 100 own pins a member a map, 1,000 a campaign over the maps they read and 3,000 over every map, 50 paths a map of at most 500 points, labels of 80 code points.** Rejected: RaccoonVTT's 200 a scene, small for a world map. Smaller caps sized to fit one message, needless now that nothing sends the whole set at once. Why: every collection needs a bound (the assurance case's Collections), and at every cap, 49,900 pins on one map, a DM reads the whole set in 77 pages in at most 1.3 seconds ([Appendix F](#appendix-f-measured-numbers)).
+- **D-261222-524. 500 DM pins a map, 100 own pins a member a map, 1,000 a campaign over the maps they read and 3,000 placed in a campaign, 50 paths a map of at most 500 points, labels of 80 code points.** Rejected: RaccoonVTT's 200 a scene, small for a world map. Smaller caps sized to fit one message, needless now that nothing sends the whole set at once. Why: every collection needs a bound (the assurance case's Collections), and at every cap, 49,900 pins on one map, a DM reads the whole set in 77 pages in at most 1.3 seconds ([Appendix F](#appendix-f-measured-numbers)).
 - **D-261222-525. Tiles serve one request each with 4b's year-long private caching, from the pack through a checked index kept for 64 packs, at an address that carries the pack's name.** Rejected: signed tile addresses, which outlive a hide, and a grant a view. Why: 4b's serving, which already follows each reader's access at every request, and a pack made again must never be hidden behind a year-old cached tile.
 - **D-261222-526. Pin and path writes need a connection, and no device copy keeps them.** Rejected: queuing writes offline. Why: they are rows behind holds, not documents that merge, and milestone 5's device copies hold documents.
 - **D-261222-527. Pin coordinates are millionths of the map's width and height.** Rejected: pixels of the deepest level. Why: a replaced map keeps every place, and no coordinate tells a map's pixels.
@@ -601,7 +616,7 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-561. Writes no hold made raise a count a campaign in a table of its own, and the 60-second check, reading it on the executor each minute, answers a new value by comparing every part of every open map view of the campaign.** Rejected: a count that holds raise too, which a hold could use to hide an outside change. A column on `campaigns`, where each outside write would lock the campaign's own row. Trusting every route to declare its hold, which one that forgot would break unseen. Why: an outside revocation is noticed within a minute and corrected within 25 to 51 seconds more at every size measured, and a hold never touches the count.
 - **D-261222-562. A DM map's pins, paths and scale count among its DMs' parts, `dm_bytes`, in every count, recount and pass, and an owned map's scale among its own.** Rejected: the map's own parts, which moved a DM map's marks into the party's row while the party edits it (ASTRA-23). Why: the marks are the DMs' parts as secrets are, and milestone 6 keeps the DMs' parts in their row whatever the party edits. A pass never refuses, so passed pins may put the DMs' budget past its limit, as milestone 6's passed parts do.
 - **D-261222-563. Every pin that qualifies passes, and a campaign holding more than 5,000 passed pins takes no new member and no freed seat's rejoin, with milestone 6's `campaign_storage` answer, the pass run before the count.** Rejected: a cap of 1,000 at the pass, which let hidden pins decide whether a visible one survives (ASTRA-35). No bound, which let leaves and rejoins grow a map past 500 DM pins without end (ASTRA-18). Why: milestone 6 bounds passed storage at the door, and leaving is never refused.
-- **D-261222-564. A member holds at most 3,000 own pins in a campaign, counting maps hidden from them, beside the 1,000 over the maps they read.** Rejected: no ceiling, which let two members store 100 pins on each of 300 maps and hide them (FABLE-49). Why: every collection needs a bound. The cost, named in Appendix K: a member at the ceiling with over 2,000 pins on hidden maps can tell a hidden map from a deleted one.
+- **D-261222-564. A member places at most 3,000 own pins in a campaign that they did not remove themselves, counted in a table of its own by campaign and account, beside the 1,000 over the maps they read. Only its triggers and a DM's **Let them place more pins** write it, which sets it to the member's pins on the maps they read now and is refused while 3,000 or more of their pins exist. Its row is kept through a held seat and goes when the seat ends.** Rejected: no ceiling, which let two members store 100 pins on each of 300 maps and hide them (FABLE-49). A ceiling over the pins that exist, which a member at it could use to tell a hidden map from a deleted one (M7B-R3-07, FABLE-58). A column beside the seat in milestone 6's tables. A second way out, the member removing all their pins at once, which throws away the pins they can use (ASTRA-46). Why: every collection needs a bound, and a count that no hiding and no deletion by another moves cannot tell them apart. The trigger lowers the count with the row it removes, so a retry never lowers it twice, and a rejoin into a held seat finds its count. The cost: a seat stores under 6,000 own pins after a reset, and a refused reset tells a DM that a member holds 3,000 or more, **Only me** ones included (Appendix K).
 - **D-261222-565. A pack job runs only for a pending image that a DMs' page uses as its map now, and one with no such use for 10 minutes, counted from the upload when nothing uses it yet, fails `unused`. The original is `waiting/<image>.orig`, renamed and deleted only under the image's row lock, before the job's end commits. Every pack spends the campaign's allowance and its requester's, a job starts only while both have room, and a started job runs to its end.** Rejected: a job for an image no page uses, which spent the decoder and a place for nothing (OPUS-30). Keeping it the full 24 hours, which let parked uploads hold the server's 8 places (FABLE-51). Deleting the original after the end commits, which could delete a new upload's original of the same bytes (FABLE-50). A step that waits while an allowance is spent, which let one account stall every campaign's packs for an hour (FABLE-56). Why: 10 minutes covers a slow answer to the sheet, and every pack has a payer while its requester exists.
 - **D-261222-571. A made pack's bytes reach the DMs' `image_bytes` through 4b's trigger, which moves the difference on an update of `assets.bytes` as well as an insert or a delete.** Rejected: moving the budget by hand in `hoard_finish_pack()`, a second writer of one row's arithmetic that the next change to an image's bytes could miss. Why: the budget stays equal to a recount whatever writes the bytes, and a deletion takes off what was added (ASTRA-36, M7B-R3-01).
 - **D-261222-572. Every step of a pack's life is a definer the app's role runs, under the image's row lock, refusing an image outside `hoard_campaign_id()`, and naming its job by `pack_since`.** Rejected: grants on the pack columns, which let any route write any state. Steps that trust the image's ID alone, which let a late step of an earlier job end a newer one and delete its original. Why: the app's role holds no update on `assets` (ASTRA-37), and a job's start time tells one job of an image from the next.
@@ -624,6 +639,7 @@ Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whol
 | `POST .../maps/:pageId/pins` | a DM pin: a DM, on a DM map. An own pin: a Player who reads the map, or the map's owner | `{own, x, y, icon, color, label?, target?}`, then `200 {pin}` | `page:writes` |
 | `POST .../maps/:pageId/pins/:pinId` | its writers | `{x?, y?, icon?, color?, label?}`, a null label clearing it, then `200 {pin}` | `page:writes` |
 | `DELETE .../maps/:pageId/pins/:pinId` | its writers | `200 {}` | `page:writes` |
+| `POST .../members/:accountId/pins-placed` | a DM who writes, no preview, for a member of the campaign | `{}`, then `200 {}`, or `409 map_pins_kept` | |
 | `POST .../maps/:pageId/pins/:pinId/take-down` | a DM who reads the member's shared pin | `{undo?: true}`, then `200 {}`, or `404 not_found` once **Undo** has passed | `page:writes` |
 | `POST .../maps/:pageId/paths` | a writer of the DM map | `{points, color, line, label?}`, then `200 {path}` | `page:writes` |
 | `POST .../maps/:pageId/paths/:pathId` | the map's writers | `{points?, color?, line?, label?}`, then `200 {path}` | `page:writes` |
@@ -651,13 +667,14 @@ Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whol
 | `no_map` | 409 | "This page has no map yet." |
 | `map_readd` | 409 | "This picture's full-size version was dropped while it waited. Add the file again." |
 | `map_pin_limit`, `cap: "map"` | 409 | "This map has 500 pins, the most it can hold. Delete one first." |
-| `map_pin_limit`, `cap: "member"` | 409 | "You have 100 pins on this map, the most you can place. Delete one first.", or "You have 1,000 pins in this campaign, the most you can place.", or at the ceiling "You have 3,000 pins in this campaign, counting maps you can no longer open, the most you can place." |
+| `map_pin_limit`, `cap: "member"` | 409 | "You have 100 pins on this map, the most you can place. Delete one first.", or "You have 1,000 pins in this campaign, the most you can place.", or at the ceiling "You've placed 3,000 pins in this campaign. Remove some of yours to place more." |
+| `map_pins_kept` | 409 | "Bree still has 3,000 pins or more in this campaign, so there's nothing to give back yet." |
 | `campaign_storage` (milestone 6's) | 409 | milestone 6's words for the join, and for a DM's invites "This campaign holds more than 5,000 pins passed from former members. Delete some on its maps to let new members join." |
 | `map_pin_exists` | 409 | "You already have a pin for this page here." with the pin's ID |
 | `map_path_limit` | 409 | "This map has 50 paths, the most it can hold. Delete one first." |
 | `target_refused` | 400 | "That page isn't available to link. Choose another." |
 | `invalid_body` | 400 | "That couldn't be saved. Try again." |
-| `not_found`, `read_only`, `page_in_trash`, `image_space`, `previewing` | as before | as before |
+| `not_found`, `read_only`, `page_in_trash`, `image_space`, `previewing`, `storage_full` | as before | as before |
 
 ## Appendix C. Screen states and words
 
@@ -685,6 +702,7 @@ Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whol
 | | a link the writer cannot read, or deleted | "The page this pin opens isn't available." in place of **Open** |
 | | link change confirm | "Everyone in the party who can open this map and its page will see this pin.", or the chosen players' words, **Change link**, **Cancel** |
 | Delete page | a map | milestone 3's box, and "Players' pins on this map are deleted too." |
+| Members | a member's menu, for a DM | **Let them place more pins**, its box "Bree can place pins again, counting only the pins on maps Bree can open now. Use this when Bree has placed 3,000 and some are on maps hidden from Bree.", **Let them place more**, **Cancel**, then "Bree can place more pins." |
 | Leave and account deletion | the box | milestone 6's words, and "Your shared pins on the DMs' maps pass to them. Your other pins are deleted." |
 | Pin editor | fields | **Label**, "Shown on the map. Leave empty to use the page's name.", **Opens**, **Icon**, **Color** |
 | Picker | a DM pin | **Only you**, **The party**, **Choose players**, **Whoever can open The Docks** with "Follows who can open The Docks.", and under each "Players see this pin only if they can also open The Docks." |
@@ -1147,8 +1165,84 @@ begin
   select count(*) into n_passed from moved;
   delete from public.map_pins where campaign_id = c and owner_id = account;
   get diagnostics n_deleted = row_count;
+  delete from public.map_pins_placed where campaign_id = c and account_id = account;
   return query select n_passed, n_deleted;
 end $$;
+
+-- Whether the statement runs as a table's owner, which a foreign key's cascade and every definer step do, and the
+-- app's role never does. An invoker function, so a trigger's WHEN reads the writer's role.
+create or replace function hoard_acting_as_owner(t regclass) returns boolean language sql stable
+  set search_path = pg_catalog
+  as $$ select c.relowner = (select r.oid from pg_roles r where r.rolname = current_user) from pg_class c where c.oid = t $$;
+
+-- The 3,000 ceiling's count moves here alone (section 5.6). A placement raises it, and past 3,000 the table's check
+-- refuses it. It falls with the row it removes: for the member's own removal, a delete by the app's role, which only
+-- a pin's owner may make, and for their pins on a map of theirs when that map goes, which they see go. A cascade and
+-- the pass run as the table's owner, so no hiding, take-down or deletion of a map that is not theirs moves it, and a
+-- hidden map and a deleted one leave the same count.
+create or replace function hoard_pins_placed_moved() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid = 'public.map_pins'::regclass and tg_op = 'INSERT' then
+    insert into public.map_pins_placed as n (campaign_id, account_id, placed) values (new.campaign_id, new.owner_id, 1)
+      on conflict (campaign_id, account_id) do update set placed = n.placed + 1;
+  elsif tg_relid = 'public.map_pins'::regclass and tg_op = 'DELETE' then
+    update public.map_pins_placed set placed = greatest(placed - 1, 0)
+     where campaign_id = old.campaign_id and account_id = old.owner_id;
+  elsif tg_relid = 'public.pages'::regclass and tg_op = 'DELETE' then
+    update public.map_pins_placed n
+       set placed = greatest(n.placed - (select count(*) from public.map_pins p
+                                          where p.campaign_id = old.campaign_id and p.page_id = old.id
+                                            and p.owner_id = old.owner_id), 0)
+     where n.campaign_id = old.campaign_id and n.account_id = old.owner_id;
+    return old;
+  else
+    raise exception 'hoard_pins_placed_moved() runs only as the triggers on map_pins and pages'
+      using errcode = 'insufficient_privilege';
+  end if;
+  return null;
+end $$;
+drop trigger if exists map_pins_placed_added on map_pins;
+create trigger map_pins_placed_added after insert on map_pins
+  for each row when (new.owner_id is not null) execute function hoard_pins_placed_moved();
+drop trigger if exists map_pins_placed_removed on map_pins;
+create trigger map_pins_placed_removed after delete on map_pins
+  for each row when (old.owner_id is not null and not hoard_acting_as_owner('public.map_pins'))
+  execute function hoard_pins_placed_moved();
+drop trigger if exists pages_pins_placed_gone on pages;
+create trigger pages_pins_placed_gone before delete on pages
+  for each row when (old.owner_id is not null) execute function hoard_pins_placed_moved();
+
+-- Let them place more pins, a DM's action on a member's row (section 5.6): the count becomes the member's own pins on
+-- the maps they read now, so what they may place next tells a hidden map from a deleted one no more than before. It
+-- deletes nothing and is refused while 3,000 or more of their pins exist, so a seat holds at most 6,000. A DM who
+-- writes, with no preview, for a member of the campaign, under the count's row lock that every placement takes.
+-- Answers true, or false when refused.
+create or replace function hoard_reset_pins_placed(account uuid) returns boolean language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  c uuid := public.hoard_campaign_id();
+begin
+  if not public.hoard_no_preview() or not coalesce(public.hoard_can_write() and public.hoard_role(c) = 'dm', false)
+     or not exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = account) then
+    raise exception 'hoard_reset_pins_placed() takes a member, from a DM who writes' using errcode = 'insufficient_privilege';
+  end if;
+  insert into public.map_pins_placed (campaign_id, account_id) values (c, account) on conflict do nothing;
+  perform 1 from public.map_pins_placed where campaign_id = c and account_id = account for update;
+  if (select count(*) from (select 1 from public.map_pins p where p.campaign_id = c and p.owner_id = account limit 3000) k) >= 3000 then
+    return false;
+  end if;
+  update public.map_pins_placed
+     set placed = (select count(*) from public.map_pins p
+                    where p.campaign_id = c and p.owner_id = account and public.hoard_member_reads_page(account, p.page_id))
+   where campaign_id = c and account_id = account;
+  return true;
+end $$;
+
+alter table map_pins_placed enable row level security;
+drop policy if exists map_pins_placed_read on map_pins_placed;
+create policy map_pins_placed_read on map_pins_placed for select using (
+  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '');
 
 -- The join's term for passed pins (section 7): true while the campaign holds more than 5,000, read after the pass a
 -- freed seat's rejoin runs first, so the join answers 409 campaign_storage. It reads at most 5,001 index rows.
@@ -1477,6 +1571,8 @@ begin
   execute format('revoke all on map_scales, map_pins, map_paths, mark_outside_writes from %I', app);
   execute format('grant select, insert, delete on map_scales, map_pins, map_paths to %I', app);
   execute format('grant select on mark_outside_writes to %I', app);
+  execute format('revoke all on map_pins_placed from %I', app);
+  execute format('grant select on map_pins_placed to %I', app);
   execute format('grant update (ax, ay, bx, by, distance, unit, updated_at) on map_scales to %I', app);
   execute format('grant update (audience, readers, target_id, had_target, label, icon, color, x, y, updated_at) on map_pins to %I', app);
   execute format('grant update (audience, readers, label, color, line, points, updated_at) on map_paths to %I', app);
@@ -1486,14 +1582,15 @@ begin
                            'hoard_marks_affected(uuid[], uuid[], uuid[], uuid[])',
                            'hoard_start_pack(uuid, int, int)', 'hoard_pending_packs()', 'hoard_pack_try(uuid, timestamptz)',
                            'hoard_fail_unused_pack(uuid, timestamptz, interval)',
-                           'hoard_finish_pack(uuid, timestamptz, text, int, bigint, text)', 'hoard_fail_packs_restored()'] loop
+                           'hoard_finish_pack(uuid, timestamptz, text, int, bigint, text)', 'hoard_fail_packs_restored()',
+                           'hoard_reset_pins_placed(uuid)'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
   foreach f in array array['hoard_member_reads_page(uuid, uuid)', 'hoard_dm_reads_pin(uuid)', 'hoard_map_passed_full(uuid)',
                            'hoard_pass_map_pins(uuid, uuid, uuid[], text)', 'hoard_map_pin_columns()', 'hoard_forget_map_reader()',
                            'hoard_note_outside_write()', 'hoard_map_use_moved()', 'hoard_image_is_dms_map(uuid)',
-                           'hoard_image_bytes_moved()', 'hoard_check_readers()'] loop
+                           'hoard_image_bytes_moved()', 'hoard_check_readers()', 'hoard_pins_placed_moved()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
 end $$;
@@ -1699,6 +1796,7 @@ A path of 112 miles: on foot or by wagon, slow 6 days and 2 hours, normal 4 days
 | A pin, path or map that is missing, of another campaign, or unreadable, at any map route | one `404 not_found` |
 | A map with other members' only-me pins, and one with none | the same answers to every member but their owners, the DMs included |
 | A pin's target hidden from its writer, and deleted for good, with another Player still reading the hidden one | the same `target: {gone: true}`, card, writes, confirm words and history for its writer |
-| A map hidden from a member, and deleted, for that member's caps | the same counts and `map_pin_limit`, except that a member who holds over 2,000 own pins on hidden maps can reach the 3,000 ceiling, which counts hidden maps, before the visible caps and so tell that some map of theirs is hidden, not deleted |
+| A map hidden from a member, and deleted, for that member's caps | the same counts and `map_pin_limit`, since the visible caps count only the maps the member reads and the ceiling counts pins placed and not removed by the member, which neither a hiding nor another's deletion moves, before and after a DM's **Let them place more pins** |
+| A member's pins, for a DM's **Let them place more pins** | `409 map_pins_kept` while the member holds 3,000 own pins or more, **Only me** ones included, which tells the DM no more than that, and otherwise `200 {}` |
 | A Player's own pins cap, with other members' pins on the map, and without | the same `map_pin_limit` |
 | A tile of a map a member reads, for two readers | the same bytes and headers |
