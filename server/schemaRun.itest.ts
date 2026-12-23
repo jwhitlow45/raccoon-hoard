@@ -52,6 +52,32 @@ async function one(pool: pg.Pool, sql: string, values: unknown[] = []): Promise<
   return Object.values((await pool.query(sql, values)).rows[0] ?? {})[0];
 }
 
+/** How many sessions in this database wait on an advisory lock, here the run's. */
+async function waitingOnRunLock(pool: pg.Pool): Promise<unknown> {
+  return one(pool, "select count(*)::int from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())");
+}
+
+/**
+ * Another build's run, held open: its connection takes the run's lock and makes `change`, uncommitted, while `fn`
+ * runs. `fn` gets a function that commits it.
+ */
+async function withRunUnderWay(pool: pg.Pool, change: string, fn: (commit: () => Promise<void>) => Promise<void>): Promise<void> {
+  const other = await pool.connect();
+  let open = true;
+  try {
+    await other.query("begin");
+    await other.query("select pg_advisory_xact_lock(hashtext('raccoon-hoard schema'))");
+    await other.query(change);
+    await fn(async () => {
+      await other.query("commit");
+      open = false;
+    });
+  } finally {
+    if (open) await other.query("rollback");
+    other.release();
+  }
+}
+
 describe("the record of the last schema run (docs/design/m2-campaigns.md, section 2, SCHEMA-RERUN-LOCKS)", () => {
   test("a boot records the file and the app role, and a later boot of the same build skips the run, reading the record and server_facts and locking nothing else, so a transaction that holds the campaign tables whole keeps it waiting for nothing", { timeout: 60_000 }, async () => {
     await withDatabase(async (pool) => {
@@ -138,18 +164,16 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
     });
   });
 
-  test("two starts at once that both find the record stale both run the file, one after the other behind the run's lock, and leave one record a third start skips on", { timeout: 60_000 }, async () => {
+  test("two starts at once while the run's lock is held both run the file, one after the other behind it, and leave one record a third start skips on", { timeout: 60_000 }, async () => {
     await withDatabase(async (pool) => {
       await pool.query("drop policy campaigns_read on campaigns");
-      // Holds the run's own lock, so both starts pass their check before either runs.
+      // Holds the run's own lock, so both starts find a run under way and run the file behind it.
       const gate = await pool.connect();
       let runs: Promise<void>[] = [];
       try {
         await gate.query("select pg_advisory_lock(hashtext('raccoon-hoard schema'))");
         runs = [runSchemaOn(pool, TEST_APP_ROLE), runSchemaOn(pool, TEST_APP_ROLE)];
-        await until("both runs wait on the lock", async () =>
-          (await one(pool, "select count(*)::int from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())")) === 2,
-        );
+        await until("both runs wait on the lock", async () => (await waitingOnRunLock(pool)) === 2);
       } finally {
         await gate.query("select pg_advisory_unlock(hashtext('raccoon-hoard schema'))");
         gate.release();
@@ -160,6 +184,49 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
       const record = await lastRun(pool);
       await runSchemaOn(pool, TEST_APP_ROLE);
       assert.deepEqual(await lastRun(pool), record, "the third start skipped the run");
+    });
+  });
+
+  test("a start while another build's run is under way, its work not yet committed, runs the file behind that run rather than skip, so the other file's work doesn't outlast the start", { timeout: 60_000 }, async () => {
+    await withDatabase(async (pool) => {
+      assert.ok(await current(pool), "the record is current before the other run");
+      let start: Promise<void> | undefined;
+      let ended = false;
+      try {
+        // As an older build's file puts back a policy this one changed, the other run drops one this file makes.
+        await withRunUnderWay(pool, "drop policy campaigns_read on campaigns", async (commit) => {
+          start = runSchemaOn(pool, TEST_APP_ROLE).finally(() => {
+            ended = true;
+          });
+          await until("the start waits on the run's lock", async () => (await waitingOnRunLock(pool)) === 1);
+          assert.equal(ended, false, "the start waits for the other run");
+          await commit();
+        });
+      } finally {
+        await start;
+      }
+      assert.equal(await one(pool, "select count(*)::int from pg_policy where polrelid = 'campaigns'::regclass and polname = 'campaigns_read'"), 1, "the start's run came after the other's");
+      assert.ok(await current(pool));
+    });
+  });
+
+  test("a start while a newer build's run raises the database's format, not yet committed, waits for that run and refuses the database", { timeout: 60_000 }, async () => {
+    await withDatabase(async (pool) => {
+      let start: Promise<unknown> | undefined;
+      let refused: unknown;
+      try {
+        await withRunUnderWay(pool, "update server_facts set database_format = 2", async (commit) => {
+          start = runSchemaOn(pool, TEST_APP_ROLE).then(
+            () => null,
+            (err: unknown) => err,
+          );
+          await until("the start waits on the run's lock", async () => (await waitingOnRunLock(pool)) === 1);
+          await commit();
+        });
+      } finally {
+        refused = await start;
+      }
+      assert.match(refused instanceof Error ? refused.message : "no refusal", /set up by a newer Raccoon Hoard \(database format 2\)/);
     });
   });
 

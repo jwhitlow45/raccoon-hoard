@@ -35,30 +35,59 @@ describe("the key of a schema run", () => {
 });
 
 describe("the start's check", () => {
-  test("finds a database with no record or no state function stale, asking nothing more", async () => {
-    const { client, asked } = ownerClient([{ present: false }]);
-    assert.equal(await schemaRunCurrent(client, "k", "hoard_app"), false);
-    assert.equal(asked.length, 1);
+  const TRY = "select pg_try_advisory_lock_shared(hashtext('raccoon-hoard schema')) as free";
+  const UNLOCK = "select pg_advisory_unlock_shared(hashtext('raccoon-hoard schema'))";
+
+  test("tries the lock the file's first statement takes, and a start that finds it taken, a run under way, runs the file, asking nothing more", async () => {
+    assert.ok(FILE.includes("\nselect pg_advisory_xact_lock(hashtext('raccoon-hoard schema'));\n"), "the file's lock is the one the check tries");
+    for (const answer of [[{ free: false }], [{ free: null }], []]) {
+      const { client, asked } = ownerClient(answer);
+      assert.equal(await schemaRunCurrent(client, "k", "hoard_app"), false, JSON.stringify(answer));
+      assert.deepEqual(asked, [[TRY]]);
+    }
   });
 
-  test("compares the record's key and state with the file's key and the catalog's state, in one statement, and takes only a clear yes", async () => {
+  test("finds a database with no record or no state function stale, asking nothing more, and lets the lock go", async () => {
+    const { client, asked } = ownerClient([{ free: true }], [{ present: false }]);
+    assert.equal(await schemaRunCurrent(client, "k", "hoard_app"), false);
+    assert.equal(asked.length, 3);
+    assert.deepEqual(asked[2], [UNLOCK]);
+  });
+
+  test("compares the record's key and state with the file's key and the catalog's state, in one statement after the lock's, and takes only a clear yes", async () => {
     for (const [answer, current] of [
       [[{ current: true }], true],
       [[{ current: false }], false],
       [[{ current: null }], false],
       [[], false],
     ] as const) {
-      const { client, asked } = ownerClient([{ present: true }], [...answer]);
+      const { client, asked } = ownerClient([{ free: true }], [{ present: true }], [...answer]);
       assert.equal(await schemaRunCurrent(client, "k", "hoard_app"), current, JSON.stringify(answer));
-      assert.deepEqual(asked[1], ["select r.file_key = $1 and r.state = public.hoard_schema_state($2) as current from public.schema_last_run r", ["k", "hoard_app"]]);
+      assert.deepEqual(asked[0], [TRY]);
+      assert.deepEqual(asked[2], ["select r.file_key = $1 and r.state = public.hoard_schema_state($2) as current from public.schema_last_run r", ["k", "hoard_app"]]);
+      assert.deepEqual(asked.slice(3), [[UNLOCK]]);
     }
   });
 
+  test("lets the lock go when the check fails, and passes the failure on", async () => {
+    const { client, asked } = ownerClient([{ free: true }]);
+    const query = (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query;
+    Object.assign(client, {
+      query: async (...args: unknown[]) => {
+        if (typeof args[0] === "string" && args[0].includes("to_regclass")) throw Object.assign(new Error("connection lost"), { code: "08006" });
+        return query(...args);
+      },
+    });
+    await assert.rejects(schemaRunCurrent(client, "k", "hoard_app"), /connection lost/);
+    assert.deepEqual(asked, [[TRY], [UNLOCK]]);
+  });
+
   test("a start whose record is current runs nothing more, and sets no setting", async () => {
-    const { client, asked } = ownerClient([{ present: true }], [{ current: true }]);
+    const { client, asked } = ownerClient([{ free: true }], [{ present: true }], [{ current: true }]);
     await runSchema(client, "hoard_app");
-    assert.equal(asked.length, 2);
-    assert.deepEqual(asked[1]?.[1], [schemaKey("hoard_app", FILE), "hoard_app"]);
+    assert.equal(asked.length, 4);
+    assert.deepEqual(asked[2]?.[1], [schemaKey("hoard_app", FILE), "hoard_app"]);
+    assert.deepEqual(asked[3], [UNLOCK]);
   });
 });
 

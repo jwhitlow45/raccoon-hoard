@@ -8,7 +8,7 @@ import pg from "pg";
 import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, checkAppRole, HARMLESS_SETTINGS, PINNED_SETTINGS, runSchema, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 import { schemaKey } from "./schemaRun.ts";
 
-/** An owner's connection that answers the version check as `version` and records every other query. */
+/** An owner's connection that answers the version check as `version`, finds the run's lock free and records every other query. */
 function ownerClient(version = { num: "170011", version: "17.11" }) {
   const asked: unknown[] = [];
   const client = new EventEmitter();
@@ -16,7 +16,7 @@ function ownerClient(version = { num: "170011", version: "17.11" }) {
     query: async (...args: unknown[]) => {
       if (typeof args[0] === "string" && args[0].includes("server_version_num")) return { rows: [version] };
       asked.push(args);
-      return { rows: [] };
+      return { rows: typeof args[0] === "string" && args[0].includes("pg_try_advisory_lock_shared") ? [{ free: true }] : [] };
     },
   });
   return { client, asked };
@@ -28,7 +28,9 @@ describe("runSchema", () => {
     await runSchema(client as unknown as pg.ClientBase, "hoard_app");
     const file = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
     assert.deepEqual(asked, [
+      ["select pg_try_advisory_lock_shared(hashtext('raccoon-hoard schema')) as free"],
       ["select to_regclass('public.schema_last_run') is not null and to_regprocedure('public.hoard_schema_state(text)') is not null as present"],
+      ["select pg_advisory_unlock_shared(hashtext('raccoon-hoard schema'))"],
       ["select set_config('hoard.app_role', $1, false), set_config('hoard.schema_key', $2, false)", ["hoard_app", schemaKey("hoard_app", file)]],
       [{ text: file, query_timeout: SCHEMA_QUERY_MS }],
       ["select set_config('hoard.schema_key', '', false)"],

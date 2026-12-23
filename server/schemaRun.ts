@@ -18,9 +18,10 @@ import type pg from "pg";
  * back. A newer or older file, another app role, a database restored from
  * an older backup and anything changed by hand since, a policy, a grant, a
  * column's compression or storage, a setting stored on the app's role or a
- * flag in server_facts, each run the file again. Two starts at once may
- * both find no match and both run it, one after the other behind the run's
- * lock, as before.
+ * flag in server_facts, each run the file again. A start that finds another
+ * run under way, holding the run's lock, runs the file whole behind it, as
+ * every start did before the record, since that run may be another build's
+ * file or may raise the database's format.
  */
 
 /** The key of a run: the app role's name, which the file's grants and checks name, and the file. */
@@ -28,22 +29,39 @@ export function schemaKey(appRole: string, sql: string): string {
   return createHash("sha256").update(appRole).update("\0").update(sql).digest("hex");
 }
 
+/** The lock db/schema.sql's first statement takes, which a run holds until it commits. */
+const RUN_LOCK = "hashtext('raccoon-hoard schema')";
+
 /**
  * True when the last whole run recorded this key and the catalog is still as
  * that run left it. Reads only the record, server_facts and the catalog.
  * The record and the state are read in one statement, so they come from one
  * snapshot.
+ *
+ * A run that has yet to commit holds the run's lock, and a check beside it
+ * would read the record and the catalog from before it, then skip while that
+ * run goes on to commit another build's file. So the check first tries the
+ * lock, shared, in a statement of its own, and a start that finds it taken
+ * runs the file, which waits for that run. Once the lock is taken, the next
+ * statement's snapshot is newer, so it sees every run committed before.
  */
 export async function schemaRunCurrent(owner: pg.ClientBase, key: string, appRole: string): Promise<boolean> {
-  const present = await owner.query<{ present: boolean }>(
-    "select to_regclass('public.schema_last_run') is not null and to_regprocedure('public.hoard_schema_state(text)') is not null as present",
-  );
-  if (present.rows[0]?.present !== true) return false;
-  const { rows } = await owner.query<{ current: boolean }>(
-    "select r.file_key = $1 and r.state = public.hoard_schema_state($2) as current from public.schema_last_run r",
-    [key, appRole],
-  );
-  return rows[0]?.current === true;
+  const lock = await owner.query<{ free: boolean }>(`select pg_try_advisory_lock_shared(${RUN_LOCK}) as free`);
+  if (lock.rows[0]?.free !== true) return false;
+  try {
+    const present = await owner.query<{ present: boolean }>(
+      "select to_regclass('public.schema_last_run') is not null and to_regprocedure('public.hoard_schema_state(text)') is not null as present",
+    );
+    if (present.rows[0]?.present !== true) return false;
+    const { rows } = await owner.query<{ current: boolean }>(
+      "select r.file_key = $1 and r.state = public.hoard_schema_state($2) as current from public.schema_last_run r",
+      [key, appRole],
+    );
+    return rows[0]?.current === true;
+  } finally {
+    // A session's advisory lock outlives its transactions, so it is let go here, or every later run would wait on it.
+    await owner.query(`select pg_advisory_unlock_shared(${RUN_LOCK})`);
+  }
 }
 
 /**
