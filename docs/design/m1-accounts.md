@@ -111,7 +111,7 @@ Every route is under `/api/` and answers `Cache-Control: no-store`. Every route 
 | `GET /api/config` | anyone | `{signup: "open" \| "invite" \| "closed", email, turnstileSiteKey}` | |
 | `GET /api/account` | session | `{account}`: `{id, email, displayName, emailConfirmed}`, with `emailConfirmed` null without email | |
 | `POST /api/sign-in` | anyone | `{email, password, turnstileToken?}`, then `200 {account}` and the cookie | `signin:try`, `signin:ok`, `signin:ip`, `signin:addr` |
-| `DELETE /api/session` | session | `204`, the cookie cleared, `Clear-Site-Data: "cache", "storage"` | |
+| `DELETE /api/session` | session | `204`, or `200 {linked: true}` for an account linked at the sign-in provider ([sso.md](sso.md#4-routes)), the cookie cleared, `Clear-Site-Data: "cache", "storage"` | |
 | `POST /api/sign-up-invites/check` | anyone | `{invite}`, then `204` or `410 invite_gone` | |
 | `POST /api/email-links/check` | link holder | `{token, purpose}`, then `200 {email, invite}` or `410 link_gone` or `410 invite_gone` | |
 | `POST /api/sign-up` | anyone, email | `{email, invite?, turnstileToken?}`, then `202 {}` | `mail:ip`, `mail:invite` with an invite, `signup:*` without one |

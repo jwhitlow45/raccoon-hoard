@@ -48,6 +48,11 @@ export function setTripCookie(reply: FastifyReply, config: Pick<Config, "product
   reply.setCookie(tripCookieName(config), token, { ...attributes(config), maxAge: TRIP_SECONDS });
 }
 
+/** Has the browser drop its trip's cookie, for a device that signed out or deleted its account. */
+export function clearTripCookie(reply: FastifyReply, config: Pick<Config, "production">): void {
+  reply.clearCookie(tripCookieName(config), attributes(config));
+}
+
 /** The token of the trip this browser is on, or null. */
 export function tripToken(req: Pick<FastifyRequest, "cookies">, config: Pick<Config, "production">): string | null {
   const token = req.cookies[tripCookieName(config)];
@@ -139,6 +144,11 @@ export async function readQuestion(q: Queryable, token: string): Promise<{ trip:
 export async function useQuestion(tx: Queryable, token: string): Promise<boolean> {
   const { rowCount } = await tx.query("delete from sso_flows where token_hash = $1 and subject is not null", [sha256(token)]);
   return rowCount === 1;
+}
+
+/** Ends the trip with this token, or the question it waits with. A trip to sign in belongs to no session, so none ends with one. */
+export async function dropTrip(q: Queryable, token: string | null): Promise<void> {
+  if (token !== null) await q.query("delete from sso_flows where token_hash = $1", [sha256(token)]);
 }
 
 /** Deletes trips nobody finished, and questions nobody answered. */

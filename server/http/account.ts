@@ -1,5 +1,5 @@
-import type { FastifyInstance } from "fastify";
-import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type Account } from "#shared/accounts.ts";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type Account, type SignedOut } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { emailInUse, readAccount, setDisplayName, setEmail } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
@@ -16,6 +16,8 @@ import { withScope } from "../campaigns/scope.ts";
 import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../mail/budgets.ts";
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
 import { noteDeletedAccount } from "../restore.ts";
+import { linkOf } from "../sso/identities.ts";
+import { clearTripCookie, dropTrip, tripToken } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** Sent with every sign-out, so the browser drops what it cached and stored for the account. */
@@ -45,6 +47,17 @@ function onlyDmRefusal(campaigns: OnlyDmCampaign[]): HttpError {
  */
 export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
+
+  /**
+   * Has the browser drop everything of the account that leaves it: the
+   * session, what it stored, and a trip to the sign-in provider, whose
+   * return in another tab would sign the last person in again.
+   */
+  function clearDevice(req: FastifyRequest, reply: FastifyReply): void {
+    sessions.clearCookie(reply);
+    if (config.sso !== null || tripToken(req, config) !== null) clearTripCookie(reply, config);
+    reply.header("clear-site-data", CLEAR_SITE_DATA);
+  }
 
   await app.register(async (r) => {
     r.get("/api/account", async (req, reply): Promise<{ account: Account; sessionId: string }> => {
@@ -181,6 +194,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
           withScope(pool, account, async (tx) => {
             const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, by));
             await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
+            await dropTrip(tx, tripToken(req, config));
             return locked;
           }),
         );
@@ -204,8 +218,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       // The files of its own images, which the deletion queued, go to the image trash, read from the queue now that the
       // deletion committed (docs/design/m4b-images.md, section 5.10).
       deps.imageCleanup.moveAfter(campaigns);
-      sessions.clearCookie(reply);
-      reply.header("clear-site-data", CLEAR_SITE_DATA);
+      clearDevice(req, reply);
       return reply.code(204).send();
     });
 
@@ -214,17 +227,23 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // elsewhere still clears its cookie and its stored data. A token a
     // password change replaced in the last 2 minutes still ends its
     // session here, and only here (D-261129-40), for a tab that read the
-    // cookie before another tab's change answered.
-    r.delete("/api/session", async (req, reply) => {
+    // cookie before another tab's change answered. An account linked at
+    // the sign-in provider is told so, since the provider's own session
+    // goes on and the page warns whoever is next.
+    r.delete("/api/session", async (req, reply): Promise<SignedOut | undefined> => {
       const row = await sessions.signOutTarget(req);
-      if (row) {
-        await withTx(pool, async (tx) => {
+      const trip = tripToken(req, config);
+      const linked = (row !== null || trip !== null) && (await withTx(pool, async (tx) => {
+        const link = row && config.sso ? await linkOf(tx, row.accountId, config.sso.issuer) : null;
+        if (row) {
           const ended = await endSessions(tx, row.accountId, { one: row.id }, "sign_out", req.log);
           if (ended.length > 0) afterCommit(tx, () => req.log.info({ accountId: row.accountId, sessionId: row.id }, "signed out"));
-        });
-      }
-      sessions.clearCookie(reply);
-      reply.header("clear-site-data", CLEAR_SITE_DATA);
+        }
+        await dropTrip(tx, trip);
+        return link !== null;
+      }));
+      clearDevice(req, reply);
+      if (linked) return { linked };
       return reply.code(204).send();
     });
   });

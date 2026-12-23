@@ -74,7 +74,7 @@ Every trip has the same three steps, whatever it is for.
 2. **Return.** The provider sends the browser to `GET /api/sso/callback`. This route reads no cookie and no row and asks the provider nothing. It answers `303` to `/sso`, with `code`, `state`, `iss` and `error` in the fragment. The code in its query buys nothing without the verifier.
 3. **Finish.** The page at `/sso` takes the fragment out of the address before it draws, as it does an invite's, and sends it in `POST /api/sso/finish`. That is a same-origin request, so it carries the session cookie, which the return itself did not, passes the cross-site check, and carries the flow cookie. The server compares `state`, deletes the row as it reads it, and only then exchanges the code. It takes only a trip under way, so a second finish leaves a waiting question alone.
 
-So a link to the callback made by somebody else reaches a page whose browser has no matching flow cookie, and nothing happens. The flow cookie is `__Host-hoard-sso` (`hoard-sso` in development), `Secure`, `HttpOnly` and `SameSite=Strict`, and lives 10 minutes. No cookie of Hoard's needs to be `Lax`, since none is read on the return (D-261223-501). No answer clears it: without its row the token is worth nothing, a new trip replaces it, and a late answer to an old tab could otherwise take a newer tab's.
+So a link to the callback made by somebody else reaches a page whose browser has no matching flow cookie, and nothing happens. The flow cookie is `__Host-hoard-sso` (`hoard-sso` in development), `Secure`, `HttpOnly` and `SameSite=Strict`, and lives 10 minutes. No cookie of Hoard's needs to be `Lax`, since none is read on the return (D-261223-501). No answer of a trip clears it: without its row the token is worth nothing, a new trip replaces it, and a late answer to an old tab could otherwise take a newer tab's. **Sign out** and **Delete account** delete the row and clear the cookie, whether they found a session or not, since a trip to sign in belongs to none, and its return in another tab would sign the last person in again.
 
 **The question.** The finish of a link, or of a sign-in by an identity nobody has linked, binds nothing (D-261223-508). It puts the trip's row back with whom the provider named, for the rest of its 10 minutes, and `/sso` asks. `POST /api/sso/answer` acts on the question the page showed, and on no other:
 
@@ -140,6 +140,7 @@ With a provider that sends no `auth_time`, an account with no password needs one
 | `POST /api/sso/answer` with `state` and `{answer: "link"}`, `{answer: "new", displayName}` with an invite and `turnstileToken` as sign-up takes them, or `{answer: "cancel"}` | flow cookie, and for a link its session | `200 {kind: "link"}`, `200 {kind: "sign_in", account, campaignId}` or `204` |
 | `GET /api/account/sso` | session | `{link: {label, linkedAt} \| null, confirmed}`, the change this browser holds a proof for, or null |
 | `DELETE /api/account/sso` `{password}` | session, password | `204`, `409 sso_only_way_in` |
+| `DELETE /api/session` | nothing | ends the browser's trip too. `204`, or `200 {linked: true}` when the account it signed out is linked at this provider |
 
 Every `/api/sso` route answers `404 not_found` when no provider is set. A finish or an answer with no flow cookie, a wrong `state`, a row that is used, unknown, old or of another kind, another session or a moved epoch answers one code, `400 sso_expired`. `access_denied` answers `400 sso_cancelled`, and everything else that goes wrong with the provider `400 sso_failed`.
 
@@ -178,7 +179,7 @@ A provider on this host or the local network also needs an accept rule ahead of 
 | The provider's operator | Can enter every linked account and confirm its changes, as operations.md says |
 | A `sub` that is a username, or is used again after the provider is rebuilt | Its next holder gets the account. operations.md asks for a stable one and gives the statement that drops every link |
 | An open provider, such as Google, fills the server with accounts | `OIDC_AUTO_CREATE` is off by default, `signup-mode closed` stops it, open sign-up's daily budgets apply, and operations.md says to limit the client first |
-| **Sign out** on a shared computer | The provider's own session stays, so one tap signs in again, and the page says so |
+| **Sign out** on a shared computer | Ends the browser's trip and its question, so nothing under way signs the last person in. The provider's own session stays, so one tap signs in again, and the page says so |
 | The provider is down, or somebody is removed there | Passwords keep working unless turned off. Hoard sessions last until they end here, and `sign-out <email>` ends them |
 | A restore of an older backup | Brings back links removed since, as `finish-restore` says |
 

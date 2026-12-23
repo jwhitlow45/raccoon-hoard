@@ -333,6 +333,9 @@ export type SsoAnswered = { kind: "sign_in"; account: Account; campaignId?: stri
 /** `GET /api/account/sso`: whom the account is linked to at the provider, by the name the provider gives them, and the change this browser has a fresh sign-in for. */
 export type AccountSso = { link: { label: string; linkedAt: string } | null; confirmed: SensitiveChange | null };
 
+/** What **Sign out** answers for an account linked at the provider, whose own session goes on. For any other it answers `204`. */
+export type SignedOut = { linked: true };
+
 export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;
 export type SignUpInput = z.input<typeof SignUpBody>;

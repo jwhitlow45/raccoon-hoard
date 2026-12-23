@@ -632,10 +632,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([sessions.ts](../server/http/sessions.ts),
   [tests](../server/http/accountChanges.itest.ts)).
 - Sign out deletes the session on the server, clears the cookie and sends
-  `Clear-Site-Data: "cache", "storage"`. It answers the same for a device
+  `Clear-Site-Data: "cache", "storage"`. It does the same for a device
   whose session already ended, so that device still clears its data
   ([account.ts](../server/http/account.ts),
-  [tests](../server/auth/sessions.itest.ts)).
+  [tests](../server/auth/sessions.itest.ts)). It also ends a trip to the
+  sign-in provider that the browser is on, as deleting the account does,
+  since its return in another tab would sign the last person in again
+  ([tests](../server/http/sso.itest.ts)).
 - Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,
   since any of them can carry campaign content or account data
   ([app.ts](../server/app.ts), [tests](../server/auth/http.test.ts)).

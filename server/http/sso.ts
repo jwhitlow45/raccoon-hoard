@@ -20,9 +20,9 @@ import { expired, ssoLinks } from "./ssoLinks.ts";
  * from the app's own page. An identity nobody here is linked to binds
  * nothing by itself: the page asks its person, and the answer acts.
  *
- * No answer clears the trip's cookie. Once its row is gone the token is
- * worth nothing, and a late answer to an old tab would otherwise take the
- * cookie of a newer tab's trip.
+ * No answer here clears the trip's cookie. Once its row is gone the token
+ * is worth nothing, and a late answer to an old tab would otherwise take
+ * the cookie of a newer tab's trip. A sign-out clears both (account.ts).
  *
  * Registered only on a server with a provider, so without one each path
  * answers `404 not_found` as any other unknown one.

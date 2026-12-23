@@ -4,11 +4,13 @@ import { after, before, beforeEach, describe, mock, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
+import type { SsoFinished } from "#shared/accounts.ts";
 import { buildApp } from "../app.ts";
 import { limitKey, SIGNIN_OK, SSO_FINISH, SSO_FINISH_BURST, SSO_START } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { startOidcProvider, type OidcProvider } from "../fixtures/oidcProvider.ts";
+import { call } from "../fixtures/ssoBench.ts";
 import { answerTrip, finishTrip, followReturn, linkIdentity, ssoConfig, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
 import { accountWithPassword, emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { ANSWER_MAX_BYTES } from "../sso/providerWay.ts";
@@ -83,7 +85,7 @@ async function trip(opts: Parameters<typeof tripTo>[2] = {}, on = app): ReturnTy
 
 const code = (res: LightMyRequestResponse): string => `${res.statusCode} ${res.json<{ error: string }>().error}`;
 const sessionOf = (res: LightMyRequestResponse): string | undefined => res.cookies.find((c) => c.name === "hoard")?.value;
-/** Whether an answer touches the trip's cookie, which only a start may, or a late answer would take a newer tab's. */
+/** Whether an answer touches the trip's cookie, which only a start and a sign-out may, or a late answer would take a newer tab's. */
 const setsTrip = (res: LightMyRequestResponse): boolean => res.cookies.some((c) => c.name === "hoard-sso");
 
 async function count(sql: string, values: unknown[] = []): Promise<number> {
@@ -351,6 +353,65 @@ describe("the trip", () => {
     assert.ok((await pruneTrips(pool)) >= 1);
     assert.equal(await count("sso_flows where token_hash = $1", [sha256(old.token)]), 0);
     assert.equal(await count("sso_flows where token_hash = $1", [sha256(live.token)]), 1);
+  });
+});
+
+describe("a device that signs out", () => {
+  const ended = (res: LightMyRequestResponse): boolean => res.cookies.some((c) => c.name === "hoard-sso" && c.value === "" && c.maxAge === 0);
+  const device = async (account: string): Promise<string> => {
+    const session = randomToken();
+    canaries.push(session);
+    await owner.query("insert into auth_sessions (id, user_id, token_hash, device_label, expires_at) values ($1, $2, $3, 'Test', now() + interval '100 days')", [randomUUID(), account, sha256(session)]);
+    return session;
+  };
+  const leave = (url: string, cookies: Record<string, string>, body?: unknown, on = app) => call(on, "DELETE", url, { cookies, body });
+
+  test("ends the trip its browser is on, with a session or none, so a return in another tab signs nobody in", async () => {
+    const id = await linked();
+    const other = await insertAccount(owner);
+    for (const session of [await device(other), randomToken(), undefined]) {
+      const [mine, theirs] = [await trip(), await trip()];
+      const out = await leave("/api/session", { "hoard-sso": mine.token, ...(session === undefined ? {} : { hoard: session }) });
+      assert.equal(out.statusCode, 204);
+      assert.ok(ended(out), "the browser drops the trip's cookie beside its session's");
+      assert.equal(code(await finishTrip(app, mine)), "400 sso_expired");
+      assert.equal(await sessionsOf(id), 0);
+      assert.equal((await finishTrip(app, theirs)).statusCode, 200, "another browser's trip goes on");
+      await owner.query("delete from auth_sessions where user_id = $1", [id]);
+    }
+  });
+
+  test("ends the question its browser was asked, which a yes in another tab then finds gone", async () => {
+    const asked = await trip();
+    assert.equal((await finishTrip(app, asked)).json<SsoFinished>().kind, "ask_new");
+    await leave("/api/session", { "hoard-sso": asked.token });
+    assert.equal(code(await answerTrip(app, asked, { answer: "new", displayName: "Bree" })), "400 sso_expired");
+    assert.equal(await count("sso_flows where token_hash = $1", [sha256(asked.token)]), 0);
+  });
+
+  test("by deleting its account ends it too", async () => {
+    const id = await accountWithPassword(owner, hasher, { email: `canary-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD });
+    const [mine, session] = [await trip(), await device(id)];
+    const refused = await leave("/api/account", { hoard: session, "hoard-sso": mine.token }, { password: "wrong-lantern-maple-harbor-kettle" });
+    assert.equal(code(refused), "403 wrong_password");
+    assert.equal(ended(refused), false);
+    const gone = await leave("/api/account", { hoard: session, "hoard-sso": mine.token }, { password: PASSWORD });
+    assert.equal(gone.statusCode, 204);
+    assert.ok(ended(gone));
+    assert.equal(code(await finishTrip(app, mine)), "400 sso_expired");
+  });
+
+  test("is told whether its account is linked at the provider, whose own session goes on", async () => {
+    const id = await linked();
+    const out = await leave("/api/session", { hoard: await device(id) });
+    assert.equal(out.statusCode, 200);
+    assert.deepEqual(out.json(), { linked: true });
+    assert.equal(await sessionsOf(id), 0);
+
+    const again = await device(id);
+    await owner.query("update sso_identities set issuer = 'https://earlier.example.com' where user_id = $1", [id]);
+    assert.equal((await leave("/api/session", { hoard: again })).statusCode, 204, "a link at an earlier provider says nothing of this one");
+    assert.equal((await leave("/api/session", { hoard: again })).statusCode, 204, "nor does a session that is over");
   });
 });
 
