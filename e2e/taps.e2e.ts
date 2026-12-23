@@ -5,7 +5,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 
@@ -322,6 +322,36 @@ describe("invites", () => {
         const viewer = page.getByRole("button", { name: "Viewer", exact: true });
         await pressSpot(page, size, await spotOf(viewer));
         await waitFor("Viewer chosen", async () => (await viewer.getAttribute("aria-pressed")) === "true" || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+describe("signed-in devices", () => {
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on a device's Sign out signs that one out and never another, at ${size.width} px`, async () => {
+      const account = await signedUpAccount(server, { displayName: "Bree" });
+      await clearLoopbackLimits();
+      for (let i = 0; i < 4; i++) await signInCookie(server, account);
+      const { context, page, asked } = await open(size, "/account", account);
+      try {
+        const devices = page.getByRole("region", { name: "Signed-in devices" });
+        const outs = devices.getByRole("button", { name: /^Sign out .+, last used / });
+        await waitFor("four other devices", async () => (await outs.count()) === 4 || null);
+        // The first, whose place the next one takes, then the last, which leaves its own to what stands under the list.
+        await holdClock(page);
+        for (const [which, left] of [["first", 3], ["last", 2]] as const) {
+          await pastDoubleTap(page);
+          const spot = await spotOf(outs[which]());
+          await pressSpot(page, size, spot);
+          await waitFor(`${left} other devices`, async () => (await outs.count()) === left || null);
+          await pressSpot(page, size, spot);
+          await sleep(300);
+          assert.equal(asked.length, 4 - left, asked.join());
+          assert.equal(await outs.count(), left);
+        }
       } finally {
         await context.close();
       }

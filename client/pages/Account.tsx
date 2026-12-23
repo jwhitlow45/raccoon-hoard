@@ -5,6 +5,7 @@ import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
 import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOutOthers } from "../lib/api.ts";
@@ -386,11 +387,13 @@ function DevicesCard({ version }: { version: number }) {
   }
 
   const others = devices?.filter((d) => !d.current) ?? [];
+  // A device signed out leaves its place to the next one's **Sign out**, or on a phone to **Sign out all other devices**.
+  const guard = usePressGuard(devices?.map((d) => d.id) ?? []);
   return (
     <Card id="account-devices" title="Signed-in devices">
       {devices === null && message === null && <p style={muted}>Loading your devices…</p>}
       {devices && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+        <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
           {devices.map((d, i) => (
             <li key={d.id} style={{ display: "flex", alignItems: "center", gap: gap.within, ...cardRow(i, devices.length) }}>
               <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
@@ -407,7 +410,7 @@ function DevicesCard({ version }: { version: number }) {
         </ul>
       )}
       {others.length > 0 && (
-        <Button aria-busy={busy === "others" || undefined} onClick={() => void act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
+        <Button {...guard} aria-busy={busy === "others" || undefined} onClick={() => void act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
           Sign out all other devices
         </Button>
       )}
