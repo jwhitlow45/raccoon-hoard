@@ -10,7 +10,7 @@ import { budgetSpent, limitIp, limitKey } from "../auth/budgets.ts";
 import { enforce, enforceNamed, HttpError, parseBody, requireBoundSession, requireSession } from "../auth/http.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
-import { endSessions } from "../auth/sessions.ts";
+import { afterRotation, endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
 import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
@@ -131,6 +131,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
         return { row, account };
       });
       sessions.setCookie(reply, changed.row.token);
+      afterRotation(reply, changed.row.id);
       return { account: changed.account };
     });
 

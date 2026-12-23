@@ -30,8 +30,14 @@ export type Seat = {
   ended: boolean;
   /** Called when the seat is ended, once its socket exists. */
   onEnded: (() => void) | null;
-  /** Told the member's role, read again when the campaign's membership changes and the member is still one. */
-  onRole: ((role: Role) => void) | null;
+  /**
+   * The member's role, kept on the seat from the upgrade's last read, so a
+   * recheck that lands before the socket opens is not lost, and the socket
+   * reads it here (D-261223-111).
+   */
+  role: Role | null;
+  /** How many membership reads have set `role`, by when they began: an older read never replaces a newer one's role. */
+  roleRead: number;
 };
 
 export class SeatRegistry {
@@ -73,7 +79,7 @@ export class SeatRegistry {
   /** Takes a seat when one fits, else null. */
   take(fields: { session: string; account: string; campaign: string; address: string }): Seat | null {
     if (!this.fits(fields.session, fields.address, fields.account)) return null;
-    const seat: Seat = { ...fields, ended: false, onEnded: null, onRole: null };
+    const seat: Seat = { ...fields, ended: false, onEnded: null, role: null, roleRead: 0 };
     this.#total++;
     add(this.#bySession, seat.session, seat);
     add(this.#byCampaign, seat.campaign, seat);

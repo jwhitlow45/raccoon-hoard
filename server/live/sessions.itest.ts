@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import pg from "pg";
 import fc from "fast-check";
 import WebSocket from "ws";
 import { runSettings } from "#core/testing/property.ts";
 import { CLOSE, livePath } from "#shared/live/limits.ts";
 import { buildApp } from "../app.ts";
-import { endSessions } from "../auth/sessions.ts";
+import { afterRotation, endSessions, onSessionsEnded } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
@@ -48,8 +49,9 @@ const hasher = new TestHasher();
  * The test pauses a read of the session it names here: the `at`th since it
  * set this (the upgrade's last read when not given), until it resolves
  * `resume`. With `afterQuery`, the read runs first and its answer is held.
+ * With `fail`, the read fails at once instead, as a lost connection would.
  */
-let pauseRead: { session: string; at?: number; afterQuery?: boolean; reached: () => void; resume: Promise<void> } | null = null;
+let pauseRead: { session: string; at?: number; afterQuery?: boolean; fail?: boolean; reached: () => void; resume: Promise<void> } | null = null;
 /** Per session, the transactions that read it while a pause named it and have since ended. */
 const readsEnded = new Map<string, number>();
 
@@ -92,6 +94,10 @@ function pausing(inner: pg.Pool): pg.Pool {
               const n = (reads.get(pause) ?? 0) + 1;
               reads.set(pause, n);
               const held = n === (pause.at ?? 2);
+              if (held && pause.fail) {
+                pause.reached();
+                throw new Error("the test failed this read");
+              }
               if (held && !pause.afterQuery) {
                 pause.reached();
                 await pause.resume;
@@ -165,7 +171,20 @@ async function call(method: "POST" | "DELETE", url: string, session: TestSession
 
 /** Closed 4001, as the hook does right after the commit. */
 async function endedNow(s: TestSocket): Promise<void> {
-  assert.equal((await s.closed).code, CLOSE.ended);
+  assert.equal((await within(s.closed, "the socket's close")).code, CLOSE.ended);
+}
+
+/** `promise`, or a failure naming `what` after `ms`, so a close that never comes fails its test instead of holding the file open. */
+async function within<T>(promise: Promise<T>, what: string, ms = 5_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Still open, and still answering. */
@@ -307,6 +326,73 @@ describe("a session that ends closes its sockets right after its commit", () => 
   });
 });
 
+describe("a password change gives the session a new token, and the old one's sockets end", () => {
+  /** The password change through the route, answering the new cookie. */
+  async function changePassword(p: Person): Promise<TestSession> {
+    const res = await app.inject({ method: "POST", url: "/api/account/password", headers: { ...SAME_ORIGIN, cookie: p.session.cookie }, payload: JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD }) });
+    assert.equal(res.statusCode, 200, res.body);
+    const token = res.cookies.find((c) => c.name === "hoard")!.value;
+    return { ...p.session, token, cookie: `hoard=${token}` };
+  }
+
+  test("a rotation before the upgrade: the old cookie is refused 401 and the new one opens", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    const renewed = await changePassword(p);
+    assert.deepEqual(await refusedUpgrade({ port, campaign, cookie: p.session.cookie, headers: { "cf-connecting-ip": freshIp() } }), { status: 401, error: "no_session" });
+    const s = await socket(renewed, campaign);
+    await stillOpen(s);
+    s.ws.close();
+    await s.closed;
+  });
+
+  test("a rotation between the upgrade's reads: the last read compares the token itself and refuses the old cookie", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    let reached!: () => void;
+    const atRead = new Promise<void>((resolve) => (reached = resolve));
+    let resume!: () => void;
+    pauseRead = { session: p.session.id, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
+    const upgrade = refusedUpgrade({ port, campaign, cookie: p.session.cookie, headers: { "cf-connecting-ip": freshIp() } });
+    await atRead;
+    // As the owner, so no hook ends the seat: the last read alone must see the new token.
+    await owner.query("update auth_sessions set token_hash = $2 where id = $1", [p.session.id, Buffer.alloc(32, 7)]);
+    resume();
+    assert.deepEqual(await upgrade, { status: 401, error: "no_session" });
+    pauseRead = null;
+    await until("the seat is free", () => liveOf(app).registry.sessionCount(p.session.id) === 0);
+  });
+
+  test("a rotation after the socket opened: it closes 4001 once the reply with the new cookie is sent, and the new cookie opens again", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    const old = await socket(p.session, campaign);
+    const renewed = await changePassword(p);
+    await endedNow(old);
+    const s = await socket(renewed, campaign);
+    await stillOpen(s);
+    s.ws.close();
+    await s.closed;
+  });
+
+  test("the rotated session's sockets wait for the reply: nothing is heard before its response closes, and the session is named once after", () => {
+    const heard: string[][] = [];
+    const stop = onSessionsEnded((ids) => heard.push([...ids]));
+    try {
+      const raw = new EventEmitter();
+      afterRotation({ raw } as unknown as FastifyReply, "a-session");
+      assert.deepEqual(heard, [], "not at the commit");
+      raw.emit("finish");
+      assert.deepEqual(heard, [], "not before the response closes");
+      raw.emit("close");
+      raw.emit("close");
+      assert.deepEqual(heard, [["a-session"]]);
+    } finally {
+      stop();
+    }
+  });
+});
+
 describe("a change of membership reads the named members again", () => {
   async function party() {
     const dm = await person();
@@ -374,6 +460,52 @@ describe("a change of membership reads the named members again", () => {
     );
     await stillOpen(playerSocket);
     for (const s of [dmSocket, playerSocket]) s.ws.close();
+  });
+
+  test("an admission's read that answers after a newer recheck never replaces the recheck's role", async () => {
+    const dm = await person();
+    const player = await person();
+    const campaign = await seedCampaign(owner, [
+      [dm.account, "dm"],
+      [player.account, "player"],
+    ]);
+    let reached!: () => void;
+    const atRead = new Promise<void>((resolve) => (reached = resolve));
+    let resume!: () => void;
+    // The upgrade's last read runs, reading `player`, and its answer is held while the role changes and its recheck applies.
+    pauseRead = { session: player.session.id, afterQuery: true, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
+    const opening = socket(player.session, campaign);
+    await atRead;
+    const ended = readsEnded.get(player.session.id) ?? 0;
+    assert.equal(await call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm.session, { role: "viewer" }), 200);
+    await until("the recheck's read", () => (readsEnded.get(player.session.id) ?? 0) > ended);
+    await new Promise((resolve) => setImmediate(resolve));
+    resume();
+    const s = await opening;
+    pauseRead = null;
+    assert.deepEqual(
+      [...liveOf(app).sockets].filter((x) => x.account === player.account).map((x) => x.role),
+      ["viewer"],
+    );
+    s.ws.close();
+    await s.closed;
+  });
+
+  test("a recheck whose read fails ends the seats it was reading, logs the failure, and leaves others' open", async () => {
+    const { dm, player, campaign, dmSocket, playerSocket } = await party();
+    let reached!: () => void;
+    const failed = new Promise<void>((resolve) => (reached = resolve));
+    pauseRead = { session: player.session.id, at: 1, fail: true, reached, resume: Promise.resolve() };
+    assert.equal(await call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm.session, { role: "viewer" }), 200);
+    await failed;
+    await endedNow(playerSocket);
+    pauseRead = null;
+    assert.ok(log.entries().some((e) => e.msg === "membership recheck failed" && e.campaignId === campaign));
+    await stillOpen(dmSocket);
+    // A member who still is one connects again.
+    const again = await socket(player.session, campaign);
+    await stillOpen(again);
+    for (const s of [dmSocket, again]) s.ws.close();
   });
 
   test("an archive keeps every socket open", async () => {

@@ -143,7 +143,8 @@ type SessionsEndedListener = (sessionIds: readonly string[]) => void;
 const endedListeners = new Set<SessionsEndedListener>();
 
 /**
- * Hears each end of sessions once it commits, with their IDs, until the
+ * Hears each end of sessions once it commits, and each rotated session
+ * once its reply is sent (afterRotation()), with their IDs, until the
  * function it returns is called. The live socket closes their sockets
  * there, right after the commit, with no hold (docs/design/m5-coediting.md,
  * section 5.9, D-261222-14). The admin command's `sign-out` runs in a
@@ -152,6 +153,20 @@ const endedListeners = new Set<SessionsEndedListener>();
 export function onSessionsEnded(listener: SessionsEndedListener): () => void {
   endedListeners.add(listener);
   return () => endedListeners.delete(listener);
+}
+
+/**
+ * After a rotation commits, has the sockets of the rotated session close
+ * once the reply that carries the new cookie is sent, or its connection is
+ * lost (docs/design/m5-coediting.md, section 5.9, D-261223-110): a socket
+ * opened with the old token, a stolen copy's too, then ends, and the
+ * device's own tabs, closed only once the new cookie has reached them, ask
+ * again with it. The session itself goes on, so no `sessions ended` line.
+ */
+export function afterRotation(reply: FastifyReply, sessionId: string): void {
+  reply.raw.once("close", () => {
+    for (const listener of endedListeners) listener([sessionId]);
+  });
 }
 
 async function deleted(tx: Queryable, sql: string, values: unknown[]): Promise<string[]> {

@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { RawData, WebSocket } from "ws";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Role } from "#shared/campaigns.ts";
+import { sha256 } from "#core/server/tokens.ts";
 import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, RECEIVED_BYTES, SERVER_PING_MS } from "#shared/live/limits.ts";
 import { ClientMessage } from "#shared/live/messages.ts";
 import { clientIp } from "../auth/clientIp.ts";
@@ -29,8 +30,10 @@ import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
  * account left answering alike (`404 not_found`), and the caps
  * (`429 too_many_sockets`). The seat is taken before the last read of the
  * session and the membership, so a sign-out or a removal in between finds
- * it (M5D-OPUS-33). The upgrade is a GET, which the CSRF check passes, so
- * the Origin check here is the socket's own gate, as in RaccoonVTT.
+ * it (M5D-OPUS-33), and that read compares the cookie's token, read again
+ * with no memo, so a password change's rotation in between refuses the old
+ * cookie (D-261223-110). The upgrade is a GET, which the CSRF check passes,
+ * so the Origin check here is the socket's own gate, as in RaccoonVTT.
  *
  * After it, every frame is counted before it is parsed, then read as JSON
  * against the closed union of shared/live/messages.ts. A binary frame, one
@@ -68,7 +71,6 @@ export class LiveSocket implements Outlet {
   readonly seat: Seat;
   readonly frames: RateGate;
   readonly other: RateGate;
-  role: Role;
   readonly name: string;
   helloed = false;
   /** The tab `hello` named. */
@@ -81,17 +83,21 @@ export class LiveSocket implements Outlet {
   closedWith: number | null = null;
   readonly timers = new Set<NodeJS.Timeout>();
 
-  constructor(ws: WebSocket, seat: Seat, member: { role: Role; name: string }, now: number) {
+  constructor(ws: WebSocket, seat: Seat, name: string, now: number) {
     this.ws = ws;
     this.seat = seat;
-    this.role = member.role;
-    this.name = member.name;
+    this.name = name;
     this.frames = new RateGate(FRAME_RATE, now);
     this.other = new RateGate(OTHER_RATE, now);
   }
 
   get account(): string {
     return this.seat.account;
+  }
+
+  /** The member's role, as the seat keeps it from the latest membership read. */
+  get role(): Role {
+    return this.seat.role!;
   }
 
   get session(): string {
@@ -142,25 +148,40 @@ type Member = { role: Role; name: string };
 /**
  * The account's role and display name in the campaign, read under the
  * campaign's policies as the account, with whether the session is still
- * live, in one transaction. Null role for a campaign the account cannot
+ * live, in one transaction, and with `token`, whether the session still
+ * holds that cookie's token. Null role for a campaign the account cannot
  * read, an unknown one and one it left alike.
  */
-async function readActor(pool: pg.Pool, session: string, account: string, campaign: string): Promise<{ live: boolean; member: Member | null }> {
+async function readActor(pool: pg.Pool, session: string, account: string, campaign: string, token?: string): Promise<{ live: boolean; member: Member | null }> {
   return withScope(pool, { account, campaign }, async (tx) => {
     const { rows } = await tx.query<{ live: boolean; role: Role | null; name: string | null }>(
-      `select exists (select 1 from auth_sessions where id = $3 and user_id = $2 and expires_at > now()) as live,
+      `select exists (select 1 from auth_sessions where id = $3 and user_id = $2 and expires_at > now() and ($4::bytea is null or token_hash = $4)) as live,
               m.role, u.display_name as name
        from (select 1) one
        left join campaign_members m on m.campaign_id = $1 and m.account_id = $2
        left join users u on u.id = m.account_id`,
-      [campaign, account, session],
+      [campaign, account, session, token === undefined ? null : sha256(token)],
     );
     const row = rows[0];
     return { live: row?.live === true, member: row?.role && row.name !== null ? { role: row.role, name: row.name } : null };
   });
 }
 
-type Admitted = { seat: Seat; member: Member };
+type Admitted = { seat: Seat; name: string };
+
+/**
+ * Each membership read's turn, taken as it begins. A read sets a seat's
+ * role only when it began after the read that last set it, so an
+ * admission read that answers late never replaces a newer recheck's role
+ * (D-261223-111).
+ */
+let readTurns = 0;
+
+function setRole(seat: Seat, turn: number, role: Role): void {
+  if (turn <= seat.roleRead) return;
+  seat.role = role;
+  seat.roleRead = turn;
+}
 
 /**
  * Registers the WebSocket plugin, which must come before every other hook
@@ -195,7 +216,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // One campaign's rechecks run in order, each reading after the commit
     // that called it, so the last one applied reads the latest membership.
     const before = rechecks.get(campaign) ?? Promise.resolve();
-    const next = before.then(() => recheck(campaign, new Set(accounts))).catch((err: unknown) => app.log.error({ err, campaignId: campaign }, "membership recheck failed"));
+    const next = before.then(() => recheck(campaign, new Set(accounts)));
     rechecks.set(campaign, next);
     void next.then(() => {
       if (rechecks.get(campaign) === next) rechecks.delete(campaign);
@@ -206,15 +227,26 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     stopMembership();
   });
 
+  // A recheck that fails ends the seats it was reading, since a removed
+  // member's socket must not outlive a database error, and a member who is
+  // still one connects again (D-261223-111).
   const recheck = async (campaign: string, accounts: ReadonlySet<string>): Promise<void> => {
     const seats = registry.seatsOf(campaign, accounts);
-    const read = new Map<string, Member | null>();
-    for (const seat of seats) {
-      if (seat.ended) continue;
-      if (!read.has(seat.account)) read.set(seat.account, (await readActor(pool, seat.session, seat.account, campaign)).member);
-      const member = read.get(seat.account) ?? null;
-      if (member === null) end(seat);
-      else seat.onRole?.(member.role);
+    const read = new Map<string, { turn: number; member: Member | null }>();
+    try {
+      for (const seat of seats) {
+        if (seat.ended) continue;
+        if (!read.has(seat.account)) {
+          const turn = ++readTurns;
+          read.set(seat.account, { turn, member: (await readActor(pool, seat.session, seat.account, campaign)).member });
+        }
+        const { turn, member } = read.get(seat.account)!;
+        if (member === null) end(seat);
+        else setRole(seat, turn, member.role);
+      }
+    } catch (err) {
+      app.log.error({ err, campaignId: campaign }, "membership recheck failed");
+      for (const seat of seats) end(seat);
     }
   };
 
@@ -305,7 +337,10 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
           reply.hijack();
           return undefined;
         }
-        const last = await readActor(pool, session.sessionId, session.accountId, campaign);
+        // Read with the cookie's own token, not the request's memo of its
+        // session, so a rotation since the first read refuses the old cookie.
+        const turn = ++readTurns;
+        const last = await readActor(pool, session.sessionId, session.accountId, campaign, req.cookies[sessions.cookie.name] ?? "");
         if (!last.live || seat.ended) {
           registry.release(seat);
           return refuse(req, reply, 401, "no_session", campaign);
@@ -314,7 +349,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
           registry.release(seat);
           return refuse(req, reply, 404, "not_found", campaign);
         }
-        admitted.set(req, { seat, member: last.member });
+        setRole(seat, turn, last.member.role);
+        admitted.set(req, { seat, name: last.member.name });
         return undefined;
       },
     },
@@ -329,8 +365,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     },
   );
 
-  const open = (ws: WebSocket, req: FastifyRequest, { seat, member }: Admitted): void => {
-    const s = new LiveSocket(ws, seat, member, now());
+  const open = (ws: WebSocket, req: FastifyRequest, { seat, name }: Admitted): void => {
+    const s = new LiveSocket(ws, seat, name, now());
     sockets.add(s);
     bySocket.set(ws, s);
     const log = req.log;
@@ -349,9 +385,6 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     };
 
     seat.onEnded = () => close(CLOSE.ended, "ended");
-    seat.onRole = (role) => {
-      s.role = role;
-    };
 
     // Bytes received since the last whole message, counted as they arrive,
     // before ws reads them, so no fragment or control frame resets the
@@ -436,7 +469,6 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       buffers.settle(s);
       registry.release(seat);
       seat.onEnded = null;
-      seat.onRole = null;
       log.info({ ...ids(), code, closedWith: s.closedWith, pages: 0, edits: 0 }, "socket closed");
     });
 
