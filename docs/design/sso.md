@@ -74,7 +74,7 @@ Every trip has the same three steps, whatever it is for.
 
 So a link to the callback made by somebody else reaches a page whose browser has no matching flow cookie, and nothing happens. The flow cookie is `__Host-hoard-sso` (`hoard-sso` in development), `Secure`, `HttpOnly` and `SameSite=Strict`, and lives 10 minutes. No cookie of Hoard's needs to be `Lax`, since none is read on the return (D-261223-501).
 
-**The question.** The finish of a link, or of a sign-in by an identity nobody has linked, binds nothing (D-261223-508). It puts the trip's row back with whom the provider named, for the rest of its 10 minutes, and `/sso` asks. `POST /api/sso/answer` needs the flow cookie and deletes the row in the transaction that acts on it, so a refusal such as a spent budget leaves the question for another try. **Cancel** deletes it too.
+**The question.** The finish of a link, or of a sign-in by an identity nobody has linked, binds nothing (D-261223-508). It puts the trip's row back with whom the provider named, for the rest of its 10 minutes, and `/sso` asks. `POST /api/sso/answer` needs the flow cookie and deletes the row in the transaction that acts on it, so a refusal such as a spent budget or an ended invite leaves the question for another try. **Cancel** uses it up, and so does an address that an account here already has.
 
 **Where the person ends up.** `sessionStorage` holds the path to return to, and a campaign invite or a sign-up invite the tab held, since the full-page trip drops the app's memory (D-261223-509). The app takes it out as it loads, drops it when it is over 10 minutes old, and passes the path through `safeNext()`. With nothing there, a sign-in goes to Campaigns, and a link or a confirm to Account.
 
@@ -90,9 +90,9 @@ An identity nobody has linked gets the question, since **Sign in with {name}** n
 | A campaign invite | In `invite` and `open`, and joins the campaign |
 | No invite | With `OIDC_AUTO_CREATE=true`, unless the mode is `closed` |
 
-The answer carries the invite and the display name, for which the page suggests the provider's. It runs through sign-up's own code: the limited check that shows an invite's preview, then `redeem:ip` and the join budgets, or `signup:ip` and `signup:site` with no invite, then `lockSignupAddress()`, the trip's row and the campaign's lock. The invite is spent only when the account is made, and an ended one makes none.
+The answer carries the invite and the display name, for which the page suggests the provider's. It runs through sign-up's own code: the limited check that shows an invite's preview, then `redeem:ip` and the join budgets, or `signup:ip` and `signup:site` with no invite, then `lockSignupAddress()`, the trip's row and the campaign's lock. The invite is spent only when the account is made, and an ended one makes none. No Turnstile check is asked for without an invite, since the person has just signed in at the provider, and an invite code keeps its own.
 
-The account has no password. Its address must be one the provider calls verified, else `403 sso_no_email`, passes `normalizeEmail()` and is saved as confirmed, with mail set or not. An address an account here already has answers `409 sso_email_taken`, binds nothing and counts in `signin:ip`, as sign-up's `email_taken` does. When another tab made this identity's account first, the second signs in to it.
+The account has no password. Its address must be one the provider calls verified, else `403 sso_no_email`, passes `normalizeEmail()` and is saved as confirmed, with mail set or not. An address an account here already has answers `409 sso_email_taken`, binds nothing, uses the question up and counts in `signin:ip`, as sign-up's `email_taken` does. When another tab made this identity's account first, the second signs in to it.
 
 ### 3.2 Linking and unlinking
 
