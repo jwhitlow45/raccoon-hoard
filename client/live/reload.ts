@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS } from "#shared/live/limits.ts";
+import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/live/limits.ts";
 
 /*
  * **Reload** in the live banner, after `4005` or `4003`
@@ -13,32 +13,45 @@ import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS } from "#shared/live/limits.ts";
  * in front of it (client/live/tabReload.ts). When something on the page
  * may still be unsaved it asks first, in words that name nothing and
  * promise nothing about the device, so they are true whatever the check
- * below misses. The person
+ * below misses. A part that holds what can't be had again after a
+ * reload, as a new invite's link, says so in a sentence of its own. The
+ * person
  * decides, even when the page became clean or more was typed while they
  * read the question.
  */
 
 /** Where a press of **Reload** stands, for the banner. */
 export type PressView =
-  /** Not pressed, or **Keep editing** was chosen. */
+  /** Not pressed, or **Keep editing** was chosen, or the press was cancelled. */
   | "idle"
   /** The page's open saves land, then the index is asked for. */
   | "busy"
   /** Something may still be unsaved: **Keep editing** or **Reload**. */
   | "asking"
+  /** **Reload** in the question: the question stays, its buttons busy, while the index is asked for again. */
+  | "rechecking"
   /** The index gave no answer a reload could go on from within its bound, so the page stays. */
   | "unreachable"
-  /** The reload is under way. */
+  /** The reload is under way, and the page takes no input. */
   | "reloading";
+
+/** What the check found: whether anything may not be saved yet, and the sentences of their own that parts holding something ask to say. */
+export type Unsaved = { changes: boolean; notes: readonly string[] };
+
+const NOTHING: Unsaved = { changes: false, notes: [] };
 
 export type PressDeps = {
   /** Sends what the page's open saves hold at once. Its answer is not read, since what is still unsaved is asked after. */
   settle(): Promise<unknown>;
-  /** Whether anything on the page may not be saved yet. */
-  unsaved(): boolean;
+  /** What on the page may not be saved yet. */
+  unsaved(): Unsaved;
   /** Whether the index answers so that a reload could go on from it. `signal` aborts the request once its bound passed. */
   reachable(signal: AbortSignal): Promise<boolean>;
+  /** Makes the page take no input, and answers how to give it back. */
+  freeze(): () => void;
   reload(): void;
+  /** Stops a reload still under way. */
+  stop(): void;
   schedule(run: () => void, ms: number): () => void;
 };
 
@@ -46,6 +59,14 @@ export class ReloadPress {
   readonly #deps: PressDeps;
   readonly #listeners = new Set<() => void>();
   #view: PressView = "idle";
+  #question: Unsaved = NOTHING;
+  /**
+   * The press now, moved on by each press and each cancel. Every step
+   * that waited compares it after its wait, so a press cancelled by
+   * **Keep editing**, Escape, a preview or a change of screen does nothing
+   * more, above all no reload (M5A1-OPUS-26).
+   */
+  #press = 0;
 
   constructor(deps: PressDeps) {
     this.#deps = deps;
@@ -58,59 +79,99 @@ export class ReloadPress {
 
   readonly view = (): PressView => this.#view;
 
-  /** **Reload** in the banner. A press while one runs or asks does nothing. */
+  /** What the question says, while it asks. */
+  readonly question = (): Unsaved => this.#question;
+
+  /** **Reload** in the banner. A press while one runs, asks or reloads does nothing. */
   async press(): Promise<void> {
-    if (this.#view === "busy" || this.#view === "asking" || this.#view === "reloading") return;
+    if (this.#view !== "idle" && this.#view !== "unreachable") return;
+    const press = ++this.#press;
     this.#set("busy");
     // Called inside a promise, so a settle that throws at once fails like one that rejects.
     const settled = Promise.resolve().then(() => this.#deps.settle());
     await this.#within(settled, RELOAD_SETTLE_MS);
-    if (!(await this.#reachable())) return;
-    if (this.#unsaved()) {
+    if (press !== this.#press) return;
+    if (!(await this.#reachable(press))) return;
+    const found = this.#unsaved();
+    if (found.changes || found.notes.length > 0) {
+      this.#question = found;
       this.#set("asking");
       return;
     }
     this.#reload();
   }
 
-  /** The question's answer: **Reload** (true) or **Keep editing** (false), which leaves everything as it was. */
+  /**
+   * The question's answer: **Reload** (true), or **Keep editing**, Escape or
+   * the backdrop (false), which cancels the press at any moment before the
+   * reload and leaves everything as it was.
+   */
   async answer(reload: boolean): Promise<void> {
-    if (this.#view !== "asking") return;
     if (!reload) {
-      this.#set("idle");
+      if (this.#view === "asking" || this.#view === "rechecking") this.cancel();
       return;
     }
-    this.#set("busy");
-    // The question may have stood a while, so the index is asked for again just before the reload.
-    if (!(await this.#reachable())) return;
+    if (this.#view !== "asking") return;
+    const press = this.#press;
+    // The question stays open meanwhile, so nothing is typed under it. It may have stood a while, so the index is asked for again just before the reload.
+    this.#set("rechecking");
+    if (!(await this.#reachable(press))) return;
     this.#reload();
   }
 
+  /**
+   * Ends a press that has not reloaded yet: its steps still waiting do
+   * nothing more, and **Reload** is ready again. Called as the question
+   * closes, as the banner leaves the screen and as a preview starts or
+   * ends. A reload under way goes on, and its own bound gives the page back.
+   */
+  cancel(): void {
+    if (this.#view === "reloading") return;
+    this.#press++;
+    this.#set("idle");
+  }
+
   /** A check that fails counts as unsaved, so a broken part of the page asks rather than reloads. */
-  #unsaved(): boolean {
+  #unsaved(): Unsaved {
     try {
       return this.#deps.unsaved();
     } catch {
-      return true;
+      return { changes: true, notes: [] };
     }
   }
 
-  async #reachable(): Promise<boolean> {
+  /** Whether the index answered for `press`, still the press now. A press cancelled meanwhile answers false and changes nothing. */
+  async #reachable(press: number): Promise<boolean> {
     const abort = new AbortController();
     const answered = Promise.resolve().then(() => this.#deps.reachable(abort.signal));
     const ok = (await this.#within(answered, RELOAD_INDEX_MS)) === true;
     // A request still out past its bound no longer counts, so it goes.
     abort.abort();
+    if (press !== this.#press) return false;
     if (!ok) this.#set("unreachable");
     return ok;
   }
 
+  /**
+   * The page takes no input from the tick of the reload, so nothing typed
+   * after the decision is taken and lost. A page still there after
+   * RELOAD_STUCK_MS, as when the browser's Stop ended the reload, stops
+   * it, takes input again, and its **Reload** works again (M5A1-OPUS-26,
+   * M5A1-FABLE-28).
+   */
   #reload(): void {
     this.#set("reloading");
+    const thaw = this.#deps.freeze();
     this.#deps.reload();
+    this.#deps.schedule(() => {
+      this.#deps.stop();
+      thaw();
+      this.#press++;
+      this.#set("idle");
+    }, RELOAD_STUCK_MS);
   }
 
-  /** `promise`'s answer, or undefined once `ms` passed first or it failed. */
+/** `promise`'s answer, or undefined once `ms` passed first or it failed. */
   #within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
     return new Promise((resolve) => {
       const cancel = this.#deps.schedule(() => resolve(undefined), ms);
@@ -134,8 +195,12 @@ export class ReloadPress {
   }
 }
 
-/** What a part of the page may hold that the server has not stored, and what sends it at once. */
-export type UnsavedSource = { unsaved(): boolean; settle?(): Promise<unknown> };
+/**
+ * What a part of the page may hold that the server has not stored, and
+ * what sends it at once. A part with a `note` says that sentence while it
+ * holds something, in place of counting as unsaved changes.
+ */
+export type UnsavedSource = { unsaved(): boolean; settle?(): Promise<unknown>; note?: string };
 
 const sources = new Set<UnsavedSource>();
 
@@ -155,24 +220,34 @@ export function useUnsaved(source: UnsavedSource | null): void {
   const ref = useRef(source);
   ref.current = source;
   const on = source !== null;
+  const note = source?.note;
   useEffect(() => {
     if (!on) return;
     return addUnsaved({
       unsaved: () => ref.current?.unsaved() ?? false,
       settle: () => ref.current?.settle?.() ?? Promise.resolve(),
+      ...(note !== undefined ? { note } : {}),
     });
-  }, [on]);
+  }, [on, note]);
 }
 
-/** Whether a source counted now holds something unsaved. One whose check fails counts as unsaved. */
-export function sourcesUnsaved(): boolean {
-  return [...sources].some((source) => {
+/** What the sources counted now hold. One whose check fails counts as unsaved changes. */
+export function sourcesUnsaved(): Unsaved {
+  let changes = false;
+  const notes: string[] = [];
+  for (const source of sources) {
+    let holds: boolean;
     try {
-      return source.unsaved();
+      holds = source.unsaved();
     } catch {
-      return true;
+      changes = true;
+      continue;
     }
-  });
+    if (!holds) continue;
+    if (source.note === undefined) changes = true;
+    else if (!notes.includes(source.note)) notes.push(source.note);
+  }
+  return { changes, notes };
 }
 
 /** Sends what every source counted now holds at once, and settles once each answered, whatever they answered. */

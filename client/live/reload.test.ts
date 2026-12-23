@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS } from "#shared/live/limits.ts";
-import { addUnsaved, FieldChanges, ReloadPress, settleSources, sourcesUnsaved, type FieldReader, type PressView } from "./reload.ts";
+import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/live/limits.ts";
+import { addUnsaved, FieldChanges, ReloadPress, settleSources, sourcesUnsaved, type FieldReader, type PressView, type Unsaved } from "./reload.ts";
 import { FakeClock, settle } from "./testing.ts";
 
 /**
@@ -12,13 +12,16 @@ import { FakeClock, settle } from "./testing.ts";
 
 type Page = {
   settle: () => Promise<unknown>;
-  unsaved: () => boolean;
+  /** True or false for changes alone, or the whole answer. */
+  unsaved: () => boolean | Unsaved;
   reachable: (signal: AbortSignal) => Promise<boolean>;
 };
 
 function pressing(page: Partial<Page> = {}) {
   const clock = new FakeClock();
   const calls = { settle: 0, unsaved: 0, reachable: 0, reload: 0 };
+  /** The page's input: frozen in the tick of the reload, then given back, and the reload stopped. */
+  const page$ = { frozen: false, frozenAtReload: false, stops: 0 };
   const signals: AbortSignal[] = [];
   const views: PressView[] = [];
   const press = new ReloadPress({
@@ -28,21 +31,30 @@ function pressing(page: Partial<Page> = {}) {
     },
     unsaved: () => {
       calls.unsaved++;
-      return page.unsaved?.() ?? false;
+      const found = page.unsaved?.() ?? false;
+      return typeof found === "boolean" ? { changes: found, notes: [] } : found;
     },
     reachable: (signal) => {
       calls.reachable++;
       signals.push(signal);
       return page.reachable?.(signal) ?? Promise.resolve(true);
     },
-    reload: () => calls.reload++,
+    freeze: () => {
+      page$.frozen = true;
+      return () => (page$.frozen = false);
+    },
+    reload: () => {
+      calls.reload++;
+      page$.frozenAtReload = page$.frozen;
+    },
+    stop: () => page$.stops++,
     schedule: (run, ms) => {
       const handle = clock.setTimeout(run, ms);
       return () => clock.clearTimeout(handle);
     },
   });
   press.subscribe(() => views.push(press.view()));
-  return { press, clock, calls, signals, views };
+  return { press, clock, calls, signals, views, page: page$ };
 }
 
 /** A promise that never settles, as a save or a request that never answers. */
@@ -71,7 +83,7 @@ describe("a press of Reload", () => {
 
   test("Reload in the question reloads once the index answers again, whatever the page became meanwhile", async () => {
     let unsaved = true;
-    const { press, calls } = pressing({ unsaved: () => unsaved });
+    const { press, calls, views } = pressing({ unsaved: () => unsaved });
     void press.press();
     await settle();
     unsaved = false;
@@ -80,6 +92,42 @@ describe("a press of Reload", () => {
     assert.equal(calls.reload, 1);
     assert.equal(calls.unsaved, 1, "the person decided, so nothing is checked again");
     assert.equal(calls.reachable, 2, "the index is asked for again just before the reload");
+    assert.deepEqual(views, ["busy", "asking", "rechecking", "reloading"], "the question stays, busy, until the index answers");
+  });
+
+  test("the page takes no input from the tick of the reload, and one still there after 10 seconds stops it and is ready again", async () => {
+    const { press, clock, calls, page, views } = pressing();
+    void press.press();
+    await settle();
+    assert.equal(page.frozenAtReload, true, "frozen before the reload was called");
+    clock.advance(RELOAD_STUCK_MS - 1);
+    assert.equal(page.frozen, true);
+    assert.equal(page.stops, 0);
+    clock.advance(1);
+    assert.equal(page.stops, 1, "the reload is stopped");
+    assert.equal(page.frozen, false, "and the page takes input again");
+    assert.equal(press.view(), "idle");
+    assert.deepEqual(views, ["busy", "reloading", "idle"]);
+    void press.press();
+    await settle();
+    assert.equal(calls.reload, 2, "Reload works again");
+  });
+
+  test("the question says each part's own sentence, once, beside the changes that may not be saved", async () => {
+    const note = "The invite on this page can't be shown again after a reload. Copy it first.";
+    const { press } = pressing({ unsaved: () => ({ changes: false, notes: [note] }) });
+    void press.press();
+    await settle();
+    assert.equal(press.view(), "asking", "a sentence alone asks too");
+    assert.deepEqual(press.question(), { changes: false, notes: [note] });
+    const stops = [addUnsaved({ unsaved: () => true, note }), addUnsaved({ unsaved: () => true, note }), addUnsaved({ unsaved: () => false, note: "Not held." })];
+    try {
+      assert.deepEqual(sourcesUnsaved(), { changes: false, notes: [note] });
+      stops.push(addUnsaved({ unsaved: () => true }));
+      assert.deepEqual(sourcesUnsaved(), { changes: true, notes: [note] });
+    } finally {
+      for (const stop of stops) stop();
+    }
   });
 
   test("waits at most its bound for saves that never land, then asks", async () => {
@@ -191,6 +239,78 @@ describe("a press of Reload", () => {
     assert.equal(reloading.calls.reload, 1);
   });
 
+  test("closing the question cancels the press at any moment before the reload, an index answer after it included", async () => {
+    let answer = (_ok: boolean) => undefined as void;
+    let held = false;
+    const { press, calls } = pressing({
+      unsaved: () => true,
+      reachable: () => (held ? new Promise<boolean>((resolve) => (answer = resolve)) : Promise.resolve(true)),
+    });
+    void press.press();
+    await settle();
+    held = true;
+    void press.answer(true);
+    await settle();
+    assert.equal(press.view(), "rechecking");
+    void press.answer(true);
+    await settle();
+    assert.equal(calls.reachable, 2, "a second Reload while it asks again does nothing");
+    void press.answer(false);
+    assert.equal(press.view(), "idle");
+    answer(true);
+    await settle();
+    assert.equal(calls.reload, 0, "the index's late answer reloads nothing");
+    assert.equal(press.view(), "idle");
+  });
+
+  test("a press cancelled while its saves land or the index is asked for does nothing more, and a new press runs on its own", async () => {
+    let land = () => undefined as void;
+    const indexes: Array<(ok: boolean) => void> = [];
+    const { press, calls } = pressing({
+      settle: () => new Promise<void>((resolve) => (land = resolve)),
+      reachable: () => new Promise<boolean>((resolve) => indexes.push(resolve)),
+    });
+    void press.press();
+    await settle();
+    press.cancel();
+    assert.equal(press.view(), "idle");
+    land();
+    await settle();
+    assert.equal(calls.reachable, 0, "the cancelled press asks for no index");
+
+    void press.press();
+    await settle();
+    land();
+    await settle();
+    assert.equal(indexes.length, 1);
+    press.cancel();
+    void press.press();
+    await settle();
+    land();
+    await settle();
+    assert.equal(indexes.length, 2);
+    // The cancelled press's index answers first, and fails: it changes nothing of the press now.
+    indexes[0]!(false);
+    await settle();
+    assert.equal(press.view(), "busy", "the old answer says nothing of the press now");
+    assert.equal(calls.reload, 0);
+    indexes[1]!(true);
+    await settle();
+    assert.equal(calls.reload, 1);
+  });
+
+  test("a cancel while the reload is under way leaves it, and its bound still gives the page back", async () => {
+    const { press, clock, page } = pressing();
+    void press.press();
+    await settle();
+    press.cancel();
+    assert.equal(press.view(), "reloading");
+    assert.equal(page.frozen, true);
+    clock.advance(RELOAD_STUCK_MS);
+    assert.equal(page.frozen, false);
+    assert.equal(press.view(), "idle");
+  });
+
   test("a check that throws counts as unsaved, so the person is asked", async () => {
     const { press, calls } = pressing({
       unsaved: () => {
@@ -207,20 +327,23 @@ describe("a press of Reload", () => {
 describe("the parts of the page counted for Reload", () => {
   test("any source holding something counts, and one whose check throws counts too", () => {
     const stops = [addUnsaved({ unsaved: () => false })];
+    const none = { changes: false, notes: [] };
+    const some = { changes: true, notes: [] };
     try {
-      assert.equal(sourcesUnsaved(), false);
+      assert.deepEqual(sourcesUnsaved(), none);
       const holding = addUnsaved({ unsaved: () => true });
-      assert.equal(sourcesUnsaved(), true);
+      assert.deepEqual(sourcesUnsaved(), some);
       holding();
-      assert.equal(sourcesUnsaved(), false);
+      assert.deepEqual(sourcesUnsaved(), none);
       stops.push(
         addUnsaved({
+          note: "A sentence of its own.",
           unsaved: () => {
             throw new Error("broken");
           },
         }),
       );
-      assert.equal(sourcesUnsaved(), true);
+      assert.deepEqual(sourcesUnsaved(), some, "a broken check counts as changes, whatever its sentence");
     } finally {
       for (const stop of stops) stop();
     }

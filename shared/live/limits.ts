@@ -89,6 +89,12 @@ export const QUESTION = { afterFails: 2, everyMs: 60_000, againMs: 3_000 } as co
  */
 export const RELOAD_SETTLE_MS = 3_000;
 export const RELOAD_INDEX_MS = 8_000;
+/**
+ * How long a reload under way keeps the page from taking input. A page
+ * still there by then, as after the browser's Stop, takes input again and
+ * its **Reload** works again (M5A1-OPUS-26, M5A1-FABLE-28).
+ */
+export const RELOAD_STUCK_MS = 10_000;
 
 /** A rate: tokens a second and the burst, as RaccoonVTT's token buckets count them. */
 export type Rate = { readonly perSec: number; readonly burst: number };

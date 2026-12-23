@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react";
-import type { PressView } from "../live/reload.ts";
+import type { PressView, Unsaved } from "../live/reload.ts";
 import { useReloadPress } from "../live/tabReload.ts";
 import type { LiveView } from "../live/useLive.ts";
 import { LIVE_WORDS } from "../lib/liveWords.ts";
@@ -17,13 +17,15 @@ import { Foot } from "./Foot.tsx";
  * was updated, with **Reload**, while nothing else on the page changes.
  * In a preview either adds that a reload ends it. **Reload** asks first
  * when something on the page may not be saved yet, and stays when Hoard
- * can't be reached (client/live/reload.ts).
+ * can't be reached, which the banner then adds to its words, as it adds
+ * that it reloads while a press runs (client/live/reload.ts).
  */
 export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; writer: boolean; preview: boolean; narrow: boolean }) {
   const reload = useReloadPress();
   const words = bannerWords(live, writer, preview, reload.view);
   if (words === null) return null;
   const offerReload = live.status === "stopped" || live.status === "updating";
+  const asking = reload.view === "asking" || reload.view === "rechecking";
   return (
     <>
       <div
@@ -44,22 +46,30 @@ export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; 
       >
         <p style={{ margin: 0, flex: "1 1 16rem", minWidth: 0, overflowWrap: "break-word" }}>{words}</p>
         {offerReload && (
-          <Button kind="main" aria-busy={reload.view === "busy" || reload.view === "reloading" || undefined} onClick={reload.press}>
+          <Button kind="main" aria-busy={pressing(reload.view) || undefined} onClick={reload.press}>
             Reload
           </Button>
         )}
       </div>
       {/* Outside the banner, so its words are read as the dialog's and not as the banner's news. */}
-      {offerReload && reload.view === "asking" && <ReloadQuestion answer={reload.answer} />}
+      {offerReload && asking && <ReloadQuestion question={reload.question} busy={reload.view === "rechecking"} answer={reload.answer} />}
     </>
   );
 }
 
+/** Whether a press of **Reload** runs: its saves land, the index is asked for, or the reload is under way. */
+function pressing(view: PressView): boolean {
+  return view === "busy" || view === "rechecking" || view === "reloading";
+}
+
+/** The banner's words. A press's own words come after the status's and the preview's, which stay (M5A1-FABLE-29). */
 function bannerWords(live: LiveView, writer: boolean, preview: boolean, press: PressView): string | null {
   if (live.status === "stopped" || live.status === "updating") {
-    if (press === "unreachable") return LIVE_WORDS.unreachable;
-    const words = live.status === "stopped" ? LIVE_WORDS.stopped : LIVE_WORDS.updated;
-    return preview ? `${words} ${LIVE_WORDS.previewEnds}` : words;
+    const words: string[] = [live.status === "stopped" ? LIVE_WORDS.stopped : LIVE_WORDS.updated];
+    if (preview) words.push(LIVE_WORDS.previewEnds);
+    if (press === "unreachable") words.push(LIVE_WORDS.unreachable);
+    else if (pressing(press)) words.push(LIVE_WORDS.reloading);
+    return words.join(" ");
   }
   if (!live.banner) return null;
   if (live.full === "tabs") return LIVE_WORDS.tooManyTabs;
@@ -67,14 +77,21 @@ function bannerWords(live: LiveView, writer: boolean, preview: boolean, press: P
   return writer ? LIVE_WORDS.lostWriter : LIVE_WORDS.lostReader;
 }
 
+/** The question's words: each part's own sentence, then the changes that may not be saved, or the question alone. */
+function questionWords(question: Unsaved): string {
+  return [...question.notes, question.changes ? LIVE_WORDS.unsaved : LIVE_WORDS.reloadAnyway].join(" ");
+}
+
 /**
  * **Reload**'s question, while something on the page may not be saved
  * yet: a modal dialog, so it takes the browser's own focus trap and
  * Escape, and **Keep editing**, first, takes the focus. **Keep editing**,
  * Escape and the backdrop close it and leave the page as it was, with the
- * focus back on the banner's **Reload**.
+ * focus back on the banner's **Reload**. After its **Reload** it stays
+ * open while the index is asked for again, `busy`, so nothing is typed
+ * under it, and closing it then still cancels the press.
  */
-function ReloadQuestion({ answer }: { answer: (reload: boolean) => void }) {
+function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: boolean; answer: (reload: boolean) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const words = useId();
 
@@ -106,7 +123,7 @@ function ReloadQuestion({ answer }: { answer: (reload: boolean) => void }) {
     >
       <div style={{ display: "flex", flexDirection: "column", gap: space(4), padding: space(5) }}>
         <p id={words} style={{ margin: 0, lineHeight: leading.body, overflowWrap: "break-word" }}>
-          {LIVE_WORDS.unsaved}
+          {questionWords(question)}
         </p>
         <Foot
           over
@@ -116,7 +133,7 @@ function ReloadQuestion({ answer }: { answer: (reload: boolean) => void }) {
             </Button>
           }
         >
-          <Button kind="remove" armed sign="trash-2" onClick={() => answer(true)}>
+          <Button kind="remove" armed sign="trash-2" aria-busy={busy || undefined} onClick={() => answer(true)}>
             Reload
           </Button>
         </Foot>

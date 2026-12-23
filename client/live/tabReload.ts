@@ -1,8 +1,9 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { changesLanded, changesOutNow } from "../lib/api.ts";
 import { keptUnsaved } from "../lib/keptText.ts";
 import { closedUnsaved } from "../lib/pageStore.ts";
-import { FieldChanges, ReloadPress, SAVES_ITSELF_SELECTOR, settleSources, sourcesUnsaved, type FieldReader, type PressDeps, type PressView } from "./reload.ts";
+import { onPreviewChange, readGeneration } from "../lib/preview.ts";
+import { FieldChanges, ReloadPress, SAVES_ITSELF_SELECTOR, settleSources, sourcesUnsaved, type FieldReader, type PressDeps, type PressView, type Unsaved } from "./reload.ts";
 
 /*
  * **Reload** in this tab (client/live/reload.ts): the browser's index, its
@@ -64,15 +65,17 @@ export function watchFields(doc: Document): void {
 }
 
 /**
- * Whether anything on the page may not be saved yet: what the open page's
- * store, its editor, its values only the DMs see, its images and its cover
- * hold (`useUnsaved()`), a closed page's writes still out and its held
- * name, the text and the deletions this tab keeps for a page's next
- * editor, any other field the person changed, any request still out
- * that may change something (client/lib/api.ts), and an open dialog.
+ * What on the page may not be saved yet: what the open page's store, its
+ * editor, its values only the DMs see, its images and its cover hold
+ * (`useUnsaved()`), a closed page's writes still out and its held name,
+ * the text and the deletions this tab keeps for a page's next editor, any
+ * other field the person changed, any request still out that may change
+ * something (client/lib/api.ts), and an open dialog. An invite on screen
+ * adds its own sentence (client/lib/madeInvites.ts).
  */
-export function tabUnsaved(): boolean {
-  return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any() || changesOutNow() > 0 || dialogOpen();
+export function tabUnsaved(): Unsaved {
+  const parts = sourcesUnsaved();
+  return { changes: parts.changes || closedUnsaved() || keptUnsaved() || fields.any() || changesOutNow() > 0 || dialogOpen(), notes: parts.notes };
 }
 
 /**
@@ -110,20 +113,47 @@ export async function indexAnswers(signal: AbortSignal, fetcher: typeof fetch = 
   return res.type === "opaqueredirect" || ANSWERS.has(res.status);
 }
 
+/** Makes the page and each open dialog, which a modal one's top layer would keep apart from the page, take no input. */
+function freeze(): () => void {
+  const frozen = [document.body, ...document.querySelectorAll<HTMLDialogElement>("dialog[open]")];
+  const was = frozen.map((element) => element.inert);
+  for (const element of frozen) element.inert = true;
+  return () => frozen.forEach((element, i) => (element.inert = was[i]!));
+}
+
 const browser: PressDeps = {
   settle: settleTab,
   unsaved: tabUnsaved,
   reachable: (signal) => indexAnswers(signal),
+  freeze,
   reload: () => location.reload(),
+  stop: () => window.stop(),
   schedule(run, ms) {
     const timer = setTimeout(run, ms);
     return () => clearTimeout(timer);
   },
 };
 
-/** The banner's **Reload**: where a press stands, the press, and the question's answer. */
-export function useReloadPress(): { view: PressView; press: () => void; answer: (reload: boolean) => void } {
+/**
+ * The banner's **Reload**: where a press stands, what its question says,
+ * the press, and the question's answer. A press is cancelled as the banner
+ * leaves the screen and as a preview starts or ends, so it never reloads
+ * a screen it was not pressed on, nor ends a preview without its words.
+ */
+export function useReloadPress(): { view: PressView; question: Unsaved; press: () => void; answer: (reload: boolean) => void } {
   const [press] = useState(() => new ReloadPress(browser));
   const view = useSyncExternalStore(press.subscribe, press.view);
-  return { view, press: () => void press.press(), answer: (reload) => void press.answer(reload) };
+  useEffect(() => {
+    let generation = readGeneration();
+    const stop = onPreviewChange(() => {
+      if (readGeneration() === generation) return;
+      generation = readGeneration();
+      press.cancel();
+    });
+    return () => {
+      stop();
+      press.cancel();
+    };
+  }, [press]);
+  return { view, question: press.question(), press: () => void press.press(), answer: (reload) => void press.answer(reload) };
 }

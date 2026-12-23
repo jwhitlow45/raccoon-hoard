@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page, WebSocketRoute } from "playwright-core";
-import { CLOSE, LIVE_VERSION, RELOAD_SETTLE_MS } from "#shared/live/limits.ts";
+import { CLOSE, LIVE_VERSION, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
@@ -21,10 +21,11 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * with **Reload**, and a new version's `4005`, after which the page goes
  * on saving and never reloads by itself. Then **Reload**: in a preview,
  * with nothing open, right after a keystroke, with a save that can't land,
- * a changed form field or a refused title, and while Hoard can't be
- * reached. Then the question after tries that never opened: no preview's
- * header, even while the tab previews, and the banner naming whose cap
- * refuses the tab's sockets.
+ * a changed form field or a refused title, a dialog opened while it runs,
+ * while Hoard can't be reached, with its question closed while the index
+ * is asked again, and with a reload that never finishes. Then the question
+ * after tries that never opened: no preview's header, even while the tab
+ * previews, and the banner naming whose cap refuses the tab's sockets.
  */
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
@@ -293,13 +294,15 @@ describe("Reload after a new version's 4005", () => {
       await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: "Preview as Bree", exact: true }).click();
       const previewBanner = page.getByRole("region", { name: "Preview" });
       await previewBanner.waitFor();
+      // A preview starts the campaign's screens again from their own reads, its socket too, which the 4005 must reach.
+      await waitFor("the preview's socket", () => stand.hellos() >= 2);
       stand.latest()!.close({ code: CLOSE.version });
       await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.previewEnds}`, { exact: true }).waitFor();
       await layoutOk(page, LAPTOP, "updated-preview");
       await page.waitForTimeout(1_000);
       assert.equal(await previewBanner.count(), 1, "the tab still previews until Reload");
       await banner(page).getByRole("button", { name: "Reload" }).click();
-      await waitFor("the reload's socket", () => stand.hellos() >= 2, 20_000);
+      await waitFor("the reload's socket", () => stand.hellos() >= 3, 20_000);
       await page.getByRole("textbox", { name: "Title" }).waitFor();
       assert.equal(await previewBanner.count(), 0, "the reload ended the preview");
     } finally {
@@ -426,12 +429,101 @@ describe("Reload after a new version's 4005", () => {
       stand.latest()!.close({ code: CLOSE.version });
       await page.route(`${server.origin}/`, (route) => route.abort("internetdisconnected"));
       await banner(page).getByRole("button", { name: "Reload" }).click();
-      await banner(page).getByText(LIVE_WORDS.unreachable, { exact: true }).waitFor({ timeout: 15_000 });
+      // The press's words come after the banner's own, which stay.
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.unreachable}`, { exact: true }).waitFor({ timeout: 15_000 });
       await layoutOk(page, LAPTOP, "reload-unreachable");
       await page.waitForTimeout(1_000);
       assert.equal(stand.hellos(), 1, "the page stays");
       assert.equal(await page.getByRole("textbox", { name: "Page text" }).getAttribute("contenteditable"), "true");
       await page.unroute(`${server.origin}/`);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("Reload's question and the reload itself", () => {
+  test("a dialog opened while a press runs counts at the check, so the press asks", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(PHONE);
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      // The index answers only once the test says, so the press waits while the menu opens.
+      let index = (): void => undefined;
+      await page.route(`${server.origin}/`, (route) => {
+        index = () => void route.continue().catch(() => undefined);
+      });
+      await banner(page).getByRole("button", { name: "Reload" }).tap();
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.reloading}`, { exact: true }).waitFor({ timeout: 10_000 });
+      await page.getByRole("button", { name: "Menu" }).tap();
+      await page.getByRole("dialog", { name: "Index" }).waitFor();
+      index();
+      await reloadQuestion(page).waitFor({ timeout: 15_000 });
+      assert.equal(stand.hellos(), 1, "no reload");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the question stays, busy, while the index is asked again, and Escape then cancels the press, so the index's answer reloads nothing", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/body", () => undefined);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Not stored yet.");
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      let index = (): void => undefined;
+      await page.route(`${server.origin}/`, (route) => {
+        index = () => void route.continue().catch(() => undefined);
+      });
+      const watch = reloadWatch(page);
+      await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
+      await page.waitForTimeout(500);
+      assert.ok(await reloadQuestion(page).isVisible(), "the question stays while the index is asked again");
+      assert.equal(await reloadQuestion(page).getByRole("button", { name: "Reload" }).getAttribute("aria-busy"), "true");
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.reloading}`, { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+      index();
+      await page.waitForTimeout(1_500);
+      assert.equal(watch.reloadedAt(), null, "the cancelled press reloads nothing");
+      assert.equal(stand.hellos(), 1);
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Not stored yet.").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the page takes no input once the reload is under way, and a reload that never finishes gives it back after 10 seconds", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      const path = `/c/${campaign}/pages/${made}`;
+      await go(page, path);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      // The reload's own request for the page is held, so the old page stays, as on a link that stalls.
+      await page.route(`${server.origin}${path}`, () => undefined);
+      const watch = reloadWatch(page);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      const at = await waitFor("the reload", () => watch.reloadedAt(), 10_000);
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { body: { inert: boolean } } }).document.body.inert), true, "no input after the decision");
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.reloading}`, { exact: true }).waitFor();
+      await waitFor("the page given back", async () => !(await page.evaluate(() => (globalThis as unknown as { document: { body: { inert: boolean } } }).document.body.inert)), RELOAD_STUCK_MS + 5_000);
+      assert.ok(Date.now() - at >= RELOAD_STUCK_MS - 500, "not before its bound");
+      await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+      assert.equal(await page.getByRole("textbox", { name: "Page text" }).getAttribute("contenteditable"), "true");
+      await page.unroute(`${server.origin}${path}`);
       await banner(page).getByRole("button", { name: "Reload" }).click();
       await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
     } finally {
