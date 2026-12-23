@@ -29,12 +29,12 @@ Tiers:
 - **Download my data** gives a zip of the account and of every campaign it belongs to (section 17).
 - **Delete account** needs the current password.
   - The server's owner can also delete an account with an admin command, for a spam or abandoned account ([D-261129-25](m1-accounts.md#14-decisions)).
-  - It deletes the person's "only me" notes and Journal at once.
+  - It deletes the person's "only me" notes and their Journal at once. A Journal entry the party can edit stays with the campaign's DMs, since others wrote in it.
   - Campaign content they wrote stays for the campaign's DMs to keep or delete.
   - The only DM of a campaign hands it to another DM or deletes it first.
 - A new campaign asks only for a name. Its DMs rename it, archive it (read only for everyone until a DM reopens it), or delete it after typing its name.
 - Roles:
-  - **DM**: reads and changes everything in the campaign except players' "only me" notes and Journals. A campaign can have several DMs (co-DMs) with the same rights, so each DM reads the others' secrets.
+  - **DM**: reads everything in the campaign except players' "only me" pages and notes, and changes everything except what players wrote. A DM adds secrets and DM-only fields to a player's Character page, and can take a player's shared page or note down into its owner's trash, never editing it or changing who reads it. A campaign can have several DMs (co-DMs) with the same rights, so each DM reads the others' secrets.
   - **Player**: reads what their audiences allow, writes notes and Journal pages, and edits party pages and their own Character page.
   - **Viewer**: reads what the party reads and writes nothing, for someone who follows along.
 - Invites:
@@ -93,13 +93,13 @@ Tiers:
   - Only the page's readers see it, as with every image on a page (section 4).
   - An alias name can carry its own cover, so a disguised person shows the party a different face, and the real cover never reaches them until the DM reveals the name (section 5).
   - A creature's or NPC's cover is its portrait, the one **Send to RaccoonVTT** carries with its stat block (section 20).
-- Tabs under the title hold the parts of a page. A Person has Overview, Stat block and Notes, and Relations and History join them in v1. A tab appears to a reader only when it holds something they may read, and editors add one from the **+** beside the tabs.
+- Tabs under the title hold the parts of a page. A Person has Overview, Stat block and Notes, and Relations and History join them in v1. A tab appears to a reader only when it holds something they may read, and editors add one from the **+** beside the tabs. **Notes** is the exception: it shows on every page to every DM and Player, so it never tells anyone that notes they cannot read exist.
 - The properties panel on the right holds the fields, the page's audience, **Linked from** and **Mentioned without a link**. On a phone they follow the page's text.
 - The sidebar index lists the types, each with its colored mark beside its name and a count of the pages the reader can see.
 - **Pin** (DMs only) puts a page in the pinned list on the home of everyone who can read it, as a start page for new players (World Anvil's Primer). **Favorite** adds a page to your own list.
 - **Duplicate** copies a page's text and fields into a new page that starts as only you, with no reveals and no notes.
 - **Delete** moves a page to the trash for 30 days, and **Restore** brings it back with its links. Links to a page in the trash read as plain text meanwhile.
-  - A DM deletes any page. A player deletes their own notes and Journal pages, and party pages they made.
+  - A DM deletes any page the DMs own. A DM takes a player's page or note down instead: it goes to its owner's trash, where only its owner and the DMs see it, and its owner restores it as "only me" or deletes it. A player deletes their own notes and Journal pages, and party pages they made.
 
 **v1**
 
@@ -425,7 +425,7 @@ Tiers:
 - The sidebar index by type, and lists of each type sorted by name or by last change.
 - The DM's home: the next session with **Start session**, recent changes, open quests and pinned pages.
 - A player's home, so a player starts from their character's view rather than the DM's filing (Kanka's player dashboards):
-  - **New for you** since the last session: reveals and newly shared pages.
+  - **New for you** since the newest played session they can read, or over the last 30 days when there is none: reveals, and pages and notes newly shared with them.
   - The last recap.
   - The people they've met and the places they've been: Person and Place pages shared with them.
   - Active quests and pinned pages.
