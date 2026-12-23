@@ -41,12 +41,14 @@ let account: TestAccount;
 /** The account's campaign, made through its route, whose Home is Day one. */
 let home: string;
 const CAMPAIGN = "Lanterns of Vel";
+/** The account's name, on its button in the header. */
+const NAME = "Bree";
 const consoles: ConsoleWatch[] = [];
 
 before(async () => {
   server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
   await clearLoopbackLimits();
-  account = await signedUpAccount(server);
+  account = await signedUpAccount(server, { displayName: NAME });
   home = `/c/${(await newCampaign(server, account, CAMPAIGN)).id}`;
   browser = await launchChrome();
 });
@@ -117,7 +119,10 @@ for (const size of WIDTHS) {
           await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
           await shots.take(page, `people-${size.width}`);
           assert.deepEqual(await checkSideways(page), []);
-          assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^Lanterns of Vel\s\/\sPeople$/);
+          assert.equal(await trail(page), "People", "a phone leaves the campaign out, whose home is in Menu");
+          // The narrowest phones have no room for the account's name, so its first letter stands for it.
+          const name = page.getByRole("banner").getByRole("button", { name: `Account: ${NAME}` });
+          assert.equal(await name.textContent(), size.width < 360 ? [...NAME][0] : NAME);
         } finally {
           await context.close();
         }
@@ -137,6 +142,13 @@ for (const size of WIDTHS) {
           assert.equal(await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: /^Bestiary/ }).getAttribute("aria-current"), "page");
           await shots.take(page, `bestiary-${size.width}`);
           assert.deepEqual(await checkSideways(page), []);
+          // The campaign's name in the path goes to its Home, and where you are goes nowhere.
+          assert.equal(await trail(page), `${CAMPAIGN} / Bestiary`);
+          const steps = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link");
+          assert.deepEqual(await steps.allTextContents(), [CAMPAIGN]);
+          await steps.click();
+          await page.waitForURL(`${server.origin}${home}`);
+          assert.equal(await steps.count(), 0);
         } finally {
           await context.close();
         }

@@ -119,7 +119,7 @@ describe("a DM's Settings, end to end", () => {
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "Settings", exact: true }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}/settings`);
       await page.getByRole("heading", { level: 1, name: "Settings" }).waitFor();
-      assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^Lanterns of Vel\s\/\sSettings$/);
+      assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^Settings$/);
       assert.equal(await page.getByRole("link", { name: "Settings", exact: true }).count(), 0, "the menu closed as the page moved");
 
       // Rename, with a refusal first.
@@ -134,7 +134,9 @@ describe("a DM's Settings, end to end", () => {
       await nameCard.getByRole("button", { name: "Save" }).tap();
       await nameCard.getByRole("status").getByText("Name saved.").waitFor();
       assert.equal(await name.inputValue(), "The Long Road");
-      await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("The Long Road").waitFor();
+      await page.getByRole("button", { name: "Menu" }).tap();
+      await page.getByRole("dialog", { name: "Index" }).getByText("The Long Road", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
       assert.equal((await row(campaign.id))?.name, "The Long Road");
 
       // Archive from Settings: the banner shows, and the name is text.

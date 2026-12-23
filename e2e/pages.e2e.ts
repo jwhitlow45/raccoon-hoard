@@ -286,7 +286,7 @@ describe("a DM's pages, end to end", () => {
       await page.keyboard.press("Escape");
 
       // The list shows it with its first Other name.
-      await page.getByRole("link", { name: "Place", exact: true }).tap();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Places", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Places" }).waitFor();
       await page.getByRole("main").getByText("1 page", { exact: true }).waitFor();
       await page.getByText("also Harbormaster").waitFor();
@@ -327,7 +327,7 @@ describe("a DM's pages, end to end", () => {
 });
 
 describe("the breadcrumb", () => {
-  test("on a phone a page still loading shows none, so its first crumb never changes from the campaign's name to the type (SPACING-OPUS-7)", async () => {
+  test("on a phone a page still loading shows none, so its first crumb never turns from where you are into the way back (SPACING-OPUS-7)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
@@ -337,7 +337,7 @@ describe("the breadcrumb", () => {
       const words = async () => ((await crumbs.textContent()) ?? "").replaceAll("\u00a0", " ");
       const opened = page.getByRole("textbox", { name: "Title" });
       await crumbs.getByText("People").waitFor();
-      assert.equal(await words(), "Lanterns of Vel / People");
+      assert.equal(await words(), "People", "a phone leaves the campaign out, whose home is in Menu");
       // From its list, and then opened by its address.
       for (const go of [() => page.getByRole("link", { name: /Mira Vell/ }).tap(), () => page.reload()]) {
         const read = await hold(page, (url) => url.pathname === `/api/campaigns/${campaign.id}/pages/${mira.id}`, "GET", "first");
@@ -353,6 +353,13 @@ describe("the breadcrumb", () => {
         await crumbs.getByText("Mira Vell").waitFor();
         assert.equal(await words(), "People / Mira Vell");
       }
+      // The way back, and the page's own name, which goes nowhere.
+      assert.deepEqual(await crumbs.getByRole("link").allTextContents(), ["People"]);
+      assert.equal(await crumbs.locator('[aria-current="page"]').textContent(), "Mira Vell");
+      assert.equal(await page.getByRole("article").getByRole("link", { name: "Person", exact: true }).count(), 0, "the type under the title is a word");
+      await crumbs.getByRole("link", { name: "People" }).tap();
+      await page.waitForURL(`${server.origin}/c/${campaign.id}/people`);
+      await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
     } finally {
       await context.close();
     }

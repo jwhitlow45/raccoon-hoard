@@ -2,11 +2,11 @@ import { useState, type ReactNode } from "react";
 import type { Account } from "#shared/accounts.ts";
 import type { PageCounts } from "#shared/pages.ts";
 import { screenHeight } from "../lib/scale.ts";
-import type { Section } from "../lib/sections.ts";
+import { sectionPath, type Section } from "../lib/sections.ts";
 import { color, layout, space } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { AccountMenu } from "./AccountMenu.tsx";
-import { Header } from "./Header.tsx";
+import { Header, type Crumb } from "./Header.tsx";
 import { Index, type IndexCampaign } from "./Index.tsx";
 import { MenuSheet } from "./MenuSheet.tsx";
 import { BesideIndex } from "./PageColumn.tsx";
@@ -53,8 +53,8 @@ export function CampaignShell({
   loading?: boolean;
   /** The campaign's section shown, null for a page whose type is not known yet, or "none" for a page gone or failed. */
   section?: Section | null | "none";
-  /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's. */
-  crumbs?: readonly string[];
+  /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's, or on a phone the section's alone. */
+  crumbs?: readonly Crumb[];
   /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9), or null for a page that has yet to load. */
   page?: string | null;
   /** The index's counts of the pages the reader can read, null until the campaign loads. */
@@ -85,10 +85,13 @@ export function CampaignShell({
   const inside = campaign !== null && section !== undefined;
   const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} whoKnows={whoKnows} own={preview === null} /> : null;
   const title = page ?? undefined;
-  const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && title !== undefined) ? [] : [current.label])] : null;
-  // A phone's trail starts at a page's section (Header.tsx), so its first crumb would change from the campaign's name to
-  // the section's as the page loads. It shows none until then.
-  const trail = narrow && page === null ? [] : inCampaign ? [...inCampaign, ...(title === undefined ? [] : [title])] : (crumbs ?? []);
+  const within: Crumb[] = !campaign || current === null || (current.label === "Home" && title !== undefined) ? [] : [{ words: current.label, href: sectionPath(campaign.id, current) }];
+  if (title !== undefined) within.push({ words: title });
+  // A phone has no room for the campaign's name, whose home is in Menu (Header.tsx).
+  const inCampaign = campaign && inside ? (narrow && within.length > 0 ? within : [{ words: campaign.name, href: `/c/${campaign.id}` }, ...within]) : null;
+  // A phone's trail starts at a page's section, which would stand there as the place itself and turn into a step as the
+  // page loads. It shows none until then.
+  const trail = narrow && page === null ? [] : (inCampaign ?? crumbs ?? []);
 
   return (
     <div style={{ display: "flex", minHeight: screenHeight(100), background: color.bg, color: color.text }}>

@@ -362,10 +362,11 @@ describe("narrow screens", () => {
         await page.goto(`${server.origin}/c/${worded}/people`);
         await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
         await layoutOk(page, size, "section-long-name");
-        // The section's own crumb stays whole, even beside a 40-character display name at 320 px, and the campaign's keeps its first letter.
+        // The section's own crumb stays whole, even beside a 40-character display name at 320 px. The campaign's keeps its first letter, and on a phone it is in Menu instead.
         const crumbs = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("listitem");
         assert.equal(await crumbs.last().evaluate((el) => (el as unknown as { scrollWidth: number; clientWidth: number }).scrollWidth <= (el as unknown as { clientWidth: number }).clientWidth), true, "the section's crumb is whole");
-        assert.ok(((await crumbs.first().boundingBox())?.width ?? 0) > 30, "the campaign's crumb shows");
+        if (size.phone) assert.equal(await crumbs.count(), 1, "the section alone");
+        else assert.ok(((await crumbs.first().boundingBox())?.width ?? 0) > 30, "the campaign's crumb shows");
         await page.goto(`${server.origin}/c/${played}`);
         await page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
         await layoutOk(page, size, "player-home");

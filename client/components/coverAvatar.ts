@@ -18,9 +18,9 @@ import { color } from "../lib/theme.ts";
  * load this without a JSX step.
  */
 
-/** The type's mark, its colored square, as the index draws it, centered in a slot of the avatar's size. */
+/** The type's mark, its colored square, as the index draws it, centered in a slot of the avatar's size, or alone in a list without covers, whose slot is the mark's own. */
 function markSlot(type: PageType, size: number, style: CSSProperties): ReactNode {
-  return createElement("span", { "aria-hidden": true, "data-cover-slot": "", style }, createElement("span", { style: { width: Math.min(8, size), height: Math.min(8, size), borderRadius: 2, background: sectionOfType(type).mark } }));
+  return createElement("span", { "aria-hidden": true, "data-cover-slot": "", style: { ...style, borderRadius: 0 } }, createElement("span", { style: { width: Math.min(8, size), height: Math.min(8, size), borderRadius: 2, background: sectionOfType(type).mark } }));
 }
 
 /**

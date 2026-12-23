@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
 import { drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
 import { color } from "../lib/theme.ts";
+import { Spinner } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
 
 /** The arrow of what opens right here: down while shut, up while open. It comes last, after the words and any value or count. */
@@ -46,6 +47,21 @@ export function OpenButton({
     >
       {children}
       <OpenArrow open={open} />
+    </button>
+  );
+}
+
+/**
+ * The next part of a list, under its rows: words alone with an arrow down.
+ * It says nothing of open or shut, since it goes on and never back. `edge`
+ * is how far in from the column's edge the rows' words start, which its own
+ * letters stand on.
+ */
+export function ShowMore({ edge = 0, busy = false, onClick, children = "Show more" }: { edge?: number; busy?: boolean; onClick: () => void; children?: string }) {
+  return (
+    <button type="button" {...(edge < HANG ? { "data-hangs": "" } : {})} aria-busy={busy || undefined} onClick={onClick} {...drawn(kinds.leave, stateOf({ busy }), { alignSelf: "flex-start", marginLeft: edge - HANG })}>
+      {children}
+      {busy ? <Spinner size={16} /> : <OpenArrow />}
     </button>
   );
 }

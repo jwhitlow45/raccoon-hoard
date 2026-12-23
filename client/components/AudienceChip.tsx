@@ -1,4 +1,4 @@
-import { audience, type Audience, radius, space, touch, weight } from "../lib/theme.ts";
+import { audience, type Audience, color, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 
 /** A chip's height. */
@@ -39,6 +39,17 @@ export function AudienceChip({ kind, children }: { kind: Audience; children: str
     >
       <Icon name={look.icon} size={12} />
       <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children}</span>
+    </span>
+  );
+}
+
+/** The same as words alone, for a line that only tells who sees something and opens nothing. */
+export function AudienceWord({ kind, children }: { kind: Audience; children: string }) {
+  const look = audience[kind];
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minWidth: 0, color: kind === "party" ? color.textMuted : look.text, fontWeight: weight.strong }}>
+      <Icon name={look.icon} size={12} />
+      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{children}</span>
     </span>
   );
 }

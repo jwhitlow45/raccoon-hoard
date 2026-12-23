@@ -211,6 +211,15 @@ describe("an alias and a value only you see", () => {
         await panel.getByRole("button", { name: "Remove Status, only you", exact: true }).waitFor();
         await waitFor("the Status stored", async () => (await storedParts(w.mira.id)).includes("status") || null);
         await layoutOk(dm.page, size, "only-you-status");
+
+        // The list says in words that this Status is only the DMs', and who sees a page that isn't the party's.
+        await newPage(w.dm, w.id, "person", "Old Pym");
+        await dm.page.goto(`${server.origin}/c/${w.id}/people`);
+        const row = (name: string) => dm.page.getByRole("main").getByRole("link", { name });
+        await row(real).getByText(/^Dead, only you see it$/).waitFor();
+        assert.equal(await row(real).getByText("The party sees this page").count(), 0, "most pages are the party's, so its row says nothing of it");
+        await row("Old Pym").getByText("Only you", { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "list-only-you");
       } finally {
         await done(dm.context);
       }
@@ -222,6 +231,12 @@ describe("an alias and a value only you see", () => {
         const text = (await bree.page.locator("main").first().textContent()) ?? "";
         assert.ok(!text.includes(real), "Bree reads no real name");
         assert.ok(!text.includes("Dead"), "nor the Status only the DMs see");
+        await bree.page.goto(`${server.origin}/c/${w.id}/people`);
+        const row = bree.page.getByRole("main").getByRole("link", { name: ALIAS });
+        await row.waitFor();
+        assert.doesNotMatch((await row.textContent()) ?? "", /dead|only you/i);
+        await bree.page.goto(`${server.origin}/c/${w.id}/pages/${w.mira.id}`);
+        await bree.page.getByRole("heading", { level: 1, name: ALIAS }).waitFor();
         await layoutOk(bree.page, size, "player-alias");
         await bree.page.goto(`${server.origin}/c/${w.id}/pages/${w.docks.id}`);
         await bree.page.locator(".hoard-mention-link", { hasText: ALIAS }).first().waitFor();

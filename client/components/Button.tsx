@@ -94,6 +94,17 @@ const SIGN = 16;
 /** The spinner shows only once a tap has waited this long, so a quick answer never flashes one. globals.css moves the words at the same time. */
 const AFTER = "1ms 300ms both";
 
+/** What turns while a tap is on its way. */
+export function Spinner({ size, style }: { size: number; style?: CSSProperties }) {
+  return (
+    <span style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
+      <span data-hoard-spinner="" style={{ display: "inline-flex", animation: "hoard-spin 900ms linear infinite" }}>
+        <Icon name="loader-circle" size={size} />
+      </span>
+    </span>
+  );
+}
+
 /**
  * A button's sign and words. While busy the spinner takes the sign's place,
  * or stands before the words in the room the button has at its sides
@@ -101,13 +112,7 @@ const AFTER = "1ms 300ms both";
  * was and nothing beside it moves.
  */
 function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: boolean; children?: ReactNode }) {
-  const spinner = (at: CSSProperties) => (
-    <span style={{ position: "absolute", display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...at }}>
-      <span data-hoard-spinner="" style={{ display: "inline-flex", animation: "hoard-spin 900ms linear infinite" }}>
-        <Icon name="loader-circle" size={sign === undefined ? 14 : SIGN} />
-      </span>
-    </span>
-  );
+  const spinner = (at: CSSProperties) => <Spinner size={sign === undefined ? 14 : SIGN} style={{ position: "absolute", ...at }} />;
   if (sign !== undefined) {
     return (
       <>

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CampaignListing } from "#shared/campaigns.ts";
 import { Button, ButtonLink } from "../components/Button.tsx";
 import { breaksAnywhere, muted } from "../components/Form.tsx";
 import { Crest } from "../components/Index.tsx";
+import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { Link } from "../components/Link.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
@@ -11,7 +12,7 @@ import { campaignNotice, campaignNoticeShown } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, space, touch, weight } from "../lib/theme.ts";
 
 /**
  * **Your campaigns**, `/campaigns` (docs/design/m2-campaigns.md, section
@@ -80,13 +81,13 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
         </>
       )}
       {state.status === "ready" && state.campaigns.length === 0 && <p style={muted}>{CAMPAIGN_WORDS.empty}</p>}
-      {open.length > 0 && <CampaignList campaigns={open} label="Your campaigns" />}
+      {open.length > 0 && <CampaignList campaigns={open} label="Your campaigns" narrow={narrow} />}
       {archived.length > 0 && (
         <section aria-labelledby="campaigns-archived" style={{ display: "flex", flexDirection: "column", gap: gap.within, marginTop: gap.section - gap.between }}>
           <h2 id="campaigns-archived" style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold }}>
             {CAMPAIGN_WORDS.archived}
           </h2>
-          <CampaignList campaigns={archived} label={CAMPAIGN_WORDS.archived} />
+          <CampaignList campaigns={archived} label={CAMPAIGN_WORDS.archived} narrow={narrow} />
         </section>
       )}
       {state.status === "ready" && (
@@ -98,33 +99,19 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
   );
 }
 
-function CampaignList({ campaigns, label }: { campaigns: CampaignListing[]; label: string }) {
+function CampaignList({ campaigns, label, narrow }: { campaigns: CampaignListing[]; label: string; narrow: boolean }) {
   return (
     <ul aria-label={label} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
       {campaigns.map((c) => (
         <li key={c.id}>
-          <Link href={`/c/${c.id}`} style={row}>
+          <Link href={`/c/${c.id}`} {...goRow({ minHeight: touch + space(3), paddingInlineStart: space(3.5) })}>
             <Crest name={c.name} />
-            <span style={{ flex: 1, minWidth: 0, fontWeight: weight.strong, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</span>
+            <span style={{ flex: 1, minWidth: 0, fontSize: font.input, fontWeight: weight.strong, ...(narrow ? { overflowWrap: "anywhere", lineHeight: leading.tight } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{c.name}</span>
             <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(c.role)}</span>
+            <GoArrow />
           </Link>
         </li>
       ))}
     </ul>
   );
 }
-
-const row: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: gap.within,
-  minHeight: touch + space(2),
-  padding: `0 ${space(3.5)}px`,
-  borderRadius: radius.lg,
-  background: color.surface,
-  border: `1px solid ${color.border}`,
-  color: color.text,
-  textDecoration: "none",
-};
-
-

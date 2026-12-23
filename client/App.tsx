@@ -4,6 +4,7 @@ import { ArchivedBanner } from "./components/ArchivedBanner.tsx";
 import { Button } from "./components/Button.tsx";
 import { CampaignGone, CampaignLoading, CampaignLoadingColumn, MemberHome } from "./components/CampaignHome.tsx";
 import { CampaignShell } from "./components/CampaignShell.tsx";
+import type { Crumb } from "./components/Header.tsx";
 import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
@@ -151,7 +152,7 @@ export function App() {
       {session.config.email && account.emailConfirmed === false && <ConfirmBanner account={account} narrow={narrow} />}
     </>
   );
-  const outside = (crumbs: readonly string[], page: (narrow: boolean) => ReactNode) => (
+  const outside = (crumbs: readonly Crumb[], page: (narrow: boolean) => ReactNode) => (
     <CampaignShell account={account} campaign={null} crumbs={crumbs} pathname={pathname}>
       {(narrow) => (
         <>
@@ -165,14 +166,14 @@ export function App() {
     case "home":
       return <OpenLast />;
     case "campaigns":
-      return outside(["Your campaigns"], (narrow) => <Campaigns narrow={narrow} />);
+      return outside([{ words: "Your campaigns" }], (narrow) => <Campaigns narrow={narrow} />);
     case "newCampaign":
-      return outside(["Your campaigns", "New campaign"], (narrow) => <NewCampaign narrow={narrow} />);
+      return outside([{ words: "Your campaigns", href: "/campaigns" }, { words: "New campaign" }], (narrow) => <NewCampaign narrow={narrow} />);
     case "account":
       // Keyed by the sign-in, since the page's changes name the session it began under.
-      return outside(["Account"], (narrow) => <Account key={sessionGeneration()} account={account} narrow={narrow} config={session.config} />);
+      return outside([{ words: "Account" }], (narrow) => <Account key={sessionGeneration()} account={account} narrow={narrow} config={session.config} />);
     case "join":
-      return outside(["Your campaigns", "Join a campaign"], (narrow) => (
+      return outside([{ words: "Your campaigns", href: "/campaigns" }, { words: "Join a campaign" }], (narrow) => (
         <PageColumn narrow={narrow} width="form">
           <Join key={invitesDropped} config={session.config} account={account} />
         </PageColumn>

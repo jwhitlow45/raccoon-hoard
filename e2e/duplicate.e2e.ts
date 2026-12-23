@@ -290,7 +290,7 @@ describe("Duplicate, end to end", () => {
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
       await busy.click({ force: true });
 
-      await page.locator("article").getByRole("link", { name: "Lore", exact: true }).click();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
       const went = `/c/${campaign.id}/lore`;
       await waitFor("the Lore list", () => new URL(page.url()).pathname === went);
       release();

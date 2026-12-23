@@ -170,7 +170,9 @@ export function overlappingTargets(): string[] {
  * drawn narrower than 3ch, about one character and its ellipsis, or than
  * its whole words when they are narrower, a crumb of 3 or fewer cut at all,
  * a "/" with no crumb drawn just before it, and the page's own crumb cut
- * while a crumb before it still has room to give.
+ * while a crumb before it still has room to give. On a phone it is the
+ * other way round: the step before is the way back, so it is cut only once
+ * the page's own crumb, which its title below repeats, has given its room.
  */
 export function crumbProblems(): string[] {
   type Node = {
@@ -184,7 +186,8 @@ export function crumbProblems(): string[] {
     append(node: Node): void;
     remove(): void;
   };
-  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node }; getComputedStyle(el: Node): Style };
+  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node }; getComputedStyle(el: Node): Style; matchMedia(query: string): { matches: boolean } };
+  const phone = w.matchMedia("(width < 640px)").matches;
   const problems: string[] = [];
   const scale = Number((w.getComputedStyle(w.document.querySelectorAll("#root")[0]!) as Style).getPropertyValue("--hoard-ui")) || 1;
   const widthOf = (el: Node) => el.getBoundingClientRect().width / scale;
@@ -201,7 +204,7 @@ export function crumbProblems(): string[] {
       if (!before || widthOf(before) < 1) problems.push(`a breadcrumb "/" has no crumb drawn before it`);
     }
     const spare: boolean[] = [];
-    let lastCut = false;
+    const cut: boolean[] = [];
     for (const item of Array.from(nav.querySelectorAll("li"))) {
       const words = [item, ...Array.from(item.querySelectorAll("*"))].find((el) => el.getAttribute("aria-hidden") !== "true" && w.getComputedStyle(el).textOverflow === "ellipsis");
       if (!words) continue;
@@ -213,9 +216,10 @@ export function crumbProblems(): string[] {
       const least = [...text].length > 3 ? Math.min(threeCh, whole) : whole;
       if (drawn + 1 < least) problems.push(`the breadcrumb "${text.slice(0, 20)}" is ${Math.round(drawn)} px, under its least of ${Math.round(least)} px`);
       spare.push(drawn > least + 1);
-      lastCut = drawn + 1 < whole;
+      cut.push(drawn + 1 < whole);
     }
-    if (lastCut && spare.slice(0, -1).some(Boolean)) problems.push("the page's own breadcrumb is cut while a crumb before it has room to give");
+    if (!phone && cut.at(-1) && spare.slice(0, -1).some(Boolean)) problems.push("the page's own breadcrumb is cut while a crumb before it has room to give");
+    if (phone && spare.at(-1) && cut.slice(0, -1).some(Boolean)) problems.push("the way back is cut while the page's own breadcrumb has room to give");
   }
   return problems;
 }

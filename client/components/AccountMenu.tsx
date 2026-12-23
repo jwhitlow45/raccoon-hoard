@@ -7,9 +7,11 @@ import { navigate } from "../lib/navigation.ts";
 import { inLayout, screenWidth } from "../lib/scale.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { useNarrowest } from "../lib/useNarrow.ts";
 import { breaksAnywhere } from "./Form.tsx";
 import { FIRST_TO_SHRINK } from "./Header.tsx";
 import { Link } from "./Link.tsx";
+import { OpenButton } from "./OpenButton.tsx";
 import { SignOutStep } from "./SignOutStep.tsx";
 
 /**
@@ -40,6 +42,7 @@ export function AccountMenu({ account }: { account: Account }) {
   const [failed, setFailed] = useState<string | null>(null);
   const copies = useCopies(account.id);
   const [asking, setAsking] = useState(false);
+  const narrowest = useNarrowest();
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -140,33 +143,10 @@ export function AccountMenu({ account }: { account: Account }) {
 
   return (
     <>
-      <button
-        ref={button}
-        type="button"
-        onClick={toggle}
-        aria-expanded={open}
-        aria-controls={id}
-        aria-label={`Account: ${account.displayName}`}
-        style={{
-          cursor: "pointer",
-          flex: `0 ${FIRST_TO_SHRINK} auto`,
-          minWidth: touch,
-          maxWidth: "40%",
-          minHeight: touch,
-          padding: `0 ${space(3)}px`,
-          borderRadius: radius.md,
-          border: `1px solid ${color.border}`,
-          background: color.bg,
-          color: color.text,
-          fontSize: font.body14,
-          fontWeight: weight.strong,
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-        }}
-      >
-        {account.displayName}
-      </button>
+      <OpenButton ref={button} open={open} controls={id} onClick={toggle} aria-label={`Account: ${account.displayName}`} style={{ flexShrink: narrowest ? 0 : FIRST_TO_SHRINK, minWidth: touch, maxWidth: "40%", gap: space(1.5) }}>
+        {/* The name gives up its room to the path, and on the narrowest phones its first letter stands for it. */}
+        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{narrowest ? [...account.displayName][0] : account.displayName}</span>
+      </OpenButton>
       {open &&
         place &&
         createPortal(

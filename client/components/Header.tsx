@@ -1,31 +1,45 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { drawn, kinds } from "../lib/kinds.ts";
 import { useLook } from "../lib/look.ts";
-import { inLayout } from "../lib/scale.ts";
-import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
+import { layoutBox } from "../lib/scale.ts";
+import { color, gap, space, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
+import { Link } from "./Link.tsx";
+
+/** A step of the breadcrumb, and where it goes. The last one is where you are, and goes nowhere. */
+export type Crumb = { words: string; href?: string };
 
 /**
- * The header over the main column: where you are, as a breadcrumb that ends
- * in an ellipsis when it does not fit, such as the campaign and its
- * section, on a phone in a campaign the Menu button that opens the index,
- * and at the end the account's menu. On a phone a page's trail starts at
- * its section, since three crumbs leave the page's own name a few letters,
- * and the index names the campaign.
+ * The header over the main column: where you are, as a breadcrumb whose
+ * steps before the last go back up to that place, such as the campaign and
+ * its section, on a phone in a campaign the Menu button that opens the
+ * index, and at the end the account's menu. A path too long for its room
+ * ends in an ellipsis. On a wide window the steps before the last give up
+ * theirs first, since they are the long ones and the page's own name is
+ * why you look. A phone has room for one step back and no more, so
+ * CampaignShell leaves the campaign out there, whose home is in Menu, and
+ * the page's own name gives way first, since it stands right below as the
+ * title.
  */
-export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: readonly string[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
-  const crumbs = narrow ? trail.slice(-2) : trail;
-  const here = crumbs.at(-1) ?? "";
-  // The width of the page's own crumb, whole, which the breadcrumb asks room for.
-  const hereRef = useRef<HTMLLIElement>(null);
-  const [hereWidth, setHereWidth] = useState(0);
+export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly Crumb[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
+  const here = crumbs.at(-1)?.words ?? "";
+  const steps = crumbs.slice(0, -1);
+  // The widths of the page's own crumb and of the steps before it, whole, which the breadcrumb asks room for.
+  const list = useRef<HTMLOListElement>(null);
+  const [widths, setWidths] = useState({ steps: 0, here: 0 });
+  const said = crumbs.map((c) => c.words).join("\n");
   const look = useLook();
   useLayoutEffect(() => {
-    const measure = () => setHereWidth(Math.ceil(inLayout(hereRef.current?.firstElementChild?.getBoundingClientRect().width ?? 0)));
+    const measure = () => {
+      const each = [...(list.current?.querySelectorAll("[data-crumb]") ?? [])].map(wordsWidth);
+      setWidths({ steps: each.slice(0, -1).reduce((sum, w) => sum + w, 0), here: each.at(-1) ?? 0 });
+    };
     measure();
     // The webfont can arrive after the first layout and widen the words.
     void document.fonts?.ready.then(measure);
-  }, [here, look]);
-  const before = Math.max(0, crumbs.length - 1);
+  }, [said, look]);
+  const before = steps.length;
+  const room = narrow ? `${widths.steps}px + ${before} * ${SEPARATOR} + min(${widths.here}px, 4ch)` : `${3 * before}ch + ${before} * ${SEPARATOR} + ${widths.here}px`;
   return (
     <header
       style={{
@@ -39,60 +53,48 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
       }}
     >
       {narrow && onMenu && (
-        <button
-          type="button"
-          onClick={onMenu}
-          aria-haspopup="dialog"
-          style={{
-            cursor: "pointer",
-            flex: "0 0 auto",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: space(2),
-            minHeight: touch,
-            minWidth: touch,
-            padding: `0 ${space(3)}px`,
-            borderRadius: radius.md,
-            border: `1px solid ${color.border}`,
-            background: color.bg,
-            color: color.text,
-            fontSize: font.body14,
-            fontWeight: weight.strong,
-            whiteSpace: "nowrap",
-          }}
-        >
+        <button type="button" onClick={onMenu} aria-haspopup="dialog" {...drawn(kinds.open)}>
           <Icon name="menu" size={18} />
           Menu
         </button>
       )}
       {/*
         At least the least of each crumb before the page's and the page's
-        own whole, so on a crowded phone the account's button gives up its
+        own whole, or on a phone the steps whole and a few letters of the
+        page's, so in a crowded header the account's button gives up its
         room first. Never past 45% of the header, which leaves Menu and the
         account's button the rest. On a header too small for that too, the
         crumbs give up what is still missing, once the account's button is
         as small as a target may be (`FIRST_TO_SHRINK`).
       */}
-      <nav aria-label="Breadcrumb" style={{ flex: `1 1 min(calc(${3 * before}ch + ${before} * ${SEPARATOR} + ${hereWidth}px), 45%)`, minWidth: 0 }}>
-        {/* The crumbs before the last give up their room first, so a long campaign name ends in an ellipsis and the page's own name stays whole while it fits. */}
+      <nav aria-label="Breadcrumb" style={{ flex: `1 1 min(calc(${room}), 45%)`, minWidth: 0 }}>
         {crumbs.length > 0 && (
-          <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
-            {crumbs.slice(0, -1).map((crumb, i) => (
-              <li key={i} style={crumbItem(crumb, 1_000, SEPARATOR)}>
-                <span style={crumbText}>{crumb}</span>
+          <ol ref={list} style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
+            {steps.map((crumb, i) => (
+              <li key={i} style={narrow ? wayBack : crumbItem(crumb.words, 1_000, SEPARATOR)}>
+                {crumb.href === undefined ? (
+                  <span data-crumb="" style={crumbText}>
+                    {crumb.words}
+                  </span>
+                ) : (
+                  <Link data-crumb="" href={crumb.href} style={{ ...crumbText, ...stepTarget(i === steps.length - 1) }}>
+                    {crumb.words}
+                  </Link>
+                )}
                 <span aria-hidden="true" style={{ flex: `0 0 ${SEPARATOR}`, textAlign: "center", whiteSpace: "nowrap" }}>
                   {"\u00a0/\u00a0"}
                 </span>
               </li>
             ))}
             {/*
-              Shrinks only once the crumbs before it are at their least, since
-              they shrink a thousand times faster. Its basis is its words'
-              width rounded up, since a box of the words' own fractional width
-              can still draw the ellipsis.
+              On a wide window it shrinks only once the crumbs before it are
+              at their least, since they shrink a thousand times faster. On
+              a phone it alone shrinks. Its basis is its words' width
+              rounded up, since a box of the words' own fractional width can
+              still draw the ellipsis.
             */}
-            <li ref={hereRef} style={{ ...crumbText, ...crumbItem(here, 1, "0px"), display: "block", flexBasis: hereWidth > 0 ? `${hereWidth}px` : "auto" }}>
-              <span aria-current="page" style={{ color: color.text, fontWeight: weight.strong }}>
+            <li style={{ ...crumbText, ...crumbItem(here, 1, "0px"), display: "block", flexBasis: widths.here > 0 ? `${widths.here}px` : "auto", color: color.text, fontWeight: weight.strong }}>
+              <span data-crumb="" aria-current="page">
                 {here}
               </span>
             </li>
@@ -107,8 +109,29 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
 /** The account button's share of a header's missing room beside the crumbs' share of 1: all of it, until the button is at its least. */
 export const FIRST_TO_SHRINK = 1_000_000;
 
+/** How wide a crumb's words are whole, also where they are cut, and without what a finger hits past them. Rounded up, since `scrollWidth` can round down and cut them. */
+function wordsWidth(crumb: Element): number {
+  const words = document.createRange();
+  words.selectNodeContents(crumb);
+  return Math.ceil(layoutBox(words.getBoundingClientRect()).width);
+}
+
 /** The room between two crumbs, which holds their "/". */
 const SEPARATOR = "1em";
+
+/**
+ * What a finger hits of a step: 44 px tall, and past the word's sides, since
+ * "Lore" alone is 30 px wide. The page's own name goes nowhere, so the step
+ * before it reaches 12 px that way, and one before another step as far as
+ * leaves 4 px between them.
+ */
+function stepTarget(last: boolean): CSSProperties {
+  const after = last ? space(3) : space(1.5);
+  return { color: color.link, textDecoration: "underline", textUnderlineOffset: 2, paddingBlock: space(3), paddingLeft: space(1), paddingRight: after, marginBlock: -space(3), marginLeft: -space(1), marginRight: -after, position: "relative" };
+}
+
+/** A phone's step back keeps its words whole, up to a share of the path that leaves the page's own name a few letters. */
+const wayBack = { display: "flex", flexGrow: 0, flexShrink: 0, flexBasis: "auto", minWidth: 0, maxWidth: "75%" } as const;
 
 /**
  * A crumb's words, which end in an ellipsis when its item is narrower than

@@ -2,12 +2,18 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { PageListRow, PageSort } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
+import { AudienceWord } from "../components/AudienceChip.tsx";
 import { Button, ButtonLink } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
+import { GoArrow, goRow } from "../components/GoRow.tsx";
+import { Icon } from "../components/Icon.tsx";
+import { visuallyHidden } from "../components/Index.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
+import { ShowMore } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
+import { audienceChipWords, audienceLook } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
@@ -15,7 +21,7 @@ import { screenSession } from "../lib/pageSession.ts";
 import { newPagePath, pagePath } from "../lib/router.ts";
 import type { Section } from "../lib/sections.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { audience, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { undoDelete, useTrashing, type Trashing } from "../lib/trashing.ts";
 import { backWords, inTrashWords, movingWords, TRASH_WORDS } from "../lib/trashWords.ts";
 
@@ -168,6 +174,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
       </PageColumn>
     );
   }
+  const covers = listed.status === "ready" && listed.rows.some((row) => row.cover !== null);
   return (
     <PageColumn narrow={narrow}>
       <PageTitle
@@ -226,22 +233,20 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
             {listed.rows.map((row) => (
               <li key={row.id}>
-                <Row campaignId={campaign.id} row={row} />
+                <Row campaignId={campaign.id} row={row} covers={covers} narrow={narrow} />
               </li>
             ))}
           </ul>
           {listed.after !== null && (
-            <Button
-              aria-busy={listed.more === "loading" || undefined}
+            <ShowMore
+              edge={wordsStart(covers)}
+              busy={listed.more === "loading"}
               onClick={() => {
                 if (listed.more === "loading" || listed.after === null) return;
                 setRestarted(false);
                 load(listed.after);
               }}
-              style={{ alignSelf: "flex-start" }}
-            >
-              Show more
-            </Button>
+            />
           )}
           {typeof listed.more === "object" && (
             <p role="status" style={{ ...muted, color: color.dangerText }}>
@@ -279,29 +284,64 @@ function TrashNotice({ trashing, undo }: { trashing: Trashing; undo: () => void 
   );
 }
 
+/** Where a row's words start, from its edge: past its type's mark, or past the covers in a list that has any. */
+const ROW = { mark: 8, side: space(4), coverSide: space(2), gap: space(3) } as const;
+const wordsStart = (covers: boolean) => (covers ? ROW.coverSide + AVATAR.list : ROW.side + ROW.mark) + ROW.gap;
+
 /**
- * A row: the page's cover, or its type's mark in the cover's slot, so the
- * names line up (docs/design/m4b-covers.md, section 5.3), then the title
- * with its Status mark, its Status word and first Other name, and when it
- * changed.
+ * A row, the whole of which goes to the page: its cover or its type's
+ * mark, then the title with its Status mark, and under it who sees a page
+ * that is not the party's, which only a DM is told, its Status word, with
+ * a lock where only the DMs read that Status, and its first Other name.
+ * When it changed stands before the arrow, or on a phone after the rest,
+ * where the title takes a second line too. In a list with a cover in it
+ * every row keeps the cover's slot, so the names line up
+ * (docs/design/m4b-covers.md, section 5.3).
  */
-function Row({ campaignId, row }: { campaignId: string; row: PageListRow }) {
+function Row({ campaignId, row, covers, narrow }: { campaignId: string; row: PageListRow; covers: boolean; narrow: boolean }) {
   const status = statusWords(row.type, row.status);
-  const details = [status, row.otherName === null ? null : `also ${row.otherName}`].filter((d): d is string => d !== null);
+  const also = row.otherName === null ? null : `also ${row.otherName}`;
+  const changed = <span style={{ flex: "0 0 auto", whiteSpace: "nowrap", fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
+  const size = covers ? AVATAR.list : ROW.mark;
   return (
-    <Link
-      href={pagePath(campaignId, row.id)}
-      style={{ display: "flex", alignItems: "center", gap: gap.within, minHeight: touch, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, color: color.text, textDecoration: "none", minWidth: 0 }}
-    >
-      <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={AVATAR.list} />
-      <span style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", justifyContent: "center", minWidth: 0 }}>
-        <MarkedName title={row.title} mark={markOf(row.type, row.status)} style={{ fontWeight: weight.strong }} />
-        <span style={{ display: "flex", flexWrap: "wrap", columnGap: gap.between, fontSize: font.small, color: color.textMuted, minWidth: 0 }}>
-          {details.length > 0 && <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{details.join(" · ")}</span>}
-          <span style={{ whiteSpace: "nowrap" }}>{changedWords(row.updatedAt)}</span>
+    <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: ROW.gap, minHeight: touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
+      {/* Level with the title, or a cover's middle with the middle of the row's first two lines. */}
+      <span style={{ flex: "0 0 auto", display: "flex", alignSelf: "flex-start", marginTop: covers ? 0 : (TITLE_LINE - size) / 2 }}>
+        <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={size} />
+      </span>
+      <span style={{ flex: "1 1 0", display: "flex", flexDirection: "column", justifyContent: "center", gap: 2, minWidth: 0, ...(covers ? { minHeight: size } : {}) }}>
+        <MarkedName title={row.title} mark={markOf(row.type, row.status)} whole={narrow} style={{ fontWeight: weight.strong, lineHeight: `${TITLE_LINE}px` }} />
+        <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, lineHeight: 18 / 13, color: color.textMuted, minWidth: 0 }}>
+          {row.audience !== undefined && <AudienceWord kind={audienceLook(row.audience.kind)}>{audienceChipWords(row.audience)}</AudienceWord>}
+          {(status !== null || also !== null) && (
+            <span style={{ minWidth: 0, ...(narrow ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>
+              {status !== null && (row.statusOnlyDms ? <OnlyYourStatus words={status} /> : status)}
+              {status !== null && also !== null && " · "}
+              {also}
+            </span>
+          )}
+          {narrow && changed}
         </span>
       </span>
+      {!narrow && changed}
+      <GoArrow />
     </Link>
+  );
+}
+
+/** The height of a row's title. */
+const TITLE_LINE = 20;
+
+/** A Status only the DMs read, with the lock and the color of only you, so the list never says it as if everybody knew. */
+function OnlyYourStatus({ words }: { words: string }) {
+  return (
+    <span style={{ color: audience.only.text }}>
+      <span style={{ display: "inline-flex", marginRight: space(1.5), verticalAlign: "-1px" }}>
+        <Icon name={audience.only.icon} size={12} />
+      </span>
+      {words}
+      <span style={visuallyHidden}>{PAGE_WORDS.onlyYouSeeIt}</span>
+    </span>
   );
 }
 

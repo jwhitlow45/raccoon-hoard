@@ -155,6 +155,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
       </PageColumn>
     );
   }
+  const covers = listed.status === "ready" && listed.rows.some((row) => row.cover !== null);
   return (
     <PageColumn narrow={narrow}>
       <PageTitle line={TRASH_WORDS.intro}>{TRASH_WORDS.title}</PageTitle>
@@ -179,7 +180,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
           {listed.rows.map((row) => (
             <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
-                <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} style={{ flex: "999 1 200px" }}>
+                <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers} style={{ flex: "999 1 200px" }}>
                   {row.title}
                 </PageEntry>
                 {acts && (

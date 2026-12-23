@@ -3,11 +3,11 @@ import { useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SecretBlock } from "#shared/editor/extensions.ts";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
-import { Icon } from "../components/Icon.tsx";
+import { IconButton } from "../components/IconButton.tsx";
 import { secretBox } from "../components/secretBox.ts";
 import { SecretHead, SecretLine } from "../components/SecretFrame.tsx";
 import { pastPageWords, SECRET_WORDS, secretLabel } from "../lib/secretWords.ts";
-import { color, font, gap, leading, radius, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius } from "../lib/theme.ts";
 import type { SecretFacts } from "./secretFacts.ts";
 
 /*
@@ -71,9 +71,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
     <NodeViewWrapper className="hoard-secret" data-hoard-secret={id} role="group" aria-label={`${SECRET_WORDS.secret}: ${label.words}`} style={secretBox(label)}>
       <SecretHead label={label}>
         {editable && (
-          <button type="button" aria-label={SECRET_WORDS.menu} aria-expanded={menu !== "closed"} data-secret-control onMouseDown={keepFocus} onClick={() => setMenu(menu === "closed" ? "open" : "closed")} style={menuButton}>
-            <Icon name="ellipsis" size={18} />
-          </button>
+          <IconButton kind="open" icon="ellipsis" label={SECRET_WORDS.menu} aria-expanded={menu !== "closed"} data-secret-control="" onMouseDown={keepFocus} onClick={() => setMenu(menu === "closed" ? "open" : "closed")} style={{ marginInlineStart: "auto" }} />
         )}
       </SecretHead>
       {past !== null && <SecretLine>{past}</SecretLine>}
@@ -115,23 +113,6 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
     </NodeViewWrapper>
   );
 }
-
-/** The secret's menu button: its icon alone, named for a screen reader, at the label's end. */
-const menuButton: CSSProperties = {
-  flex: "0 0 auto",
-  marginInlineStart: "auto",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  minWidth: touch,
-  minHeight: touch,
-  padding: 0,
-  border: 0,
-  borderRadius: radius.md,
-  background: "transparent",
-  color: color.text,
-  cursor: "pointer",
-};
 
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: gap.within, marginTop: gap.within };
 

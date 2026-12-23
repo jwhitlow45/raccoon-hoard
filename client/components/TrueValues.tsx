@@ -15,6 +15,7 @@ import { AskTwiceButton } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
+import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 
@@ -158,17 +159,17 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
     <div {...guard} style={{ ...column, width: "100%" }}>
       <div style={{ ...row, flexWrap: "nowrap" }}>
         <p style={{ ...line, flex: 1, minWidth: 0 }}>{valueWords.playersSee(alias)}</p>
-        <Button
+        <OpenButton
+          open={false}
           aria-label={valueWords.changeAlias}
           onClick={() => {
             values.dismiss();
             setTyped(alias);
             setOpen("set");
           }}
-          style={{ flex: "0 0 auto" }}
         >
           {valueWords.change}
-        </Button>
+        </OpenButton>
       </div>
       {reveal === null ? <Foot far={removes} /> : reveal(removes)}
       {open === "remove" && (

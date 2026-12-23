@@ -685,7 +685,8 @@ describe("outside links", () => {
       // A tap on a link shows its address with Open, Edit and Remove.
       await editorOf(page).locator('a[href="https://example.com/Map"]').tap();
       await page.getByText("https://example.com/Map", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "Open", exact: true }).waitFor();
+      const opens = page.getByRole("link", { name: "Open", exact: true });
+      assert.deepEqual([await opens.getAttribute("href"), await opens.getAttribute("target"), await opens.getAttribute("rel")], ["https://example.com/Map", "_blank", "noopener noreferrer"]);
       await page.getByRole("button", { name: "Edit", exact: true }).waitFor();
       await layoutOk(page, PHONE, "link-row");
       await page.getByRole("button", { name: "Remove", exact: true }).tap();
@@ -1081,7 +1082,7 @@ describe("autosave", () => {
         await route.continue();
       });
       await page.keyboard.type("Typed, then left.");
-      await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
       await page.waitForURL((url) => !url.pathname.includes("/pages/"));
       // Back at once: the page waits for this tab's own last save, rather than meeting it as another tab's, then reads it.
       await page.goBack();
@@ -1113,7 +1114,7 @@ describe("autosave", () => {
         if (req.method() === "GET" && req.url().endsWith(`/pages/${made.id}`)) reads.push(req.url());
         if (req.url().endsWith("/body")) saves.push(req.postData() ?? "");
       });
-      await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
       await page.waitForURL((url) => !url.pathname.includes("/pages/"));
       release();
       await page.unrouteAll({ behavior: "wait" });
@@ -1147,7 +1148,7 @@ describe("autosave", () => {
         if (req.url().endsWith("/body")) queued.push(req.postData() ?? "");
       });
       await page.keyboard.type(" Queued.");
-      await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
       await page.waitForURL((url) => !url.pathname.includes("/pages/"));
       await sleep(1_500);
       assert.deepEqual(queued, [], "the body save waits behind the title still out");
@@ -1232,7 +1233,7 @@ describe("autosave", () => {
         page.on("request", (req) => {
           if (holding && req.method() === "GET" && req.url().endsWith(`/pages/${made.id}`)) readsWhileHeld++;
         });
-        await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+        await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
         await page.waitForURL((url) => !url.pathname.includes("/pages/"));
         await page.goBack();
         await page.getByText("Loading the page…").waitFor();
@@ -1294,7 +1295,7 @@ describe("autosave", () => {
         await out;
         // Typed while that save is out, and the page left before any pause.
         await page.keyboard.type(" Second.");
-        await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+        await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
         await page.waitForURL((url) => !url.pathname.includes("/pages/"));
         await sleep(500);
         assert.equal(saves.length, 1, "the typing since waits behind the save out");
@@ -1658,7 +1659,7 @@ describe("text kept across a change of access", () => {
       await page.keyboard.type(" B.");
       await out;
       await page.keyboard.type(" C.");
-      await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
       await page.waitForURL((url) => !url.pathname.includes("/pages/"));
       release();
       await waitFor("the save out, stored, and the one behind it, failed", async () => saves >= 2, 10_000);
@@ -1741,7 +1742,7 @@ describe("text kept across a change of access", () => {
           await page.keyboard.type(" Held.");
           await out;
           // Left with the save still out, which the closed page's store keeps until it is answered, then signed out.
-          await page.getByRole("article").getByRole("link", { name: "Lore", exact: true }).click();
+          await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Lore", exact: true }).click();
           await page.waitForURL((url) => !url.pathname.includes("/pages/"));
           // The page's copy on the device holds the save still out, so Sign out asks first, and its step deletes the copy.
           await page.getByRole("button", { name: "Account: Bree" }).click();

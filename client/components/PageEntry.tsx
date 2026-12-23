@@ -1,13 +1,18 @@
 import { useId, type CSSProperties, type ReactNode } from "react";
 import type { ListCover } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { drawn, kinds } from "../lib/kinds.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, gap, leading, lineHeight, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, lineHeight, space, touch, weight } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
+import { GoArrow, goRow } from "./GoRow.tsx";
 import { Link } from "./Link.tsx";
 
 /** The height of the name and one line under it, a little less than the target, which holds it in its middle. */
 const TWO_LINES = 2 * lineHeight;
+
+/** The side of a type's mark. */
+const MARK = 8;
 
 /**
  * A page in a list that says something of it, as **Trash**, **Who knows
@@ -18,23 +23,33 @@ const TWO_LINES = 2 * lineHeight;
  * still 44 px tall. A screen reader hears the name and the type as the
  * link's name, and the lines as its description. With no lines, `null`, the
  * name stands level with the cover alone, and nothing describes it.
+ *
+ * `go` draws it as what goes elsewhere, with an arrow right at its end: a
+ * `row` is a card of its own, and a `line` stands in a card beside what
+ * else can be done with the page. There the type goes under a name it has
+ * no room beside, and a list in which no page has a cover says so with
+ * `covers`, so its marks take a mark's room and not a cover's.
  */
-export function PageEntry({ campaignId, pageId, type, cover, size, children, lines, nameStyle, style }: { campaignId: string; pageId: string; type: PageType; cover: ListCover | null; size: number; children: ReactNode; lines: ReactNode | null; nameStyle?: CSSProperties; style?: CSSProperties }) {
+export function PageEntry({ campaignId, pageId, type, cover, size, children, lines, go, covers = true, style }: { campaignId: string; pageId: string; type: PageType; cover: ListCover | null; size: number; children: ReactNode; lines: ReactNode | null; go?: "row" | "line"; covers?: boolean; style?: CSSProperties }) {
   const id = useId();
+  const slot = covers ? size : MARK;
+  const between = go === undefined ? gap.within : space(3);
+  const own: CSSProperties = { gap: between, minWidth: 0, ...style };
+  const look =
+    go === "row"
+      ? goRow({ ...own, paddingInlineStart: (covers ? space(2) : space(4)) - 1 })
+      : go === "line"
+        ? drawn(kinds.goLine, "rest", { ...own, display: "flex", justifyContent: "flex-start", whiteSpace: "normal", fontSize: "inherit", fontWeight: "inherit" })
+        : { style: { display: "flex", alignItems: "flex-start", boxSizing: "border-box", minHeight: touch, padding: `${(touch - TWO_LINES) / 2}px 0`, color: color.text, textDecoration: "none", ...own } satisfies CSSProperties };
   return (
-    <Link
-      href={pagePath(campaignId, pageId)}
-      aria-labelledby={`${id}-name`}
-      aria-describedby={lines === null ? undefined : `${id}-lines`}
-      style={{ display: "flex", alignItems: "flex-start", gap: gap.within, boxSizing: "border-box", minWidth: 0, minHeight: touch, padding: `${(touch - TWO_LINES) / 2}px 0`, color: color.text, textDecoration: "none", ...style }}
-    >
-      {/* Level with the name and the first line, wherever the lines after them end. */}
-      <span style={{ flex: "0 0 auto", display: "flex", marginTop: (TWO_LINES - size) / 2 }}>
-        <CoverAvatar campaignId={campaignId} type={type} cover={cover} size={size} />
+    <Link href={pagePath(campaignId, pageId)} aria-labelledby={`${id}-name`} aria-describedby={lines === null ? undefined : `${id}-lines`} {...look}>
+      {/* A cover stands level with the name and the first line, wherever the lines after them end, and a mark alone with the name. */}
+      <span style={{ flex: "0 0 auto", alignSelf: "flex-start", display: "flex", marginTop: ((covers ? TWO_LINES : lineHeight) - slot) / 2 }}>
+        <CoverAvatar campaignId={campaignId} type={type} cover={cover} size={slot} />
       </span>
-      <span style={{ flex: "1 1 0", minWidth: 0, minHeight: TWO_LINES, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-        <span id={`${id}-name`} style={{ display: "flex", alignItems: "center", gap: gap.within, minWidth: 0 }}>
-          <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: weight.strong, ...nameStyle }}>{children}</span>
+      <span style={{ flex: "1 1 0", minWidth: 0, minHeight: covers ? TWO_LINES : undefined, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+        <span id={`${id}-name`} style={{ display: "flex", alignItems: go === undefined ? "center" : "baseline", columnGap: gap.within, minWidth: 0, flexWrap: go === undefined ? "nowrap" : "wrap" }}>
+          <span style={{ minWidth: 0, fontWeight: weight.strong, ...(go === undefined ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : { fontSize: font.input, lineHeight: `${lineHeight}px`, overflowWrap: "anywhere" }) }}>{children}</span>
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[type].label}</span>
         </span>
         {lines !== null && (
@@ -43,6 +58,7 @@ export function PageEntry({ campaignId, pageId, type, cover, size, children, lin
           </span>
         )}
       </span>
+      {go !== undefined && <GoArrow />}
     </Link>
   );
 }

@@ -9,6 +9,7 @@ import { selectStyle } from "../components/Field.tsx";
 import { linkAlone } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
 import { Icon } from "../components/Icon.tsx";
+import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
@@ -21,7 +22,7 @@ import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
-import { AudienceChip, chipTargetPull } from "../components/AudienceChip.tsx";
+import { AudienceChip } from "../components/AudienceChip.tsx";
 import { useLook } from "../lib/look.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
@@ -376,9 +377,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
         <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
         {(canEdit || dmMenu) && (
-          <button ref={actionsButton} type="button" aria-label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} style={menuButton}>
-            <Icon name="ellipsis" size={20} />
-          </button>
+          <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
         )}
       </div>
       {page.cover !== null && coverFrame === "whole" && headerCover}
@@ -420,11 +419,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       {/* Its lines are as tall as a chip, and a target in it reaches 8 px past its line on each side, so lines that hold
           targets stand far enough apart that no two overlap. What only tells stands as its own group, in closer lines. */}
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.between}px ${gap.within}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
-        {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
-        <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), marginBlock: chipTargetPull, minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
+        {/* A word, since the path above already goes to the type's list. */}
+        <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
           {PAGE_TYPES[page.type].label}
-        </Link>
+        </span>
         {status !== null && (
           // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
           <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
@@ -743,17 +742,3 @@ function PageActions({
 
 /** The page's menu, opened under the title. */
 const actions: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: gap.between, borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: gap.between };
-
-const menuButton: CSSProperties = {
-  cursor: "pointer",
-  flex: "0 0 auto",
-  display: "inline-flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: touch,
-  height: touch,
-  borderRadius: radius.md,
-  border: `1px solid ${color.border}`,
-  background: color.surfaceRaised,
-  color: color.text,
-};

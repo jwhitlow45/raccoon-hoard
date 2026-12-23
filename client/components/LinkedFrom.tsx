@@ -43,9 +43,10 @@ export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: st
   if (answer === "loading") return <p style={muted}>{LINK_WORDS.linkedFromLoading}</p>;
   if (answer === "failed") return <p style={muted}>{LINK_WORDS.linkedFromFailed}</p>;
   if (sources === null || sources.length === 0) return <p style={muted}>{linkedFromEmptyWords(writesPages)}</p>;
+  const covers = sources.some((source) => source.row.cover !== null);
   return (
     <>
-      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.between, width: "100%", minWidth: 0 }}>
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
         {sources.map((source) => (
           <li key={source.pageId} style={{ minWidth: 0 }}>
             <PageEntry
@@ -54,10 +55,11 @@ export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: st
               type={source.row.type}
               cover={source.row.cover}
               size={AVATAR.linkedFrom}
-              nameStyle={{ display: "flex", color: color.link, textDecoration: "underline" }}
+              go="row"
+              covers={covers}
               lines={source.sentences.length === 0 ? null : source.sentences.map((row, i) => <Sentence key={i} row={row} />)}
             >
-              <MarkedName title={source.title} mark={markOf(source.row.type, source.row.status)} />
+              <MarkedName title={source.title} mark={markOf(source.row.type, source.row.status)} whole />
             </PageEntry>
           </li>
         ))}

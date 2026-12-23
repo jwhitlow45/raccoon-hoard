@@ -8,7 +8,9 @@ import type { Audience, MatchRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
+import { linkTarget } from "../components/Form.tsx";
 import { Icon, type BarIconName, type IconName } from "../components/Icon.tsx";
+import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
@@ -17,6 +19,7 @@ import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
+import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useScale } from "../lib/scale.ts";
 import { besideLetters, color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
@@ -356,6 +359,9 @@ function TableButton({ label, sign, disabled, onClick }: { label: string; sign?:
 
 const row: CSSProperties = { display: "flex", alignItems: "center", flexWrap: "wrap", gap: space(2), padding: `${space(1.5)}px ${space(2)}px` };
 
+/** Where a link goes, beside the buttons that change it. */
+const openLink: CSSProperties = { ...linkTarget, justifyContent: "center" };
+
 /**
  * Whether the link field holds an address rather than a page's name: a
  * scheme with `//`, `mailto:`, `www.`, or text with no space and a dot
@@ -441,21 +447,22 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, line }: { 
         ) : (
           <span style={{ flex: "1 1 160px", minWidth: 0, overflowWrap: "anywhere", color: color.textMuted, fontSize: font.small }}>{href}</span>
         )}
-        {(handle === null || target !== null) && (
-          <Button
-            onMouseDown={keep}
-            onClick={() => {
-              if (handle !== null && target !== null) links?.open(target.pageId);
-              else if (outsideHref(href) !== null) window.open(href, "_blank", "noopener,noreferrer");
-            }}
-          >
+        {target !== null && links !== null ? (
+          <Link href={pagePath(links.calls.campaignId, target.pageId)} onMouseDown={keep} style={openLink}>
             Open
-          </Button>
+          </Link>
+        ) : (
+          handle === null &&
+          outsideHref(href) !== null && (
+            <a href={href} target="_blank" rel="noopener noreferrer" onMouseDown={keep} style={openLink}>
+              Open
+            </a>
+          )
         )}
         <Button onMouseDown={keep} onClick={edit}>
           Edit
         </Button>
-        <Button kind="remove" sign="trash-2" onMouseDown={keep} onClick={remove}>
+        <Button kind="remove" sign="trash-2" onMouseDown={keep} onClick={remove} style={{ marginLeft: "auto" }}>
           Remove
         </Button>
       </div>

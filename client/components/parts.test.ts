@@ -22,7 +22,9 @@ const { NewPasswordField } = await loadTsx<typeof import("./Form.tsx")>(here("./
 const { GoRow } = await loadTsx<typeof import("./GoRow.tsx")>(here("./GoRow.tsx"));
 const { Held } = await loadTsx<typeof import("./Held.tsx")>(here("./Held.tsx"));
 const { IconButton } = await loadTsx<typeof import("./IconButton.tsx")>(here("./IconButton.tsx"));
-const { OpenButton } = await loadTsx<typeof import("./OpenButton.tsx")>(here("./OpenButton.tsx"));
+const { Header } = await loadTsx<typeof import("./Header.tsx")>(here("./Header.tsx"));
+const { OpenButton, ShowMore } = await loadTsx<typeof import("./OpenButton.tsx")>(here("./OpenButton.tsx"));
+const { PageEntry } = await loadTsx<typeof import("./PageEntry.tsx")>(here("./PageEntry.tsx"));
 
 /** A part of each sign's drawing (Icon.tsx). */
 const PLUS = "M5 12h14";
@@ -283,5 +285,75 @@ describe("Button", () => {
     assert.equal(link?.attributes.href, "/campaigns/new");
     for (const part of ["background-color", "border-color", "color", "padding-inline", "min-height"]) assert.equal(link.style[part], drawnButton({ kind: "main" }).style[part], part);
     assert.equal(link.style["text-decoration-line"], "none");
+  });
+});
+
+describe("ShowMore", () => {
+  test("is words with an arrow down, on the edge its rows' words stand on, and says nothing of open or shut", () => {
+    const markup = html(ShowMore, { edge: 36, onClick: () => {} });
+    const [button] = tags(markup, "button");
+    assert.equal(button?.words, "Show more");
+    assert.ok(markup.includes(DOWN));
+    assert.equal("aria-expanded" in button.attributes, false);
+    assert.equal(button.style["margin-left"], "24px", "12 px of its target stand before its letters");
+  });
+
+  test("turns while the next part is on its way", () => {
+    const markup = html(ShowMore, { busy: true, onClick: () => {} });
+    assert.equal(tags(markup, "button")[0]?.attributes["aria-busy"], "true");
+    assert.ok(markup.includes("data-hoard-spinner") && !markup.includes(DOWN));
+  });
+});
+
+describe("a page in a list", () => {
+  const entry = { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, children: "Sabine Korr", lines: "Held by the ferry" } as const;
+
+  test("that goes somewhere ends in an arrow, as a card or as a line of one", () => {
+    for (const go of ["row", "line"] as const) {
+      const markup = html(PageEntry, { ...entry, go });
+      const [link] = tags(markup, "a");
+      assert.equal(link?.attributes.href, "/c/c/pages/p");
+      assert.ok(markup.indexOf(RIGHT) > markup.indexOf("Held by the ferry"), "the arrow comes last");
+      assert.equal(link.style["border-width"], go === "row" ? "1px" : "0");
+      assert.equal(link.style["text-decoration-line"], "none", "a row is no underlined word");
+    }
+  });
+
+  test("keeps a cover's room for its mark only where another row has a cover", () => {
+    const slot = (covers: boolean) => /data-cover-slot="" style="([^"]*)"/.exec(html(PageEntry, { ...entry, go: "row", covers }))![1]!;
+    assert.match(slot(true), /width:28px/);
+    assert.match(slot(false), /width:8px/);
+  });
+});
+
+describe("the path at the top", () => {
+  const crumbs = [{ words: "The Drowned Orchard", href: "/c/c" }, { words: "Lore", href: "/c/c/lore" }, { words: "Saltmere" }];
+  const path = (narrow: boolean) => html(Header, { crumbs: narrow ? crumbs.slice(1) : crumbs, narrow, onMenu: null, account: null });
+
+  test("goes back up by underlined links, and where you are goes nowhere", () => {
+    const steps = tags(path(false), "a");
+    assert.deepEqual(
+      steps.map((step) => [step.words, step.attributes.href, step.style["text-decoration"], step.style.color]),
+      [
+        ["The Drowned Orchard", "/c/c", "underline", color.link],
+        ["Lore", "/c/c/lore", "underline", color.link],
+      ],
+    );
+    assert.equal(/<span[^>]*aria-current="page"[^>]*>([^<]*)</.exec(path(false))?.[1], "Saltmere");
+  });
+
+  test("a finger hits past a short word, and two steps leave 4 px between them", () => {
+    const [campaign, section] = tags(path(false), "a").map((step) => step.style);
+    // The line's 20 px with 12 px over and under it.
+    assert.equal(campaign!["padding-block"], "12px");
+    assert.deepEqual([section!["padding-left"], section!["padding-right"]], ["4px", "12px"]);
+    // The "/" and its room are 1em, of 14 px.
+    assert.equal(14 - Number.parseInt(campaign!["padding-right"]!, 10) - Number.parseInt(section!["padding-left"]!, 10), 4);
+  });
+
+  test("on a phone the step before never gives up its room to the page's own name", () => {
+    const [before, here] = tags(path(true), "li");
+    assert.equal(before?.style["flex-shrink"], "0");
+    assert.equal(here?.style["flex-shrink"], "1");
   });
 });
