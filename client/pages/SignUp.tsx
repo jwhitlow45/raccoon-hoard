@@ -6,6 +6,7 @@ import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { SignInWithProvider } from "../components/SsoButton.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
+import { signsUpByAddress } from "../lib/ssoWords.ts";
 import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, signUpToJoinWords, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
@@ -83,7 +84,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   if (joining) return <CampaignSignUp key={joining.key} config={config} joining={joining} onSent={setSentTo} onGone={(from) => setInviteGone(true, from)} />;
   if (unchecked) return <Notice title="Sign up" text={INVITE_WORDS.checking} waiting />;
   if (invite === null) {
-    if (config.passwordLogin && config.email && config.signup === "open") return <EmailForm invite={null} config={config} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
+    if (signsUpByAddress(config)) return <EmailForm invite={null} config={config} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
     if (config.sso?.newAccounts) return <ProviderSignUp config={config} next="/" />;
     return <Notice title="Sign up" text={config.signup === "closed" ? WORDS.closed : WORDS.needsInvite} />;
   }

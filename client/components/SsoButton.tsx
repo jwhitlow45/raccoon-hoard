@@ -3,7 +3,7 @@ import type { ServerConfig } from "#shared/accounts.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useMaybeAtProvider } from "../lib/signOut.ts";
 import { signInAtProvider, type TripFor } from "../lib/ssoTrip.ts";
-import { signInWith, SSO_WORDS, stillAtProvider, tripError, type Ways } from "../lib/ssoWords.ts";
+import { hasPasswordInstead, signInWith, SSO_WORDS, stillAtProvider, tripError, type Ways } from "../lib/ssoWords.ts";
 import { color, font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
@@ -62,7 +62,7 @@ export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolea
  * first that the provider may still know that person.
  */
 export function SignInWithProvider({ config, sso, from, next, alone = !config.passwordLogin }: { config: ServerConfig; sso: NonNullable<ServerConfig["sso"]>; from: string; next: string; alone?: boolean }) {
-  const trip = useTrip({ kind: "sign_in" }, sso.name, { password: config.passwordLogin, forgot: false });
+  const trip = useTrip({ kind: "sign_in" }, sso.name, { password: hasPasswordInstead(config, from), forgot: false });
   const still = useMaybeAtProvider();
   const stillRef = useRef<HTMLParagraphElement>(null);
   useOutcomeFocus(stillRef, still);

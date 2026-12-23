@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type AccountSso, type SensitiveChange, type ServerConfig, type SessionInfo } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
@@ -37,7 +37,7 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
   // Read in the first render and dropped after it, so a later visit starts plain.
   const [notice] = useState(accountNotice);
   useEffect(clearAccountNotice, []);
-  const proving = (change: SensitiveChange): Proving => ({ change, proof: proofFor(change, account, config, link.sso), account, config, notice: notice?.card === change ? notice : null, reload: link.reload });
+  const proving = (change: SensitiveChange): Proving => ({ change, proof: proofFor(change, account, config, link.sso), unread: link.error !== null, account, config, notice: notice?.card === change ? notice : null, reload: link.reload });
   const [devicesVersion, setDevicesVersion] = useState(0);
   const devicesChanged = useCallback(() => setDevicesVersion((n) => n + 1), []);
   // A password change voids the account's email change links, so no change waits any more.
@@ -94,8 +94,8 @@ function useLink(asked: boolean): LinkState {
   return { ...state, reload };
 }
 
-/** What a sensitive change's card needs to have its person prove who they are (docs/design/sso.md, section 3.3). `notice` is what a trip that began on this card left. */
-type Proving = { change: SensitiveChange; proof: Proof; account: AccountData; config: ServerConfig; notice: AccountNotice | null; reload: () => void };
+/** What a sensitive change's card needs to have its person prove who they are (docs/design/sso.md, section 3.3). `unread` says the server's answer on the link failed, and `notice` is what a trip that began on this card left. */
+type Proving = { change: SensitiveChange; proof: Proof; unread: boolean; account: AccountData; config: ServerConfig; notice: AccountNotice | null; reload: () => void };
 
 /** Whether the change's form shows: once something can prove who is here. A fresh sign-in comes before it, since the trip would lose what was typed. */
 const formShows = (proof: Proof) => proof === "password" || proof === "either" || proof === "confirmed";
@@ -112,64 +112,58 @@ function focusInCard(words: HTMLElement | null): void {
  * What stands above a sensitive change's form when the current password
  * alone does not settle who is here: **Confirm with {name}**, what it led
  * to, or that this account has no way yet. `lapsed` says the server no
- * longer took the fresh sign-in the form was shown for.
+ * longer took the fresh sign-in the form was shown for. `wordsRef` is for a
+ * card that moves the focus to these words. They are one element whatever
+ * they say, so the focus stays on them when the server's answer changes them.
  */
-function ProveHere({ proving, lapsed, wordsRef }: { proving: Proving; lapsed: boolean; wordsRef?: Ref<HTMLParagraphElement> }) {
-  const { change, proof, account, config, notice } = proving;
+function ProveHere({ proving, lapsed, wordsRef }: { proving: Proving; lapsed: boolean; wordsRef?: RefObject<HTMLParagraphElement | null> }) {
+  const { change, proof, unread, account, config, notice } = proving;
   const name = config.sso?.name ?? "";
   const ways = { password: account.hasPassword, forgot: canForgot(config) };
   const trip = useTrip({ kind: "confirm", change }, name, ways);
   const said = lapsed ? SSO_WORDS.confirmAgain : notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "confirm", change }, name, ways) : null;
   const saidRef = useRef<HTMLParagraphElement>(null);
-  const confirmedRef = useRef<HTMLParagraphElement>(null);
+  const ownRef = useRef<HTMLParagraphElement>(null);
+  const words = wordsRef ?? ownRef;
   useEffect(() => {
     if (said !== null) focusInCard(saidRef.current);
   }, [said]);
   const arrived = notice?.outcome === "confirmed" && proof === "confirmed";
   useEffect(() => {
-    if (arrived) focusInCard(confirmedRef.current);
+    if (arrived) focusInCard(words.current);
   }, [arrived]);
   // Once the change can be made again, why it could not is old news.
   const why = said !== null && proof !== "confirmed" && <StatusLine message={said} drawn statusRef={saidRef} />;
   if (proof === "password") return why;
-  if (proof === "unknown") return why || <p style={muted}>{SSO_WORDS.loading}</p>;
-  if (proof === "confirmed") return <StatusLine message={SSO_WORDS.confirmed} drawn tone="info" statusRef={confirmedRef} />;
-  if (proof === "none") {
-    return (
-      <>
-        {why}
-        <NoWay config={config} wordsRef={wordsRef} />
-      </>
-    );
-  }
+  const confirmed = proof === "confirmed";
+  const atProvider = proof === "either" || proof === "provider";
   return (
     <>
       {why}
-      <p ref={wordsRef} tabIndex={-1} style={{ ...muted, ...breaksAnywhere, outline: "none" }}>
-        {confirmWith(name)}
+      <p ref={words} role={confirmed ? "status" : undefined} tabIndex={-1} style={{ ...muted, ...(confirmed ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>
+        {confirmed ? SSO_WORDS.confirmed : atProvider ? confirmWith(name) : proof === "none" ? noWayWords(canForgot(config)) : unread ? SSO_WORDS.unread : SSO_WORDS.loading}
       </p>
-      {trip.status}
-      <SsoButton kind={proof === "either" ? "secondary" : "primary"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
-        Confirm with {name}
-      </SsoButton>
-      {proof === "either" && <OrLine>{SSO_WORDS.orCurrentPassword}</OrLine>}
+      {proof === "none" && <ForgotLink config={config} />}
+      {atProvider && (
+        <>
+          {trip.status}
+          <SsoButton kind={proof === "either" ? "secondary" : "primary"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
+            Confirm with {name}
+          </SsoButton>
+          {proof === "either" && <OrLine>{SSO_WORDS.orCurrentPassword}</OrLine>}
+        </>
+      )}
     </>
   );
 }
 
-/** An account with neither a password nor a link at this provider, such as after the owner changed the provider. */
-function NoWay({ config, wordsRef }: { config: ServerConfig; wordsRef?: Ref<HTMLParagraphElement> }) {
+/** Below the words for an account with neither a password nor a link at this provider, such as after the owner changed the provider. */
+function ForgotLink({ config }: { config: ServerConfig }) {
+  if (!canForgot(config)) return null;
   return (
-    <>
-      <p ref={wordsRef} tabIndex={-1} style={{ ...muted, outline: "none" }}>
-        {noWayWords(canForgot(config))}
-      </p>
-      {canForgot(config) && (
-        <Link href="/forgot" style={linkAlone}>
-          Forgot password
-        </Link>
-      )}
-    </>
+    <Link href="/forgot" style={linkAlone}>
+      Forgot password
+    </Link>
   );
 }
 
@@ -619,7 +613,8 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
       ) : (
         <>
           {status}
-          <NoWay config={config} />
+          <p style={muted}>{noWayWords(canForgot(config))}</p>
+          <ForgotLink config={config} />
         </>
       )}
     </Card>

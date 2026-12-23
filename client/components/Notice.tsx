@@ -23,7 +23,7 @@ export function Notice({ title, text, tone = "muted", waiting = false, children 
   useOutcomeFocus(statusRef, !waiting, text);
   return (
     <section aria-labelledby="notice-title" style={card()}>
-      <h1 id="notice-title" style={pageHeading}>
+      <h1 id="notice-title" style={{ ...pageHeading, ...breaksAnywhere }}>
         {title}
       </h1>
       <p ref={statusRef} role="status" tabIndex={-1} style={{ ...muted, ...(tone === "info" ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>

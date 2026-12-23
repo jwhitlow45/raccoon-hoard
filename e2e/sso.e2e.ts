@@ -30,6 +30,7 @@ const PHONE = { width: 390, height: 844, phone: true } as const;
 const WIDTHS = [{ width: 320, height: 640, phone: true }, { width: 360, height: 740, phone: true }, PHONE, { width: 768, height: 1024, phone: false }, DESK] as const;
 type Size = (typeof WIDTHS)[number];
 const LONG_NAME = "The Lantern Guild's Shared Sign-in Porch";
+const UNBROKEN_NAME = "LanternGuildsSharedSigninPorches.example";
 const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
 const EXPIRED = "That took too long, or was started somewhere else. Try again.";
 
@@ -678,9 +679,44 @@ served("with passwords on", {}, () => {
       await atProvider(page);
       await said(deletion, "Confirmed. Make this change within 5 minutes.");
       await layoutOk(page, PHONE, "delete-confirmed");
+      // Loaded anew, the page has no trip's outcome to show, and Delete account goes with the press.
+      await page.reload();
+      await said(card(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
+      await button(deletion, "Delete account").tap();
+      assert.equal(await focused(page), "Confirmed. Make this change within 5 minutes.");
       await button(deletion, "Delete my account").tap();
       await page.waitForURL(`${server.origin}/signin`);
       assert.equal((await db.query("select 1 from users where email = $1", [gone.email])).rowCount, 0);
+    });
+  });
+
+  test("an account with no password says so when it can't read how it signs in, and Delete account keeps the focus while it reads", async () => {
+    const account = await withoutPassword(person());
+    await on(PHONE, "/signin", undefined, async (page, context) => {
+      let answer: (() => void) | null = null;
+      await context.route("**/api/account/sso", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal" }) }));
+      await useSession(context, server, account);
+      await page.goto(`${server.origin}/account`);
+      const [sso, deletion] = [card(page, "Single sign-on"), card(page, "Delete account")];
+      await button(sso, "Try again").waitFor();
+      await button(deletion, "Delete account").tap();
+      const unread = "Can't tell how you sign in right now. Try again under Single sign-on.";
+      for (const at of [card(page, "Email"), card(page, "Password"), deletion]) await said(at, unread);
+      assert.equal(await focused(page), unread);
+      assert.equal(await page.getByText("Checking how you sign in…").count(), 0);
+      await layoutOk(page, PHONE, "account-unread");
+
+      await context.unroute("**/api/account/sso");
+      await context.route("**/api/account/sso", async (route) => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        await route.continue();
+      });
+      await page.reload();
+      await button(deletion, "Delete account").tap();
+      assert.equal(await focused(page), "Checking how you sign in…");
+      answer!();
+      await button(deletion, "Confirm with Example ID").waitFor();
+      assert.equal(await focused(page), "Confirm it's you by signing in to Example ID again.");
     });
   });
 
@@ -708,6 +744,58 @@ served("with accounts for anyone the provider knows", { OIDC_AUTO_CREATE: "true"
       await button(page, "Make a new account").click();
       await page.waitForURL(`${server.origin}/campaigns`);
       assert.deepEqual(await linksOf(who.email!), [who.sub]);
+    });
+  });
+
+  test("a failure on the way to a new account names no password, since that page has no form for one", async () => {
+    await on(PHONE, "/signup", undefined, async (page) => {
+      await page.route("**/api/sso/start", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "sso_unavailable" }) }), { times: 1 });
+      await button(page, "Sign in with Example ID").tap();
+      await said(page, "Example ID isn't answering. Try again soon.");
+      person();
+      provider.lies = { returned: { iss: "https://elsewhere.example.com" } };
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, "Signing in with Example ID didn't work. Try again.");
+      await page.getByRole("link", { name: "Back to Sign up" }).waitFor();
+    });
+  });
+});
+
+describe("with sign-up open to anyone who gives an address", () => {
+  const env = () => settings({ DEV_MAIL_DIR: mailDir });
+  before(async () => {
+    server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: env() });
+    await admin(server, ["signup-mode", "open"], env());
+  });
+  beforeEach(clearLoopbackLimits);
+  after(async () => {
+    await admin(server, ["signup-mode", "invite"], env()).finally(() => server?.stop());
+  });
+
+  test("a new person the provider makes no account for is told to sign up with a password, not to ask for an invite", async () => {
+    person();
+    await on(PHONE, "/signin", undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, "To make a new one, sign up with your email address, then link Example ID in your account.");
+      assert.equal(await page.getByText("an invite", { exact: false }).count(), 0);
+      await layoutOk(page, PHONE, "question-new-open");
+      await button(page, "Sign up").tap();
+      await page.waitForURL(`${server.origin}/signup`);
+      await page.getByLabel("Email").waitFor();
+      await page.goto(`${server.origin}/sso`);
+      await said(page, EXPIRED);
+    });
+  });
+});
+
+served("without a provider", Object.fromEntries(["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_PROVIDER_NAME"].map((name) => [name, ""])), () => {
+  test("/sso opened by hand names no provider", async () => {
+    await on(PHONE, "/sso", undefined, async (page) => {
+      await page.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+      assert.equal(await button(page, "Try again").count(), 0);
+      await page.getByRole("link", { name: "Back to Sign in" }).waitFor();
     });
   });
 });
@@ -751,7 +839,11 @@ describe("with passwords off", () => {
       await said(card(page, "Single sign-on"), "To link another, ask whoever runs this server for a reset link.");
     });
     const gone = "A".repeat(43);
-    await on(PHONE, "/forgot", undefined, (page) => said(page, "Signing in with a password is turned off on this server. Ask whoever runs this server for a reset link."));
+    await on(PHONE, "/forgot", undefined, async (page) => {
+      await said(page, "Signing in with a password is turned off on this server. If you can't sign in, ask whoever runs this server for a reset link.");
+      await page.getByRole("link", { name: "Back to Sign in" }).tap();
+      await page.waitForURL(`${server.origin}/signin`);
+    });
     await on(PHONE, `/welcome#token=${gone}`, undefined, (page) => said(page, "Signing in with a password is turned off on this server."));
     await on(PHONE, `/reset#token=${gone}`, undefined, (page) => said(page, "This link no longer works. Each link works once, until it expires. Ask whoever runs this server for a reset link."));
   });
@@ -857,6 +949,25 @@ served("with a long provider's name", { OIDC_PROVIDER_NAME: LONG_NAME, OIDC_AUTO
       assert.deepEqual(await linksOf(account.email), [who.sub]);
     });
   }
+});
+
+served("with a provider's name that has no spaces", { OIDC_PROVIDER_NAME: UNBROKEN_NAME }, () => {
+  test("every title and button breaks it at 320 px", async () => {
+    const [size] = WIDTHS;
+    person();
+    await on(size, "/signin", undefined, async (page) => {
+      await layoutOk(page, size, "unbroken-sign-in");
+      await button(page, `Sign in with ${UNBROKEN_NAME}`).tap();
+      await atProvider(page);
+      await button(page, `Use another ${UNBROKEN_NAME} account`).waitFor();
+      await layoutOk(page, size, "unbroken-question-new");
+    });
+    await on(size, "/sso", undefined, (page) => layoutOk(page, size, "unbroken-expired"));
+    await on(size, "/account", await withoutPassword(person()), async (page) => {
+      await button(card(page, "Email"), `Confirm with ${UNBROKEN_NAME}`).waitFor();
+      await layoutOk(page, size, "unbroken-account");
+    });
+  });
 });
 
 test("no page logged an error of its own", () => {

@@ -22,16 +22,25 @@ const TITLE = "Forgot password";
  */
 export function Forgot({ config }: { config: ServerConfig }) {
   const [sent, setSent] = useState(false);
-  if (!config.passwordLogin) return <Notice title={TITLE} text={`${WORDS.passwordLoginOff} ${SSO_WORDS.askForReset}`} />;
+  const back = (
+    <NoticeActions>
+      <Link href="/signin" style={linkAlone}>
+        Back to Sign in
+      </Link>
+    </NoticeActions>
+  );
+  if (!config.passwordLogin) {
+    return (
+      <Notice title={TITLE} text={`${WORDS.passwordLoginOff} ${SSO_WORDS.noForgot}`}>
+        {back}
+      </Notice>
+    );
+  }
   if (!config.email) return <Notice title={TITLE} text={WORDS.noEmail} />;
   if (sent) {
     return (
       <Notice title={TITLE} text={WORDS.forgotSent} tone="info">
-        <NoticeActions>
-          <Link href="/signin" style={linkAlone}>
-            Back to Sign in
-          </Link>
-        </NoticeActions>
+        {back}
       </Notice>
     );
   }

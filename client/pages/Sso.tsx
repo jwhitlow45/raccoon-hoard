@@ -15,7 +15,7 @@ import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts"
 import { signInPath } from "../lib/router.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
 import { closeQuestion, finishTrip, linkPerson, makeAccount, pageLeft, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
-import { againWords, finishingWords, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, orSignOutAt, signInToLink, signInWith, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
+import { againWords, finishingWords, hasPasswordInstead, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, orSignOutAt, signInToLink, signInWith, signsUpByAddress, signUpToLink, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
 import { color, gap, leading } from "../lib/theme.ts";
 
 type Asking = Extract<SsoView, { status: "asking" }>;
@@ -36,7 +36,9 @@ export function Sso({ config, account }: { config: ServerConfig; account: Accoun
   }, [view.status]);
   useEffect(() => pageLeft, []);
   const name = config.sso?.name ?? "the sign-in provider";
-  if (view.status === "returned" || view.status === "finishing") return <Notice title={signInWith(name)} text={finishingWords(view.trip.what, name)} waiting />;
+  // Somebody who opens this page on a server with no provider has none to name.
+  const title = config.sso === null ? "Sign in" : signInWith(name);
+  if (view.status === "returned" || view.status === "finishing") return <Notice title={title} text={finishingWords(view.trip.what, name)} waiting />;
   if (view.status === "asking") {
     if (view.asks.kind === "ask_new") {
       if (account === null) return <NewPerson key={view.asks.state} config={config} name={name} view={view} />;
@@ -44,7 +46,7 @@ export function Sso({ config, account }: { config: ServerConfig; account: Accoun
       const { from } = view.trip;
       return (
         <SignedInAlready
-          title={signInWith(name)}
+          title={title}
           account={account}
           afterSignOut={() => {
             outcomeReplacesControl();
@@ -56,20 +58,21 @@ export function Sso({ config, account }: { config: ServerConfig; account: Accoun
     // Another account signed in here since is not the one the question is about, and the server would refuse its answer.
     if (account !== null && account.id === view.trip.question?.account) return <LinkPerson key={view.asks.state} name={name} account={account} view={view} />;
   }
-  return <Over config={config} name={name} view={view} account={account} />;
+  return <Over config={config} title={title} name={name} view={view} account={account} />;
 }
 
 /** A trip that is over with nothing to show for it: why, and the way to begin another. */
-function Over({ config, name, view, account }: { config: ServerConfig; name: string; view: SsoView; account: Account | null }) {
+function Over({ config, title, name, view, account }: { config: ServerConfig; title: string; name: string; view: SsoView; account: Account | null }) {
   const failed = view.status === "failed" ? view : null;
   const what = failed?.trip.what ?? { kind: "sign_in" as const };
-  const trip = useTrip(what, name, { password: config.passwordLogin, forgot: false });
+  const ways = { password: hasPasswordInstead(config, failed?.trip.from ?? "/signin"), forgot: false };
+  const trip = useTrip(what, name, ways);
   const taken = failed?.error instanceof ApiError && failed.error.code === "sso_email_taken" && failed.email !== null ? failed.email : null;
-  const text = taken !== null ? takenWords(taken, name, config.passwordLogin) : failed ? tripError(failed.error, what, name, { password: config.passwordLogin, forgot: false }) : SSO_WORDS.expired;
+  const text = taken !== null ? takenWords(taken, name, config.passwordLogin) : failed ? tripError(failed.error, what, name, ways) : SSO_WORDS.expired;
   // A link's or a confirm's trip starts again from its card, and somebody signed in has nothing to sign in to.
   const again = config.sso !== null && taken === null && (failed?.resend != null || (account === null && what.kind === "sign_in"));
   return (
-    <Notice title={signInWith(name)} text={text} tone="info">
+    <Notice title={title} text={text} tone="info">
       {trip.status}
       <NoticeActions>
         {again && (
@@ -104,7 +107,7 @@ function linkAfter(next: string): string {
  */
 function NewPerson({ config, name, view }: { config: ServerConfig; name: string; view: Asking }) {
   const { asks, trip } = view;
-  const another = useTrip({ kind: "sign_in" }, name, { password: config.passwordLogin, forgot: false });
+  const another = useTrip({ kind: "sign_in" }, name, { password: hasPasswordInstead(config, trip.from), forgot: false });
   const [making, setMaking] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
   useOutcomeFocus(titleRef);
@@ -113,6 +116,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
   const [had] = useState(invite);
   const inviteEnded = had !== null && invite === null ? inviteEndedWords(had) : null;
   const allowed = invite?.kind === "signup" || (invite?.kind === "campaign" && config.signup !== "closed") || config.sso?.newAccounts === true;
+  const byAddress = signsUpByAddress(config);
   return (
     <section aria-labelledby="sso-title" style={card()}>
       <h1 id="sso-title" ref={titleRef} tabIndex={-1} style={{ ...pageHeading, ...breaksAnywhere, outline: "none" }}>
@@ -135,9 +139,21 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
         <p style={words}>{LINK_BY_OWNER}</p>
       )}
       {!allowed ? (
-        <p role="status" style={words}>
-          {inviteEnded ?? (config.signup === "closed" ? WORDS.closed : SSO_WORDS.needsInvite)}
-        </p>
+        <>
+          {(inviteEnded !== null || !byAddress) && (
+            <p role="status" style={words}>
+              {inviteEnded ?? (config.signup === "closed" ? WORDS.closed : SSO_WORDS.needsInvite)}
+            </p>
+          )}
+          {byAddress && (
+            <>
+              <p style={words}>{signUpToLink(name)}</p>
+              <Button onClick={() => closeQuestion("/signup")} style={{ alignSelf: "flex-start" }}>
+                Sign up
+              </Button>
+            </>
+          )}
+        </>
       ) : asks.email === null ? (
         <p style={words}>{notVerifiedWords(name)}</p>
       ) : (

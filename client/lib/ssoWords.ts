@@ -1,4 +1,4 @@
-import type { SensitiveChange } from "#shared/accounts.ts";
+import type { SensitiveChange, ServerConfig } from "#shared/accounts.ts";
 import { commonWords } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 import type { TripFor } from "./ssoTrip.ts";
@@ -31,6 +31,8 @@ export const SSO_WORDS = {
   haveAccount: "I already have an account",
   needsInvite: "To make a new one, ask whoever runs this server for an invite.",
   loading: "Checking how you sign in…",
+  unread: "Can't tell how you sign in right now. Try again under Single sign-on.",
+  noForgot: "If you can't sign in, ask whoever runs this server for a reset link.",
 } as const;
 
 export const signInWith = (name: string) => `Sign in with ${name}`;
@@ -95,6 +97,8 @@ export const useAnother = (name: string) => `Use another ${name} account`;
 export const orSignOutAt = (name: string) => `Or sign out at ${name} first.`;
 /** At Sign in, for somebody who said they have an account already. */
 export const signInToLink = (name: string) => `Sign in with your password, then link ${name} in your account.`;
+/** In place of an invite, where anybody may sign up with a password. */
+export const signUpToLink = (name: string) => `To make a new one, sign up with your email address, then link ${name} in your account.`;
 export const LINK_BY_OWNER = `Already have an account here? ${SSO_WORDS.askForReset}`;
 
 export const linkQuestion = (label: string) => `Link ${label} to this account?`;
@@ -142,6 +146,12 @@ export function proofFor(change: SensitiveChange, account: { hasPassword: boolea
 
 /** Whether **Forgot password** gives a link here. */
 export const canForgot = (config: { email: boolean; passwordLogin: boolean }) => config.email && config.passwordLogin;
+
+/** Whether anybody may sign up here with an address and a password. */
+export const signsUpByAddress = (config: { email: boolean; passwordLogin: boolean; signup: ServerConfig["signup"] }) => config.passwordLogin && config.email && config.signup === "open";
+
+/** Whether somebody whose trip began on the page `from` has a password to use instead. Nobody on Sign up has one yet. */
+export const hasPasswordInstead = (config: { passwordLogin: boolean }, from: string) => config.passwordLogin && !from.startsWith("/signup");
 
 /** For an account with neither: "This account has no password. Set one with Forgot password first." */
 export const noWayWords = (forgot: boolean) => `${SSO_WORDS.noPassword} ${forgot ? SSO_WORDS.setOneFirst : SSO_WORDS.askForReset}`;

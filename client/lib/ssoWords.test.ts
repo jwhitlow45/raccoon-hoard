@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SENSITIVE_CHANGES } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
-import { canForgot, noWayWords, proofFor, takenWords, tripError, type Proof } from "./ssoWords.ts";
+import { canForgot, hasPasswordInstead, noWayWords, proofFor, signsUpByAddress, takenWords, tripError, type Proof } from "./ssoWords.ts";
 
 /** Which proof a sensitive change asks for, and words that never send a person to a way in that is not there (docs/design/sso.md, sections 3.3 and 9). */
 
@@ -55,6 +55,14 @@ test("a failure names the password, Forgot password or the owner only where that
   assert.equal(takenWords("bree@example.com", "Example ID", false), "An account here already uses bree@example.com. Ask whoever runs this server for a reset link.");
   assert.deepEqual([noWayWords(true), noWayWords(false)], ["This account has no password. Set one with Forgot password first.", "This account has no password. Ask whoever runs this server for a reset link."]);
   assert.deepEqual([canForgot({ email: true, passwordLogin: true }), canForgot({ email: true, passwordLogin: false }), canForgot({ email: false, passwordLogin: true })], [true, false, false]);
+});
+
+test("a password stands in for the provider on Sign in alone, and signs up only where anybody may and mail works", () => {
+  const instead = (passwordLogin: boolean) => ["/signin", "/signin?next=%2Fsignup", "/signup"].map((from) => hasPasswordInstead({ passwordLogin }, from));
+  assert.deepEqual([instead(true), instead(false)], [[true, true, false], [false, false, false]]);
+  const open = { email: true, passwordLogin: true, signup: "open" } as const;
+  const shut = [{ ...open, email: false }, { ...open, passwordLogin: false }, { ...open, signup: "invite" }, { ...open, signup: "closed" }] as const;
+  assert.deepEqual([open, ...shut].map(signsUpByAddress), [true, false, false, false, false]);
 });
 
 test("a person linked elsewhere is named by the server's label, and an answer without one still reads", () => {
