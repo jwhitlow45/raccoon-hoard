@@ -9,9 +9,11 @@ import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS } from "#shared/live/limits.ts";
  * preview without a word, and that list was never complete. So the person
  * presses **Reload**. The press gives the page's open saves a moment to
  * land, without freezing the page, then asks for the index, and reloads
- * only on its `200`. When something on the page may still be unsaved it
- * asks first, in words that name nothing and promise nothing about the
- * device, so they are true whatever the check below misses. The person
+ * only on an answer a reload could go on from, Hoard's `200` or a sign-in
+ * in front of it (client/live/tabReload.ts). When something on the page
+ * may still be unsaved it asks first, in words that name nothing and
+ * promise nothing about the device, so they are true whatever the check
+ * below misses. The person
  * decides, even when the page became clean or more was typed while they
  * read the question.
  */
@@ -24,7 +26,7 @@ export type PressView =
   | "busy"
   /** Something may still be unsaved: **Keep editing** or **Reload**. */
   | "asking"
-  /** The index answered no `200` within its bound, so the page stays. */
+  /** The index gave no answer a reload could go on from within its bound, so the page stays. */
   | "unreachable"
   /** The reload is under way. */
   | "reloading";
@@ -34,7 +36,7 @@ export type PressDeps = {
   settle(): Promise<unknown>;
   /** Whether anything on the page may not be saved yet. */
   unsaved(): boolean;
-  /** Whether the index answers `200`. `signal` aborts the request once its bound passed. */
+  /** Whether the index answers so that a reload could go on from it. `signal` aborts the request once its bound passed. */
   reachable(signal: AbortSignal): Promise<boolean>;
   reload(): void;
   schedule(run: () => void, ms: number): () => void;

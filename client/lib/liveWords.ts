@@ -16,7 +16,7 @@ export const LIVE_WORDS = {
   updated: "Hoard was updated. Reload to see new changes.",
   /** After either, while the tab previews, since a reload ends the preview. */
   previewEnds: "This ends the preview.",
-  /** **Reload** pressed while the index answered no `200`, so the page stays. */
+  /** **Reload** pressed while the index gave no answer a reload could go on from, so the page stays. */
   unreachable: "Can't reach Hoard right now. Try again in a moment.",
   /** **Reload** pressed while something on the page may not be saved yet, with **Keep editing** and **Reload**. */
   unsaved: "Some changes on this page may not be saved yet. Reload anyway?",

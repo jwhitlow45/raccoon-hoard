@@ -81,15 +81,23 @@ async function settleTab(): Promise<void> {
   await changesLanded();
 }
 
+/** Statuses that say the reload would show a page the person can go on from: Hoard, or a sign-in or check in front of it. */
+const ANSWERS = new Set([200, 401, 403]);
+
 /**
- * Whether the index answers `200`, asked past every cache. Only a `200`
- * says the reload would bring Hoard back: a front end's error page or an
- * empty answer would replace the page with something that is not Hoard.
+ * Whether the index answers so that a reload would show something the
+ * person can go on from, asked past every cache: Hoard's `200`, or a
+ * sign-in or check that something in front of Hoard puts first, as a
+ * redirect elsewhere, a `401` or a `403` (M5A1-OPUS-27). The redirect is
+ * not followed, since a sign-in on another address can't be read from
+ * here. Every other status keeps the page as it is, `429` included: a
+ * front end's error page or an empty answer would replace the page with
+ * something that is not Hoard and can't be left.
  */
 export async function indexAnswers(signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<boolean> {
-  const res = await fetcher("/", { cache: "no-store", signal });
+  const res = await fetcher("/", { cache: "no-store", redirect: "manual", signal });
   void res.body?.cancel().catch(() => undefined);
-  return res.status === 200;
+  return res.type === "opaqueredirect" || ANSWERS.has(res.status);
 }
 
 const browser: PressDeps = {
