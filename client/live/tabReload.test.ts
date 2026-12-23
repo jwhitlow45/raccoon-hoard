@@ -4,7 +4,7 @@ import { indexAnswers } from "./tabReload.ts";
 
 /**
  * **Reload**'s look at the index in the browser (client/live/tabReload.ts):
- * the reload goes only on a `200`.
+ * the reload goes only on Hoard's `200` or a sign-in in front of it.
  */
 
 describe("the index's answer", () => {

@@ -167,7 +167,7 @@ describe("a press of Reload", () => {
     }
   });
 
-  test("stays and says so when the index answers no 200, fails or doesn't answer in time", async () => {
+  test("stays and says so when the index gives no answer a reload could go on from, fails or doesn't answer in time", async () => {
     for (const reachable of [() => Promise.resolve(false), () => Promise.reject(new TypeError("offline"))]) {
       const { press, calls } = pressing({ reachable });
       void press.press();
