@@ -978,8 +978,13 @@ server holds at most:
 - 22 connections to the database, and outbound 8 to the egress proxy's
   strict port, 4 to its public port and 2 for email.
 
-Each refusal writes a warn line, `server overload`, with `cap` naming the
-limit: `http` (at most one line in 10 seconds), `answers` or `queued`.
+The 64 HTTP connections, the 8 MiB of answers and the 64 MiB of queued
+messages write a warn line when they act, `server overload`, with `cap`
+naming the limit: `http` (at most one line in 10 seconds), `answers` or
+`queued`. A socket past one of the socket caps is refused with an info
+line, `socket refused`, its `cap` naming it, and a share that fills
+writes no line of its own: the closed socket's `socket closed` line says
+`closedWith` `1013`.
 Image uploads also answer `503 busy` with a retry while the container's
 memory the kernel cannot reclaim passes 574 MiB, so a decode never runs
 the container out of memory.
@@ -1839,10 +1844,12 @@ page loads share 120 requests a minute too. Devices already signed in
 stay signed in.
 
 The same holds for live connections: every visitor's tabs count against
-the 16 sockets one address may hold, so behind a proxy with the setting at
-`0` the whole site shares 16, and the 17th tab says too many people are
-connected. The first such refusal writes one warn line naming
-`TRUST_CF_CONNECTING_IP`.
+the 16 sockets and the 12 MiB of queued messages one address may hold, so
+behind a proxy with the setting at `0` the whole site shares 16 sockets
+and 12 MiB. The 17th tab says too many people are connected, and when the
+12 MiB fill, the socket holding the most of them closes and reconnects,
+whichever visitor's tab it is. The first refusal by the 16 writes one
+warn line naming `TRUST_CF_CONNECTING_IP`.
 
 So set `TRUST_CF_CONNECTING_IP=1` in `.env` when the front end overwrites
 `CF-Connecting-IP` with the visitor's address, as Cloudflare does, and

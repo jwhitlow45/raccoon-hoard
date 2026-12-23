@@ -624,10 +624,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   [account.ts](../server/http/account.ts),
   [tests](../server/http/emailChange.itest.ts), and the model test).
   Each session `endSessions()` ends closes its sockets right after the
-  change commits, with `4001`, and the session a password change gives a
-  new token closes its sockets once the answer carrying the new cookie is
-  sent. The tab reads its account and the campaign again before it
-  connects again
+  change commits, with `4001`, but for the admin command's, which runs in
+  a process the server's listener does not hear and reaches no socket
+  until milestone 5a's 60-second check. The session a password change
+  gives a new token closes its sockets once the answer carrying the new
+  cookie is sent, or at once after the change commits when that answer's
+  connection was already lost. The tab reads its account and the campaign
+  again before it connects again
   ([socket.ts](../server/live/socket.ts),
   [tests](../server/live/sessions.itest.ts)). Suspension will, from the
   commit that builds it.
@@ -1874,7 +1877,7 @@ first-release requirement.
 - Every message is parsed against a strict zod schema with explicit
   bounds, and a frame that does not parse, a binary frame, an unknown
   type or an extra field closes the socket `4003`, and a frame past
-  1 MiB `1009`, before any of it is used
+  4 KiB `1009`, before any of it is used
   ([messages.ts](../shared/live/messages.ts),
   [tests](../server/live/messages.itest.ts)). Authorizing each message
   against the document's audience must arrive with the messages that
@@ -2612,7 +2615,7 @@ network that the two stacks share.
   address and no query string reaches a line, which a test checks by
   sending canaries through every message, a display name, a field the
   schema refuses, a frame that does not parse, a binary frame, a frame
-  past 1 MiB and the upgrade's query string
+  past 4 KiB and the upgrade's query string
   ([socket.ts](../server/live/socket.ts),
   [tests](../server/live/logs.itest.ts)).
 - No log line ever holds a password, a token, an invite, share link or API

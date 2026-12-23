@@ -15,7 +15,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * with the editor's own schema), and every state carries its struct count
  * and the estimate the server charges: structs times 704 plus twice the
  * state's bytes plus 3 KiB for the document itself (D-261222-40,
- * D-261223-118).
+ * D-261223-119).
  */
 
 export const BYTES_A_STRUCT = 704;
