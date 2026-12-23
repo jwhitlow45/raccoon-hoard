@@ -8,7 +8,8 @@ import { Button } from "./Button.tsx";
  * The connection banner under the header (docs/design/m5-coediting.md,
  * section 8, Appendix C): after 3 seconds without a connection, in words
  * and with no button, one for those who may change the campaign's pages
- * and one for those who only read. Live editing stopped by the server
+ * and one for those who only read, or, once the server said a cap refuses
+ * the tab's sockets, whose cap it is. Live editing stopped by the server
  * (`4003`) says so with **Reload**, and a new version (`4005`) says the
  * page reloads once its changes are saved, what a form must do first, or,
  * with **Reload**, what would be lost or that a reload brought the same
@@ -60,5 +61,7 @@ function bannerWords(live: LiveView, writer: boolean): string | null {
     return LIVE_WORDS.updating;
   }
   if (!live.banner) return null;
+  if (live.full === "tabs") return LIVE_WORDS.tooManyTabs;
+  if (live.full === "crowd") return LIVE_WORDS.tooManyPeople;
   return writer ? LIVE_WORDS.lostWriter : LIVE_WORDS.lostReader;
 }

@@ -1,5 +1,6 @@
-import { BACKOFF, CLIENT_ANSWER_MS, CLIENT_PING_MS, CLOSE, LIVE_VERSION } from "#shared/live/limits.ts";
+import { BACKOFF, CLIENT_ANSWER_MS, CLIENT_HELLO_MS, CLIENT_PING_MS, CLOSE, LIVE_VERSION, QUESTION } from "#shared/live/limits.ts";
 import { ServerMessageIn } from "#shared/live/messages.ts";
+import { ApiError, type LiveAnswer } from "../lib/api.ts";
 import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
 
 /**
@@ -13,11 +14,30 @@ import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
  *   when the browser comes back online or the tab is shown again, and with
  *   the cap raised to a minute after `4011`, a wait a wake-up never cuts
  *   short. `1012`, a restart, reconnects at once.
- * - It gives up on a socket with `4000` when no `welcome` or `pong` comes
- *   within 10 seconds, and reconnects.
+ * - It gives up on a socket with `4000` when no `welcome` comes within 8
+ *   seconds of the socket's creation, or no `pong` within 10 seconds of a
+ *   ping, and reconnects. The server's `4002`, no `hello` in its 10
+ *   seconds, reconnects too.
+ * - A session lookup that fails is asked again after the back-off. Only a
+ *   refusal, `session_changed`, ends the connection.
+ * - A browser shows a refused upgrade only as `1006`. So after two tries in
+ *   a row that never opened, the tab asks the socket's route with a plain
+ *   GET before its next try, at most once a minute, and goes by the
+ *   answer's code:
+ *   - `not_found` ends the connection.
+ *   - `no_session` asks again 3 seconds later, since a password change's
+ *     new cookie may not have arrived yet, and a second in a row ends it.
+ *   - `too_many_sockets` names whose cap it met, which the banner says,
+ *     and the tries go on a minute apart at most.
+ *   - `204`, room now, keeps trying a minute apart at most while the
+ *     upgrades still fail.
+ *   - Anything else, no answer included, keeps trying as before.
+ *   A `welcome` starts all of this over.
  * - `4001` reads the account and the campaign again when its back-off
- *   ends, and reconnects only if both answer. The screens are left as they
- *   are, so what changed shows at the next tap, as it did before sockets.
+ *   ends, and reconnects once both answer. A refusal is asked again 3
+ *   seconds later, for the same new cookie, and a second ends the
+ *   connection. The screens are left as they are, so what changed shows at
+ *   the next tap, as it did before sockets.
  * - While the browser is offline it opens nothing and asks nothing, and the
  *   `online` event wakes it.
  * - `4003` stops for good: live editing stopped, with **Reload**.
@@ -75,12 +95,16 @@ export function liveUrl(path: string, loc: { protocol: string; host: string } = 
 
 export type Welcome = { member: string; name: string; color: number };
 
+/** Whose cap the question said refused the tab's sockets: the person's own tabs, or other people's too. */
+export type LiveFull = "tabs" | "crowd";
+
 /**
  * Where the connection stands. `down` is when it last had none, from its
- * start or from the close, which the banner counts from.
+ * start or from the close, which the banner counts from, and `full` whose
+ * cap refuses its sockets, once the question said so.
  */
 export type LiveState =
-  | { status: "connecting"; down: number }
+  | { status: "connecting"; down: number; full: LiveFull | null }
   | { status: "open"; welcome: Welcome }
   | { status: "stopped" }
   | { status: "updating" }
@@ -88,10 +112,12 @@ export type LiveState =
 
 export type LiveOptions = {
   url: string;
-  /** The session ID this tab holds, which `hello` names. A refusal ends the connection. */
+  /** The session ID this tab holds, which `hello` names. A refusal, `session_changed`, ends the connection, and any other failure is asked again after the back-off. */
   session: () => Promise<string>;
-  /** After `4001`: whether the account and the campaign both still answer. A failure to ask is no answer, and is asked again. */
+  /** After `4001`: whether the account and the campaign both still answer. A failure to ask is no answer, and is asked again. A refusal is asked once more, 3 seconds later. */
   recheck: () => Promise<boolean>;
+  /** The question after tries that never opened: whether an upgrade would pass the server's checks now, or the code that refuses it. Throws when no answer came. */
+  ask: () => Promise<LiveAnswer>;
   onState: (state: LiveState) => void;
   createSocket?: (url: string) => SocketLike;
   clock?: Clock;
@@ -112,17 +138,28 @@ export function connectLive(opts: LiveOptions): LiveConnection {
   const random = opts.random ?? Math.random;
   const createSocket = opts.createSocket ?? ((u: string) => new WebSocket(u) as unknown as SocketLike);
   const tab = opts.tab ?? crypto.randomUUID();
-  let state: LiveState = { status: "connecting", down: clock.now() };
+  let state: LiveState = { status: "connecting", down: clock.now(), full: null };
   let ws: SocketLike | null = null;
   let attempt = 0;
   let capMs: number = BACKOFF.capMs;
-  /** A wait the server asked for (`4011`), which a wake-up must not cut short. */
+  /** A wait the server asked for (`4011`), or the few seconds before a refusal is asked again, which a wake-up must not cut short. */
   let held = false;
   /** Set by a `4001`: the account and the campaign are read again before the next socket. */
   let recheckDue = false;
-  /** Each socket's own number, so the answer of a session asked for an older one is dropped. */
+  /** Each socket's own number, so the answer of a session, a recheck or a question asked for an older one is dropped. */
   let generation = 0;
   let disposed = false;
+  /** Set by a first refusal of the recheck: a second ends the connection. */
+  let recheckRefused = false;
+  /** Tries in a row whose socket never opened, as a refused upgrade does not. An open, and so every welcome, starts it over. */
+  let unopened = 0;
+  /** When the question was last asked, so it is asked at most once a minute. */
+  let askedAt: number | null = null;
+  /** Set by a first `no_session`: a second in a row ends the connection. */
+  let noSession = false;
+  /** The question asked once more after a first `no_session`, whatever the count and the minute. */
+  let askAgain = false;
+  let full: LiveFull | null = null;
 
   const reconnect = new Timer(clock);
   const answer = new Timer(clock);
@@ -134,7 +171,12 @@ export function connectLive(opts: LiveOptions): LiveConnection {
   };
   const final = () => disposed || state.status === "stopped" || state.status === "updating" || state.status === "ended";
   const down = () => {
-    if (state.status !== "connecting") set({ status: "connecting", down: clock.now() });
+    if (state.status !== "connecting") set({ status: "connecting", down: clock.now(), full });
+  };
+  const showFull = (next: LiveFull | null) => {
+    if (full === next) return;
+    full = next;
+    if (state.status === "connecting") set({ status: "connecting", down: state.down, full });
   };
 
   function detach(): SocketLike | null {
@@ -166,6 +208,7 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     reconnect.clear();
     held = false;
     const mine = ++generation;
+    const stale = () => mine !== generation || final() || ws !== null;
     if (opts.env?.online?.() === false) {
       backoff();
       return;
@@ -179,23 +222,44 @@ export function connectLive(opts: LiveOptions): LiveConnection {
         if (mine === generation && !final()) backoff();
         return;
       }
-      if (mine !== generation || final() || ws !== null) return;
+      if (stale()) return;
       if (!both) {
-        set({ status: "ended" });
+        if (recheckRefused) {
+          set({ status: "ended" });
+          return;
+        }
+        // A password change's new cookie may not have arrived yet, so only a second refusal ends it.
+        recheckRefused = true;
+        schedule(QUESTION.againMs, true);
         return;
       }
       recheckDue = false;
+      recheckRefused = false;
     }
     let session: string;
     try {
       session = await opts.session();
-    } catch {
-      if (mine !== generation || final()) return;
-      // The tab's sign-in was taken over or its session cannot be read: nothing to say hello as.
-      set({ status: "ended" });
+    } catch (err) {
+      if (stale()) return;
+      // The tab's sign-in was taken over: nothing to say hello as. Any other failure, the network's or the server's,
+      // is no answer, and is asked again.
+      if (err instanceof ApiError && err.code === "session_changed") set({ status: "ended" });
+      else backoff();
       return;
     }
-    if (mine !== generation || final() || ws !== null) return;
+    if (stale()) return;
+    if (askAgain || (unopened >= QUESTION.afterFails && (askedAt === null || clock.now() - askedAt >= QUESTION.everyMs))) {
+      askAgain = false;
+      askedAt = clock.now();
+      let reply: LiveAnswer | null;
+      try {
+        reply = await opts.ask();
+      } catch {
+        reply = null;
+      }
+      if (stale()) return;
+      if (reply !== null && !heard(reply)) return;
+    }
     let socket: SocketLike;
     try {
       socket = createSocket(opts.url);
@@ -204,10 +268,12 @@ export function connectLive(opts: LiveOptions): LiveConnection {
       return;
     }
     ws = socket;
+    let opened = false;
     socket.onopen = () => {
       if (ws !== socket) return;
+      opened = true;
+      unopened = 0;
       socket.send(JSON.stringify({ t: "hello", v: LIVE_VERSION, session, tab }));
-      answer.set(CLIENT_ANSWER_MS, () => giveUp("no welcome"));
     };
     socket.onmessage = (ev) => {
       if (ws !== socket) return;
@@ -215,12 +281,54 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     };
     socket.onclose = (ev) => {
       if (ws !== socket) return;
+      if (!opened) unopened++;
       closed(ev.code);
     };
     // A close event always follows an error.
     socket.onerror = () => undefined;
-    // A socket that never opens, as behind a half-dead network, is given up on too.
-    answer.set(CLIENT_ANSWER_MS, () => giveUp("no open"));
+    // Counted from the creation, so a slow open and a slow welcome together
+    // still end within the server's 10 seconds for hello, and a socket that
+    // never opens, as behind a half-dead network, is given up on too.
+    answer.set(CLIENT_HELLO_MS, () => {
+      if (!opened) unopened++;
+      giveUp(opened ? "no welcome" : "no open");
+    });
+  }
+
+  /**
+   * What the question's answer means, by its code: whether the try it came
+   * before goes on. A code it does not know, as the limiter's own `429` or
+   * an error, says nothing of the upgrade, and the tries go on as before.
+   */
+  function heard(reply: LiveAnswer): boolean {
+    if (reply.error === "not_found") {
+      set({ status: "ended" });
+      return false;
+    }
+    if (reply.error === "no_session") {
+      if (noSession) {
+        set({ status: "ended" });
+        return false;
+      }
+      noSession = true;
+      askAgain = true;
+      showFull(null);
+      schedule(QUESTION.againMs, true);
+      return false;
+    }
+    if (reply.error === "too_many_sockets") {
+      noSession = false;
+      capMs = BACKOFF.busyCapMs;
+      showFull(reply.cap === "session" || reply.cap === "account" ? "tabs" : reply.cap === "address" || reply.cap === "server" ? "crowd" : null);
+      return true;
+    }
+    if (reply.status === 204) {
+      // Room now, yet the upgrades fail, as through a proxy that drops them: a try every few seconds would do no better.
+      noSession = false;
+      capMs = BACKOFF.busyCapMs;
+      showFull(null);
+    }
+    return true;
   }
 
   function receive(data: unknown): void {
@@ -238,12 +346,14 @@ export function connectLive(opts: LiveOptions): LiveConnection {
       answer.clear();
       attempt = 0;
       capMs = BACKOFF.capMs;
+      noSession = false;
+      full = null;
       set({ status: "open", welcome: { member: msg.member, name: msg.name, color: msg.color } });
       pinger.set(CLIENT_PING_MS, heartbeat);
       return;
     }
-    // A pong: the socket is alive.
-    answer.clear();
+    // A pong: the socket is alive. Before the welcome it is no answer to a ping of the tab's, and the welcome's wait goes on.
+    if (state.status === "open") answer.clear();
   }
 
   function heartbeat(): void {

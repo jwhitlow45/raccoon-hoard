@@ -4,6 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page, WebSocketRoute } from "playwright-core";
 import { CLOSE, LIVE_VERSION } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
@@ -18,7 +19,9 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * stood in for by a route so the test decides how each socket ends: a lost
  * connection for a writer and for a reader, live editing stopped by `4003`
  * with **Reload**, and a new version's `4005` while a change waits to be
- * saved, after which the page reloads once.
+ * saved, after which the page reloads once. Then the question after tries
+ * that never opened: no preview's header, even while the tab previews, and
+ * the banner naming whose cap refuses the tab's sockets.
  */
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
@@ -416,4 +419,102 @@ describe("the live pages' console", () => {
       assert.deepEqual(watch.warnings, []);
     }
   });
+});
+
+/** The question's GET of a campaign's live route, which no upgrade carries. */
+function question(page: Page, campaignId: string) {
+  return page.waitForRequest((req) => req.method() === "GET" && req.resourceType() === "fetch" && new URL(req.url()).pathname === `/api/campaigns/${campaignId}/live`, { timeout: 20_000 });
+}
+
+/** A browser's console errors, but for its own line for a resource that answered an error. */
+const consoleErrors = (watch: ConsoleWatch) => watch.errors.filter((e) => !e.includes("Failed to load resource"));
+
+describe("the question after tries that never opened", () => {
+  test("a tab that previews asks with no preview's header, and the real server answers 204", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Corin" });
+    const player = await signedUpAccount(server, { email: newAddress("player"), displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(campaign.id, player.email, "player");
+    const made = await newPage(dm, campaign.id, "The Hidden Vault");
+    // Upgrades reach the real server until the preview starts. After it, each fails before it opens, as a refused one does.
+    let failing = false;
+    let welcomes = 0;
+    const real: WebSocketRoute[] = [];
+    const { context, page } = await open(LAPTOP, dm, async (ws) => {
+      if (failing) {
+        await ws.close({ code: 1006 });
+        return;
+      }
+      const toServer = ws.connectToServer();
+      real.push(toServer);
+      toServer.onMessage((message) => {
+        if ((JSON.parse(String(message)) as { t: string }).t === "welcome") welcomes++;
+        ws.send(message);
+      });
+    });
+    const watch = consoles.at(-1)!;
+    const previewed: string[] = [];
+    page.on("request", (req) => {
+      const header = req.headers()[PREVIEW_HEADER];
+      if (header !== undefined) previewed.push(new URL(req.url()).pathname);
+    });
+    try {
+      await go(page, `/c/${campaign.id}/pages/${made}`);
+      await waitFor("the real server's welcome", () => welcomes >= 1);
+      await page.getByRole("button", { name: "Page actions" }).click();
+      await page.getByRole("button", { name: "Preview as…" }).click();
+      await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: "Preview as Bree", exact: true }).click();
+      const previewBanner = page.getByRole("region", { name: "Preview" });
+      await previewBanner.waitFor();
+      await waitFor("a read with the preview's header", () => previewed.length >= 1);
+      failing = true;
+      const asked = question(page, campaign.id);
+      // The real socket goes, as a lost connection's does, and the tries after it never open.
+      await real.at(-1)!.close();
+      const req = await asked;
+      assert.equal((await req.allHeaders())[PREVIEW_HEADER], undefined, "the question carries no preview's header");
+      assert.equal((await req.response())?.status(), 204, "the real server answered that an upgrade would pass");
+      assert.equal(await previewBanner.count(), 1, "the tab still previews");
+      assert.ok(!previewed.some((path) => path.endsWith("/live")), "no question went with the header");
+      assert.deepEqual(consoleErrors(watch), []);
+      assert.deepEqual(watch.warnings, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const size of [PHONE, LAPTOP]) {
+    test(`too_many_sockets names whose cap it is in the banner in place of reconnecting, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "The Hidden Vault");
+      for (const [cap, words, name] of [
+        ["session", LIVE_WORDS.tooManyTabs, "too-many-tabs"],
+        ["address", LIVE_WORDS.tooManyPeople, "too-many-people"],
+      ] as const) {
+        // Every upgrade fails before it opens, and the question answers as the server's cap would.
+        const { context, page } = await open(size, dm, async (ws) => {
+          await ws.close({ code: 1006 });
+        });
+        const watch = consoles.at(-1)!;
+        let asked = 0;
+        await page.route(/\/api\/campaigns\/[^/]+\/live$/, (route) => {
+          asked++;
+          return route.fulfill({ status: 429, contentType: "application/json", body: JSON.stringify({ error: "too_many_sockets", cap }) });
+        });
+        try {
+          await go(page, `/c/${campaign.id}/pages/${made}`);
+          await banner(page).getByText(words).waitFor({ timeout: 10_000 });
+          assert.equal(asked, 1, "one question");
+          assert.equal(await banner(page).getByText(LIVE_WORDS.lostWriter).count(), 0, "in place of reconnecting");
+          assert.equal(await banner(page).getByRole("button").count(), 0, "no button");
+          await layoutOk(page, size, name);
+          assert.deepEqual(consoleErrors(watch), []);
+          assert.deepEqual(watch.warnings, []);
+        } finally {
+          await context.close();
+        }
+      }
+    });
+  }
 });

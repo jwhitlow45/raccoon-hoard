@@ -49,6 +49,8 @@ export class FakeClock implements Clock {
 
 export class FakeSocket implements SocketLike {
   readyState = 0;
+  /** Whether it ever opened, so a test can tell a refused upgrade from a socket that was lost. */
+  opened = false;
   readonly url: string;
   sent: Array<Record<string, unknown>> = [];
   closedWith: number | null = null;
@@ -74,6 +76,7 @@ export class FakeSocket implements SocketLike {
   /** The server took the upgrade. */
   open(): void {
     this.readyState = 1;
+    this.opened = true;
     this.onopen?.({});
   }
 
@@ -103,7 +106,7 @@ export class FakeEnv implements ConnectionEnv {
   }
 }
 
-/** Lets promise callbacks run, as the connection's session and recheck answers do. */
+/** Lets promise callbacks run, as the connection's session, recheck and question answers do. */
 export async function settle(): Promise<void> {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 }

@@ -4,6 +4,7 @@ import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteB
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import type { ImageAnswer, ImageFacts, ImageFetchBody } from "#shared/images.ts";
+import { livePath } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER, type AudienceAnswer, type AudienceInput, type CoverAnswer, type HistoryAnswer, type LinkedFromAnswer, type LinkMap, type MatchAnswer, type MatchInput, type NewPageInput, type Page, type PageCounts, type PageListRow, type PagePreview, type PageProperties, type PageSort, type PropertiesInput, type TrashRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import type { KnowsEntriesAnswer, KnowsMembersAnswer } from "#shared/whoKnows.ts";
@@ -269,6 +270,29 @@ export async function createCampaign(session: string, name: string): Promise<Cam
  */
 export function getCampaign(id: string, as: string | null = null): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> {
   return request("GET", `/api/campaigns/${encodeURIComponent(id)}`, undefined, previewHeaders(as));
+}
+
+/** The live socket's question's answer: its status, and the code and the cap its body named, if any. */
+export type LiveAnswer = { status: number; error: ApiErrorCode | null; cap: string | null };
+
+/**
+ * The live socket's question (docs/design/m5-coediting.md, section 5.1): a
+ * plain GET of the socket's route, which a browser sends with no Origin,
+ * and which answers `204` when an upgrade would pass the server's checks
+ * now, or the code that refuses it. It never carries the preview's header,
+ * even while the tab previews, since the server refuses that before it
+ * checks anything. Throws `ApiError` "network" when no answer came.
+ */
+export async function askLive(campaignId: string): Promise<LiveAnswer> {
+  let res: Response;
+  try {
+    res = await fetch(livePath(campaignId), { method: "GET", headers: { accept: "application/json" }, mode: "same-origin", credentials: "same-origin", cache: "no-store" });
+  } catch {
+    throw new ApiError(0, "network", null);
+  }
+  if (res.ok) return { status: res.status, error: null, cap: null };
+  const err = await toApiError(res);
+  return { status: err.status, error: err.code === "network" ? null : (err.code ?? null), cap: typeof err.detail.cap === "string" ? err.detail.cap : null };
 }
 
 /** A DM's new name for an open campaign. An archived one answers `409 campaign_archived`. */

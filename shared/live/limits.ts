@@ -44,9 +44,26 @@ export const HELLO_MS = 10_000;
 /** The server's protocol ping. A socket that did not answer the last one is ended at the next. */
 export const SERVER_PING_MS = 30_000;
 
-/** The client's own `ping`, and how long it waits for the `pong` or the `welcome` before it gives up with `4000`. */
+/** The client's own `ping`, and how long it waits for the `pong` before it gives up with `4000`. */
 export const CLIENT_PING_MS = 25_000;
 export const CLIENT_ANSWER_MS = 10_000;
+
+/**
+ * How long the client waits for `welcome`, counted from when it starts to
+ * connect, before it gives up with `4000`: under the server's `HELLO_MS`,
+ * so a slow uplink ends in the client's retry and never in the server's
+ * close.
+ */
+export const CLIENT_HELLO_MS = 8_000;
+
+/**
+ * When the tab asks the socket's route with a plain GET why its upgrades
+ * fail, since a browser shows a refused upgrade only as `1006`: after
+ * `afterFails` tries in a row that never opened, at most once in
+ * `everyMs`, and once more `againMs` after a first `no_session`, since a
+ * password change's new cookie may not have arrived yet.
+ */
+export const QUESTION = { afterFails: 2, everyMs: 60_000, againMs: 3_000 } as const;
 
 /** A rate: tokens a second and the burst, as RaccoonVTT's token buckets count them. */
 export type Rate = { readonly perSec: number; readonly burst: number };

@@ -6,6 +6,10 @@ export const LIVE_WORDS = {
   lostWriter: "Reconnecting… Your changes are kept on this device and sent when the connection is back.",
   /** The banner for someone who only reads. */
   lostReader: "Reconnecting… This page may be behind until the connection is back.",
+  /** In place of either, once the server said the session's or the account's cap refuses the tab's sockets. */
+  tooManyTabs: "Hoard is open in too many tabs. Close one, and this page will keep up with changes again.",
+  /** In place of either, once the server said the address's or the server's cap refuses them. */
+  tooManyPeople: "Too many people are connected right now. This page will keep up with changes again when there's room.",
   /** After `4003`: the server stopped the socket for a message it could not take. */
   stopped: "Live editing stopped on this page. Reload to keep going.",
   /** After `4005`, while this device still has changes to send. */
