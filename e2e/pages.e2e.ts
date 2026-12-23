@@ -1178,6 +1178,7 @@ describe("the bin beside another name", () => {
         await page.clock.install();
         await page.clock.pauseAt(Date.now() + 1000);
         await press(size, bin);
+        await page.clock.runFor(400);
         await press(size, bin);
         await asked.waitFor();
         await said.waitFor({ state: "attached" });

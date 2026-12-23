@@ -48,6 +48,7 @@ describe("a second tap on the same spot", () => {
   });
 
   test("a double tap is one tap, and leaves the question standing", () => {
+    assert.equal(COUNTS_AFTER_MS, 500, "slow hands take most of half a second for the second tap of two");
     spot.tap();
     clock.pass(COUNTS_AFTER_MS - 1);
     spot.tap();

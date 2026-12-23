@@ -258,6 +258,7 @@ describe("inviting and joining, end to end", () => {
       await page.clock.install();
       await page.clock.pauseAt(Date.now() + 1000);
       await revoke.tap();
+      await page.clock.runFor(400);
       await revoke.tap();
       await asked.waitFor();
       await said.waitFor({ state: "attached" });
