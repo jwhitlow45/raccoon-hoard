@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
 import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
 
 const LIST = "list";
+
+/** The props that put a guard on an element. */
+export type Guard = { onClickCapture(e: MouseEvent): void };
 
 /** The presses of a list or a stack, told what keys go down on the page (lib/pressAgain.ts `SteeredPresses`). */
 export function useSteeredPresses(): SteeredPresses {
@@ -15,6 +18,34 @@ export function useSteeredPresses(): SteeredPresses {
   return presses;
 }
 
+/** One guard, and the word to it that what it holds has moved. */
+function useMoves(): { guard: Guard; moved: () => void; presses: SteeredPresses } {
+  const [moves] = useState(() => new PressGuard());
+  const presses = useSteeredPresses();
+  const moved = useCallback(() => moves.moved(LIST, performance.now()), [moves]);
+  const onClickCapture = useCallback(
+    (e: MouseEvent) => {
+      if (presses.press(e.detail) || !moves.refuses(LIST, e.timeStamp)) return;
+      // React also hands up the presses of a card or a menu that a row draws in a portal, which stands still as the rows move.
+      if (!e.currentTarget.contains(e.target as Node)) return;
+      // A checkbox would turn by itself.
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    [moves, presses],
+  );
+  return { guard: { onClickCapture }, moved, presses };
+}
+
+function useRowMoves(rows: readonly string[], hangs: boolean, moved: () => void): void {
+  const drawn = useRef(rows);
+  useLayoutEffect(() => {
+    const was = drawn.current;
+    drawn.current = rows;
+    if (rowsMoved(was, rows, hangs)) moved();
+  });
+}
+
 /**
  * The guard for a list whose rows move (lib/pressAgain.ts), as the props of
  * an element around it. `rows` names the rows drawn, in order, and what
@@ -25,26 +56,92 @@ export function useSteeredPresses(): SteeredPresses {
  * reader all end in, before any control in the list hears it. A press by
  * keys on a control the person went to by keys always counts. `hangs` says
  * the list hangs from its top, so its last row's leaving moves no other.
+ *
+ * What a row says of itself belongs in `rows` only where it moves the rows
+ * under it: every other row refuses its press too. A control that turns
+ * into another in place has a guard of its own, around it alone. So has
+ * what a row draws in a portal, whose presses this one never judges.
  */
-export function usePressGuard(rows: readonly string[], hangs = false): { onClickCapture(e: MouseEvent): void } {
-  const [guard] = useState(() => new PressGuard());
-  const presses = useSteeredPresses();
-  const drawn = useRef(rows);
+export function usePressGuard(rows: readonly string[], hangs = false): Guard {
+  const { guard, moved } = useMoves();
+  useRowMoves(rows, hangs, moved);
+  return guard;
+}
+
+/**
+ * The guard of a sheet or a dialog over the page, as the props of its
+ * `<dialog>`. It comes up under the finger that opened it, so for a moment
+ * no press in it or on its backdrop counts, and the key that opened it,
+ * pressed again, doesn't press what it gave the focus to. The same goes
+ * once `rows`, what stands in it, change as `usePressGuard()` has it, and
+ * once `content`, the element around all it holds, has another height,
+ * since a sheet on the screen's foot lifts everything above a line that
+ * comes in, and a dialog in its middle moves it both ways. What stood
+ * behind it is guarded as it closes (`useGuardBehind()`).
+ *
+ * With `content`, nothing that the person does in the sheet may change its
+ * height, or their next press is lost: a line that comes with a choice
+ * needs its room held from the start.
+ */
+export function useSheetGuard(open: boolean, rows: readonly string[] = [], content?: RefObject<HTMLElement | null>): Guard {
+  const { guard, moved, presses } = useMoves();
+  useGuardBehind(open);
+  useRowMoves(rows, false, moved);
+  // Before the browser draws the sheet, so no press comes between its opening and the guard's knowing of it.
   useLayoutEffect(() => {
-    const was = drawn.current;
-    drawn.current = rows;
-    if (rowsMoved(was, rows, hangs)) guard.moved(LIST, performance.now());
-  });
-  const onClickCapture = useCallback(
-    (e: MouseEvent) => {
-      if (presses.press(e.detail) || !guard.refuses(LIST, e.timeStamp)) return;
-      // A checkbox would turn by itself.
-      e.preventDefault();
-      e.stopPropagation();
-    },
-    [guard, presses],
-  );
-  return { onClickCapture };
+    if (!open) return;
+    moved();
+    presses.cameUp();
+  }, [open, moved, presses]);
+  useLayoutEffect(() => {
+    const box = content?.current;
+    if (!open || !box) return;
+    let height = box.offsetHeight;
+    const sizes = new ResizeObserver(() => {
+      if (box.offsetHeight === height) return;
+      height = box.offsetHeight;
+      moved();
+    });
+    sizes.observe(box);
+    return () => sizes.disconnect();
+  }, [open, content, moved]);
+  return guard;
+}
+
+const WINDOW = "window";
+const behind = new PressGuard();
+const behindPresses = new SteeredPresses();
+let listening = false;
+
+function refuseBehind(e: globalThis.MouseEvent): void {
+  // As in a list, Tab or an arrow since the last press says that the person went to what they press now.
+  const steered = e.type === "click" && behindPresses.press(e.detail);
+  if (steered || !behind.refuses(WINDOW, e.timeStamp)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+/**
+ * For a moment after a sheet has closed, no press does anything, whatever
+ * stands there. The second tap of a double tap on its button lands on the
+ * page behind, or on the page that its link opened, where a button that
+ * deletes may be. Its backdrop lay over the whole window, so all of the
+ * window is guarded. The first events of a press are taken as well as its
+ * click, or it would put the focus, and a phone's keyboard, in a field
+ * behind.
+ */
+export function useGuardBehind(open: boolean): void {
+  // As the sheet leaves the page and not once the page is drawn, so no press comes between.
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (!listening) {
+      // For good, since the press to refuse comes once the sheet is gone.
+      listening = true;
+      for (const type of ["pointerdown", "mousedown", "click"] as const) window.addEventListener(type, refuseBehind, true);
+      window.addEventListener("keydown", (e) => behindPresses.key(e.key), true);
+    }
+    return () => behind.moved(WINDOW, performance.now());
+  }, [open]);
 }
 
 /** A row pressed here: what draws it once the room no longer lists it, and the height it had. */

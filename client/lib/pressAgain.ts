@@ -44,6 +44,13 @@ const STAYING_KEYS: ReadonlySet<string> = new Set(["Enter", " ", "Shift", "Contr
  * wherever that stands, so a press after Tab or an arrow is meant for it and
  * always counts. One that follows a press with no such key between is the
  * double tap's twin: the focus was handed on to it, or its control changed.
+ *
+ * A sheet takes the focus as it comes up, so a key pressed before then went
+ * to nothing in it (`cameUp()`).
+ *
+ * A screen reader's press sends no key, so soon after a change it is held
+ * back too. The control's name or meaning has just changed, and the person
+ * has not heard the new one yet.
  */
 export class SteeredPresses {
   #steered = true;
@@ -51,6 +58,11 @@ export class SteeredPresses {
   /** A key went down on the page. */
   key(key: string): void {
     if (!STAYING_KEYS.has(key)) this.#steered = true;
+  }
+
+  /** What they press has come up and taken the focus, maybe by a key: that key pressed again lands on whichever control the focus went to. */
+  cameUp(): void {
+    this.#steered = false;
   }
 
   /** A press, by its click's `detail`, which is 0 for one made by keys or a screen reader: whether it was steered. */

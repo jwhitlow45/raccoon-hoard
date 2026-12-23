@@ -73,6 +73,18 @@ describe("presses by keys", () => {
     presses.key("ArrowDown");
     assert.equal(presses.press(BY_KEYS), true);
   });
+
+  test("the first in a sheet that a key opened is that key again, until Tab or an arrow goes somewhere in it", () => {
+    const presses = new SteeredPresses();
+    // Tab goes to the button that opens it.
+    presses.key("Tab");
+    presses.key("Enter");
+    presses.cameUp();
+    presses.key("Enter");
+    assert.equal(presses.press(BY_KEYS), false);
+    presses.key("Tab");
+    assert.equal(presses.press(BY_KEYS), true);
+  });
 });
 
 describe("whether a list's rows moved", () => {
