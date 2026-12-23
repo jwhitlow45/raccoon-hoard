@@ -114,6 +114,14 @@ async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
   if (size.phone) assert.deepEqual(await checkTargets(page), [], `${name} at ${size.width} px`);
 }
 
+/** How far below the middle of its button the words of one row sit, in px. */
+const wordsLow = (at: Locator) =>
+  at.evaluate((el) => {
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    const [words, box] = [range.getBoundingClientRect(), el.getBoundingClientRect()];
+    return words.top + words.height / 2 - (box.top + box.height / 2);
+  });
 const button = (at: Page | Locator, name: string) => at.getByRole("button", { name, exact: true });
 const said = (at: Page | Locator, text: string) => at.getByText(text, { exact: true }).first().waitFor();
 const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
@@ -289,6 +297,8 @@ served("with passwords on", {}, () => {
     const who = person();
     await on(PHONE, "/signin", undefined, async (page) => {
       await layoutOk(page, PHONE, "sign-in");
+      const [theirs, ours] = [await wordsLow(button(page, "Sign in with Example ID")), await wordsLow(button(page, "Sign in"))];
+      assert.ok(Math.abs(theirs - ours) < 0.5, `the provider's button has its words ${theirs} px below its middle, and Sign in ${ours}`);
       await button(page, "Sign in with Example ID").tap();
       await atProvider(page);
       await said(page, `No account here is linked to ${who.label}.`);

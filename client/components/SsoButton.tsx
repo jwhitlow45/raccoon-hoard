@@ -2,7 +2,7 @@ import { useRef, useState, type ComponentProps, type ReactNode, type RefObject }
 import type { ServerConfig } from "#shared/accounts.ts";
 import { signInAtProvider, type TripFor } from "../lib/ssoTrip.ts";
 import { signInWith, SSO_WORDS, tripError, type Ways } from "../lib/ssoWords.ts";
-import { color, font, leading, space } from "../lib/theme.ts";
+import { color, font, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
 
@@ -13,7 +13,7 @@ import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
  * shorter word would name the provider.
  */
 export function SsoButton({ style, ...rest }: ComponentProps<typeof Button>) {
-  return <Button {...rest} style={{ alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, flex: "0 1 auto", padding: `${space(2.5)}px ${space(4)}px`, whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "left", lineHeight: leading.tight, ...style }} />;
+  return <Button {...rest} style={{ alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, flex: "0 1 auto", padding: `${space(2.5)}px ${space(4)}px`, whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "left", ...style }} />;
 }
 
 /** "or with a password", between two ways to do the same thing. */
