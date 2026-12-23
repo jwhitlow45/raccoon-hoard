@@ -201,6 +201,10 @@ const VIEWER_FIELD = (p: string, key: "status" | "other_names") =>
 /** The Status mark a viewer reads of a page, as text: the value they read, so a death the DM keeps secret marks nothing for players. */
 const VIEWER_STATUS = (p: string) => `(${VIEWER_FIELD(p, "status")} #>> '{}')`;
 
+/** Whether the Status a viewer reads of a page is one only the DMs read, which is told to a DM and in no preview (section 5.3). */
+const STATUS_ONLY_DMS = (p: string) =>
+  `((select hoard_viewer_role()) = 'dm' and exists (select 1 from page_true_values v where v.campaign_id = ${p}.campaign_id and v.page_id = ${p}.id and v.part = 'status' and v.audience = 'dms'))`;
+
 /**
  * The secrets of a readable page its viewer reads (section 5.9): each
  * one's ID, `at`, body and time, by `at`, then their order at that index,
@@ -974,7 +978,9 @@ export type ListAnswer = { pages: PageListRow[]; after: string | null } | "no_cu
  * not and of any type, so neither titles nor typed text reach a URL. Ties
  * go by ID, so every page has one place. The last change is the viewer's
  * (`VIEWER_UPDATED_AT`, docs/design/m4-audiences.md, section 5.3), in the
- * order and in each row.
+ * order and in each row. A DM's rows also say who sees a page that is not
+ * the party's, and whether its Status is only the DMs' (section 5.3), both
+ * read for the rows sent, after the limit.
  */
 export async function projectList(q: Queryable, campaignId: string, opts: { type: PageType; sort: PageSort; after?: string | undefined }): Promise<ListAnswer> {
   if (opts.after !== undefined) {
@@ -992,19 +998,29 @@ export async function projectList(q: Queryable, campaignId: string, opts: { type
         ? `and (${VIEWER_TITLE("p")}, p.id) > (select ${VIEWER_TITLE("c")}, c.id from pages c where c.campaign_id = $1 and c.id = $3)`
         : `and (${VIEWER_UPDATED_AT("p")}, p.id) < (select ${VIEWER_UPDATED_AT("c")}, c.id from pages c where c.campaign_id = $1 and c.id = $3)`;
   const order = (t: string, title: string, at: string) => (byName ? `${title}, ${t}.id` : `${at} desc, ${t}.id desc`);
-  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; other_name: string | null; updated_at: Date } & CoverColumns>(
-    `select l.id, l.title, l.type, l.status, l.other_name, l.updated_at, ${COVER_COLUMNS}
-       from (select p.id, p.campaign_id, ${VIEWER_TITLE("p")} as title, p.type, ${VIEWER_STATUS("p")} as status, ${VIEWER_FIELD("p", "other_names")} ->> 0 as other_name,
+  const { rows } = await q.query<{ id: string; title: string; type: PageType; status: string | null; other_name: string | null; updated_at: Date; status_only_dms: boolean } & AudienceRow & CoverColumns>(
+    `select p.id, p.title, p.type, p.status, p.other_name, p.updated_at, ${AUDIENCE}, ${STATUS_ONLY_DMS("p")} as status_only_dms, ${COVER_COLUMNS}
+       from (select p.id, p.campaign_id, p.audience, p.readers, ${VIEWER_TITLE("p")} as title, p.type, ${VIEWER_STATUS("p")} as status, ${VIEWER_FIELD("p", "other_names")} ->> 0 as other_name,
                     ${VIEWER_UPDATED_AT("p")} as updated_at
                from pages p
               where p.campaign_id = $1 and p.type = $2 and p.trashed_at is null ${place}
-              order by ${order("p", VIEWER_TITLE("p"), VIEWER_UPDATED_AT("p"))} limit ${PAGE_LIST_SIZE + 1}) l
-       ${COVER("l")}
-      order by ${order("l", "l.title", "l.updated_at")}`,
+              order by ${order("p", VIEWER_TITLE("p"), VIEWER_UPDATED_AT("p"))} limit ${PAGE_LIST_SIZE + 1}) p
+       ${COVER("p")}
+      order by ${order("p", "p.title", "p.updated_at")}`,
     opts.after === undefined ? [campaignId, opts.type] : [campaignId, opts.type, opts.after],
   );
   const more = rows.length > PAGE_LIST_SIZE;
-  const pages = rows.slice(0, PAGE_LIST_SIZE).map((r) => ({ id: r.id, title: r.title, type: r.type, status: r.status, otherName: r.other_name, updatedAt: r.updated_at.toISOString(), cover: listCover(r) }));
+  const pages: PageListRow[] = rows.slice(0, PAGE_LIST_SIZE).map((r) => ({
+    id: r.id,
+    title: r.title,
+    type: r.type,
+    status: r.status,
+    otherName: r.other_name,
+    updatedAt: r.updated_at.toISOString(),
+    cover: listCover(r),
+    ...(r.audience_dm && r.audience !== "party" ? { audience: audienceOf(r) } : {}),
+    ...(r.status_only_dms ? { statusOnlyDms: true as const } : {}),
+  }));
   return { pages, after: more ? (pages.at(-1)?.id ?? null) : null };
 }
 

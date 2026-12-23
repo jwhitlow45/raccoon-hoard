@@ -768,7 +768,7 @@ describe("counts and lists", () => {
     );
     assert.equal(page1.after, page1.pages[99]?.id);
     const row0 = page1.pages[0]!;
-    assert.deepEqual(Object.keys(row0).sort(), ["cover", "id", "otherName", "status", "title", "type", "updatedAt"]);
+    assert.deepEqual(Object.keys(row0).sort(), ["audience", "cover", "id", "otherName", "status", "title", "type", "updatedAt"]);
     assert.deepEqual({ status: row0.status, otherName: row0.otherName, id: row0.id }, { status: "dead", otherName: "Harbormaster", id: ids[0] });
     const page2 = (await list(dm, campaign, `type=person&after=${page1.after}`)).json<{ pages: PageListRow[]; after: string | null }>();
     assert.deepEqual(

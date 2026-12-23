@@ -1040,6 +1040,9 @@ function listOf(w: World, account: number, campaign: number, type: PageType, sor
     otherName: namesOf(w, account, campaign, p)[0] ?? null,
     updatedAt: new Date(at(p)).toISOString(),
     cover: listCoverOf(w, p),
+    // A DM's alone: who sees a page that is not the party's, and a Status only the DMs read (docs/design/m4-audiences.md, section 5.3).
+    ...(roleOf(w, account, campaign) === "dm" && p.audience !== "party" ? { audience: audienceOf(w, account, campaign, p) } : {}),
+    ...(roleOf(w, account, campaign) === "dm" && truthRead(w, account, campaign, p, "status")?.audience === "dms" ? { statusOnlyDms: true as const } : {}),
   }));
   return { pages, after: rows.length > PAGE_LIST_SIZE ? (pages.at(-1)?.id ?? null) : null };
 }

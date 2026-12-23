@@ -509,8 +509,15 @@ export type PageSecret = { id: string; at: number; body: unknown; updatedAt: str
 /** A page's properties, without its body, as the properties and type routes answer them. */
 export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt" | "values">;
 
-/** A row of a type's list (section 5.9). `status` is the Status choice's key, which the list shows with its mark. */
-export type PageListRow = { id: string; title: string; type: PageType; status: string | null; otherName: string | null; updatedAt: string; cover: ListCover | null };
+/**
+ * A row of a type's list (section 5.9). `status` is the Status choice's key,
+ * which the list shows with its mark. Two facts are a DM's alone
+ * (docs/design/m4-audiences.md, section 5.3): `audience`, who sees the page
+ * where that is not the party, and `statusOnlyDms` where the Status in the
+ * row is one only the DMs read. A Player or a Viewer never receives either,
+ * and neither does a DM's preview as one.
+ */
+export type PageListRow = { id: string; title: string; type: PageType; status: string | null; otherName: string | null; updatedAt: string; cover: ListCover | null; audience?: PageAudience; statusOnlyDms?: true };
 
 /** How many readable pages outside the trash each type has, `pageCounts` in the campaign's answer. */
 export type PageCounts = Record<PageType, number>;
