@@ -57,6 +57,7 @@ const POLICIES_WITHOUT: Readonly<Record<string, string>> = {};
  */
 const WRITING_DEFINERS = [
   "hoard_files_moved(uuid,uuid[])",
+  "hoard_forget_account()",
   "hoard_free_seat(uuid)",
   "hoard_join_campaign(uuid,uuid,integer)",
   "hoard_keep_image(uuid)",
@@ -82,6 +83,7 @@ const READING_DEFINERS = [
   "hoard_owns_only_me()",
   "hoard_purge_due()",
   "hoard_role(uuid)",
+  "hoard_secrets_within_cap()",
   "hoard_signup_invite_preview(bytea)",
   "hoard_viewer_id()",
   "hoard_viewer_role()",
@@ -409,8 +411,28 @@ describe("in a preview the database writes no campaign row, through a policy, a 
       client.release();
     }
 
+    // hoard_forget_account() refuses by raising, so it is read apart, for the departed member, who has no session and
+    // no membership in One, as an account's deletion leaves it there.
+    const departed: Scope = { account: w.departed, campaign: w.one };
+    const forget = async (preview: string) =>
+      as(departed, preview, async (tx) => {
+        await tx.query("savepoint attempt");
+        let code: string | undefined;
+        try {
+          await tx.query("select hoard_forget_account()");
+        } catch (err) {
+          code = (err as { code?: string }).code;
+        }
+        await tx.query("rollback to savepoint attempt");
+        // A subtransaction that wrote gives its transaction an ID too, which outlives the rollback to its savepoint.
+        const { xid } = (await tx.query<{ xid: string | null }>("select pg_current_xact_id_if_assigned()::text as xid")).rows[0]!;
+        return { code, xid };
+      });
+    assert.equal((await forget("")).code, undefined, "hoard_forget_account with no preview");
+    for (const preview of ["party", w.player]) assert.deepEqual(await forget(preview), { code: "42501", xid: null }, `hoard_forget_account in a preview of ${preview}`);
+
     const names = WRITING_DEFINERS.map((signature) => signature.slice(0, signature.indexOf("(")));
-    assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign"].sort(), names, "every definer that writes");
+    assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign", "hoard_forget_account"].sort(), names, "every definer that writes");
   });
 
   test("deleting a Player's account in a preview is refused, leaving every campaign row and the record of deleted accounts as they were, and with no preview it goes through", async () => {
