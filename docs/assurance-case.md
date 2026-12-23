@@ -93,8 +93,12 @@ sections below say how the design meets each one.
   but someone with the database needs no admin page. Use a server run by
   someone you trust.
 - **A campaign's DMs are trusted with it.** Every DM of a campaign can read
-  and change all of it apart from players' "only me" notes and journals,
-  other DMs' secrets included, and can remove any member. A member who
+  all of it apart from players' "only me" pages and notes, other DMs'
+  secrets included, and can remove any member. A DM changes nothing a
+  player wrote beyond adding secrets and DM-only fields to a Character
+  page shared with the DMs, but can take a player's shared page or note
+  down into its owner's trash, where only its owner and the DMs see it and
+  its owner can restore it as "only me". A member who
   leaves or is removed loses their "only me" pages in that campaign 30 days
   later unless they rejoin, or sooner when a DM frees their seat.
 - **What a device received stays on it.** Narrowing an audience hides the
@@ -183,7 +187,7 @@ the integrity of the releases people install.
 | A former or suspended member | Keep what their device received, retry old IDs, links and tokens | Nothing in that campaign |
 | A Viewer | Read what the party reads, and inspect and replay their own traffic | What the party reads |
 | A player | Everything a Viewer can, plus write notes, edit party pages and pick their notes' audiences | What their audiences allow |
-| A DM | Everything in their own campaign except players' "only me" notes and journals | Their own campaign only |
+| A DM | Everything in their own campaign except players' "only me" pages and notes. Of what players wrote, only secrets on a Character page and taking it down into its owner's trash | Their own campaign only |
 | A share link holder | Read one campaign's public view | That view only |
 | An API token holder (a RaccoonVTT server) | Read stat blocks and portraits from one campaign | Those, read only |
 | A hostile file or document | Arrive as an upload, an image URL, a campaign import, pasted HTML or Markdown, a co-editing update or a D&D Beyond character | Nothing |
@@ -1573,7 +1577,10 @@ These come from leaks found in other campaign tools
   note, a DM included, may add or remove a reader or an editor, so a DM can
   never widen a player's note and a player shown a note can never take the
   DM or anyone else off it (Obsidian Portal lets any reader of a player
-  secret change its readers).
+  secret change its readers). The one exception is a DM's take-down, which
+  moves the note to its author's trash, where only its author and the DMs
+  read it, and changes no audience. The author's restore makes it "only
+  me".
 - **Copies start narrow.** A duplicated page, a page made from a
   template and any later copy of a campaign must start every copied page,
   secret and field value as DM only, with no reveals, notes or reveal
