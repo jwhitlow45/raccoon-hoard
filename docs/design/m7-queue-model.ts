@@ -26,10 +26,12 @@
 // (1) no order leaves an entry readable when the last DM to tap on its audience hid it, an entry an Undo brought back
 //     counting the taps on the entry it restores, and when A's device goes away once its hide reached the server, that
 //     hide still holds. A hide refused with words that name who still reads the entry ends as those words say,
-// (2) no words B wrote vanish unless A's device read them before its person's screen last showed the form they changed
-//     or tapped the deletion on, and none of A's own words vanish without kept text. The copy's words were stored or
-//     are kept, and the words its person saved last, unless a deletion tapped after them gave them up, are at the end
-//     stored later than every other words of A's own, or kept,
+// (2) no words B wrote vanish unless A's device read them before its person first typed over them, in either tab, or
+//     tapped the deletion on them, and none of A's own words vanish without kept text. The copy's words were stored or
+//     are kept, and the words its person saved last, unless a deletion tapped after them and not refused gave them up,
+//     are at the end stored later than every other words of A's own, and, when the newest form A's device had read at
+//     the save showed other words and no revision since held these, held then or stored after, or else kept, whether
+//     the entry is on the screen or not,
 // (3) the queue empties, a share in doubt included,
 // (4) with one DM on one tab, over any network, no answer and no Save says the entry changed somewhere else. Two known
 //     orders fail it, in words alone, and the note lists them. It is judged last, so they hide no other check of a run,
@@ -73,18 +75,22 @@ const MUTATE = process.env.MUTATE ?? "";
 // How often the server refuses a change's words after storing the hide it carries, how often it refuses a change with
 // nothing stored (`invalid_body`, or a full disk refusing the hide itself), and how often an answer carries a code the
 // queue does not know.
-const REFUSE_TEXT = 0.08;
-const REFUSE_NOTHING = 0.03;
-const UNKNOWN = 0.03;
+// WORDS=1 runs rates aimed at a person's own words: one entry, mostly edits, changes back and the Loot mark, few
+// shares and no hides or deletions, with lost, late, refused and unknown answers, reloads and offline spells common,
+// and now and then a co-DM's edit.
+const WORDS = process.env.WORDS === "1";
+const REFUSE_TEXT = WORDS ? 0.2 : 0.08;
+const REFUSE_NOTHING = WORDS ? 0.15 : 0.03;
+const UNKNOWN = WORDS ? 0.2 : 0.03;
 // How often B's request is slow: tapped now, landing at a later step. TAB2=0 leaves the second tab out.
 const SLOW_B = Number(process.env.SLOW_B ?? 0.3);
 // STRESS=1 runs harsher rates: one entry, many deletions, 40 percent of sends lost on the way, most of them landing
 // late, and 30 percent of deletions refused with nothing stored. Each can be set alone.
 const STRESS = process.env.STRESS === "1";
-const ENTRIES = Number(process.env.ENTRIES ?? (STRESS ? 1 : 2));
+const ENTRIES = Number(process.env.ENTRIES ?? (STRESS || WORDS ? 1 : 2));
 const DELETES = Number(process.env.DELETES ?? (STRESS ? 0.3 : 0));
-const DROP = Number(process.env.DROP ?? (STRESS ? 0.4 : 0.15));
-const DROP_LATE = Number(process.env.DROP_LATE ?? (STRESS ? 0.8 : 0.6));
+const DROP = Number(process.env.DROP ?? (STRESS ? 0.4 : WORDS ? 0.3 : 0.15));
+const DROP_LATE = Number(process.env.DROP_LATE ?? (STRESS ? 0.8 : WORDS ? 0.7 : 0.6));
 const DELETE_REFUSED = Number(process.env.DELETE_REFUSED ?? (STRESS ? 0.3 : REFUSE_NOTHING));
 const TAB2 = process.env.TAB2 !== "0";
 
@@ -290,6 +296,19 @@ function serve(server: Server, req: Req, ctx: Ctx): Answer {
 // The deletion's question ("Delete this entry? Its reveal history goes with it.") is a panel of its own, in the first tab.
 type Panel = { kind: "edit" | "time" | "share" | "delete"; form: Form; at: number; oneTap?: boolean };
 
+/**
+ * For check 2's B side, which panel typed each of a text's words, time and mark: when it opened, what it showed, and the
+ * same for the value it was typed over, which an earlier panel of the person's may have typed over B's.
+ */
+type Prov = { at: number; shown: string; over: Prov | null };
+
+/** Whether the person saw B's value before typing over it: some panel in the chain showed it, or opened after the read. */
+function sawB(pv: Prov | null, value: string, read: number, typedAt: number): boolean {
+  if (pv === null) return read <= typedAt;
+  for (let x: Prov | null = pv; x !== null; x = x.over) if (x.shown === value || read <= x.at) return true;
+  return false;
+}
+
 /** What A's device keeps in its store for one entry, which both tabs draw from. */
 type Entry = {
   id: string;
@@ -337,7 +356,7 @@ type Entry = {
   kept: string[]; // words kept on the device with Copy my text
   typedAt: Map<string, number>; // when the person's screen last showed the form each change was made on
   // For check 2, per form A made: for each of words, time and mark that A changed, when and over what value its panel showed.
-  prov: Map<string, ({ at: number; shown: string } | null)[]>;
+  prov: Map<string, (Prov | null)[]>;
   fault: boolean; // a request of this entry met a network fault: lost, late, or an answer the queue did not know
   dropped: number; // shares that met a conflict with no network fault and no hide tapped since, for check 10
   refused: boolean; // a request of this entry was refused, or met an answer the queue did not know
@@ -365,7 +384,6 @@ class Device {
   // answers for check 9's record alone.
   storedFor: (id: string, text: string, shown: Audience) => boolean = () => false;
   toRead = new Set<string>(); // entries whose log the device reads once, after a deletion the state refused
-  toReread = new Set<string>(); // entries whose log it reads again as after a reconnect, after an answer ended their words
   saveOverOwn = new Set<string>(); // entries whose Save said so over words this device had sent itself
 
   add(id: string, form: Form) {
@@ -418,19 +436,43 @@ class Device {
     return change;
   }
 
-  textWaits(e: Entry): boolean {
-    if (e.final === null || e.base === null) return false;
-    // A change back to the words held still goes when a `log` read meanwhile showed others.
-    const later = e.laterLog !== null && e.laterLog.rev > e.known && e.final.text !== e.laterLog.form.text && MUTATE !== "change-back-stays";
-    const doubt = e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== e.final.text) && (e.final.text !== e.heldBack || MUTATE === "ended-words-sent-again");
-    return e.final.text !== e.base.text || (e.open !== null && e.final.text !== e.open.text) || doubt || later;
+  /** Whether the copy's words go: the one on screen, or for a `409` the one a deletion not yet sent keeps for Undo. */
+  textWaits(e: Entry, c: Form | null = e.final): boolean {
+    if (c === null || e.base === null) return false;
+    // A change back to the words held still goes when a `log` read meanwhile showed others, but not words an answer
+    // ended, which its person has not saved since.
+    const later =
+      e.laterLog !== null && e.laterLog.rev > e.known && c.text !== e.laterLog.form.text && (c.text !== e.heldBack || MUTATE === "ended-words-sent-again") && MUTATE !== "change-back-stays";
+    return c.text !== e.base.text || (e.open !== null && c.text !== e.open.text) || this.doubt(e, c) || later;
+  }
+
+  /** Whether a send with no answer that may still land carried words other than the copy's. */
+  inDoubt(e: Entry, c: Form | null = e.final): boolean {
+    return c !== null && e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== c.text);
+  }
+
+  /** Whether the copy's words differ from words a send with no answer may have stored, and so still go. */
+  doubt(e: Entry, c: Form | null = e.final): boolean {
+    return this.inDoubt(e, c) && (c!.text !== e.heldBack || MUTATE === "ended-words-sent-again");
+  }
+
+  /**
+   * Whether the doubt's settling change waits: the copy shows words an answer ended, which do not go again by
+   * themselves, so an empty change goes at the revision held, as a share in doubt is settled. Stored, it raises the
+   * revision, so no late send lands. A `409` shows the newer form. Either answer shows a revision above every send
+   * with no answer. Taken out: the copy may show words a late send replaced until a `log` comes. None goes once a
+   * `log` or read showed the entry deleted, where no send can land. Taken out: a deletion of the device's own that
+   * landed late meets its settling change, which says the entry was deleted somewhere else.
+   */
+  settlesDoubt(e: Entry): boolean {
+    return this.inDoubt(e) && e.final!.text === e.heldBack && (!e.removedLater || MUTATE === "settle-after-deletion-seen") && MUTATE !== "doubt-unsettled";
   }
 
   pending(e: Entry): boolean {
     if (e.state === "done") return false;
     if (e.final === null) return e.state !== "new";
     if (e.state === "new" || e.state === "unknown") return true;
-    return this.textWaits(e) || e.narrowed || this.settleWaits(e);
+    return this.textWaits(e) || e.narrowed || this.settleWaits(e) || this.settlesDoubt(e);
   }
 
   waits(e: Entry): boolean {
@@ -492,6 +534,8 @@ class Device {
           if (e.unanswered.text !== req.text) e.unanswered.several = true;
           e.unanswered.rev = Math.max(e.unanswered.rev, req.rev);
         }
+        // A form read before the send, above the revision it named, shows as well as one read after that it cannot land.
+        if (e.newest !== null) this.passedBy(e, e.newest.rev);
       }
     }
     else e.deleteSent = true;
@@ -569,10 +613,7 @@ class Device {
 
   /** The entry is seen at a revision: sends with no answer that named a lower one can no longer land. */
   passedBy(e: Entry, rev: number) {
-    if (e.unanswered !== null && rev > e.unanswered.rev) {
-      e.unanswered = null;
-      e.heldBack = null;
-    }
+    if (e.unanswered !== null && rev > e.unanswered.rev) e.unanswered = null;
   }
 
   leaveIfRemoved(e: Entry) {
@@ -618,9 +659,11 @@ class Device {
     }
     {
       // While words of the entry wait, their record only narrows, whatever is saved: an Edit, Change time or the Loot
-      // mark. It starts anew once they are stored or ended. A DM who wants them out meets "Players read this entry
-      // now" once, with Copy my text.
-      const waiting = this.textWaits(e);
+      // mark. It starts anew once they are stored or ended, while the copy shows the words of the newest form read: a
+      // `log` that comes while something waits moves the readers shown but not the words, which those readers may never
+      // have read. A DM who wants them out meets "Players read this entry now" once, with Copy my text.
+      const over = e.laterLog !== null && e.laterLog.rev > e.known && c.text !== e.laterLog.form.text && MUTATE !== "guard-anew-over-later-log";
+      const waiting = this.textWaits(e) || over;
       const unstored = !this.storedFor(e.id, c.text, narrower(p.form.audience, c.audience));
       e.heldBack = null;
       const text = withPart(c.text, part, value);
@@ -628,7 +671,7 @@ class Device {
       const k = `${e.id}@${p.form.text}`;
       if ((this.saw.get(k) ?? Infinity) > p.at) this.saw.set(k, p.at);
       const prov = [...(e.prov.get(c.text) ?? [null, null, null])];
-      prov[part] = { at: p.at, shown: p.form.text.split("|")[part]! };
+      prov[part] = { at: p.at, shown: p.form.text.split("|")[part]!, over: prov[part] ?? null };
       e.prov.set(text, prov);
       c.text = text;
       e.textSeq = ++this.seq;
@@ -704,44 +747,56 @@ class Device {
   }
 
   /**
-   * The words its person changed end: kept with Copy my text, the copy showing the stored form. A refusal that leaves
-   * the copy on the very words the change was made on moves an open panel that showed the ended words to those words,
-   * so its Save goes at once. The audience the panel opened on stays.
+   * The words its person changed end by an answer, the copy showing the stored form. A refusal that leaves the copy on
+   * the very words the change was made on moves an open panel that showed the ended words to those words, so its Save
+   * goes at once. The audience the panel opened on stays. A change back to the words held, sent since a `log` showed
+   * others, ends showing those. A `409` below such a `log` ends them against its words, which the copy takes next.
    */
-  endText(e: Entry, stored: Form, refusal = false) {
+  endText(e: Entry, stored: Form, why: "refusal" | "conflict", rev = e.known) {
     const c = this.copy(e);
     if (c === null) return;
-    // Ended by an answer while other words sent had no answer and may still land, the answer having shown no revision
-    // above those they named: the device reads the log again as after a reconnect, since the read with the entry as
-    // its cursor never returns the entry's words.
-    const other = e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== c.text);
-    if (refusal && other && MUTATE !== "ended-change-back-unread") this.toReread.add(e.id);
-    try {
-      this.endTextWith(e, c, stored, refusal, other);
-    } finally {
-      if (refusal) e.heldBack = c.text;
-    }
+    const l = e.laterLog;
+    const above = l !== null && l.rev > rev && l.form.text !== c.text;
+    const newer = why === "refusal" && c.text === stored.text && above;
+    const shows = newer ? l!.form.text : stored.text;
+    if (why === "refusal" && c.text !== stored.text && e.base !== null && stored.text === e.base.text && MUTATE !== "refusal-keeps-panel")
+      for (const p of [e.panel, e.panel2]) if (p !== null && p.form.text === c.text) p.form = { ...p.form, text: stored.text };
+    // Taken out: a change back to the words a slow `409` shows is not kept, and the copy then takes the later `log`'s.
+    const held = why === "conflict" && above && MUTATE !== "conflict-below-later-log" ? l!.form.text : shows;
+    this.endWords(e, why, c.text, held, shows);
+    c.text = shows;
+    if (newer) this.read(e, l!);
   }
 
-  endTextWith(e: Entry, c: Form, stored: Form, refusal: boolean, other: boolean) {
-    if (c.text === stored.text) {
-      // A change back to the words held, sent since a `log` showed others, ends the same way, the copy showing those.
-      const l = e.laterLog;
-      if (!refusal || l === null || l.rev <= e.known || l.form.text === c.text) {
-        // Ended by an answer while other words sent had no answer and may still land: the words chosen last are kept.
-        // Taken out: the screen shows them as saved.
-        if (refusal && other && MUTATE !== "ended-change-back-unkept") e.kept.push(c.text);
-        return;
-      }
-      e.kept.push(c.text);
-      c.text = l.form.text;
-      this.read(e, l);
-      return;
+  /** The words of the newest form the device read: a later `log` above the revision held, else the form held. */
+  newestRead(e: Entry): string | null {
+    if (e.state === "unknown") return null;
+    return e.laterLog !== null && e.laterLog.rev > e.known ? e.laterLog.form.text : (e.base?.text ?? null);
+  }
+
+  /**
+   * The one place an entry's words end, whatever ended them: a refusal or an unknown code, a `409` that keeps them, a
+   * refused deletion, or a deletion by somebody else. `held` is the text that counts as stored: the form a `409` shows,
+   * or a later `log`'s above it, the form a refused deletion shows again, the newest form read for an entry deleted,
+   * null for an add never answered, and else the form the device holds, or for a change back the newer form a `log`
+   * showed. `after` is what the copy shows next, null when the entry leaves the screen. It answers three questions, in
+   * this order.
+   */
+  endWords(e: Entry, why: "refusal" | "conflict" | "deletion refused" | "deleted", words: string, held: string | null, after: string | null) {
+    // 1. A send with no answer that carried other words puts the form the device holds in doubt. A `409` shows the
+    //    form stored after every such send, so there is none. It is judged before the answer ends any of them.
+    const other = why !== "conflict" && e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== words);
+    // 2. Words an earlier answer ended, which the copy shows since, are not kept again. Taken out: every retry of a
+    //    hide sent alone keeps them once more.
+    const already = words === e.heldBack && MUTATE !== "ended-words-sent-again";
+    if (!already) {
+      // 3. Words that differ from the stored ones are kept, and the stored ones too while they are in doubt, since a
+      //    late send may still replace them before the settling change ends the doubt. Taken out: the screen shows
+      //    them as saved.
+      const doubted = other && MUTATE !== "ended-change-back-unkept";
+      if (words !== held || doubted) e.kept.push(words);
     }
-    if (refusal && e.base !== null && stored.text === e.base.text && MUTATE !== "refusal-keeps-panel")
-      for (const p of [e.panel, e.panel2]) if (p !== null && p.form.text === c.text) p.form = { ...p.form, text: stored.text };
-    e.kept.push(c.text);
-    c.text = stored.text;
+    if (after !== null) e.heldBack = after;
   }
 
   settled(e: Entry) {
@@ -787,11 +842,6 @@ class Device {
     const e = this.entries.get(req.id)!;
     this.answering = req.kind === "add" ? req.form : e.open;
     e.open = null;
-    // Only a revision above the one they named, or the entry deleted, ends them. An unknown code may have stored the
-    // answered send's words too, and a refusal of one copy of a send says nothing of an earlier copy still on its way,
-    // which one text and "several" cannot tell apart. Taken out: any answer ends them all.
-    if (MUTATE === "any-answer-ends-unanswered" || a.kind === "deleted") e.unanswered = null;
-    else if ("rev" in a) this.passedBy(e, a.rev);
     if ("form" in a) this.settleShare(e, a);
     else if (a.kind === "deleted") this.settleShare(e, null);
     try {
@@ -799,6 +849,13 @@ class Device {
     } finally {
       this.answering = null;
     }
+    // Only a revision above the one they named, or the entry deleted, ends them. An unknown code may have stored the
+    // answered send's words too, and a refusal of one copy of a send says nothing of an earlier copy still on its way,
+    // which one text and "several" cannot tell apart. They end after the answer is read, so a change back that waits on
+    // them counts as typed text for it: a `409` keeps it or sends it again. Taken out: any answer ends them all.
+    if (MUTATE === "any-answer-ends-unanswered" || a.kind === "deleted") e.unanswered = null;
+    else if ("rev" in a) this.passedBy(e, a.rev);
+    if (e.state === "done" && this.settlesDoubt(e)) e.state = "stored";
   }
 
   answerWith(e: Entry, req: Req, a: Answer) {
@@ -819,7 +876,7 @@ class Device {
         }
         return;
       }
-      if (e.base !== null) this.endText(e, e.base, true);
+      if (e.base !== null) this.endText(e, e.base, "refusal");
       if (MUTATE === "unknown-ends-hide" && e.final !== null) {
         e.narrowed = false;
         e.final.audience = e.base!.audience;
@@ -861,14 +918,16 @@ class Device {
         e.final = { ...back };
         if (l !== null) this.hold(e, l);
         e.view2 = { ...e.final };
-        if (shown !== null && shown.text !== e.final.text) e.kept.push(shown.text);
+        if (shown !== null) this.endWords(e, "deletion refused", shown.text, e.final.text, e.final.text);
         e.deletedFrom = null;
         e.narrowed = false;
         this.showReaders(e);
         e.told = true;
         e.record = e.final.audience;
         e.guard = e.final.audience;
-      }
+      } else if (e.final === null && back === null && shown !== null)
+        // Deleted somewhere else meanwhile: what waited before the deletion ends as with a co-DM's deletion.
+        this.endWords(e, "deleted", shown.text, this.newestRead(e), null);
       e.refused = true;
       // A share in doubt outlives the deletion: its settling change still goes.
       e.state = this.settleWaits(e) && e.final !== null ? "stored" : "done";
@@ -878,14 +937,14 @@ class Device {
       // Nothing was stored. The words end and are kept, and a hide goes on alone. A hide sent alone and refused so is
       // final, with words that name who still reads the entry.
       e.refused = true;
-      if (req.kind === "change" && req.text !== undefined && e.base !== null) this.endText(e, e.base, true);
+      if (req.kind === "change" && req.text !== undefined && e.base !== null) this.endText(e, e.base, "refusal");
       const lone = req.kind === "change" && req.text === undefined && req.tap === "hide";
       if (MUTATE === "nothing-refusal-ends-tap" && own) e.narrowed = false;
       else if (lone && own && e.narrowed) {
         // The words typed while the hide was out end with it, kept with Copy my text. Their record stays.
         e.narrowed = false;
         e.told = true;
-        if (e.base !== null && MUTATE !== "lone-hide-end-keeps-words") this.endText(e, e.base, true);
+        if (e.base !== null && MUTATE !== "lone-hide-end-keeps-words") this.endText(e, e.base, "refusal");
         e.guard = e.base!.audience;
         this.showReaders(e);
       }
@@ -898,7 +957,8 @@ class Device {
         this.blameWhy.set(e.id, "deleted");
       }
       else e.deleteAnswer = { audience: a.audience };
-      if (e.final !== null && e.base !== null && e.final.text !== e.base.text) e.kept.push(e.final.text);
+      // Words that still waited are kept: typed and never seen stored, a change back, or an add never answered.
+      if (e.final !== null) this.endWords(e, "deleted", e.final.text, this.newestRead(e), null);
       e.final = null;
       e.panel = e.panel2 = null;
       e.narrowed = false;
@@ -914,13 +974,13 @@ class Device {
       // Either proves the request named the revision the server held. It ends the words, and a tapped Make DM only or
       // a deletion goes on alone.
       if (a.kind === "refused" && MUTATE === "refusal-ends-entry" && e.final !== null) {
-        this.endText(e, a.form, true);
+        this.endText(e, a.form, "refusal");
         e.narrowed = false;
         this.hold(e, a);
         e.state = "done";
         return;
       }
-      this.endText(e, a.form, true);
+      this.endText(e, a.form, "refusal");
       this.hold(e, a);
       return this.settled(e);
     }
@@ -944,7 +1004,8 @@ class Device {
       const c = this.copy(e);
       // An add never changes a stored entry's words, so words it carried that the answer does not show still wait.
       const unstored = c !== null && a.form.text !== req.form.text && c.text === req.form.text && MUTATE !== "add-words-unstored-dropped";
-      const waiting = c !== null && e.base !== null && (c.text !== e.base.text || c.text !== req.form.text || unstored);
+      // Words the answered add carried and its answer shows are not a change, though an earlier send carried others.
+      const waiting = c !== null && e.base !== null && (c.text !== req.form.text || unstored);
       // Every form at revision 1 is the device's own, so words its copy shows that differ from it still wait.
       if (a.rev === 1) this.answering = { text: "", audience: "dms" };
       if (a.rev === 1 || !waiting || MUTATE === "add-takes-later-rev") this.hold(e, a);
@@ -980,7 +1041,9 @@ class Device {
       e.state = "stored";
       return;
     }
-    const waits = e.base !== null && (c.text !== e.base.text || (this.answering !== null && c.text !== this.answering.text));
+    // Text its person typed is what the queue would send, a change back over a later `log` included, or words that
+    // differ from those the answered request sent.
+    const waits = e.base !== null && (this.textWaits(e, c) || (this.answering !== null && c.text !== this.answering.text));
     const typed = waits || (req.kind === "change" && req.text !== undefined && req.text !== a.form.text);
     // Words that go again wait in the copy, a change back to the words the device held included.
     const again = typed && c.text !== a.form.text;
@@ -988,12 +1051,12 @@ class Device {
       // "This entry changed somewhere else. Here it is now.", with the words kept.
       this.blamed.add(e.id);
       this.blameWhy.set(e.id, "changed");
-      this.endText(e, a.form);
+      this.endText(e, a.form, "conflict", a.rev);
     } else if (typed && wider(e.narrowed && MUTATE !== "guard-ignores-queued-hide" ? "dms" : a.form.audience, e.guard) && MUTATE !== "no-guard") {
       // "Players read this entry now, so your change wasn't saved.", with the words kept. The words would land with the
       // hide that waits, since the request that sends them again carries it.
       if (c.text !== a.form.text) e.guardKept++;
-      this.endText(e, a.form);
+      this.endText(e, a.form, "conflict", a.rev);
     } else if (again && MUTATE !== "conflict-drops-change-back") this.answering = { text: "", audience: "dms" };
     this.hold(e, a);
     // A deletion tapped since goes at the revision it was tapped on, and the server decides it.
@@ -1022,7 +1085,7 @@ type Act = { who: "A" | "B"; id: string; what: "edit" | "narrow" | "widen" | "ch
 type Fate = "answer" | "drop" | "dropLate" | "lost" | "lostLate" | "unknown" | "vanish" | "slow";
 
 /** How often the random orders reach the share's paths, printed with their results. */
-const reach = { shares: 0, unanswered: 0, settles: 0, hidesInDoubt: 0, lateShares: 0 };
+const reach = { shares: 0, unanswered: 0, settles: 0, hidesInDoubt: 0, lateShares: 0, sends: 0, doubtSettles: 0, doubtsLeft: 0, doubtShown: 0 };
 
 class World {
   server = new Server();
@@ -1043,6 +1106,7 @@ class World {
   tab2Used = new Set<string>(); // entries the second tab opened or shared
   storedEver = this.server.textsEver;
   sentAt = new WeakMap<Req, number>(); // when A sent each request, for check 7
+  refusedDeletions = new Set<Act>(); // A's deletions refused with nothing stored, which give no words up, for check 2
   sharedTaps = new Set<string>(); // `id@text` that A's person shared by tap, for check 9's record
   // Each Undo's add, for check 9: the ID it came from, its words and their record there.
   undoAdds = new Map<string, { from: string; words: string; record: Audience }>();
@@ -1102,9 +1166,7 @@ class World {
           const shown = req.shownText.split("|");
           for (let i = 0; i < 3; i++) {
             if (from[i] === shown[i]) continue;
-            const pv = e.prov.get(req.shownText)?.[i] ?? null;
-            if (pv !== null && pv.shown === from[i]) continue;
-            if (read <= (pv?.at ?? e.typedAt.get(req.shownText) ?? Infinity)) continue;
+            if (sawB(e.prov.get(req.shownText)?.[i] ?? null, from[i]!, read, e.typedAt.get(req.shownText) ?? Infinity)) continue;
             this.check(`B's words on ${req.id} vanished: ${s}`);
           }
           return;
@@ -1114,9 +1176,7 @@ class World {
         const to = text.split("|");
         for (let i = 0; i < 3; i++) {
           if (from[i] === to[i]) continue;
-          const pv = e.prov.get(text)?.[i] ?? null;
-          if (pv !== null && pv.shown === from[i]) continue;
-          if (read <= (pv?.at ?? e.typedAt.get(text) ?? Infinity)) continue;
+          if (sawB(e.prov.get(text)?.[i] ?? null, from[i]!, read, e.typedAt.get(text) ?? Infinity)) continue;
           this.check(`B's words on ${req.id} vanished: ${s}`);
         }
       },
@@ -1216,17 +1276,6 @@ class World {
       if (gone) this.dev.log(id, null);
       this.trace.push(`${this.t}: A's store reads the log from ${id}: ${gone ? "the cursor is gone" : "the cursor is there"}`);
     }
-    // After an answer ended the words while other sends had no answer, the read as after a reconnect returns the
-    // entry's stored form, with or without a `log` message.
-    for (const id of this.dev.toReread) {
-      this.dev.toReread.delete(id);
-      const now = this.server.get(id);
-      if (now === undefined) continue;
-      const v = now === "deleted" ? null : { rev: now.rev, form: { ...now.form } };
-      this.read(id, v);
-      this.dev.log(id, v);
-      this.trace.push(`${this.t}: A's store reads the log again for ${id}: ${JSON.stringify(v)}`);
-    }
   }
 
   /** A's socket opens or closes. Opening reads the log again, closing drops messages on their way. */
@@ -1302,7 +1351,10 @@ class World {
       const held = now !== undefined && now !== "deleted" && now.form.text === e.final.text;
       const rl = this.readLast.get(id);
       const read = rl === undefined ? undefined : this.server.textAt.get(`${id}@${rl.rev}`);
-      this.lastTyped.set(id, { text: e.final.text, at: this.t, writes: this.server.writes, held, readOther: read !== undefined && read !== e.final.text });
+      // A revision above the one read that held these words was a send of A's own, which a co-DM writing over it read.
+      let since = false;
+      for (let r = (rl?.rev ?? Infinity) + 1; this.server.textAt.has(`${id}@${r}`); r++) if (this.server.textAt.get(`${id}@${r}`) === e.final.text) since = true;
+      this.lastTyped.set(id, { text: e.final.text, at: this.t, writes: this.server.writes, held, readOther: read !== undefined && read !== e.final.text && !since });
     }
     this.trace.push(`${this.t}: A's ${tab2 ? "second" : "first"} tab saves ${p.kind} on ${id}${ok ? ` as "${e.final.text}"` : ", nothing sent: it shows the store now"}`);
     if (ok) this.dev.leaveIfRemoved(e);
@@ -1638,6 +1690,8 @@ class World {
     const undone = this.undoAdds.get(req.id);
     if (req.kind === "add" && undone !== undefined) this.undoSent.set(req, { ...undone });
     if (this.dev.entries.get(req.id)!.shareSettle) reach.settles++;
+    reach.sends++;
+    if (this.dev.settlesDoubt(this.dev.entries.get(req.id)!) && !(req.kind === "change" && (req.text !== undefined || req.audience !== undefined))) reach.doubtSettles++;
     if (req.kind === "change" && req.tap === "hide" && this.dev.entries.get(req.id)!.shareRev !== null) reach.hidesInDoubt++;
     this.dev.flight = { req, at: this.t };
     this.trace.push(`${this.t}: A sends ${JSON.stringify(req)}`);
@@ -1654,6 +1708,11 @@ class World {
   }
 
   deliver(req: Req, a: Answer) {
+    if (req.kind === "delete" && a.kind === "refusedNothing") {
+      const sent = this.sentAt.get(req) ?? this.t;
+      const tap = this.acts.filter((x) => x.who === "A" && x.id === req.id && x.what === "delete" && x.at <= sent).pop();
+      if (tap !== undefined) this.refusedDeletions.add(tap);
+    }
     if ("form" in a) this.read(req.id, a);
     this.dev.answer(req, a);
     const e = this.dev.entries.get(req.id)!;
@@ -1766,6 +1825,11 @@ class World {
 
   finish() {
     const dev = this.dev;
+    for (const e of dev.gone ? [] : dev.entries.values()) {
+      if (e.unanswered !== null) reach.doubtsLeft++;
+      const now = this.server.get(e.id);
+      if (e.unanswered !== null && e.final !== null && now !== undefined && now !== "deleted" && now.form.text !== e.final.text) reach.doubtShown++;
+    }
     // Check 4 fails last, so a known order in words alone hides no later check of its run.
     let blame: string | null = null;
     this.checkScreens();
@@ -1781,13 +1845,14 @@ class World {
       const hid = last !== undefined && (last.what === "narrow" || last.what === "delete");
       const counts = !dev.gone || last?.who === "B" || (last !== undefined && (this.reached.get(id) ?? -1) >= last.at);
       if (readable && hid && counts) this.check(`${id} readable after ${last!.who} hid it at ${last!.at}${dev.gone ? ", the device gone" : ""}`);
-      // Check 2, A's side: the words A's person saved last, unless a deletion tapped after them gave them up, are at the
-      // end stored later than every other words of A's own, and, when A's device had read other words at the save, held
-      // then or stored after, or else kept on the device. B changes them after only at the revision that held them,
-      // which the routes see to.
+      // Check 2, A's side: the words A's person saved last, unless a deletion tapped after them and not refused gave them
+      // up, are at the end stored later than every other words of A's own, and, when A's device had read other words at
+      // the save, held then or stored after, or else kept on the device, whether the entry is on the screen or not. B
+      // changes them after only at the revision that held them, which the routes see to.
       const e = dev.entries.get(id)!;
       const typed = this.lastTyped.get(id);
-      const deletedAfter = typed !== undefined && acts.some((x) => x.who === "A" && x.id === id && x.what === "delete" && x.at >= typed.at);
+      const deletedAfter =
+        typed !== undefined && acts.some((x) => x.who === "A" && x.id === id && x.what === "delete" && x.at >= typed.at && !this.refusedDeletions.has(x));
       const came = this.server.wordsCame.get(id) ?? [];
       const lastCame = (f: (x: (typeof came)[number]) => boolean) => Math.max(-1, ...came.filter(f).map((x) => x.at));
       const typedCame = typed === undefined ? -1 : lastCame((x) => x.text === typed.text);
@@ -1795,7 +1860,7 @@ class World {
         typed !== undefined &&
         typedCame > Math.max(0, lastCame((x) => x.writer === "A" && x.text !== typed.text)) &&
         (!typed.readOther || typed.held || typedCame > typed.writes);
-      if (!dev.gone && e.final !== null && typed !== undefined && !deletedAfter && !storedLast && !e.kept.includes(typed.text))
+      if (!dev.gone && typed !== undefined && !deletedAfter && !storedLast && !e.kept.includes(typed.text))
         this.check(`A's typed words on ${id} lost`);
       if (!dev.gone && e.final !== null && !(this.storedEver.get(id)?.has(e.final.text) ?? false) && !e.kept.includes(e.final.text)) this.check(`A's words on ${id} lost${process.env.DEBUG ? JSON.stringify({ final: e.final, base: e.base, state: e.state, kept: e.kept, known: e.known, deletedFrom: e.deletedFrom }) : ""}`);
       const lone = this.oneDm && !this.tab2Used.has(id);
@@ -1868,6 +1933,18 @@ function randomRun(steps: number): Result {
       w.aAct(e.id, "delete");
       return;
     }
+    if (WORDS) {
+      // A change back: words the entry was ever stored with, its stored ones among them.
+      const back = () => {
+        const ever = [...(w.server.textsEver.get(e.id) ?? [])];
+        if (ever.length > 0) w.aAct(e.id, "edit", W(pick(ever)));
+      };
+      const how = pick(["edit", "edit", "back", "back", "mark", "mark", "time", "open-edit", "widen"] as const);
+      if (how === "back") back();
+      else if (how === "open-edit") w.aOpen(e.id, "edit");
+      else w.aAct(e.id, how);
+      return;
+    }
     const what = pick(["edit", "time", "mark", "open-edit", "open-time", "narrow", "widen", "open-share", "delete", "open-delete"] as const);
     if (what === "open-delete") w.aOpen(e.id, "delete");
     else if (what === "open-edit") w.aOpen(e.id, "edit");
@@ -1878,23 +1955,27 @@ function randomRun(steps: number): Result {
   const tick = () => {
     w.step();
     const dev = w.dev;
-    const r = rand();
-    if (r < 0.08) {
+    // WORDS=1 has bands of its own for offline spells, A's taps, B's edits alone and rarer, and reloads, with no
+    // departures. The rest of its draws keep their share of the bands from 0.53 on.
+    let r = rand();
+    if (WORDS && r >= 0.36) r = 0.53 + ((r - 0.36) * 0.47) / 0.64;
+    if (r < (WORDS ? 0.06 : 0.08)) {
       online = !online;
       w.setOnline(online);
       w.trace.push(`${w.t}: A ${online ? "online" : "offline"}`);
       return;
     }
-    if (r < 0.36) {
+    if (r < (WORDS ? 0.29 : 0.36)) {
       if (!dev.gone) aTap();
       return;
     }
-    if (r < 0.5) {
-      if (!w.oneDm) w.bAct(pick(ids()), pick(["edit", "narrow", "widen", "choose", "delete"] as const), { slow: rand() < SLOW_B });
+    if (r < (WORDS ? 0.32 : 0.5)) {
+      if (!w.oneDm) w.bAct(pick(ids()), WORDS ? "edit" : pick(["edit", "narrow", "widen", "choose", "delete"] as const), { slow: rand() < SLOW_B });
       return;
     }
     if (r < 0.53) {
-      if (!w.oneDm) w.depart(pick(ids()));
+      if (!w.oneDm && !WORDS) w.depart(pick(ids()));
+      else if (WORDS && !dev.gone) w.reload();
       return;
     }
     if (r < 0.58 && w.late.length + w.bSlow.length > 0) {
@@ -3058,7 +3139,8 @@ const fixed: [string, () => Result][] = [
           w.resolve("answer");
         } else w.resolve("unknown", "before");
         w.step();
-        if (w.send()) w.check(`fable 93, ${how}: the ended words went again by themselves`);
+        if (w.send() && w.dev.flight!.req.kind === "change" && (w.dev.flight!.req as { text?: string }).text !== undefined)
+          w.check(`fable 93, ${how}: the ended words went again by themselves`);
         w.drain();
       });
     },
@@ -3117,9 +3199,9 @@ const fixed: [string, () => Result][] = [
     },
   ],
   [
-    // M7D-ASTRA-49: as FABLE-93 online, the `log` of T1 lost on the socket. The read after the refusal alone shows T1,
-    // the words stored, with T0 kept.
-    "astra 49, read again with no log",
+    // M7D-ASTRA-49: as FABLE-93 online, the `log` of T1 lost on the socket. The settling change after the refusal alone
+    // shows T1, the words stored, with T0 kept.
+    "astra 49, settled with no log",
     () => {
       const w = new World();
       w.oneDm = true;
@@ -3138,8 +3220,12 @@ const fixed: [string, () => Result][] = [
         w.refuseNext = "nothing";
         w.resolve("answer");
         w.step();
+        if (w.send()) {
+          w.resolve("answer");
+          w.step();
+        }
         const c = w.dev.entries.get("e1")!.final;
-        if (c === null || W(c.text) !== "T1") w.check(`astra 49: A's screen shows ${JSON.stringify(c)} after the read, the server T1`);
+        if (c === null || W(c.text) !== "T1") w.check(`astra 49: A's screen shows ${JSON.stringify(c)} after the settling change, the server T1`);
         w.drain();
       });
     },
@@ -3196,6 +3282,272 @@ const fixed: [string, () => Result][] = [
         w.resolve("answer");
         w.step();
         w.landLate(0);
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // From the model's runs: T1 lost on its way, its second copy's words refused, so T1 is kept and the copy shows T0.
+    // A taps Make DM only. T1 lands, a co-DM edits over it, and A marks the entry and takes the mark off, back to T0,
+    // which waits on the doubt T1 left. The hide's `409` then says another queue's words came: T0 counts as typed text,
+    // and is kept.
+    "change back on a doubt meets a conflict",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "party", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("dropLate");
+        w.step();
+        w.send();
+        w.refuseNext = "text";
+        w.resolve("answer");
+        w.step();
+        w.setOnline(false);
+        w.aAct("e1", "narrow");
+        w.send();
+        w.landLate(0);
+        w.bAct("e1", "edit", { words: "B1", fresh: true });
+        w.aAct("e1", "mark");
+        w.aAct("e1", "mark");
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-99: T1 sent with its answer lost, T0 typed back and refused with nothing stored, so T0 is kept once. A
+    // taps Make DM only, and the hide goes alone and meets four unknown codes. T0 was ended already, so it is kept once.
+    "opus 99",
+    () => {
+      const w = new World();
+      w.oneDm = true;
+      return attempt(w, () => {
+        w.addEntry("e1", "party", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.send();
+        w.refuseNext = "nothing";
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "narrow");
+        for (let i = 0; i < 4 && w.send(); i++) {
+          w.resolve("unknown", "before");
+          w.step();
+        }
+        w.drain();
+        const n = w.dev.entries.get("e1")!.kept.filter((t) => W(t) === "T0").length;
+        if (n > 1) w.check(`opus 99: T0 kept ${n} times`);
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-100: T1 lost on its way, to land late, T0 typed back, and a deletion refused with nothing stored. The
+    // entry comes back showing T0, which T1 may replace, so T0 is kept, and T1 lands.
+    "opus 100",
+    () => {
+      const w = new World();
+      w.oneDm = true;
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.setOnline(false);
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("dropLate");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.aAct("e1", "delete");
+        w.send();
+        w.refuseNext = "nothing";
+        w.resolve("answer");
+        w.step();
+        w.landLate(0);
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // M7D-OPUS-101: T1 stored with its answer lost, T0 typed back, and a co-DM deletes the entry before T0 lands. T0
+    // still waited, so it is kept.
+    "opus 101",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.setOnline(false);
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.bAct("e1", "delete", { fresh: true });
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // From the model's runs: a hide goes, a co-DM's words come meanwhile and a `log` shows them, and A changes the words
+    // and back to those the device holds. The hide meets a `409`: the change back is typed text, kept.
+    "change back over a later log meets a conflict",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "party", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "narrow");
+        w.send();
+        w.bAct("e1", "edit", { words: "B1", fresh: true });
+        w.deliverLogs();
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.aAct("e1", "edit", "T0");
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // From the model's runs: a tab's Edit opens on the party entry, and A taps Make DM only in the other. The add is
+    // lost for good, A marks the entry, and the add sent again with the mark is stored, its answer lost. A co-DM shares
+    // the entry, and the add sent once more is answered at revision 2, with the mark. The mark is no change that
+    // waits, so the device holds revision 2, and the first tab's Save stops once: its words reach the party only as
+    // the person sees them.
+    "add answered above 1 with the words its resend carried",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "party", "A0");
+        w.aOpen("e1", "edit", true);
+        w.aAct("e1", "narrow");
+        w.send();
+        w.resolve("drop");
+        w.step();
+        w.aAct("e1", "mark");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.bAct("e1", "widen", { fresh: true });
+        w.send();
+        w.resolve("answer");
+        w.step();
+        if (w.send()) {
+          w.resolve("unknown", "before");
+          w.step();
+        }
+        w.aSave("e1", { tab2: true, words: "A3" });
+        w.drain();
+      });
+    },
+  ],
+  [
+    // The known order of section 5.7 with nothing else waiting: A's change is lost for good, A deletes the entry, and
+    // the deletion lands late after its resend went. The state refuses the resend, the entry shows again with the
+    // change kept, and the read with the entry as its cursor finds it gone. No send can land on it, so no settling
+    // change goes, and the entry leaves the screen with no words that blame somewhere else.
+    "no settling change once the entry is seen deleted",
+    () => {
+      const w = new World();
+      w.oneDm = true;
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "A0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "A1");
+        w.send();
+        w.resolve("drop");
+        w.step();
+        w.aAct("e1", "delete");
+        w.send();
+        w.resolve("dropLate");
+        w.step();
+        w.send();
+        w.landLate(0);
+        w.refuseNext = "nothing";
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // From the model's runs: L stored with its answer lost, its resend refused with nothing stored, so L is kept and
+    // the copy shows A0 again, while L may land. The settling change goes, and before its answer a co-DM shares the
+    // entry and the `log` shows the party reading L. The copy shows A0 with the party's readers, words the party never
+    // read, so A's Save keeps narrowing the guard of the words it types, and the settling change's `409` keeps them.
+    "guard while the settling change is out",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "A0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "mark");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.send();
+        w.refuseNext = "nothing";
+        w.resolve("answer");
+        w.step();
+        w.send();
+        w.bAct("e1", "widen", { fresh: true });
+        w.deliverLogs();
+        w.aAct("e1", "edit", "A5");
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // From the model's runs: A marks the DM only entry, and a co-DM shares it before the mark lands, so the mark meets a
+    // `409` whose answer is slow. The co-DM edits the words, a `log` shows them while the mark is out, and A takes the
+    // mark off. The `409` shows the words before the edit, the same as A's, but the newest form read shows others, so
+    // A's words are kept.
+    "change back to a 409's words below a later log",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "A0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "mark");
+        w.bAct("e1", "widen", { fresh: true });
+        w.send();
+        w.resolve("slow");
+        w.bAct("e1", "edit", { words: "B1", fresh: true });
+        w.deliverLogs();
+        w.step();
+        w.aAct("e1", "mark");
+        w.resolve("answer");
         w.step();
         w.drain();
       });
