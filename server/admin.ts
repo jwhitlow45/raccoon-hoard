@@ -51,7 +51,8 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
   invites                                     list sign-up invites that still work
   revoke-invite <id>                          stop an invite at once
   signup-mode [open|invite|closed]            show or set who can sign up
-  accounts                                    every account: id, email, name, made, confirmed, devices, last use
+  accounts                                    every account: id, email, name, made, confirmed, devices, last use, and
+                                              whether it has a password and is linked to the sign-in provider
   reset-link <email>                          print a link that sets a new password
   sign-out <email>                            sign out every device of an account
   delete-account <email>                      delete an account, after typing its address again
@@ -282,22 +283,24 @@ async function main(argv: string[]): Promise<void> {
         break;
       }
       case "accounts": {
-        const { rows } = await pool.query<{ id: string; email: string; display_name: string; created_at: Date; email_confirmed_at: Date | null; devices: number; last_use: Date | null }>(
+        const { rows } = await pool.query<{ id: string; email: string; display_name: string; created_at: Date; email_confirmed_at: Date | null; devices: number; last_use: Date | null; has_password: boolean; linked: boolean }>(
           `select u.id, u.email, u.display_name, u.created_at, u.email_confirmed_at,
-             count(s.id)::int as devices, max(s.last_seen_at) as last_use
+             count(s.id)::int as devices, max(s.last_seen_at) as last_use, u.password_hash is not null as has_password,
+             exists (select 1 from sso_identities i where i.user_id = u.id and i.issuer = $1) as linked
            from users u left join auth_sessions s on s.user_id = u.id and s.expires_at > now()
            group by u.id order by u.created_at, u.id`,
+          [config.sso?.issuer ?? ""],
         );
         if (rows.length === 0) {
           console.log("No accounts.");
           break;
         }
-        console.log(["id", "email", "name", "made", "confirmed", "devices", "last use"].join("\t"));
+        console.log(["id", "email", "name", "made", "confirmed", "devices", "last use", "password", "linked"].join("\t"));
         for (const r of rows) {
           const confirmed = r.email_confirmed_at === null ? "no" : when(r.email_confirmed_at);
           const lastUse = r.last_use === null ? "never" : when(r.last_use);
           // Names come from anyone who signs up, so they are printed escaped, and so are addresses, for the same terminal.
-          console.log([r.id, printable(r.email), printable(r.display_name), when(r.created_at), confirmed, String(r.devices), lastUse].join("\t"));
+          console.log([r.id, printable(r.email), printable(r.display_name), when(r.created_at), confirmed, String(r.devices), lastUse, r.has_password ? "yes" : "no", r.linked ? "yes" : "no"].join("\t"));
         }
         break;
       }
@@ -311,15 +314,17 @@ async function main(argv: string[]): Promise<void> {
         const accountId = rows[0]?.id;
         if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
         const minted = await withTx(pool, async (tx) => {
-          const made = await mintResetLink(tx, accountId, ADMIN_RESET_MINUTES);
+          const made = await mintResetLink(tx, accountId, ADMIN_RESET_MINUTES, { byOwner: true });
           // An account that moved since the lookup would get a link the
           // words below send to its old address, so the link and the
           // replacement of its older ones roll back.
           if (!made || made.account.email !== email) throw new UsageError(NO_ACCOUNT);
           return made;
         });
-        console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
+        if (config.passwordLogin) console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
+        else console.log(`A link that sets a new password for ${email}, for 24 hours. Whoever uses it is signed in to the account, and every other device is signed out:`);
         console.log(resetLink(config.publicOrigin, minted.token));
+        if (config.sso !== null) console.log(`It also unlinks ${config.sso.name}, if the account is linked there.`);
         console.log("The link is shown only now. Send it to the person it is for, and only to their own address or in person.");
         record("reset link made", { accountId });
         break;
@@ -571,6 +576,7 @@ async function runFinishRestore(pool: pg.Pool, config: Config, { choices, images
   // The dump's mode came back with it, which may reopen sign-up closed since (D-261212-16).
   const mode = effectiveSignupMode(done.signupMode, hasEmail(config));
   console.log(`${modeSentence(mode)} That is the backup's mode. Change it with signup-mode if it should not be.`);
+  if (config.sso !== null) console.log(`The accounts linked to ${config.sso.name} are the backup's too, so one unlinked since is linked again. The accounts command lists them.`);
   if (done.torn > 0) record("deleted accounts file torn", { file: "deleted-accounts", lines: done.torn }, 40);
   if (done.missingImages !== null) {
     console.log(`${plural(done.missingImages, "image file is", "image files are")} missing, as --images-missing allows.`);

@@ -107,29 +107,33 @@ export function addressTakenEmail(origin: string): EmailText {
   };
 }
 
-export function passwordChangedEmail(origin: string): EmailText {
-  return {
-    subject: "Your Raccoon Hoard password was changed",
-    text: body(origin, ["Every other device was signed out. If this wasn't you, reset your password:", link(origin, "/forgot")]),
-  };
+/**
+ * How a person who did not make a change takes the account back. While
+ * passwords are off, **Forgot password** sends nothing, so an email then
+ * sends them to whoever runs the server (docs/design/sso.md, section 3.4).
+ */
+export type WayBack = "forgot" | "owner";
+
+export function passwordChangedEmail(origin: string, way: WayBack): EmailText {
+  const undo = way === "forgot" ? ["Every other device was signed out. If this wasn't you, reset your password:", link(origin, "/forgot")] : [`Every other device was signed out. If this wasn't you, ask whoever runs ${hostOf(origin)} for a reset link.`];
+  return { subject: "Your Raccoon Hoard password was changed", text: body(origin, undo) };
 }
 
-export function passwordResetEmail(origin: string): EmailText {
-  return {
-    subject: "Your Raccoon Hoard password was reset",
-    text: body(origin, ["Every device was signed out. If this wasn't you, reset it again:", link(origin, "/forgot")]),
-  };
+/** The owner's link signs in the browser it is used in, so with passwords off one device stays. */
+export function passwordResetEmail(origin: string, way: WayBack): EmailText {
+  const undo = way === "forgot" ? ["Every device was signed out. If this wasn't you, reset it again:", link(origin, "/forgot")] : [`Every device but the one that reset it was signed out. If this wasn't you, ask whoever runs ${hostOf(origin)} for a new reset link.`];
+  return { subject: "Your Raccoon Hoard password was reset", text: body(origin, undo) };
 }
 
 /** The account's name at the provider stays out: whoever linked it chose that text, and an email must not carry a link of theirs. */
-export function ssoLinkedEmail(origin: string, provider: string): EmailText {
-  return {
-    subject: "Your Raccoon Hoard account has a new way to sign in",
-    text: body(origin, [`It was linked to ${provider}, which can now open it. If this wasn't you, reset your password, which also unlinks ${provider}:`, link(origin, "/forgot")]),
-  };
+export function ssoLinkedEmail(origin: string, way: WayBack, provider: string): EmailText {
+  const linked = `It was linked to ${provider}, which can now open it.`;
+  const undo = way === "forgot" ? [`${linked} If this wasn't you, reset your password, which also unlinks ${provider}:`, link(origin, "/forgot")] : [`${linked} If this wasn't you, ask whoever runs ${hostOf(origin)} for a reset link, which also unlinks ${provider}.`];
+  return { subject: "Your Raccoon Hoard account has a new way to sign in", text: body(origin, undo) };
 }
 
-export function ssoUnlinkedEmail(origin: string, provider: string): EmailText {
+/** Only an account whose password signs it in is ever unlinked by its person, so its way back is always **Forgot password**. */
+export function ssoUnlinkedEmail(origin: string, _way: WayBack, provider: string): EmailText {
   return {
     subject: "Your Raccoon Hoard account lost a way to sign in",
     text: body(origin, [`Signing in with ${provider} no longer opens it, and every other device was signed out. If this wasn't you, reset your password:`, link(origin, "/forgot")]),

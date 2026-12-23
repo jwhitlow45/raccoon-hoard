@@ -30,12 +30,15 @@ const every = (origin: string, token: string): EmailText[] => [
   confirmEmail(origin, token),
   emailChangeEmail(origin, token),
   addressTakenEmail(origin),
-  passwordChangedEmail(origin),
-  passwordResetEmail(origin),
+  passwordChangedEmail(origin, "forgot"),
+  passwordResetEmail(origin, "forgot"),
   emailChangedEmail(origin),
   accountExistsEmail(origin, token, "Example ID"),
-  ssoLinkedEmail(origin, "Example ID"),
-  ssoUnlinkedEmail(origin, "Example ID"),
+  ssoLinkedEmail(origin, "forgot", "Example ID"),
+  ssoUnlinkedEmail(origin, "forgot", "Example ID"),
+  passwordChangedEmail(origin, "owner"),
+  passwordResetEmail(origin, "owner"),
+  ssoLinkedEmail(origin, "owner", "Example ID"),
   testEmail(origin),
   campaignInviteEmail(origin, { inviter: "Bree", campaign: "Lanterns of Vel", role: "player", days: 7, token }),
 ];
@@ -91,6 +94,18 @@ describe("the email texts", () => {
       {
         subject: "Your Raccoon Hoard account lost a way to sign in",
         text: `Signing in with Example ID no longer opens it, and every other device was signed out. If this wasn't you, reset your password:\n\nhttps://hoard.example.com/forgot${sign}`,
+      },
+      {
+        subject: "Your Raccoon Hoard password was changed",
+        text: `Every other device was signed out. If this wasn't you, ask whoever runs hoard.example.com for a reset link.${sign}`,
+      },
+      {
+        subject: "Your Raccoon Hoard password was reset",
+        text: `Every device but the one that reset it was signed out. If this wasn't you, ask whoever runs hoard.example.com for a new reset link.${sign}`,
+      },
+      {
+        subject: "Your Raccoon Hoard account has a new way to sign in",
+        text: `It was linked to Example ID, which can now open it. If this wasn't you, ask whoever runs hoard.example.com for a reset link, which also unlinks Example ID.${sign}`,
       },
       { subject: "Test email from Raccoon Hoard", text: `The SMTP settings on hoard.example.com work.${sign}` },
       {

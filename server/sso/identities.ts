@@ -1,5 +1,6 @@
 import { DisplayName, hasVisibleCharacter, normalizeEmail } from "#shared/accounts.ts";
 import type { Queryable } from "../auth/tx.ts";
+import type { Config } from "../config.ts";
 import type { Profile } from "./oidc.ts";
 
 /**
@@ -37,6 +38,20 @@ export async function linkOf(q: Queryable, accountId: string, issuer: string): P
 export async function unlink(tx: Queryable, accountId: string): Promise<boolean> {
   const { rowCount } = await tx.query("delete from sso_identities where user_id = $1", [accountId]);
   return rowCount === 1;
+}
+
+/**
+ * How many accounts have no way in: no link at this provider, and no
+ * password or none that counts. Only a reset link of the owner's opens one
+ * (docs/design/sso.md, section 3.4).
+ */
+export async function lockedOutAccounts(q: Queryable, { sso, passwordLogin }: Pick<Config, "sso" | "passwordLogin">): Promise<number> {
+  const { rows } = await q.query<{ n: number }>(
+    `select count(*)::int as n from users u where (u.password_hash is null or not $1::boolean)
+       and not exists (select 1 from sso_identities i where i.user_id = u.id and i.issuer = $2)`,
+    [passwordLogin, sso?.issuer ?? ""],
+  );
+  return rows[0]!.n;
 }
 
 const LABEL_MAX = 200;

@@ -97,6 +97,10 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
   const { pool, config, sessions, hasher, limits, mail } = deps;
   const signups = signupBudgets(config);
   const campaignInvites = campaignInviteChecks(deps);
+  /** Without them an account made here could not sign in, so invites go through the provider (docs/design/sso.md, section 3.4). */
+  const requirePasswords = () => {
+    if (!config.passwordLogin) throw new HttpError(403, "password_login_off");
+  };
 
   await app.register(async (r) => {
     // Whether a link's invite still works, before the page asks for
@@ -110,6 +114,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
 
     if (mail) {
       r.post("/api/sign-up", async (req, reply) => {
+        requirePasswords();
         const body = parseBody(SignUpBody, req.body);
         const ip = limitIp(req, config);
         let invite: InviteMail | null = null;
@@ -150,6 +155,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       });
 
       r.post("/api/sign-up/finish", async (req, reply): Promise<SignedUp> => {
+        requirePasswords();
         const body = parseBody(FinishSignUpBody, req.body);
         // Read without spending first, so a made-up token or an ended
         // invite answers before the hash and never takes a place in the queue.
@@ -255,6 +261,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
     }
 
     r.post("/api/sign-up/invite", async (req, reply): Promise<SignedUp> => {
+      requirePasswords();
       const body = parseBody(InviteSignUpBody, req.body);
       const campaignInvite = campaignInviteOf(body);
       if (campaignInvite !== null) return signUpFromCampaignInvite(req, reply, body, campaignInvite);

@@ -40,6 +40,15 @@ const STILL_CURRENT = `
   and (t.purpose <> 'email_change' or exists (
     select 1 from auth_sessions s where s.id = t.session_id and s.user_id = t.user_id and s.expires_at > now()))`;
 
+/**
+ * `ownersResetOnly` takes a reset link only when the server's owner printed
+ * it, as while passwords are off, so one mailed before the change, or by a
+ * route somebody forgot to turn off, sets no password (docs/design/sso.md,
+ * section 3.4). It is refused and not spent.
+ */
+export type LinkRules = { ownersResetOnly?: boolean };
+const fromOwner = (ownersResetOnly: string) => `(not ${ownersResetOnly}::boolean or t.purpose <> 'reset' or t.by_owner)`;
+
 /** A link that still works, as its route's first step reads it. */
 export type LiveLink = {
   purpose: Purpose;
@@ -63,7 +72,7 @@ export type LiveLink = {
  * without spending it, or null. A token of the wrong shape names no link
  * and never reaches the query, so it answers as an unknown one does.
  */
-export async function readLink(q: Queryable, token: string, purposes: readonly Purpose[]): Promise<LiveLink | null> {
+export async function readLink(q: Queryable, token: string, purposes: readonly Purpose[], { ownersResetOnly = false }: LinkRules = {}): Promise<LiveLink | null> {
   if (!isToken(token)) return null;
   const { rows } = await q.query<{ purpose: Purpose; email: string; user_id: string | null; signup_invite_id: string | null; invite_live: boolean | null; campaign_invite_id: string | null }>(
     `select t.purpose, t.email, t.user_id, t.signup_invite_id, t.campaign_invite_id,
@@ -72,8 +81,8 @@ export async function readLink(q: Queryable, token: string, purposes: readonly P
      left join users u on u.id = t.user_id
      left join signup_invites i on i.id = t.signup_invite_id
      where t.token_hash = $1 and t.purpose = any($2) and t.used_at is null and t.expires_at > now()
-       and (t.purpose = 'signup' or (u.id is not null and ${STILL_CURRENT}))`,
-    [sha256(token), purposes],
+       and (t.purpose = 'signup' or (u.id is not null and ${STILL_CURRENT})) and ${fromOwner("$3")}`,
+    [sha256(token), purposes, ownersResetOnly],
   );
   const row = rows[0];
   if (!row) return null;
@@ -113,15 +122,15 @@ export type SpentLink = { purpose: Purpose; email: string; sessionId: string | n
  * writes. Returns what it carried, or null. An email change link's asking
  * session is live, or the link would not have been spent.
  */
-export async function spendAccountLink(tx: Queryable, token: string, purposes: readonly Purpose[], accountId: string): Promise<SpentLink | null> {
+export async function spendAccountLink(tx: Queryable, token: string, purposes: readonly Purpose[], accountId: string, { ownersResetOnly = false }: LinkRules = {}): Promise<SpentLink | null> {
   if (!isToken(token)) return null;
   const { rows } = await tx.query<{ purpose: Purpose; email: string; session_id: string | null }>(
     `update email_tokens t set used_at = now()
      from users u
      where t.token_hash = $1 and t.purpose = any($2) and t.user_id = $3 and u.id = t.user_id
-       and t.used_at is null and t.expires_at > now() and ${STILL_CURRENT}
+       and t.used_at is null and t.expires_at > now() and ${STILL_CURRENT} and ${fromOwner("$4")}
      returning t.purpose, t.email, t.session_id`,
-    [sha256(token), purposes, accountId],
+    [sha256(token), purposes, accountId, ownersResetOnly],
   );
   const row = rows[0];
   return row ? { purpose: row.purpose, email: row.email, sessionId: row.session_id } : null;
@@ -165,9 +174,10 @@ export async function mintSignupLink(tx: Queryable, email: string, inviteId: str
  * gone. It spends no mail budget itself: a queued email charges its
  * budgets first in the same transaction (server/mail/queue.ts), so a skip
  * writes nothing and never voids the last good link, and the admin
- * command's `reset-link` prints the link instead.
+ * command's `reset-link` prints the link instead, and alone marks it as
+ * the owner's.
  */
-export async function mintResetLink(tx: Queryable, accountId: string, minutes: number): Promise<{ token: string; account: { id: string; email: string } } | null> {
+export async function mintResetLink(tx: Queryable, accountId: string, minutes: number, { byOwner = false }: { byOwner?: boolean } = {}): Promise<{ token: string; account: { id: string; email: string } } | null> {
   if (!inTx(tx)) throw new Error("mintResetLink needs a transaction from withTx");
   const { rows } = await tx.query<{ email: string; auth_epoch: number }>("select email, auth_epoch from users where id = $1 for update", [accountId]);
   const row = rows[0];
@@ -175,9 +185,9 @@ export async function mintResetLink(tx: Queryable, accountId: string, minutes: n
   await tx.query("delete from email_tokens where user_id = $1 and purpose = 'reset' and used_at is null", [accountId]);
   const token = randomToken();
   await tx.query(
-    `insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, expires_at)
-     values ($1, 'reset', $2, $3, $4, now() + make_interval(mins => $5))`,
-    [sha256(token), row.email, accountId, row.auth_epoch, minutes],
+    `insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, by_owner, expires_at)
+     values ($1, 'reset', $2, $3, $4, $5, now() + make_interval(mins => $6))`,
+    [sha256(token), row.email, accountId, row.auth_epoch, byOwner, minutes],
   );
   return { token, account: { id: accountId, email: row.email } };
 }

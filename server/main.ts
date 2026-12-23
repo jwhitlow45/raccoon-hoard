@@ -4,6 +4,7 @@ import { hasEmail, loadConfig } from "./config.ts";
 import { closePool, getPool, prepareDatabase, type BootLog } from "./db.ts";
 import { scrubLine, serializeError } from "./log.ts";
 import { shutDown } from "./shutdown.ts";
+import { lockedOutAccounts } from "./sso/identities.ts";
 
 /** The boot's lines before the app's logger exists, in the shape that logger writes. */
 const bootLog: BootLog = {
@@ -21,6 +22,10 @@ async function boot() {
   await prepareDatabase(config, bootLog);
   const pool = getPool(config);
   const app = await buildApp({ config, pool, cleanupTimes: CLEANUP_TIMES, orphanTimes: ORPHAN_TIMES });
+  // In every mode, since turning the provider off strands an account with no password as surely as turning passwords off
+  // strands one with no link. The `accounts` command says which.
+  const lockedOut = await lockedOutAccounts(pool, config);
+  if (lockedOut > 0) app.log.warn({ accounts: lockedOut, passwordLogin: config.passwordLogin }, "accounts with no way to sign in");
   // A stored `open` on a server without email reads as `invite`, so the
   // line says both, for an owner who set open and then removed SMTP.
   const stored = await storedSignupMode(pool);

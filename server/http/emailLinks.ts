@@ -1,5 +1,5 @@
-import type { FastifyInstance } from "fastify";
-import { ConfirmBody, ForgotBody, LinkCheckBody, ResetBody, type LinkInfo } from "#shared/accounts.ts";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import { ConfirmBody, ForgotBody, LinkCheckBody, ResetBody, type Account, type LinkInfo } from "#shared/accounts.ts";
 import { readAccount, setEmail } from "../accounts/account.ts";
 import { readLink, ROUTE_PURPOSES, spendAccountLink } from "../accounts/emailLinks.ts";
 import { budgetSpent, limitIp, limitKey, MAIL_IP } from "../auth/budgets.ts";
@@ -29,11 +29,12 @@ import type { AuthDeps } from "./deps.ts";
  */
 export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
+  const rules = { ownersResetOnly: !config.passwordLogin };
 
   await app.register(async (r) => {
     r.post("/api/email-links/check", async (req): Promise<LinkInfo> => {
       const { token, purpose } = parseBody(LinkCheckBody, req.body);
-      const link = await readLink(pool, token, ROUTE_PURPOSES[purpose]);
+      const link = await readLink(pool, token, ROUTE_PURPOSES[purpose], rules);
       if (!link) throw new HttpError(410, "link_gone");
       if (link.invite && !link.invite.live) throw new HttpError(410, "invite_gone");
       if (link.campaignInviteId !== null) {
@@ -55,30 +56,39 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
     // The new password is checked against the account's own address and
     // name, then hashed, before the transaction, which spends the link at
     // the account's current epoch and address and ends every session.
-    // The person then signs in with the new password (D-261129-24).
-    r.post("/api/password/reset", async (req, reply) => {
+    // The person then signs in with the new password (D-261129-24). With
+    // passwords off it could not sign in, so the owner's link, the only one
+    // taken then, signs this browser in (docs/design/sso.md, D-261223-505).
+    r.post("/api/password/reset", async (req, reply): Promise<{ account: Account } | FastifyReply> => {
       const { token, password } = parseBody(ResetBody, req.body);
-      const link = await readLink(pool, token, ROUTE_PURPOSES.reset);
+      const link = await readLink(pool, token, ROUTE_PURPOSES.reset, rules);
       const account = link?.userId ? await readAccount(pool, link.userId, deps.email) : null;
       if (!link || !account) throw new HttpError(410, "link_gone");
       await requireNewPassword(deps, password, { email: account.email, displayName: account.displayName }, req.log);
       const passwordHash = await hashPassword(hasher, password);
 
-      await withTx(pool, async (tx) => {
+      const signedIn = await withTx(pool, async (tx) => {
+        // First, since it locks the accounts of the session this browser had and of its new one in their order.
+        const session = config.passwordLogin ? null : await sessions.startSession(tx, req, account.id);
         const { rows } = await tx.query<{ email: string }>("select email from users where id = $1 for update", [account.id]);
         const locked = rows[0];
-        if (!locked || !(await spendAccountLink(tx, token, ROUTE_PURPOSES.reset, account.id))) throw new HttpError(410, "link_gone");
+        if (!locked || !(await spendAccountLink(tx, token, ROUTE_PURPOSES.reset, account.id, rules))) throw new HttpError(410, "link_gone");
         // A new epoch voids every link and every check made before this one (section 4.1).
         await tx.query("update users set password_hash = $2, auth_epoch = auth_epoch + 1 where id = $1", [account.id, passwordHash]);
         await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'email_change') and used_at is null", [account.id]);
-        await endSessions(tx, account.id, { all: true }, "reset", req.log);
+        await endSessions(tx, account.id, session ? { allBut: session.id } : { all: true }, "reset", req.log);
         // Whoever holds the mailbox takes the account back, from somebody who linked it too (docs/design/sso.md, D-261223-512).
         if (await unlink(tx, account.id)) afterCommit(tx, () => req.log.info({ accountId: account.id }, "sso unlinked"));
         afterCommit(tx, () => req.log.info({ accountId: account.id }, "password reset"));
         // At the commit, not after the answer, so a client that hangs up cannot keep the notice from going (section 5).
         if (mail) afterCommit(tx, () => mail.enqueue(noticeJob(config, "password_reset", { id: account.id, email: locked.email })));
+        const now = session && (await readAccount(tx, account.id, deps.email));
+        return session && now ? { session, account: now } : null;
       });
-      return reply.code(204).send();
+      if (signedIn === null) return reply.code(204).send();
+      sessions.setCookie(reply, signedIn.session.token);
+      req.log.info({ accountId: account.id, sessionId: signedIn.session.id, method: "reset" }, "signed in");
+      return { account: signedIn.account };
     });
 
     // A tap on **Confirm** spends the link under the account's lock. It

@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, test } from "node:test";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { randomToken, sha256 } from "#core/server/tokens.ts";
+import type { Account, SsoFinished } from "#shared/accounts.ts";
+import { mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
+import { mintInvite } from "../accounts/invites.ts";
+import { withTx } from "../auth/tx.ts";
+import { assertUnlogged, call, code, cookieSet, PASSWORD, startSsoBench, type Member, type SsoBench } from "../fixtures/ssoBench.ts";
+import { answerTrip, finishTrip, tripTo } from "../fixtures/ssoTrips.ts";
+import { lockedOutAccounts } from "../sso/identities.ts";
+
+/**
+ * A server whose people sign in with the provider alone,
+ * `OIDC_PASSWORD_LOGIN=false` (docs/design/sso.md, section 3.4): every way
+ * in with a password is off but the reset link its owner prints, which
+ * signs its browser in.
+ */
+
+const NEW_PASSWORD = "harbor-kettle-otter-lantern-maple";
+
+let bench: SsoBench;
+/** The server with passwords off, and the same one before the change. */
+let off: FastifyInstance;
+let on: FastifyInstance;
+
+before(async () => {
+  bench = await startSsoBench();
+  bench.canaries.push(NEW_PASSWORD);
+  ({ app: off } = await bench.server({ passwordLogin: false }));
+  ({ app: on } = await bench.server());
+});
+
+beforeEach(() => {
+  bench.someoneNew();
+});
+
+after(async () => {
+  await bench?.close();
+});
+
+/** A reset link for the account, printed by the owner's command or made by a route. */
+async function resetLink(who: Member, byOwner: boolean): Promise<string> {
+  const { token } = (await withTx(bench.pool, (tx) => mintResetLink(tx, who.id, 30, { byOwner })))!;
+  bench.canaries.push(token);
+  return token;
+}
+const check = (token: string, app = off) => call(app, "POST", "/api/email-links/check", { body: { token, purpose: "reset" } });
+const reset = (token: string, opts: { session?: string; app?: FastifyInstance; password?: string } = {}): Promise<LightMyRequestResponse> =>
+  call(opts.app ?? off, "POST", "/api/password/reset", { session: opts.session, body: { token, password: opts.password ?? NEW_PASSWORD } });
+const unspent = (token: string) => bench.count("email_tokens where token_hash = $1 and used_at is null", [sha256(token)]);
+
+describe("the ways in with a password", () => {
+  test("each of the five routes answers 403 password_login_off, makes and mails nothing, and takes nothing of a budget", async () => {
+    const mailing = await bench.server({ passwordLogin: false, email: true });
+    const who = await bench.member();
+    const { invite, token } = await mintInvite(bench.owner, { uses: 1, days: 7, note: null });
+    const address = "somebody-new@example.com";
+    const link = await withTx(bench.pool, (tx) => mintSignupLink(tx, address, invite.id));
+    const events = await bench.count("rate_events");
+    const accounts = await bench.count("users");
+    for (const [app, url, body] of [
+      [off, "/api/sign-in", { email: who.email, password: PASSWORD }],
+      [off, "/api/sign-up/invite", { invite: token, email: address, displayName: "Bree", password: NEW_PASSWORD }],
+      [mailing.app, "/api/password/forgot", { email: who.email }],
+      [mailing.app, "/api/sign-up", { email: address, invite: token }],
+      [mailing.app, "/api/sign-up/finish", { token: link, displayName: "Bree", password: NEW_PASSWORD }],
+    ] as const) {
+      const res = await call(app, "POST", url, { body });
+      assert.deepEqual([code(res), res.cookies], ["403 password_login_off", []], url);
+      assert.equal(code(await call(app, "POST", url, { body: {} })), "403 password_login_off", `${url}, whatever is sent`);
+    }
+    assert.deepEqual([await bench.count("rate_events"), await bench.count("users"), await unspent(link)], [events, accounts, 1]);
+    assert.deepEqual([await bench.mailTo(mailing, who.email), await bench.mailTo(mailing, address)], [[], []]);
+    assert.equal((await bench.owner.query<{ uses: number }>("select uses from signup_invites where id = $1", [invite.id])).rows[0]!.uses, 0);
+  });
+
+  test("an invite makes an account through the provider, linked from its start", async () => {
+    const { token: invite } = await mintInvite(bench.owner, { uses: 1, days: 7, note: null });
+    const trip = await tripTo(off, bench.provider);
+    assert.equal((await finishTrip(off, trip)).json<SsoFinished>().kind, "ask_new");
+    const made = await answerTrip(off, trip, { answer: "new", displayName: "Bree", invite });
+    const { account } = made.json<{ account: Account }>();
+    assert.deepEqual([account.hasPassword, account.email], [false, bench.provider.person.email]);
+  });
+});
+
+describe("a reset link", () => {
+  test("one a route made is refused and not spent, whether from before the change or after, and works again with passwords on", async () => {
+    const who = await bench.member();
+    const mailed = await resetLink(who, false);
+    assert.deepEqual([code(await check(mailed, on)), code(await check(mailed))], ["200", "410 link_gone"]);
+    const res = await reset(mailed);
+    assert.deepEqual([code(res), res.cookies, await unspent(mailed)], ["410 link_gone", [], 1]);
+    assert.equal(code(await reset(mailed, { app: on })), "204");
+  });
+
+  test("the owner's sets a password, removes the link, signs this browser in and ends every other session", async () => {
+    const who = await bench.member({ linked: true, password: false });
+    const others = [await bench.device(who), await bench.device(who)];
+    const token = await resetLink(who, true);
+    assert.deepEqual((await check(token)).json(), { email: who.email, invite: false, linked: true });
+
+    const from = bench.log.entries().length;
+    const res = await reset(token);
+    const session = cookieSet(res)!;
+    bench.canaries.push(session);
+    const { account } = res.json<{ account: Account }>();
+    assert.deepEqual([res.statusCode, account.id, account.hasPassword], [200, who.id, true]);
+    assert.deepEqual([await bench.lives(session), ...(await Promise.all(others.map(bench.lives)))], [true, false, false]);
+    assert.deepEqual([await bench.linksOf(who), await bench.count("auth_sessions where user_id = $1", [who.id])], [[], 1]);
+    assert.deepEqual(
+      bench.linesSince(from).map(({ msg, accountId, method, reason, count }) => ({ msg, accountId, method, reason, count })),
+      [
+        { msg: "sessions ended", accountId: who.id, method: undefined, reason: "reset", count: 2 },
+        { msg: "sso unlinked", accountId: who.id, method: undefined, reason: undefined, count: undefined },
+        { msg: "password reset", accountId: who.id, method: undefined, reason: undefined, count: undefined },
+        { msg: "signed in", accountId: who.id, method: "reset", reason: undefined, count: undefined },
+      ],
+    );
+    assert.equal(code(await reset(token)), "410 link_gone", "once");
+  });
+
+  test("the person then links the provider with the new password, and signs in there from then on", async () => {
+    const who = await bench.member({ password: false });
+    const session = cookieSet(await reset(await resetLink(who, true)))!;
+    const trip = await tripTo(off, bench.provider, { session, start: { kind: "link", password: NEW_PASSWORD } });
+    await finishTrip(off, trip, { session });
+    assert.equal(code(await answerTrip(off, trip, { answer: "link" }, { session })), "200");
+    assert.equal((await finishTrip(off, await tripTo(off, bench.provider))).json<{ account: Account }>().account.id, who.id);
+  });
+
+  test("used in a browser signed in to another account ends that session there, and one that is refused leaves it", async () => {
+    const [who, stranger] = [await bench.member(), await bench.member()];
+    const session = await bench.device(stranger);
+    const elsewhere = await bench.device(stranger);
+    for (const bad of [randomToken(), await resetLink(who, false)]) assert.equal(code(await reset(bad, { session })), "410 link_gone");
+    const token = await resetLink(who, true);
+    assert.equal(code(await reset(token, { session, password: "short" })), "400 password_rejected");
+    assert.equal(await bench.lives(session), true);
+    const res = await reset(token, { session });
+    assert.equal(res.json<{ account: Account }>().account.id, who.id);
+    assert.deepEqual([await bench.lives(session), await bench.lives(elsewhere)], [false, true]);
+  });
+
+  test("two uses at once: one signs in, and the other is told the link is gone", { timeout: 30_000 }, async () => {
+    for (let round = 0; round < 5; round++) {
+      const who = await bench.member();
+      const token = await resetLink(who, true);
+      const both = await Promise.all([reset(token), reset(token)]);
+      assert.deepEqual(both.map(code).sort(), ["200", "410 link_gone"]);
+      assert.equal(await bench.count("auth_sessions where user_id = $1", [who.id]), 1);
+    }
+  });
+
+  test("with passwords on, the owner's signs nobody in, as any other", async () => {
+    const who = await bench.member();
+    const res = await reset(await resetLink(who, true), { app: on });
+    assert.deepEqual([code(res), res.cookies, await bench.count("auth_sessions where user_id = $1", [who.id])], ["204", [], 0]);
+  });
+});
+
+describe("words and counts", () => {
+  test("the notices send people to whoever runs the server, never to Forgot password", async () => {
+    const mailing = await bench.server({ passwordLogin: false, email: true });
+    const who = await bench.member({ password: false });
+    const session = cookieSet(await reset(await resetLink(who, true), { app: mailing.app }))!;
+    const trip = await tripTo(mailing.app, bench.provider, { session, start: { kind: "link", password: NEW_PASSWORD } });
+    await finishTrip(mailing.app, trip, { session });
+    await answerTrip(mailing.app, trip, { answer: "link" }, { session });
+    assert.equal(code(await call(mailing.app, "POST", "/api/account/password", { session, body: { password: NEW_PASSWORD, newPassword: PASSWORD } })), "200");
+    const sent = await bench.mailTo(mailing, who.email);
+    assert.deepEqual(sent.map((mail) => mail.email.subject), ["Your Raccoon Hoard password was reset", "Your Raccoon Hoard account has a new way to sign in", "Your Raccoon Hoard password was changed"]);
+    for (const { email } of sent) {
+      assert.match(email.text, /ask whoever runs hoard\.example\.com for a (new )?reset link/);
+      assert.ok(!email.text.includes("/forgot"));
+    }
+  });
+
+  test("an account is locked out with no link here and no password that counts", async () => {
+    const [passwordsOn, passwordsOff] = [bench.configOf(), bench.configOf({ passwordLogin: false })];
+    const counts = async () => [await lockedOutAccounts(bench.pool, passwordsOn), await lockedOutAccounts(bench.pool, passwordsOff), await lockedOutAccounts(bench.pool, { sso: null, passwordLogin: true })];
+    const before = await counts();
+    const gained = async () => (await counts()).map((n, i) => n - before[i]!);
+    await bench.member();
+    assert.deepEqual(await gained(), [0, 1, 0], "a password alone");
+    await bench.member({ linked: true });
+    assert.deepEqual(await gained(), [0, 1, 0], "both");
+    bench.someoneNew();
+    const linkedOnly = await bench.member({ linked: true, password: false });
+    assert.deepEqual(await gained(), [0, 1, 1], "a link alone, which counts for nothing once the provider is off");
+    await bench.owner.query("update sso_identities set issuer = 'https://old.example.com' where user_id = $1", [linkedOnly.id]);
+    assert.deepEqual(await gained(), [1, 2, 1], "a link at an earlier provider");
+  });
+});
+
+describe("the log", () => {
+  test("holds no link, session, password, name or address of any test above", () => {
+    assertUnlogged(bench.log, bench.canaries);
+  });
+});

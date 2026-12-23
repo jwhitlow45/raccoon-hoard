@@ -328,6 +328,14 @@ describe("the account tables refuse rows that break their rules", () => {
     assert.deepEqual((await pool.query("select issuer, subject from sso_identities")).rows, [{ issuer: "https://auth.example.com/", subject: "1" }]);
   });
 
+  test("only a reset link is the owner's", async () => {
+    const user = await account();
+    const insert = "insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, by_owner, expires_at) values ($1, $2, 'bree@example.com', $3, $4, $5, now() + interval '1 day')";
+    await pool.query(insert, [hash(60), "reset", user, 1, true]);
+    await pool.query(insert, [hash(61), "confirm", user, null, false]);
+    await refuses(insert, [hash(62), "confirm", user, null, true], CHECK, "a confirmation link of the owner's");
+  });
+
   test("a trip to the provider names a session, an account and an epoch unless it signs in, and a change only when it confirms one", async () => {
     const user = await account();
     const own = await session(user, 40);

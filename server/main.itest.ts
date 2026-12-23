@@ -11,7 +11,7 @@ import pg from "pg";
 import { setSignupMode } from "./accounts/signupMode.ts";
 import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
 import { prepareDatabase } from "./db.ts";
-import { asOwner, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "./itesting.ts";
+import { asOwner, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, Throwaways } from "./itesting.ts";
 
 /**
  * The boot line `sign-up mode` (docs/design/m1-accounts.md, section 2 and
@@ -110,6 +110,27 @@ test("names the stored and the effective mode, and a stored open reads as invite
     assert.equal(rows[0]?.n, 0);
   } finally {
     await owner.end();
+  }
+});
+
+test("warns how many accounts have no way to sign in, and says nothing while each has one", async () => {
+  const scratch = await scratchDatabase();
+  try {
+    const provider = { DATABASE_URL: scratch.url, OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "hoard" };
+    const lockedOut = async (env: Record<string, string>) =>
+      (await bootLines(env)).filter((l) => l.msg === "accounts with no way to sign in").map(({ level, accounts, passwordLogin }) => ({ level, accounts, passwordLogin }));
+    assert.deepEqual(await lockedOut({ ...provider, OIDC_PASSWORD_LOGIN: "false" }), []);
+    await asOwner(scratch.url, async (c) => {
+      const [byPassword, linked] = [await insertAccount(c), await insertAccount(c)];
+      assert.notEqual(byPassword, linked);
+      await c.query("update users set password_hash = null where id = $1", [linked]);
+      await c.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, 'bree', $2, 'bree')", [provider.OIDC_ISSUER, linked]);
+    });
+    assert.deepEqual(await lockedOut(provider), []);
+    assert.deepEqual(await lockedOut({ ...provider, OIDC_PASSWORD_LOGIN: "false" }), [{ level: 40, accounts: 1, passwordLogin: false }]);
+    assert.deepEqual(await lockedOut({ DATABASE_URL: scratch.url }), [{ level: 40, accounts: 1, passwordLogin: true }], "with the provider turned off");
+  } finally {
+    await scratch.drop();
   }
 });
 

@@ -375,7 +375,7 @@ describe("accounts and sign-out", () => {
     const out = await admin(["accounts"]);
     assert.equal(out.code, 0, out.stderr);
     const lines = out.stdout.trimEnd().split("\n");
-    assert.equal(lines[0], "id\temail\tname\tmade\tconfirmed\tdevices\tlast use");
+    assert.equal(lines[0], "id\temail\tname\tmade\tconfirmed\tdevices\tlast use\tpassword\tlinked");
     const mine = lines.find((l) => l.startsWith(a))?.split("\t");
     assert.equal(mine?.[1], email);
     assert.equal(mine?.[2], "Bree\\u{1b}[2J\\u{1b}]0;owned\\u{7}\\u{202e}Underhill");
@@ -384,7 +384,7 @@ describe("accounts and sign-out", () => {
     assert.equal(mine?.[5], "2");
     assert.match(mine?.[6] ?? "", /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
     const theirs = lines.find((l) => l.startsWith(b))?.split("\t");
-    assert.deepEqual(theirs?.slice(4), ["2026-11-02 10:30 UTC", "0", "never"]);
+    assert.deepEqual(theirs?.slice(4), ["2026-11-02 10:30 UTC", "0", "never", "yes", "no"]);
     assert.ok(!out.stdout.includes("\u001b") && !out.stdout.includes("\u202e"));
   });
 
@@ -1063,6 +1063,25 @@ describe("reset-link", () => {
       assert.equal(out.stderr, `${said}\n`, `${arg}: the error names no address`);
     }
     assert.equal(await count("select 1 from email_tokens"), before);
+  });
+
+  test("marks the link as the owner's, and says what else it does where the provider signs people in", async () => {
+    const provider = { OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "hoard", OIDC_PROVIDER_NAME: "Example ID" };
+    const email = `forgetful-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const id = await insertAccount(pool, { email });
+    await pool.query("update users set password_hash = null where id = $1", [id]);
+    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $2, 'forgetful')", [provider.OIDC_ISSUER, id]);
+    const rowOf = async (env: Record<string, string>) => (await admin(["accounts"], db.url, env)).stdout.split("\n").find((l) => l.startsWith(id))?.split("\t").slice(-2);
+    assert.deepEqual([await rowOf({}), await rowOf(provider)], [["no", "no"], ["no", "yes"]]);
+
+    const on = await admin(["reset-link", email], db.url, provider);
+    assert.match(on.stdout, /Every device is signed out when it is used:\n/);
+    assert.match(on.stdout, /It also unlinks Example ID, if the account is linked there\./);
+    const off = await admin(["reset-link", email], db.url, { ...provider, OIDC_PASSWORD_LOGIN: "false" });
+    assert.match(off.stdout, /Whoever uses it is signed in to the account, and every other device is signed out:\n/);
+    assert.equal(await count("select 1 from email_tokens where user_id = $1 and purpose = 'reset' and by_owner and used_at is null", [id]), 1);
+    assert.ok(!(await admin(["reset-link", email])).stdout.includes("unlinks"));
   });
 
   test("help lists it", async () => {

@@ -21,6 +21,7 @@ import {
   ssoLinkedEmail,
   ssoUnlinkedEmail,
   type EmailText,
+  type WayBack,
 } from "./texts.ts";
 
 /**
@@ -51,7 +52,7 @@ export function answerThenQueue(reply: FastifyReply, queue: MailQueue, job: Mail
 }
 
 /** What an email's words and links take from the settings. */
-type MailSite = Pick<Config, "publicOrigin" | "sso">;
+type MailSite = Pick<Config, "publicOrigin" | "sso" | "passwordLogin">;
 
 /** The account that uses an address, read without a lock: the job's charge comes before any row lock (section 4.9, rule 5). */
 async function accountByEmail(tx: Queryable, email: string): Promise<string | null> {
@@ -156,7 +157,8 @@ export function emailChangeJob(origin: string, account: BoundAccount, change: Ch
   };
 }
 
-const NOTICE_TEXTS: Record<NoticeKind, (origin: string, provider: string) => EmailText> = {
+/** Each notice's text, by the way its reader takes the account back: **Forgot password**, or the owner's reset link where that page does nothing. */
+const NOTICE_TEXTS: Record<NoticeKind, (origin: string, way: WayBack, provider: string) => EmailText> = {
   password_changed: passwordChangedEmail,
   password_reset: passwordResetEmail,
   email_changed: emailChangedEmail,
@@ -169,8 +171,8 @@ const NOTICE_TEXTS: Record<NoticeKind, (origin: string, provider: string) => Ema
  * completed reset, a link to the sign-in provider made or ended, or an
  * email change, which goes to the address the account left.
  */
-export function noticeJob({ publicOrigin, sso }: MailSite, kind: NoticeKind, account: BoundAccount): MailJob {
-  const email = NOTICE_TEXTS[kind](publicOrigin, sso?.name ?? "the sign-in provider");
+export function noticeJob({ publicOrigin, sso, passwordLogin }: MailSite, kind: NoticeKind, account: BoundAccount): MailJob {
+  const email = NOTICE_TEXTS[kind](publicOrigin, passwordLogin ? "forgot" : "owner", sso?.name ?? "the sign-in provider");
   return {
     kind,
     account,
