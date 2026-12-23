@@ -28,6 +28,7 @@ import { shortDayWords } from "../lib/trashWords.ts";
 import { Button } from "./Button.tsx";
 import { selectStyle } from "./Field.tsx";
 import { breaksAnywhere, card, cardRow, Checkbox, muted, StatusLine } from "./Form.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /** The invite list as Members holds it, which a DM's Remove counts the shared invites from. */
 export type InvitesState = { status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown };
@@ -92,6 +93,12 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
     else if (stepKey === null && cancelled.current && opener.current?.isConnected) opener.current.focus();
     cancelled.current = false;
   }, [stepKey]);
+
+  const members = state.status === "ready" ? state.members : [];
+  const heldSeats = dm && state.status === "ready" ? state.heldSeats : [];
+  // A step that opens closes the one above it, and a row that goes or the line over the rows moves them, which each put a
+  // step's own **Free seat** or another member's button where the finger aimed.
+  const guard = usePressGuard([stepKey ?? "", message?.text ?? "", ...members.map((m) => m.accountId), ...heldSeats.map((seat) => seat.id)]);
 
   // A DM who is no longer one sees the list alone.
   if (!dm && (step !== null || freeing !== null)) {
@@ -205,12 +212,10 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
     }
   }
 
-  const members = state.status === "ready" ? state.members : [];
-  const heldSeats = dm && state.status === "ready" ? state.heldSeats : [];
   const otherDm = (m: CampaignMember) => members.some((o) => o.accountId !== m.accountId && o.role === "dm");
 
   return (
-    <section aria-label={INVITE_WORDS.membersTitle} style={card()}>
+    <section aria-label={INVITE_WORDS.membersTitle} {...guard} style={card()}>
       <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
       {state.status === "loading" && (
         <p role="status" style={muted}>

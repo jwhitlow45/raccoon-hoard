@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { newCampaign } from "./campaigns.ts";
+import { addMember, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -144,6 +144,36 @@ describe("the trash", () => {
       await sleep(300);
       assert.equal(asked.length, 2, asked.join());
       assert.equal(await restores.count(), 2);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("Members", () => {
+  test("a double tap on the second held seat's Free this seat now, while the first one's step is open, frees no seat, on a phone", async () => {
+    const w = await table();
+    for (const displayName of ["Bree", "Corin", "Dana"]) {
+      const player = await signedUpAccount(server, { displayName });
+      await addMember(w.id, player.email, "player");
+      // Only a page of their own holds the seat of one who leaves.
+      await newPage(player, w.id, "lore", `${displayName}'s diary`);
+      await api(player, "POST", `/api/campaigns/${w.id}/leave`, {});
+    }
+    const { context, page, asked } = await open(PHONE, `/c/${w.id}/members`, w.dm);
+    try {
+      const frees = page.getByRole("button", { name: "Free this seat now", exact: true });
+      await press(PHONE, frees.first());
+      await page.getByRole("button", { name: "Free seat", exact: true }).waitFor();
+      const spot = await spotOf(frees.nth(1));
+      const step = page.getByText(/^Free .*'s seat now\? /);
+      const first = await step.textContent();
+      await holdClock(page);
+      await pressSpot(page, PHONE, spot);
+      await waitFor("the second seat's step", async () => (await step.textContent()) !== first || null);
+      await pressSpot(page, PHONE, spot);
+      await sleep(300);
+      assert.deepEqual(asked, []);
     } finally {
       await context.close();
     }

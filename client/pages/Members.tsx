@@ -7,6 +7,7 @@ import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type
 import { InviteLink } from "../components/InviteLink.tsx";
 import { MemberList, type InvitesState } from "../components/MemberList.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
@@ -307,6 +308,8 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // Once an invite is revoked, the next one's **Revoke** stands where its own did.
+  const guard = usePressGuard([message?.text ?? "", ...(state.status === "ready" ? state.invites.map((invite) => invite.id) : [])]);
 
   async function act(invite: CampaignInvite, what: "code" | "revoke") {
     if (busy !== null) return;
@@ -362,7 +365,7 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
       )}
       {state.status === "ready" && state.invites.length === 0 && <p style={muted}>{INVITE_WORDS.noInvites}</p>}
       {state.status === "ready" && state.invites.length > 0 && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+        <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
           {state.invites.map((invite, i) => {
             const fresh = codes.get(invite.id);
             const canCode = invite.role !== "dm" && !invite.byEmail && !campaign.archived;
