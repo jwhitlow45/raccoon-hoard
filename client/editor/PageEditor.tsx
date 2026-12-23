@@ -11,6 +11,7 @@ import { Add, AddLine } from "../components/Add.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
+import { PAGE_END_ROOM } from "../components/PageColumn.tsx";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
@@ -1256,11 +1257,17 @@ function EditorSurface({
   // What the formatting bar covers of the window. ProseMirror reads the scroll threshold and margin below each time it
   // brings the cursor into view, so their getters follow the bar as it sticks, rides above a keyboard, wraps or grows.
   const barCover = useRef<BarCover>({ top: 0, bottom: 0 });
-  const [barBelow, setBarBelow] = useState(0);
+  // On a phone the bar covers the window's bottom, so the page gets as much room at its end (PageColumn.tsx). The room
+  // stays once the text loses the focus. A tap elsewhere takes the focus before its click, and a page at its end that grew
+  // shorter in between would scroll, so the click would land on something else.
+  const barRoom = useRef(0);
   const coverBy = useCallback((covered: BarCover) => {
     barCover.current = covered;
-    setBarBelow(covered.bottom);
+    if (covered.bottom <= barRoom.current) return;
+    barRoom.current = covered.bottom;
+    document.documentElement.style.setProperty(PAGE_END_ROOM, `${covered.bottom}px`);
   }, []);
+  useEffect(() => () => void document.documentElement.style.removeProperty(PAGE_END_ROOM), []);
 
   // The secrets' steps (client/editor/secrets.ts), each dispatched on the editor that shows the page now, on a DM page alone.
   const secretSteps = useMemo(() => {
@@ -1569,14 +1576,13 @@ function EditorSurface({
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
         {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
-        <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
+        <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
           <EditorContent editor={editor} />
         </div>
       </div>
       {editable && (
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: `${gap.within}px ${gap.between}px`, color: color.textMuted, fontSize: font.small }}>
-          {/* Each keeps the editor's focus as it is pressed. On a phone the editor losing it moves the bar from above the
-              keyboard into the page, and this row with it, so the press's click would land where the button no longer is. */}
+          {/* Each keeps the editor's focus as it is pressed, so a phone's keyboard stays up for the words that come next. */}
           <AddLine under="words">
             <Add onMouseDown={keepFocus} onClick={() => addTextAtEnd(editor)}>
               {EDITOR_WORDS.addText}

@@ -2351,6 +2351,35 @@ describe("the bar in view", () => {
 });
 
 describe("the bar at the text's end", () => {
+  test("on a phone a tap on what stands under the text reaches it while the text has the cursor, at the page's end too, and nothing moves as the text loses it", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "person", "Mira Vell");
+    for (const size of WIDTHS.filter((w) => w.phone)) {
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        const text = editorOf(page);
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await bar.waitFor();
+        await text.tap();
+        await waitFor("the bar above the keyboard", async () => ((await bar.boundingBox())?.y ?? 0) > size.height / 2);
+        await page.evaluate(() => (globalThis as unknown as Scroller).scrollTo(0, 100_000));
+        const alias = page.getByRole("button", { name: "Use an alias" });
+        const names = page.getByRole("heading", { name: "Other names" });
+        const before = await names.boundingBox();
+        const last = await alias.boundingBox();
+        assert.ok(before && last && last.y + last.height < (await bar.boundingBox())!.y, `the page's end scrolls clear of the bar at ${size.width} px`);
+        await alias.tap();
+        await page.locator("#alias-title").waitFor({ timeout: 5_000 });
+        const after = await names.boundingBox();
+        assert.ok(after && Math.abs(after.y - before.y) <= 1, `nothing moved under the tap at ${size.width} px (${before.y} then ${after?.y})`);
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    }
+  });
+
   test("the bar leaves the window with the end of the text, so a tap on Add text or Add a secret reaches it wherever the page is scrolled", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

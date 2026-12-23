@@ -17,6 +17,9 @@ import { cardPadding, color, font, gap, layout, leading, radius, space, touch, w
  */
 export const BesideIndex = createContext(false);
 
+/** Room a page keeps under its end for what is fixed over the window's bottom, as the editor's bar on a phone is: the name of the property it sets on the page's root. */
+export const PAGE_END_ROOM = "--hoard-page-end-room";
+
 /** `list` for a list and a campaign's Home, `text` for a page, all of it as wide as its text so it has one right edge, `form` for settings, forms and the campaign list. */
 const WIDTHS = { list: layout.listWidth, text: layout.textWidth, form: layout.formWidth } as const;
 
@@ -39,7 +42,7 @@ export function PageColumn({ narrow, width = "list", as: Column = "div", aside, 
   // All or nothing: the whole row while the frame is too small for both, else the aside's own width.
   const asideBasis = asideFrom === undefined ? `${own}px` : `clamp(min(${own}px, 100%), calc((${asideFrom + between + own}px - 100%) * 999), 100%)`;
   return (
-    <div style={{ ...frame, alignItems: "flex-start", flexWrap: asideFrom === undefined ? "nowrap" : "wrap", gap: between, padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
+    <div style={{ ...frame, alignItems: "flex-start", flexWrap: asideFrom === undefined ? "nowrap" : "wrap", gap: between, padding: narrow ? `${space(6)}px ${space(4)}px calc(${space(8)}px + var(${PAGE_END_ROOM}, 0px))` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
       <Column style={{ boxSizing: "border-box", flex: `1 1 min(${asideFrom ?? 0}px, 100%)`, minWidth: 0, maxWidth: widest, display: "flex", flexDirection: "column", gap: gap.between }}>{children}</Column>
       {aside !== undefined && <div style={{ flex: `0 0 ${asideBasis}`, minWidth: 0, maxWidth: widest }}>{aside}</div>}
     </div>
