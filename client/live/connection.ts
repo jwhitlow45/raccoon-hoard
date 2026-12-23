@@ -118,10 +118,10 @@ export type LiveOptions = {
   url: string;
   /** The session ID this tab holds, which `hello` names. A refusal, `session_changed`, ends the connection, and any other failure is asked again after the back-off. */
   session: () => Promise<string>;
-  /** After `4001`: whether the account and the campaign both still answer. A failure to ask is no answer, and is asked again. A refusal is asked once more, 3 seconds later. */
-  recheck: () => Promise<boolean>;
-  /** The question after tries that never opened: whether an upgrade would pass the server's checks now, or the code that refuses it. Throws when no answer came. */
-  ask: () => Promise<LiveAnswer>;
+  /** After `4001`: whether the account and the campaign both still answer. A failure to ask is no answer, and is asked again. A refusal is asked once more, 3 seconds later. `signal` ends its requests once the connection stops waiting. */
+  recheck: (signal: AbortSignal) => Promise<boolean>;
+  /** The question after tries that never opened: whether an upgrade would pass the server's checks now, or the code that refuses it. Throws when no answer came. `signal` ends it once the connection stops waiting. */
+  ask: (signal: AbortSignal) => Promise<LiveAnswer>;
   onState: (state: LiveState) => void;
   createSocket?: (url: string) => SocketLike;
   clock?: Clock;
@@ -209,12 +209,22 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     schedule(backoffDelay(attempt++, random, capMs), hold);
   }
 
-  /** `request`'s answer, or a failure once CLIENT_REQUEST_MS passed with none: a request that never answers is no answer. */
-  function bounded<T>(request: Promise<T>): Promise<T> {
+  /**
+   * `request`'s answer, or a failure once CLIENT_REQUEST_MS passed with
+   * none: a request that never answers is no answer. Its signal aborts
+   * then, so the request ends and gives its connection back to the
+   * page's saves (M5A1-OPUS-25). The session lookup takes no signal, as
+   * the page's screens share it, and bounds itself (client/lib/pageSession.ts).
+   */
+  function bounded<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const timer = new Timer(clock);
-      timer.set(CLIENT_REQUEST_MS, () => reject(new Error("no answer")));
-      request.then(
+      const ends = new AbortController();
+      timer.set(CLIENT_REQUEST_MS, () => {
+        ends.abort();
+        reject(new Error("no answer"));
+      });
+      request(ends.signal).then(
         (value) => {
           timer.clear();
           resolve(value);
@@ -240,7 +250,7 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     if (recheckDue) {
       let both: boolean;
       try {
-        both = await bounded(opts.recheck());
+        both = await bounded((signal) => opts.recheck(signal));
       } catch {
         // No answer is no refusal: ask again after the next back-off.
         if (mine === generation && !final()) backoff();
@@ -262,7 +272,7 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     }
     let session: string;
     try {
-      session = await bounded(opts.session());
+      session = await bounded(() => opts.session());
     } catch (err) {
       if (stale()) return;
       // The tab's sign-in was taken over: nothing to say hello as. Any other failure, the network's or the server's,
@@ -279,7 +289,7 @@ export function connectLive(opts: LiveOptions): LiveConnection {
       askedAt = clock.now();
       let reply: LiveAnswer | null;
       try {
-        reply = await bounded(opts.ask());
+        reply = await bounded((signal) => opts.ask(signal));
       } catch {
         reply = null;
       }

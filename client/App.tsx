@@ -270,14 +270,14 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
     enabled: !takenOver && view.status === "ready",
     // After a 4001: the account first, then the campaign, read again only to decide whether to reconnect. The screens
     // learn what changed at their next tap, as before, and a cookie that now names another account or session reads
-    // no campaign (M3B-SEC-12).
-    recheck: async () => {
+    // no campaign (M3B-SEC-12). Both requests share the connection's signal, so its 8 seconds bound the two together.
+    recheck: async (signal) => {
       if (sessionGeneration() !== since) return false;
-      const signedIn = await getSignedIn();
+      const signedIn = await getSignedIn(signal);
       const kept = pageSessionNow();
       if (signedIn === null || signedIn.account.id !== account.id || (kept !== null && signedIn.sessionId !== kept)) return false;
       try {
-        await getCampaign(id);
+        await getCampaign(id, null, signal);
         return true;
       } catch (err) {
         // Refused is an answer. A lost connection, a busy server or an error is none, and is asked again.

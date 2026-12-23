@@ -23,7 +23,7 @@ const NO_SESSION: LiveAnswer = { status: 401, error: "no_session", cap: null };
 const NOT_FOUND: LiveAnswer = { status: 404, error: "not_found", cap: null };
 const tooMany = (cap: string): LiveAnswer => ({ status: 429, error: "too_many_sockets", cap });
 
-function harness(opts: { recheck?: () => Promise<boolean>; session?: () => Promise<string>; random?: () => number; ask?: () => Promise<LiveAnswer> } = {}) {
+function harness(opts: { recheck?: (signal: AbortSignal) => Promise<boolean>; session?: () => Promise<string>; random?: () => number; ask?: (signal: AbortSignal) => Promise<LiveAnswer> } = {}) {
   const clock = new FakeClock();
   const env = new FakeEnv();
   const sockets: FakeSocket[] = [];
@@ -34,9 +34,9 @@ function harness(opts: { recheck?: () => Promise<boolean>; session?: () => Promi
     url: "wss://hoard.example.com/api/campaigns/c/live",
     session: opts.session ?? (async () => SESSION),
     recheck: opts.recheck ?? (async () => true),
-    ask: () => {
+    ask: (signal) => {
       asked.push({ at: clock.time, sockets: sockets.length });
-      return opts.ask ? opts.ask() : Promise.resolve(ROOM);
+      return opts.ask ? opts.ask(signal) : Promise.resolve(ROOM);
     },
     onState: (s) => states.push(s),
     createSocket: (url) => {
@@ -473,12 +473,16 @@ describe("when it stops trying", () => {
     test(`a ${which === "ask" ? "question" : which === "session" ? "session lookup" : "recheck"} that never answers is read as no answer after 8 seconds, and its late answer changes nothing`, async () => {
       let hang = true;
       const late: Array<(v: unknown) => void> = [];
+      const signals: AbortSignal[] = [];
       // Hanging, the request answers only when the test says, and after that at once, as asked.
-      const pending = <T,>(value: T) => (hang ? new Promise<T>((resolve) => late.push(resolve as (v: unknown) => void)) : Promise.resolve(value));
+      const pending = <T,>(value: T, signal?: AbortSignal) => {
+        if (signal) signals.push(signal);
+        return hang ? new Promise<T>((resolve) => late.push(resolve as (v: unknown) => void)) : Promise.resolve(value);
+      };
       const h = harness({
         ...(which === "session" ? { session: () => pending(SESSION) } : {}),
-        ...(which === "recheck" ? { recheck: () => pending(true) } : {}),
-        ...(which === "ask" ? { ask: () => pending(ROOM) } : {}),
+        ...(which === "recheck" ? { recheck: (signal: AbortSignal) => pending(true, signal) } : {}),
+        ...(which === "ask" ? { ask: (signal: AbortSignal) => pending(ROOM, signal) } : {}),
       });
       await settle();
       if (which === "recheck") {
@@ -495,8 +499,11 @@ describe("when it stops trying", () => {
       h.clock.advance(CLIENT_REQUEST_MS - 1);
       await settle();
       assert.equal(h.sockets.length, before, "nothing yet");
+      if (which !== "session") assert.equal(signals[0]!.aborted, false, "its request still out");
       h.clock.advance(1);
       await settle();
+      // The session lookup is shared with the page's screens, and pageSession() bounds it (client/live/sessionLookup.test.ts).
+      if (which !== "session") assert.equal(signals[0]!.aborted, true, "its request ended, so its connection is free again (M5A1-OPUS-25)");
       if (which === "ask") assert.equal(h.sockets.length, before + 1, "no answer: the try goes on as before");
       else assert.ok(h.clock.nextAt() !== null, "no answer: asked again after the back-off");
       hang = false;

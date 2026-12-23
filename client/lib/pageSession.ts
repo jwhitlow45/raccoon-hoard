@@ -15,6 +15,17 @@ import { loadedSessionId, onSignInMoved, sessionGeneration, sessionIdsFrom, sess
  * campaign, the Account page and Join stop until a reload (M3B-SEC-12).
  */
 
+/**
+ * How long the session lookup may wait for its answer. Every page screen
+ * and the live socket share one lookup, so one that never answers would
+ * hold them all until the browser gave it up. It is aborted then, and,
+ * as any failure is, asked again at the next call (M5A1-ASTRA-13,
+ * H-M5A1-08). Longer than the live socket's 8 seconds, so a screen on a
+ * slow line still binds, and a socket that gave up on it meets a fresh
+ * lookup within a few tries.
+ */
+export const SESSION_LOOKUP_MS = 20_000;
+
 let kept: { generation: number; sessionId: string } | null = null;
 let asking: { generation: number; answer: Promise<string> } | null = null;
 
@@ -73,7 +84,10 @@ export function pageSession(): Promise<string> {
   if (signInTakenOver()) return Promise.reject(new ApiError(409, "session_changed", null));
   if (kept?.generation === generation) return Promise.resolve(kept.sessionId);
   if (asking?.generation === generation) return asking.answer;
-  const answer = getSessionBinding().then(({ accountId, sessionId }) => {
+  const ends = new AbortController();
+  const bound = setTimeout(() => ends.abort(), SESSION_LOOKUP_MS);
+  const lookup = getSessionBinding(ends.signal).finally(() => clearTimeout(bound));
+  const answer = lookup.then(({ accountId, sessionId }) => {
     const shown = sessionState();
     if (sessionGeneration() !== generation || shown.status !== "ready" || shown.account?.id !== accountId) throw new ApiError(409, "session_changed", null);
     kept = { generation, sessionId: loadedSessionId() ?? sessionId };

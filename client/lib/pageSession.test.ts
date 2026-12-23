@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, before, test } from "node:test";
 import { DEFAULT_LOOK, type Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
-import { bindForm, pageSession, pageSessionNow, screenSession, signInTakenOver, type Binding } from "./pageSession.ts";
+import { bindForm, pageSession, pageSessionNow, screenSession, SESSION_LOOKUP_MS, signInTakenOver, type Binding } from "./pageSession.ts";
 import { loadedSessionId, loadSession, sessionState, signedIn, signedOut } from "./session.ts";
 
 /**
@@ -74,6 +74,61 @@ test("a lost connection is asked again next time", async () => {
   await assert.rejects(pageSession(), (err) => err instanceof ApiError && err.code === "network");
   assert.equal(await pageSession(), "s4");
   assert.equal(fetched.asks(), 2);
+});
+
+test("a lookup that never answers is shared until it is aborted after 20 seconds, and the next call asks afresh (M5A1-ASTRA-13)", async (t) => {
+  signInAs(BREE);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let aborted = 0;
+  let asks = 0;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), "/api/account");
+    asks++;
+    if (asks > 1) return binding(BREE, "s9")();
+    const signal = init?.signal;
+    assert.ok(signal, "the lookup carries a signal");
+    // A request that never answers ends only by its signal, as a browser's does.
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        aborted++;
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    });
+  }) as typeof fetch;
+  const first = pageSession();
+  assert.equal(pageSession(), first, "a second caller shares the lookup out");
+  t.mock.timers.tick(SESSION_LOOKUP_MS - 1);
+  await Promise.resolve();
+  assert.equal(aborted, 0, "not yet");
+  assert.equal(pageSession(), first, "still shared");
+  t.mock.timers.tick(1);
+  await assert.rejects(first, (err) => err instanceof ApiError && err.code === "network");
+  assert.equal(aborted, 1, "the lookup was ended, not left out");
+  assert.equal(await pageSession(), "s9", "the next call asks afresh");
+  assert.equal(asks, 2);
+});
+
+test("a lookup whose body never ends after its headers is aborted the same way, and is no answer", async (t) => {
+  signInAs(BREE);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let asks = 0;
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    asks++;
+    if (asks > 1) return binding(BREE, "s10")();
+    const signal = init!.signal!;
+    // Headers, then a body that stops until the signal ends it, as a browser's fetch ends its stream.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"account":'));
+        signal.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+      },
+    });
+    return Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "application/json" } }));
+  }) as typeof fetch;
+  const first = pageSession();
+  t.mock.timers.tick(SESSION_LOOKUP_MS);
+  await assert.rejects(first, (err) => err instanceof ApiError && err.status === 0 && err.code === "network");
+  assert.equal(await pageSession(), "s10");
 });
 
 test("an answer that lands after this tab signed in again is refused, and not kept for the new sign-in", async () => {

@@ -25,7 +25,7 @@ const TAB = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.ran
  * route why (`askLive`). After a `4005` the banner offers **Reload**, and
  * the tab never reloads by itself (client/live/reload.ts).
  */
-export function useLive(campaignId: string, opts: { enabled: boolean; recheck: () => Promise<boolean> }): LiveView {
+export function useLive(campaignId: string, opts: { enabled: boolean; recheck: (signal: AbortSignal) => Promise<boolean> }): LiveView {
   const [state, setState] = useState<LiveState | null>(null);
   const [, setTick] = useState(0);
   const recheck = useRef(opts.recheck);
@@ -39,8 +39,8 @@ export function useLive(campaignId: string, opts: { enabled: boolean; recheck: (
     const connection = connectLive({
       url: liveUrl(livePath(campaignId)),
       session: pageSession,
-      recheck: () => recheck.current(),
-      ask: () => askLive(campaignId),
+      recheck: (signal) => recheck.current(signal),
+      ask: (signal) => askLive(campaignId, signal),
       onState: setState,
       env: browserEnv(),
       ...(TAB ? { tab: TAB } : {}),

@@ -79,7 +79,12 @@ async function request<T>(method: string, path: string, json?: unknown, extra: R
   }
   if (!res.ok) throw await toApiError(res);
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    // A body cut off or aborted after its headers is no answer, as a lost connection is.
+    throw new ApiError(0, "network", null);
+  }
 }
 
 /**
@@ -103,9 +108,9 @@ export async function getAccount(): Promise<Account | null> {
 }
 
 /** The signed-in account with the ID of the session the cookie names, or null when this device is signed out. */
-export async function getSignedIn(): Promise<{ account: Account; sessionId: string | null } | null> {
+export async function getSignedIn(signal?: AbortSignal): Promise<{ account: Account; sessionId: string | null } | null> {
   try {
-    const { account, sessionId } = await request<{ account: Account; sessionId?: string }>("GET", "/api/account");
+    const { account, sessionId } = await request<{ account: Account; sessionId?: string }>("GET", "/api/account", undefined, {}, signal);
     return { account, sessionId: typeof sessionId === "string" ? sessionId : null };
   } catch (err) {
     if (err instanceof ApiError && err.code === "no_session") return null;
@@ -114,8 +119,8 @@ export async function getSignedIn(): Promise<{ account: Account; sessionId: stri
 }
 
 /** The signed-in account's ID and the ID of the session the cookie names, which every request that acts for the account carries (D-261202-34, D-261223-619). */
-export async function getSessionBinding(): Promise<{ accountId: string; sessionId: string }> {
-  const { account, sessionId } = await request<{ account: Account; sessionId: string }>("GET", "/api/account");
+export async function getSessionBinding(signal?: AbortSignal): Promise<{ accountId: string; sessionId: string }> {
+  const { account, sessionId } = await request<{ account: Account; sessionId: string }>("GET", "/api/account", undefined, {}, signal);
   return { accountId: account.id, sessionId };
 }
 
@@ -268,8 +273,8 @@ export async function createCampaign(session: string, name: string): Promise<Cam
  * 5.4): the answer is then that viewer's, with the viewer's role and no
  * only-me pages.
  */
-export function getCampaign(id: string, as: string | null = null): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> {
-  return request("GET", `/api/campaigns/${encodeURIComponent(id)}`, undefined, previewHeaders(as));
+export function getCampaign(id: string, as: string | null = null, signal?: AbortSignal): Promise<{ campaign: Campaign; role: Role; pageCounts: PageCounts; dmCount: number; onlyMePages: number }> {
+  return request("GET", `/api/campaigns/${encodeURIComponent(id)}`, undefined, previewHeaders(as), signal);
 }
 
 /** The live socket's question's answer: its status, and the code and the cap its body named, if any. */
@@ -283,10 +288,10 @@ export type LiveAnswer = { status: number; error: ApiErrorCode | null; cap: stri
  * even while the tab previews, since the server refuses that before it
  * checks anything. Throws `ApiError` "network" when no answer came.
  */
-export async function askLive(campaignId: string): Promise<LiveAnswer> {
+export async function askLive(campaignId: string, signal?: AbortSignal): Promise<LiveAnswer> {
   let res: Response;
   try {
-    res = await fetch(livePath(campaignId), { method: "GET", headers: { accept: "application/json" }, mode: "same-origin", credentials: "same-origin", cache: "no-store" });
+    res = await fetch(livePath(campaignId), { method: "GET", headers: { accept: "application/json" }, mode: "same-origin", credentials: "same-origin", cache: "no-store", ...(signal ? { signal } : {}) });
   } catch {
     throw new ApiError(0, "network", null);
   }
