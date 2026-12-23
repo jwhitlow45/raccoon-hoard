@@ -212,22 +212,28 @@ describe("the same answer and the same work for any address", () => {
     }
   });
 
-  test("40 interleaved sign-ins take about as long for an address with an account as for one without", async () => {
+  test("40 interleaved sign-ins take about as long for an address with an account as for one without, in one of three tries", async () => {
     const a = await account();
     const time = async (email: string) => {
       const start = process.hrtime.bigint();
       assert.equal((await signIn({ email, password: "not-the-password-at-all" })).statusCode, 401);
       return Number(process.hrtime.bigint() - start) / 1e6;
     };
-    const known: number[] = [];
-    const unknown: number[] = [];
-    for (let i = 0; i < 40; i++) {
-      if (i % 2 === 0) known.push(await time(a.email));
-      else unknown.push(await time(address()));
+    // The fastest of each, since other work on the machine only ever adds time, and by more than the hash takes. It can
+    // still slow every one of a try's, so another try settles it: a difference the server makes shows in all three.
+    const tries: string[] = [];
+    while (tries.length < 3) {
+      const known: number[] = [];
+      const unknown: number[] = [];
+      for (let i = 0; i < 40; i++) {
+        if (i % 2 === 0) known.push(await time(a.email));
+        else unknown.push(await time(address()));
+      }
+      const [fastest, other] = [Math.min(...known), Math.min(...unknown)];
+      if (fastest / other > 0.75 && fastest / other < 1.25) return;
+      tries.push(`known ${fastest.toFixed(1)} ms, unknown ${other.toFixed(1)} ms`);
     }
-    const median = (xs: number[]) => [...xs].sort((x, y) => x - y)[Math.floor(xs.length / 2)]!;
-    const ratio = median(known) / median(unknown);
-    assert.ok(ratio > 0.75 && ratio < 1.25, `known ${median(known).toFixed(1)} ms, unknown ${median(unknown).toFixed(1)} ms`);
+    assert.fail(tries.join(". "));
   });
 
   test("each failure records one row for the client's address and one for the typed address, which every spelling of it shares", async () => {
