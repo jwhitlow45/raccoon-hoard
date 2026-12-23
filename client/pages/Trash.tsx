@@ -5,6 +5,7 @@ import { Button } from "../components/Button.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { PageEntry } from "../components/PageEntry.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { ApiError, deletePageForGood, listTrash, restorePage } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
@@ -85,6 +86,10 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
   useEffect(() => {
     if (step !== null) questionRef.current?.focus();
   }, [step]);
+
+  // A step that opens or closes, a row that goes and the line over the rows each put another row's **Restore** or
+  // **Delete for good** where the finger aimed.
+  const guard = usePressGuard([step ?? "", message?.text ?? "", ...(listed.status === "ready" ? listed.rows.map((row) => row.id) : [])]);
 
   function say(text: string, tone: "info" | "error") {
     setMessage({ text, tone });
@@ -169,7 +174,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
       ) : listed.rows.length === 0 ? (
         <p style={muted}>{TRASH_WORDS.empty}</p>
       ) : (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
+        <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
           {listed.rows.map((row) => (
             <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
