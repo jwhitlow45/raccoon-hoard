@@ -14,10 +14,22 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * a Yjs document the way the server builds one (`prosemirrorJSONToYXmlFragment`
  * with the editor's own schema), and every state carries its struct count
  * and the estimate the server charges: structs times 704 plus twice the
- * state's bytes (D-261222-40).
+ * state's bytes plus 3 KiB for the document itself (D-261222-40,
+ * D-261223-118).
  */
 
 export const BYTES_A_STRUCT = 704;
+
+/**
+ * A decoded document's own objects, its `Y.Doc` and root fragment, which
+ * no struct pays for: 2,563 bytes of heap on Node 24 and 2,547 on Node 26.
+ * A document of few long runs has too few structs for their 704 bytes to
+ * hide it, and a run with one wide character leaves no room in twice the
+ * state's bytes, since V8 holds the run at two bytes a character. The rest
+ * of the 3 KiB covers the half KiB the same copy measured differently from
+ * one run to the next.
+ */
+export const BYTES_A_DOCUMENT = 3 * 1024;
 
 export type ShapeName = "ordinary" | "longAscii" | "oneWide" | "cjk" | "fewLong" | "dense";
 
@@ -123,7 +135,7 @@ export function build(shape: string, json: Json, clientID?: number): Built {
 export function measure(shape: string, doc: Y.Doc, jsonBytes: number): Built {
   const state = Y.encodeStateAsUpdate(doc);
   const structs = Y.decodeUpdate(state).structs.length;
-  return { shape, state, structs, estimate: structs * BYTES_A_STRUCT + 2 * state.length, jsonBytes };
+  return { shape, state, structs, estimate: structs * BYTES_A_STRUCT + 2 * state.length + BYTES_A_DOCUMENT, jsonBytes };
 }
 
 /** A decoded copy of a state, as a room or a scratch holds one. */

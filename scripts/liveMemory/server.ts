@@ -123,16 +123,24 @@ async function shapes(): Promise<Array<Record<string, unknown>>> {
   ];
   const rows = [];
   for (const b of built) {
-    const copies = 8;
-    gc();
-    const before = v8.getHeapStatistics().used_heap_size;
+    // A first decode compiles code no copy holds, and the engine optimizes
+    // the decoder in whichever round its calls reach the count, so one round
+    // can carry kilobytes a copy that are no copy's. The median of five
+    // rounds after a decode left out is the copy's own heap.
+    decode(b.state);
     const held: Y.Doc[] = [];
-    for (let i = 0; i < copies; i++) held.push(decode(b.state));
-    gc();
-    const after = v8.getHeapStatistics().used_heap_size;
-    const measured = (after - before) / copies;
-    rows.push({ shape: b.shape, jsonBytes: b.jsonBytes, stateBytes: b.state.length, structs: b.structs, estimate: b.estimate, measured: Math.round(measured), ratio: Number((measured / b.estimate).toFixed(3)) });
+    const rounds: number[] = [];
+    for (let round = 0; round < 5; round++) {
+      held.length = 0;
+      gc();
+      const before = v8.getHeapStatistics().used_heap_size;
+      for (let i = 0; i < 8; i++) held.push(decode(b.state));
+      gc();
+      rounds.push(Math.round((v8.getHeapStatistics().used_heap_size - before) / held.length));
+    }
     held.length = 0;
+    const measured = [...rounds].sort((x, y) => x - y)[2]!;
+    rows.push({ shape: b.shape, jsonBytes: b.jsonBytes, stateBytes: b.state.length, structs: b.structs, estimate: b.estimate, measured, rounds, ratio: Number((measured / b.estimate).toFixed(3)) });
   }
   return rows;
 }
