@@ -809,67 +809,115 @@ Not measured here: the fold in TypeScript, the ranking and snippets in the route
 
 ## Appendix H. The golden queries
 
-**The fixture**, `server/search/golden.fixture.ts`, seeded through `ownerPool()` and indexed through `writeCards()` and `writePassages()`: the campaign Saltmere with the DM Dana, the Players Bree and Corin and the Viewer Vic. Every name is the project's own. Pages are the party's unless named otherwise.
+**The fixture**, `server/search/golden.fixture.ts`, seeded through `ownerPool()` and indexed through `writeCards()` and `writePassages()`: the campaign Saltmere with the DM Dana, the Players Bree and Corin and the Viewer Vic, and a second campaign, Ironhold, whose DM is Dana too. Every name is the project's own. Pages are the party's unless named otherwise, and `@` marks a mention.
 
 | Page | Type | What it holds |
 | --- | --- | --- |
-| Ironworkers | Faction | Other names "The Iron Guild". Linked by 12 pages, Based in Saltmere |
-| Ironworkers' Hall | Place | Part of Saltmere, linked by 2 pages |
-| Iron Key | Item | Linked by 1 page |
-| Bram Coalhand | Person | Factions: Ironworkers. Body "Bram runs the night shift." |
-| Saltmere | Place | A heading "The docks", under it "@Ironworkers hold the cranes." and a paragraph with plain "the ironworkers strike at dawn", and a secret only the DMs read: "Velkarr the Hidden pays them." |
-| The Harbormaster | Person | An alias: the real name "Mira Vell" only the DMs read. Status Alive for the party, Dead only the DMs read. Linked by 9 pages |
-| Mira's Rest | Place | Linked by 1 page |
-| Miranda Oakes | Person | none |
+| Ironworkers | Faction | Other names "The Iron Guild", Based in Saltmere. Linked by 12 pages |
+| Ironworkers' Hall | Place | "Seat of @Ironworkers." Linked by 2 pages |
+| Iron Key | Item | Linked by Old Forge |
+| Bram Coalhand | Person | Factions: Ironworkers. "Bram runs the night shift." |
+| Bram Hollis | Person | Linked by Old Forge |
+| Saltmere | Place | Cover "Lanterns along a foggy quay." A heading "The docks", under it "@Ironworkers hold the cranes.", "The ironworkers strike at dawn." and "@The Harbormaster greets you at @Ironworkers' Hall.", a secret only the DMs read, "Velkarr the Hidden pays them.", Bree's note the party reads, "Check the lanterns at the quay.", and Corin's only-me note, "Lanterns signal smugglers." |
+| The Harbormaster | Person | The real name "Mira Vell" only the DMs read. Status Alive for the party, Dead only the DMs read. "She came from the south." Linked by 11 pages and a pin |
+| Mira's Rest | Place | Linked by Coal Pier |
+| Miranda Oakes, Will Greaves, Don Alvaro, Alice Fenn | Person | none |
 | Ser Aldríc of Vel | Person | none |
-| Zyn'tharra | Creature | none |
+| Elsbeth Moor | Person | Class: Wizard 5 |
+| Zyn'tharra, Lizard King | Creature | none |
 | Gruk the Half-Orc | Person | none |
-| Session 12: The Docks Riot | Session | Number 12. Body "The parties met at the docks riot." |
+| Session 1 to Session 60 | Session | Number 1 to 60. "Session 1: Arrival", "Session 10: The Long Road Home", "Session 12: The Docks Riot", the rest "Session 2" and on |
+| Session 12: The Docks Riot | Session | "The parties met at the docks riot." Log entries "@Bram Coalhand joined the strike.", the party's, and "Lanterns hide the smugglers signal.", only the DMs' |
 | The Session Room | Place | none |
-| Black Dragon Cult | Faction | Only the DMs. Body "The black dragon wakes beneath the hill." |
-| Tales of the Black Dragon | Lore | "A black dragon was seen over the hills." |
+| Black Dragon Cult | Faction | Only the DMs. "The black dragon wakes beneath the hill." |
+| Tales of the Black Dragon | Lore | "A black dragon was seen over the hills." and "Some say @Black Dragon Cult began it." |
 | Bree's Letter | Handout | Shared with Bree alone |
-| Break the Strike | Quest | Quest giver: Bram Coalhand |
+| Break the Strike | Quest | Quest giver: Bram Coalhand. "@Ironworkers walk out at dawn." |
 | Bree's Suspicions | Lore | Bree's own, only me: "The Ironworkers lie." |
-| Corin's Map Notes | Lore | Corin's own, only me |
+| Corin's Map Notes | Lore | Corin's own, only me: "Tunnels under the docks." |
+| Bree's Journal: Night One | Journal | Bree's, the party reads: "We saw lanterns over the water." |
+| Watch House | Place | Bree's note "The guards sleep at noon.", written while the party read the page, which then became the DMs' |
+| Harbor Map | Map | Pins: "Smugglers' cove" the party reads, one on The Harbormaster, "Hidden cache" only the DMs read, and Bree's own "My stash" |
+| Road North | Place | "An ambush waits at the ford.", "An elf guards the gate.", "The thief fled north.", "A goblin camp burns.", "A half orc guards the bridge." |
+| Places: A Gazetteer | Lore | none |
+| Old Harbor Notes | Lore | "Lanterns were cheaper then.", in the trash |
+| Anvil Street, Coal Pier, Foundry Row, Slag Heap, Union Bell, Smelter's Yard, Old Forge, Guild Ledger | Place | "@Ironworkers keep a post here." and "Ask @The Harbormaster.", with "Near @Ironworkers' Hall." on Anvil Street, "Rooms at @Mira's Rest." on Coal Pier, and "@Iron Key opens the vault." and "@Bram Hollis forges blades." on Old Forge |
+| Customs House | Place | "Ask @The Harbormaster." |
+| Filler 0 to Filler 29 | Lore | "A rumor spreads." 70 times each, 2,100 passages |
+| Gossip | Lore | A heading "The Rumor Mill" |
+| The Ironworkers, in Ironhold | Faction | "Lanterns of the other town." |
 
-**The queries.** Each row is a viewer, a query and its expected first rows, group by group, in order. The suite fails when any listed row moves, appears or goes. "None" means the group is empty, and "nothing" that every group is.
+**The queries.** Each row is a viewer, a query and its expected rows, group by group, in order, as the rules of section 5 gave them when the lane ran each query against this fixture through Appendix F's definers as the app's role. "M3 sources" are the rest of that group's M3 rows, in the order of section 5.2. The suite fails when any listed row moves, appears or goes. "Nothing" means every group is empty.
 
 | # | Viewer | Query | Expected |
 | --- | --- | --- | --- |
-| 1 | Dana | `ironworkers` | Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, Factions), Saltmere (M2, "The docks"), then the M3 sources by importance, then Saltmere's plain mention under Saltmere |
-| 2 | Dana | `iron` | Pages: Ironworkers, Ironworkers' Hall, Iron Key (P2, by importance) |
-| 3 | Dana | `iron work` | Pages: Ironworkers, Ironworkers' Hall (P2 by the joined key) |
-| 4 | Dana | `workers` | Pages: Ironworkers, Ironworkers' Hall (P5, inside a word) |
-| 5 | Dana | `ironwokers` | Pages: none. Did you mean: Ironworkers (P6) |
-| 6 | Dana | `mira` | Pages: Mira Vell (shown "Mira Vell · also The Harbormaster"), then Mira's Rest and Miranda Oakes (P2, by importance) |
-| 7 | Bree | `mira` | Pages: Mira's Rest, Miranda Oakes. Never The Harbormaster |
-| 8 | Bree | `harbormaster` | Pages: The Harbormaster (P3) |
-| 9 | Dana | `vell mira` | Pages: Mira Vell (P4) |
-| 10 | Dana | `aldric` | Pages: Ser Aldríc of Vel (P3) |
-| 11 | Dana | `zyntharra`, `zyn'tharra`, `Zyn’tharra` | Pages: Zyn'tharra (P1) for each |
-| 12 | Dana | `half orc`, `halforc`, `half-orc` | Pages: Gruk the Half-Orc (P3 or P4) for each |
-| 13 | Dana | `session 12` | Pages: Session 12: The Docks Riot (P4). Never The Session Room |
-| 14 | Dana | `the session room` | Pages: The Session Room (P1) |
-| 15 | Dana | `black dragon` | Pages: Black Dragon Cult (P2), Tales of the Black Dragon (P3). Text: none left, since both pages' passages name it and rank as their pages |
-| 16 | Bree | `black dragon` | Pages: Tales of the Black Dragon (P3). Never the Cult or its words |
-| 17 | Bree | `velkarr` | nothing, and no Did you mean |
-| 18 | Dana | `velkarr` | Text: Saltmere, the secret's passage |
-| 19 | Bree | `letter` | Pages: Bree's Letter |
-| 20 | Corin, Vic | `letter` | nothing |
-| 21 | Dana | `dead` | Pages: Mira Vell (P7, by her Status only the DMs read) |
-| 22 | Bree | `dead` | nothing |
-| 23 | Dana | `parties` | Text: Session 12: The Docks Riot ("The parties met…") |
-| 24 | Dana | `party` | Text: Session 12 by the stem |
-| 25 | Dana | `"docks riot"` | Pages: Session 12: The Docks Riot. Text: its body passage, ahead of Saltmere's "The docks" |
-| 26 | Bree | `suspicions` | Pages: Bree's Suspicions |
-| 27 | Dana, and Dana previewing Bree | `suspicions` | nothing |
-| 28 | Bree | `ironworkers` | Pages: Ironworkers. Mentioned in: Bram Coalhand, Saltmere, the party's M3 sources, Bree's Suspicions (M4). Never Velkarr's secret |
-| 29 | Dana | `npc mira` | Pages: Mira Vell (P7, by the type word) |
-| 30 | Dana | `strike` | Pages: Break the Strike (P3). Text: Saltmere's "the ironworkers strike at dawn" |
-| 31 | Dana | `bram`, open page Break the Strike | Pages: Bram Coalhand, first by nearness |
-| 32 | Dana | `harbormaster greets` against a passage "@The Harbormaster greets you" | Text: that passage. The same for Bree. `mira greets` finds it for Dana alone |
-| 33 | Dana | empty, recent [Saltmere, a page since trashed, Ironworkers] | Pages: Saltmere, Ironworkers |
+| 1 | Dana | `ironworkers` | Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, Factions), Ironworkers' Hall (M3), Saltmere (M3, its plain "the ironworkers strike" beneath), then the M3 sources: Guild Ledger, Old Forge, Smelter's Yard, Union Bell, Slag Heap, Foundry Row, Coal Pier, Anvil Street, Break the Strike. Text: none |
+| 2 | Dana | `the ironworkers` | The same as row 1, Ironworkers at P1 |
+| 3 | Bree | `ironworkers` | Row 1's rows, then Bree's Suspicions (M4). Never Velkarr's secret |
+| 4 | Dana | `iron` | Pages: Iron Key (P2), Ironworkers (P2), Ironworkers' Hall (P2). Mentioned in Iron Key: Old Forge (M3). Text: Saltmere |
+| 5 | Dana | `iron work` | Pages: Ironworkers (P2, by the joined key), Ironworkers' Hall (P2). Mentioned in Ironworkers: as row 1 |
+| 6 | Dana | `workers` | Pages: Ironworkers (P5), Ironworkers' Hall (P5), inside a word |
+| 7 | Dana | `ironwokers`, `ironwok` | Did you mean: Ironworkers, Ironworkers' Hall |
+| 8 | Dana | `ironwokers strike` | "Results for “ironworkers strike”": Text: Saltmere, Break the Strike |
+| 9 | Dana | `mira` | Pages: Mira Vell · also The Harbormaster (P2), Mira's Rest (P2), Miranda Oakes (P2). Mentioned in Mira Vell: Saltmere (M3), then the M3 sources, Harbor Map's pin last |
+| 10 | Bree | `mira`, also with The Harbormaster open | Pages: Mira's Rest (P2), Miranda Oakes (P2). Mentioned in Mira's Rest: Coal Pier (M3). Never The Harbormaster |
+| 11 | Bree, Dana | `harbormaster` | Pages: The Harbormaster (P1), shown to Dana as Mira Vell · also The Harbormaster. Mentioned in it: Saltmere (M3), then the M3 sources |
+| 12 | Dana | `vell mira` | Pages: Mira Vell · also The Harbormaster (P4). Mentioned in it: as row 11 |
+| 13 | Dana | `mira's` | Pages: Mira's Rest (P2), Mira Vell · also The Harbormaster (P4), Miranda Oakes (P4). Mentioned in Mira's Rest: Coal Pier (M3) |
+| 14 | Dana | `people: mira` | Pages: Mira Vell · also The Harbormaster (P2), Miranda Oakes (P2), a Person filter. Mentioned in Mira Vell: as row 11 |
+| 15 | Dana | `npc mira` | Pages: Mira Vell · also The Harbormaster (P6), Miranda Oakes (P6), by the type word |
+| 16 | Dana, Bree | `dead` | Dana: Pages: Mira Vell · also The Harbormaster (P6, Status: Dead). Bree: nothing |
+| 17 | Bree, Dana | `alive` | Bree: Pages: The Harbormaster (P6, Status: Alive). Dana, who reads Dead: Did you mean: Alice Fenn |
+| 18 | Dana, Bree | `harbor`, Status Dead | Dana: Pages: Mira Vell · also The Harbormaster (P2), with its Mentioned in. Bree: nothing |
+| 19 | Dana | `aldric` | Pages: Ser Aldríc of Vel (P3) |
+| 20 | Dana | `sir aldric` | "Results without 'sir'": Pages: Ser Aldríc of Vel (P3) |
+| 21 | Dana | `zyntharra`, `zyn'tharra`, `Zyn’tharra` | Pages: Zyn'tharra (P1) for each |
+| 22 | Dana | `zyntara` | Did you mean: Zyn'tharra |
+| 23 | Dana | `gruuk` | Did you mean: Gruk the Half-Orc |
+| 24 | Dana | `brem` | Nothing: 4 letters allow no typo |
+| 25 | Dana | `half orc`, `half-orc` | Pages: Gruk the Half-Orc (P3). Text: Road North |
+| 26 | Dana | `halforc` | Pages: Gruk the Half-Orc (P3) |
+| 27 | Dana | `half orc guards` | Text: Road North |
+| 28 | Dana | `session 12` | Pages: Session 12: The Docks Riot (P2). Never The Session Room |
+| 29 | Dana | `session 2` | Pages: Session 2 (P1), then Session 20 to Session 29 (P2), in number order |
+| 30 | Dana | `session 1` | Pages: Session 1: Arrival (P2), then Session 10: The Long Road Home, Session 11, Session 12: The Docks Riot, Session 13 and on (P2) |
+| 31 | Dana | `the session room` | Pages: The Session Room (P1) |
+| 32 | Dana | `bram session 12` | Text: Session 12: The Docks Riot, the entry that mentions Bram |
+| 33 | Dana | `black dragon` | Pages: Black Dragon Cult (P2), Tales of the Black Dragon (P3). Mentioned in Black Dragon Cult: Tales of the Black Dragon (M3). Text: Black Dragon Cult, Tales of the Black Dragon |
+| 34 | Bree | `black dragon` | Pages: Tales of the Black Dragon (P3). Text: Tales of the Black Dragon. Never the Cult |
+| 35 | Dana | `dragons` | Pages: Black Dragon Cult (P5), Tales of the Black Dragon (P5). Text: the same two |
+| 36 | Dana, Bree | `cult` | Dana: Pages: Black Dragon Cult (P3). Mentioned in it: Tales of the Black Dragon (M3). Bree: Text: Tales of the Black Dragon, by the label she reads there |
+| 37 | Bree, Dana | `velkarr` | Bree: nothing, and no Did you mean. Dana: Text: Saltmere, the secret's passage |
+| 38 | Bree, Corin, Vic | `letter` | Bree: Pages: Bree's Letter (P3). Corin and Vic: nothing |
+| 39 | Bree, Dana, Dana previewing Bree | `suspicions` | Bree: Pages: Bree's Suspicions (P3). The others: nothing |
+| 40 | Dana | `parties`, `party` | Text: Session 12: The Docks Riot, by the stem |
+| 41 | Dana | `"docks riot"` | Pages: Session 12: The Docks Riot (P3). Text: Session 12: The Docks Riot |
+| 42 | Dana | `docks`, `the docks` | Pages: Session 12: The Docks Riot (P3). Sections: Saltmere › The docks. Text: Session 12: The Docks Riot |
+| 43 | Dana | `saltmere docks` | Sections: Saltmere › The docks |
+| 44 | Dana | `strike` | Pages: Break the Strike (P3). Text: Saltmere, Session 12: The Docks Riot |
+| 45 | Dana | `bram`, Break the Strike open | Pages: Bram Coalhand (P2), Bram Hollis (P2). Mentioned in Bram Coalhand: Break the Strike (M1, Quest giver), Session 12: The Docks Riot (M5). Text: Bram Coalhand |
+| 46 | Dana | `bram`, Old Forge open | Pages: Bram Hollis (P2), Bram Coalhand (P2). Mentioned in Bram Hollis: Old Forge (M3). Text: Bram Coalhand |
+| 47 | Dana | `coalhand night shift` | Text: Bram Coalhand |
+| 48 | Dana, Bree | `harbormaster greets` | Text: Saltmere, "@The Harbormaster greets you" |
+| 49 | Dana | `mira greets` | Text: Saltmere |
+| 50 | Bree | `mira greets` | "Results without 'mira'": Text: Saltmere. Nothing by the real name |
+| 51 | Dana | `ambushed`, `elves`, `thieves`, `goblins` | Text: Road North for each |
+| 52 | Dana | `wizard` | Pages: Elsbeth Moor (P6, Class: Wizard 5) |
+| 53 | Dana | `king lizard` | Pages: Lizard King (P4) |
+| 54 | Dana | `alice` | Pages: Alice Fenn (P2) |
+| 55 | Dana | `will`, `don` | Pages: Will Greaves (P2), and Don Alvaro (P2) |
+| 56 | Dana | `the` | Pages: Mira Vell · also The Harbormaster (P2), Ironworkers (P2, by The Iron Guild), The Session Room (P2), then Break the Strike, Gruk the Half-Orc, Session 10: The Long Road Home, Session 12: The Docks Riot and Tales of the Black Dragon (P3). Text: none |
+| 57 | Dana | `??` | "Type a name or a few words." |
+| 58 | Dana | `places: a gazetteer` | Pages: Places: A Gazetteer (P1), no filter |
+| 59 | Dana | `iron`, the Item chip | Pages: Iron Key (P2). Mentioned in Iron Key: Old Forge (M3) |
+| 60 | Dana | `sal` | Pages: Saltmere (P2). Mentioned in Saltmere: Ironworkers (M1, Based in) |
+| 61 | Dana | `rumor` | Sections: Gossip › The Rumor Mill. Text: 29 Filler pages, the newest first, `capped` |
+| 62 | Dana | `lanterns` | Text: Saltmere (the cover and Bree's note), Session 12: The Docks Riot (the DMs' entry), Bree's Journal: Night One. Never Corin's only-me note, Old Harbor Notes or Ironhold's page |
+| 63 | Bree, Corin, Vic, Dana previewing Bree, Dana previewing the party | `lanterns` | Text: Saltmere, Bree's Journal: Night One, and for Corin his own note in Saltmere's row |
+| 64 | Bree | `guards sleep` | Text: her note, "On a page you cannot open now" |
+| 65 | Dana, Bree | `cache` | Dana: Text: Harbor Map. Bree: nothing |
+| 66 | Bree, Corin, Dana | `stash` | Bree: Text: Harbor Map. Corin and Dana: nothing |
+| 67 | Dana | empty, recent [Saltmere, Old Harbor Notes, Ironworkers] | Pages: Saltmere, Ironworkers |
 
 **Mentioned without a link** golden rows (8b): Ironworkers lists Saltmere's "the ironworkers strike" for Dana and Bree, and Bree's Suspicions for Bree alone, with **Link** for Dana on Saltmere and none for Bree there. Mira Vell lists for Dana every plain "Mira Vell" in pages she reads, and The Harbormaster lists for Bree only plain "Harbormaster" and "The Harbormaster".
 
