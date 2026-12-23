@@ -70,6 +70,7 @@ test("a closing page's save behind one refused before the route's revision check
     ["session_changed", 409, false],
     ["previewing", 400, false],
     ["page_space", 409, true],
+    ["secret_limit", 409, true],
     ["link_refused", 400, true],
   ] as const) {
     const sent: string[] = [];

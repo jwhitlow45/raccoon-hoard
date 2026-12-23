@@ -34,11 +34,12 @@ export function saveFailure(err: unknown): SaveOutcome {
  * too, or after the save route read the page's revision as the save's base
  * under the page's lock, past its applied check, and a revision only rises
  * (server/pages/body.ts, `saveBody()`): the state's bounds, a link or an
- * image refused, and the page's bytes. A refusal of the write right, the
+ * image refused, the page's bytes, and the campaign's secrets at their cap.
+ * Every code of `EDIT_FIXES` is one of these. A refusal of the write right, the
  * archive, the trash, the session or anything else the route meets before
  * that read can follow a try that was stored, so it proves nothing.
  */
-export const NOT_STORED: ReadonlySet<string> = new Set(["page_too_big", "page_space", "invalid_body", "bad_request", "link_refused", "image_refused"]);
+export const NOT_STORED: ReadonlySet<string> = new Set(["page_too_big", "page_space", "secret_limit", "invalid_body", "bad_request", "link_refused", "image_refused"]);
 
 /** Whether a save's outcome leaves open whether an earlier try of it was stored: a refusal outside `NOT_STORED`. */
 export function provesNothing(outcome: SaveOutcome): boolean {
