@@ -53,23 +53,24 @@ export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolea
 /**
  * **Sign in with {name}** on Sign in, and on Sign up for whoever may make
  * an account there (docs/design/sso.md, section 9). It stands above the
- * password form with "or with a password" between, or alone, as the one
- * primary button, while passwords are off. `from` is the page it is on,
- * which a cancelled trip comes back to, and `next` where a sign-in goes.
+ * password form with "or with a password" between, or `alone`, as the one
+ * primary button, where there is no such form, as while passwords are off.
+ * `from` is the page it is on, which a cancelled trip comes back to, and
+ * `next` where a sign-in goes.
  */
-export function SignInWithProvider({ config, sso, from, next }: { config: ServerConfig; sso: NonNullable<ServerConfig["sso"]>; from: string; next: string }) {
+export function SignInWithProvider({ config, sso, from, next, alone = !config.passwordLogin }: { config: ServerConfig; sso: NonNullable<ServerConfig["sso"]>; from: string; next: string; alone?: boolean }) {
   const trip = useTrip({ kind: "sign_in" }, sso.name, { password: config.passwordLogin, forgot: false });
   return (
     <>
       <SsoButton
-        kind={config.passwordLogin ? "secondary" : "primary"}
+        kind={alone ? "primary" : "secondary"}
         aria-busy={trip.busy || undefined}
         onClick={() => trip.go(() => signInAtProvider(from, next))}
       >
         {signInWith(sso.name)}
       </SsoButton>
       {trip.status}
-      {config.passwordLogin && <OrLine>{SSO_WORDS.orPassword}</OrLine>}
+      {!alone && <OrLine>{SSO_WORDS.orPassword}</OrLine>}
     </>
   );
 }

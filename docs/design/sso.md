@@ -191,7 +191,7 @@ Words that send a person to a password, or to **Forgot password**, show only whe
 | Where | Words |
 | --- | --- |
 | Sign in | **Sign in with {name}**, "or with a password" as the line between, then the form, whose button stays the primary one. The provider's button alone, as the primary one, when passwords are off |
-| Sign up and an invite's page | The same, when the tab holds an invite or anyone may make an account |
+| Sign up and an invite's page | The same, when the tab holds an invite or anyone may make an account. The button stands alone where nobody can sign up with a password, as without an invite on a server whose sign-up is by invite |
 | `/sso` | "Signing in with {name}...", "Linking {name}..." or "Confirming with {name}..." |
 | A link's question | "Link {label} to this account?" with the account's address, and the one the provider gives. "Someone else? Sign out at {name} first." **Link**, and **Cancel**, which goes back to the card |
 | A new person's question | "No account here is linked to {label}." **I already have an account**, and **Make a new account** with **Display name** and "It will use {email}." Then **Use another {name} account**, "Or sign out at {name} first.", and **Cancel**. When no account can be made: "To make a new one, ask whoever runs this server for an invite.", or in `closed` "This server isn't taking new accounts." With passwords off, in place of the first button: "Already have an account here? Ask whoever runs this server for a reset link." |

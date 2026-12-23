@@ -83,8 +83,8 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   if (joining) return <CampaignSignUp key={joining.key} config={config} joining={joining} onSent={setSentTo} onGone={(from) => setInviteGone(true, from)} />;
   if (unchecked) return <Notice title="Sign up" text={INVITE_WORDS.checking} waiting />;
   if (invite === null) {
-    if (!config.passwordLogin && config.sso?.newAccounts) return <ProviderSignUp config={config} next="/" />;
     if (config.passwordLogin && config.email && config.signup === "open") return <EmailForm invite={null} config={config} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
+    if (config.sso?.newAccounts) return <ProviderSignUp config={config} next="/" />;
     return <Notice title="Sign up" text={config.signup === "closed" ? WORDS.closed : WORDS.needsInvite} />;
   }
   if (checkFailed) {
@@ -110,7 +110,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   return <InviteForm key={opened} invite={invite} config={config} onGone={() => setWorks(false)} />;
 }
 
-/** Sign up while passwords are off: the provider's button, which a new person's account is made from. */
+/** Sign up where the provider's button is the only way to make an account: while passwords are off, or without an invite where only the provider makes one for anyone. */
 function ProviderSignUp({ config, next, campaign }: { config: ServerConfig; next: string; campaign?: string }) {
   if (config.sso === null) return <Notice title="Sign up" text={WORDS.passwordLoginOff} />;
   return (
@@ -119,7 +119,7 @@ function ProviderSignUp({ config, next, campaign }: { config: ServerConfig; next
         Sign up
       </h1>
       {campaign !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signUpToJoinWords(campaign)}</p>}
-      <SignInWithProvider config={config} sso={config.sso} from="/signup" next={next} />
+      <SignInWithProvider config={config} sso={config.sso} from="/signup" next={next} alone />
     </section>
   );
 }
