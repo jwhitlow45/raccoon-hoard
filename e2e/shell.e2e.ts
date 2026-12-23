@@ -354,6 +354,33 @@ describe("the index while things load", () => {
     }
   });
 
+  test("on a phone a page still loading draws no empty step in the breadcrumb, and the account's button stays at the right", async () => {
+    const phone = WIDTHS[2];
+    const odo = await newPage(home, "person", "Odo Lark");
+    const context = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await useSession(context, server, account);
+    const pageRead = await holdRequests(context, (path, method) => method === "GET" && /\/pages\/[0-9a-f-]{36}$/.test(path));
+    try {
+      const page = await context.newPage();
+      const watch = new ConsoleWatch();
+      watch.attach(page);
+      consoles.push(watch);
+      pageRead.on();
+      await page.goto(`${server.origin}${odo}`);
+      await waitFor("the page's read held", () => pageRead.held() > 0);
+      await page.getByRole("button", { name: "Menu" }).waitFor();
+      const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+      assert.equal(await crumbs.count(), 1, "the breadcrumb keeps its place");
+      assert.equal(await crumbs.locator("li, [aria-current]").count(), 0, "with no step in it");
+      const button = await page.getByRole("banner").getByRole("button").last().boundingBox();
+      assert.ok(button && button.x + button.width > phone.width - 24, `the account's button is at the right (${JSON.stringify(button)})`);
+      pageRead.release();
+      await waitFor("the page's crumb", async () => (await trail(page)) === "People / Odo Lark");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a wheel over the index that reaches its end leaves the page where it was", async () => {
     const short = { width: 1280, height: 420 };
     const context = await browser.newContext({ viewport: short, deviceScaleFactor: 2 });

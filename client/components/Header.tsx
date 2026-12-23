@@ -25,7 +25,7 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
     // The webfont can arrive after the first layout and widen the words.
     void document.fonts?.ready.then(measure);
   }, [here, look]);
-  const before = crumbs.length - 1;
+  const before = Math.max(0, crumbs.length - 1);
   return (
     <header
       style={{
@@ -75,27 +75,29 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
       */}
       <nav aria-label="Breadcrumb" style={{ flex: `1 1 min(calc(${3 * before}ch + ${before} * ${SEPARATOR} + ${hereWidth}px), 45%)`, minWidth: 0 }}>
         {/* The crumbs before the last give up their room first, so a long campaign name ends in an ellipsis and the page's own name stays whole while it fits. */}
-        <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
-          {crumbs.slice(0, -1).map((crumb, i) => (
-            <li key={i} style={crumbItem(crumb, 1_000, SEPARATOR)}>
-              <span style={crumbText}>{crumb}</span>
-              <span aria-hidden="true" style={{ flex: `0 0 ${SEPARATOR}`, textAlign: "center", whiteSpace: "nowrap" }}>
-                {"\u00a0/\u00a0"}
+        {crumbs.length > 0 && (
+          <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
+            {crumbs.slice(0, -1).map((crumb, i) => (
+              <li key={i} style={crumbItem(crumb, 1_000, SEPARATOR)}>
+                <span style={crumbText}>{crumb}</span>
+                <span aria-hidden="true" style={{ flex: `0 0 ${SEPARATOR}`, textAlign: "center", whiteSpace: "nowrap" }}>
+                  {"\u00a0/\u00a0"}
+                </span>
+              </li>
+            ))}
+            {/*
+              Shrinks only once the crumbs before it are at their least, since
+              they shrink a thousand times faster. Its basis is its words'
+              width rounded up, since a box of the words' own fractional width
+              can still draw the ellipsis.
+            */}
+            <li ref={hereRef} style={{ ...crumbText, ...crumbItem(here, 1, "0px"), display: "block", flexBasis: hereWidth > 0 ? `${hereWidth}px` : "auto" }}>
+              <span aria-current="page" style={{ color: color.text, fontWeight: weight.strong }}>
+                {here}
               </span>
             </li>
-          ))}
-          {/*
-            Shrinks only once the crumbs before it are at their least, since
-            they shrink a thousand times faster. Its basis is its words'
-            width rounded up, since a box of the words' own fractional width
-            can still draw the ellipsis.
-          */}
-          <li ref={hereRef} style={{ ...crumbText, ...crumbItem(here, 1, "0px"), display: "block", flexBasis: hereWidth > 0 ? `${hereWidth}px` : "auto" }}>
-            <span aria-current="page" style={{ color: color.text, fontWeight: weight.strong }}>
-              {here}
-            </span>
-          </li>
-        </ol>
+          </ol>
+        )}
       </nav>
       {account}
     </header>
