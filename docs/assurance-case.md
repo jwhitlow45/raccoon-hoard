@@ -94,13 +94,17 @@ sections below say how the design meets each one.
   someone you trust.
 - **A campaign's DMs are trusted with it.** Every DM of a campaign can read
   all of it apart from players' "only me" pages and notes, other DMs'
-  secrets included, and can remove any member. A DM changes nothing a
-  player wrote beyond adding secrets and DM-only fields to a Character
-  page shared with the DMs, but can take a player's shared page or note
-  down into its owner's trash, where only its owner and the DMs see it and
-  its owner can restore it as "only me". A member who
-  leaves or is removed loses their "only me" pages in that campaign 30 days
-  later unless they rejoin, or sooner when a DM frees their seat.
+  secrets included, and can remove any member. Of what a player wrote, a
+  DM writes the text of a page or note the party can edit, as every party
+  editor does, renames a page in it through an alias, adds secrets and
+  DM-only fields to a Character page shared with the DMs, and can take a
+  shared page or note down into its owner's trash, where only its owner
+  and the DMs see it. A DM never deletes it: its owner restores it as "only
+  me" or deletes it, a DM can restore it, and otherwise it goes with the
+  trash after 30 days. A member who leaves or is removed loses their "only
+  me" pages in that campaign 30 days later unless they rejoin, or sooner
+  when a DM frees their seat, and what they shared passes to the
+  campaign's DMs then.
 - **What a device received stays on it.** Narrowing an audience hides the
   content from then on, but cannot take back what a player already read,
   copied or saved. A party page's history keeps what the party could read at
@@ -187,7 +191,7 @@ the integrity of the releases people install.
 | A former or suspended member | Keep what their device received, retry old IDs, links and tokens | Nothing in that campaign |
 | A Viewer | Read what the party reads, and inspect and replay their own traffic | What the party reads |
 | A player | Everything a Viewer can, plus write notes, edit party pages and pick their notes' audiences | What their audiences allow |
-| A DM | Everything in their own campaign except players' "only me" pages and notes. Of what players wrote, only secrets on a Character page and taking it down into its owner's trash | Their own campaign only |
+| A DM | Everything in their own campaign except players' "only me" pages and notes. Of what players wrote, only the text of what the party can edit, renaming through an alias, secrets on a Character page, and taking it down into its owner's trash | Their own campaign only |
 | A share link holder | Read one campaign's public view | That view only |
 | An API token holder (a RaccoonVTT server) | Read stat blocks and portraits from one campaign | Those, read only |
 | A hostile file or document | Arrive as an upload, an image URL, a campaign import, pasted HTML or Markdown, a co-editing update or a D&D Beyond character | Nothing |
