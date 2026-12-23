@@ -180,6 +180,12 @@ function keptHalt(outcome: SaveOutcome | null, stopped: Halt | null): Halt {
   return stopped ?? { kind: "refused", code: "not_saved", detail: {} };
 }
 
+/** Why the editor stopped as the page turned read only over words not saved: what the server refuses their save with. */
+function turnedHalt(readOnly: ReadOnlyWhy | null): Halt {
+  const code = readOnly === "trashed" ? "page_in_trash" : readOnly === "archived" ? "campaign_archived" : readOnly === "read_only" ? "read_only" : "not_saved";
+  return { kind: "refused", code, detail: {} };
+}
+
 /** Whether this device keeps unsaved edits of the page in its copy, beside text kept in the tab. */
 function copyHeld(pageId: string): boolean {
   const account = accountId();
@@ -374,6 +380,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The page's lock, held while this tab edits it (D-261202-27).
   useEffect(() => {
     if (!canEdit) {
+      // The page turned read only over words typed here, whose last save is only now on its way. The editor stops over
+      // them at once, before any answer, so they stay the text on screen with the line that says why.
+      const left = sessionRef.current;
+      if (left !== null && !left.settled() && stoppedRef.current === null) {
+        keptBase.current = left.storedRevision();
+        setStoppedKept(left.view().copy !== "unkept");
+        setStopped(turnedHalt(readOnly));
+      }
       setMode("read");
       return;
     }
@@ -804,7 +818,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       );
   }
 
-  // A page shown read only with a copy kept on this device shows the copy's text, and says why it waits.
+  // The body on screen is picked here alone. Words typed here that nobody stored come first: while the editor is
+  // stopped over them it is never made again, whatever the page turned into, since a new editor would open on an older
+  // body, and **Copy my text** and **Keep my version** would give that one. After them, a page shown read only with a
+  // copy kept on this device shows the copy's text, and says why it waits. Else the page's own body shows.
   const readOnlyCopy = mode === "read" && stopped === null ? readCopyEdits : null;
   const readOnlyBody = readOnlyCopy === null ? null : copyBody(readOnlyCopy);
   // A page moved to the trash while it was written says who moved it, and offers Restore page, which the reader may use (Appendix G).

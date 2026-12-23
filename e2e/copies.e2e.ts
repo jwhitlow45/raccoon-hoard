@@ -157,6 +157,11 @@ async function adopted(page: Page): Promise<void> {
   await waitFor("the epoch", async () => (await kept(page)).epoch || null);
 }
 
+/** The tab shown again, which makes the open page read itself again. */
+async function shownAgain(page: Page): Promise<void> {
+  await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+}
+
 /** Moves within the app, as a link does, so what the tab holds in memory stays. */
 async function goWithin(page: Page, to: string): Promise<void> {
   await page.evaluate((to) => {
@@ -446,6 +451,131 @@ describe("unsaved edits kept on the device", () => {
       await waitFor("the stored page", async () => (await editorOf(page).getByText("Before the change.").count()) === 0 || null);
       assert.equal(await page.getByText(words).count(), 0);
     } finally {
+      await context.close();
+    }
+  });
+
+  /**
+   * A page Bree has open with "Typed before the trash." in it and in this
+   * device's copy, none of it sent, as the page's next read finds it in the
+   * trash. The tab's clock is held between the copy's write, 300 ms after
+   * the typing, and the save, due after a second, so the read always lands
+   * between them.
+   */
+  async function trashedOverTyping(context: BrowserContext, account: TestAccount, path: string, pageId: string): Promise<Page> {
+    const page = await context.newPage();
+    const watch = new ConsoleWatch();
+    watch.attach(page);
+    consoles.push(watch);
+    await page.clock.install();
+    await page.goto(server.origin + path);
+    await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+    await adopted(page);
+    await page.clock.pauseAt(Date.now() + 60_000);
+    const saves: string[] = [];
+    page.on("request", (req) => void (req.url().endsWith("/body") && saves.push(req.url())));
+    await editorOf(page).click();
+    await page.keyboard.type("Typed before the trash.");
+    await page.clock.runFor(400);
+    await waitFor("the copy", () => copyHolds(page, "Typed before the trash."));
+    assert.deepEqual(saves, [], "no save went yet");
+    await db.query("update pages set trashed_at = now(), trashed_by = (select id from users where email = $2) where id = $1", [pageId, account.email]);
+    await shownAgain(page);
+    await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
+    // Past the closing editor's wait for its last save, whose answer once took the words from the screen.
+    await page.clock.runFor(11_000);
+    await page.clock.resume();
+    return page;
+  }
+
+  /** That the words show, read only, and that **Copy my text** copies them. */
+  async function wordsToCopy(page: Page, words: string): Promise<void> {
+    assert.equal((await editorOf(page).innerText()).trim(), words);
+    assert.equal(await editorOf(page).getAttribute("contenteditable"), "false");
+    assert.equal(await status(page), "Not saved");
+    await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { writeText(text: string): Promise<void> } } }).navigator.clipboard.writeText("before"));
+    await page.getByRole("button", { name: "Copy my text" }).click();
+    await page.getByText("Your text is copied.", { exact: false }).waitFor();
+    const copied = await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText());
+    assert.equal(copied.trim(), words);
+  }
+
+  test("words typed and in this device's copy, not yet sent as the page's read finds it in the trash, stay on screen and in Copy my text, also after leaving the page, and Restore page saves them", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Under it");
+    const path = `/c/${campaign.id}/pages/${made.id}`;
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await trashedOverTyping(context, dm, path, made.id);
+      await wordsToCopy(page, "Typed before the trash.");
+      await layoutOk(page, LAPTOP, "trashed-over-typing");
+      await goWithin(page, `/c/${campaign.id}`);
+      await waitFor("the page closed", async () => (await editorOf(page).count()) === 0 || null);
+      await goWithin(page, path);
+      await editorOf(page).waitFor();
+      await wordsToCopy(page, "Typed before the trash.");
+      await page.getByRole("button", { name: "Restore page" }).click();
+      await waitFor("the words stored", async () => (await storedText(made.id)).text.includes("Typed before the trash.") || null);
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+      assert.equal((await editorOf(page).innerText()).trim(), "Typed before the trash.");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("once another tab of this device restored the page and saved those words, this tab shows them as Saved and offers no Keep my version", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Under it");
+    const path = `/c/${campaign.id}/pages/${made.id}`;
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await trashedOverTyping(context, dm, path, made.id);
+      const other = await openPage(context, path);
+      await other.getByRole("button", { name: "Restore page" }).click();
+      await waitFor("the words stored", async () => (await storedText(made.id)).text.includes("Typed before the trash.") || null);
+      await waitFor("the other tab's Saved", async () => (await status(other)) === "Saved" || null);
+      const { rev } = await storedText(made.id);
+      await other.close();
+      await shownAgain(page);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+      assert.equal(await page.getByRole("button", { name: "Keep my version" }).count(), 0);
+      assert.equal((await editorOf(page).innerText()).trim(), "Typed before the trash.");
+      assert.equal((await storedText(made.id)).rev, rev, "nothing went again");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("once another device restored the page and wrote on it, Keep my version keeps the words typed here", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const other = await signedUpAccount(server, { email: newAddress("esk"), displayName: "Esk" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(campaign.id, other.email, "dm");
+    const made = await newPage(dm, campaign.id, "lore", "Under it");
+    const path = `/c/${campaign.id}/pages/${made.id}`;
+    const context = await newContext(LAPTOP, dm);
+    const elsewhere = await newContext(LAPTOP, other);
+    try {
+      const page = await trashedOverTyping(context, dm, path, made.id);
+      const theirs = await openPage(elsewhere, path);
+      assert.equal((await editorOf(theirs).innerText()).trim(), "", "the words are on the first device alone");
+      await theirs.getByRole("button", { name: "Restore" }).first().click();
+      await theirs.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await editorOf(theirs).click();
+      await theirs.keyboard.type("Written elsewhere.");
+      await waitFor("the other device's words", async () => (await storedText(made.id)).text.includes("Written elsewhere.") || null);
+      await shownAgain(page);
+      await page.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor();
+      assert.equal((await editorOf(page).innerText()).trim(), "Typed before the trash.");
+      await page.getByRole("button", { name: "Keep my version" }).click();
+      await waitFor("the words stored", async () => (await storedText(made.id)).text.includes("Typed before the trash.") || null);
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+      assert.equal((await editorOf(page).innerText()).trim(), "Typed before the trash.");
+    } finally {
+      await elsewhere.close();
       await context.close();
     }
   });

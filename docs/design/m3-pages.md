@@ -737,6 +737,11 @@ The owner tried milestone 3's preview in a laptop browser and found "the scrolli
 - **Section 12 rows.** Device copies adds an editor closed while it waits for this tab's own send, with the next editor waiting for the same send, and an editor that opens while **Discard my changes** holds the page, each under the lock manager with a browser's timing.
 - **Files:** `client/editor/pageLock.ts`, `client/editor/deviceCopy.ts` and `client/editor/pageLock.test.ts`. No server or schema change.
 
+### After milestone 3: words and titles on their way as a page turns read only or closes
+
+- **Words typed stay on screen as the page turns read only under them.** A page's read could find it in the trash after this device's copy took the words and before their first save went. The editor was then made again twice, for the copy's text and, once the last save was refused, for the body as the page was opened, so the words left the screen and **Copy my text** copied the older body until a reload. With the page restored and saved from another tab, **Keep my version** put that older body over the words. The rule now: text a person typed and nobody stored is what the screen shows and what **Copy my text** copies, whatever the page turns into, until it is stored, discarded or left. `PageEditor.tsx` picks the body in one place, which asks for such text first, and the editor counts as stopped over it from the moment the page turns read only, not from the refusal after it. Rejected: a case for the trash alone, since every other way a page can turn read only under an open editor would need its own.
+- **Section 12 rows.** Device copies adds words in the copy and not yet sent as the page's read finds it in the trash, under a held clock: on screen, in **Copy my text**, after leaving the page and after **Restore page**, with another tab of the device restoring it first, and with another device restoring it and writing on it (`e2e/copies.e2e.ts`).
+
 ## Appendix A. Measured numbers
 
 Measured on 2026-12-02. The first four use Node 26 on the design machine, which the build checks again on Node 24, the app's runtime. The probes from "TipTap on the server" on use Node 24.21.0 and Postgres 17.11.
