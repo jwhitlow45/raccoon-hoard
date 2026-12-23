@@ -5,7 +5,7 @@ import type pg from "pg";
 import type { RawData, WebSocket } from "ws";
 import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Role } from "#shared/campaigns.ts";
-import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, SERVER_PING_MS } from "#shared/live/limits.ts";
+import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, RECEIVED_BYTES, SERVER_PING_MS } from "#shared/live/limits.ts";
 import { ClientMessage } from "#shared/live/messages.ts";
 import { clientIp } from "../auth/clientIp.ts";
 import { ipKey } from "../auth/ipKey.ts";
@@ -225,7 +225,12 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // Compression stays off: a frame compressed with others' text beside a
     // reader's own would let its size tell what it holds, and each socket's
     // compressor would cost memory the budget does not hold.
-    options: { maxPayload: MAX_FRAME_BYTES, perMessageDeflate: false },
+    //
+    // ws keeps each fragment of an unfinished message as a view into the
+    // network read it came in, so a message may come in one fragment only,
+    // and a frame in at most 64 reads. The byte bound in `open` is the
+    // first line, these the second (D-261223-103).
+    options: { maxPayload: MAX_FRAME_BYTES, maxFragments: 1, maxBufferedChunks: 64, perMessageDeflate: false },
     errorHandler(error, socket, request) {
       request.log.warn({ err: error }, "websocket error");
       // ws closes a socket itself for a frame it refuses, `1009` past the
@@ -345,8 +350,32 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       s.role = role;
     };
 
+    // Bytes received since the last whole message, counted as they arrive,
+    // before ws reads them, so no fragment or control frame resets the
+    // count, and cut past the bound (D-261223-103). A whole message sets it
+    // to what ws holds behind it, which counts toward the next.
+    const connection = req.raw.socket;
+    let received = 0;
+    const counted = (chunk: Buffer) => {
+      received += chunk.length;
+      if (received <= RECEIVED_BYTES || s.closing) return;
+      log.warn({ ...ids(), bytes: received }, "socket received too much");
+      s.closedWith = CLOSE.tooBig;
+      cut(s);
+    };
+    connection.prependListener("data", counted);
+    ws.once("close", () => connection.removeListener("data", counted));
+
+    // Pings and pongs count in the frame rate as messages do, until the
+    // socket closes. Fragments raise no event, so `maxFragments` holds them.
+    const control = () => {
+      if (!s.closing && s.frames.accept(now()) === "abuse") abuse("frames");
+    };
+    ws.on("ping", control);
+
     ws.on("message", (data: RawData, isBinary: boolean) => {
       try {
+        received = readAhead(ws);
         // Every frame is counted before it is read, those of a closing socket too.
         const verdict = s.frames.accept(now());
         if (verdict === "abuse") return abuse("frames");
@@ -383,6 +412,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
 
     ws.on("pong", () => {
       s.alive = true;
+      control();
     });
 
     ws.on("close", (code: number) => {
@@ -421,6 +451,17 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   };
 
   return () => void route();
+}
+
+/**
+ * The bytes ws holds that no whole message has used yet. ws does not say,
+ * so this reads its receiver's own count, and fails loudly once a version
+ * of ws no longer keeps it, since the byte bound would then count nothing.
+ */
+function readAhead(ws: WebSocket): number {
+  const held = (ws as unknown as { _receiver?: { _bufferedBytes?: unknown } })._receiver?._bufferedBytes;
+  if (typeof held !== "number") throw new Error("ws keeps no _receiver._bufferedBytes: the received-bytes bound cannot count");
+  return held;
 }
 
 function textOf(data: RawData): string {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import type { AddressInfo } from "node:net";
+import { randomBytes, randomUUID } from "node:crypto";
+import type { AddressInfo, Socket } from "node:net";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -128,8 +128,69 @@ describe("violations close 4003", () => {
   }
 });
 
+/** A frame as a client sends it, masked: a whole one, or with `fin` false the first or a later fragment of a message. */
+function frame(opcode: number, payload: Buffer, fin = true): Buffer {
+  const mask = randomBytes(4);
+  const head = payload.length < 126 ? Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | payload.length]) : Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
+  const body = Buffer.from(payload);
+  for (let i = 0; i < body.length; i++) body[i] = body[i]! ^ mask[i % 4]!;
+  return Buffer.concat([head, mask, body]);
+}
+
+/** The client's own connection, to write frames ws would not send. */
+function rawOf(s: TestSocket): Socket {
+  return (s.ws as unknown as { _socket: Socket })._socket;
+}
+
+const TEXT = 0x1;
+const CONTINUATION = 0x0;
+const PONG = 0xa;
+
+describe("received bytes", () => {
+  test("past 8 KiB received since the last whole message the socket is cut, whatever frames carry them: a one-byte fragment, then pongs", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    clock += 60_000;
+    // About 64 KiB of pongs, each one a whole frame and none a message.
+    const pongs = Buffer.concat(Array.from({ length: 500 }, () => frame(PONG, Buffer.alloc(125, 0x70))));
+    rawOf(s).write(Buffer.concat([frame(TEXT, Buffer.from("x"), false), pongs]));
+    const closed = await Promise.race([s.closed, new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000))]);
+    assert.ok(closed, "the socket is cut");
+    await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
+    assert.equal(log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!.code, CLOSE.tooBig);
+  });
+
+  test("whole messages pass however many, and a message's second fragment closes 1008, ws's own", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    clock += 60_000;
+    for (let i = 0; i < 20; i++) s.send({ t: "ping" });
+    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length === 20);
+    rawOf(s).write(frame(TEXT, Buffer.from('{"t":'), false));
+    await quiet();
+    assert.equal(s.ws.readyState, WebSocket.OPEN, "one fragment is no violation");
+    rawOf(s).write(frame(CONTINUATION, Buffer.from('"pi'), false));
+    assert.equal((await s.closed).code, CLOSE.policy);
+  });
+
+  test("pings and pongs count in the frame rate: past the burst, a message after them is dropped unread", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    // hello took one of the 200. The clock stands still, so nothing refills.
+    // Fewer pings than ws's own cap on pongs it owes, past which it ends the socket itself.
+    for (let i = 0; i < 40; i++) s.ws.ping();
+    for (let i = 0; i < 159; i++) s.ws.pong();
+    s.send("{garbage past the budget, never parsed");
+    await quiet();
+    assert.equal(s.ws.readyState, WebSocket.OPEN, "the dropped garbage closed nothing");
+    clock += 1_000;
+    s.send("{garbage read");
+    assert.equal((await s.closed).code, CLOSE.violation);
+  });
+});
+
 describe("frames", () => {
-  test("a frame past 1 MiB closes 1009, and one of exactly 1 MiB is read", async () => {
+  test(`a frame past ${MAX_FRAME_BYTES} bytes closes 1009, and one of exactly that many is read`, async () => {
     const atBound = await opened();
     await atBound.s.hello(atBound.dm);
     // A JSON string of exactly the bound, which the union then refuses: read, so 4003, not 1009.

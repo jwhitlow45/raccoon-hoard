@@ -15,8 +15,20 @@ export function livePath(campaignId: string): string {
 /** Sockets a session, an address (an IPv6 /64) and the server may hold, and the accounts that may hold floors (section 7). */
 export const SOCKET_CAPS = { perSession: 8, perAddress: 16, total: 400, floorAccounts: 400 } as const;
 
-/** The largest frame the server reads, ws's `maxPayload`. A larger one closes the socket `1009`. */
-export const MAX_FRAME_BYTES = 1024 * 1024;
+/**
+ * The largest frame the server reads, ws's `maxPayload`. A larger one
+ * closes the socket `1009`. This commit's messages, `hello` and `ping`,
+ * are under 300 bytes: the commit that adds edits raises it, and
+ * `RECEIVED_BYTES` and ws's `maxBufferedChunks` with it (D-261223-103).
+ */
+export const MAX_FRAME_BYTES = 4 * 1024;
+
+/**
+ * Bytes a socket may receive since its last whole message, read-ahead
+ * included, before it is cut: twice the largest frame. So fragments, and
+ * pongs between them, cannot keep network reads past it (D-261223-103).
+ */
+export const RECEIVED_BYTES = 2 * MAX_FRAME_BYTES;
 
 /** How long a socket has to send `hello` after the upgrade before it closes `4003`. */
 export const HELLO_MS = 10_000;
@@ -58,7 +70,9 @@ export const CLOSE_GRACE_MS = 2_000;
 export const CLOSE = {
   /** The tab left the campaign or closed. */
   normal: 1000,
-  /** A frame past `MAX_FRAME_BYTES`, which ws closes itself. */
+  /** ws's own, for a message in more than one fragment or a frame in too many network reads. */
+  policy: 1008,
+  /** A frame past `MAX_FRAME_BYTES`, which ws closes itself. In the log, also a socket cut past `RECEIVED_BYTES`, which the client reads as `1006`. */
   tooBig: 1009,
   /** An error inside the server. */
   internal: 1011,
