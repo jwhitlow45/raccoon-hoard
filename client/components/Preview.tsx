@@ -9,6 +9,7 @@ import { color, font, gap, leading, radius, space, touch, weight } from "../lib/
 import { useNarrow } from "../lib/useNarrow.ts";
 import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
+import { PageNews } from "./PageColumn.tsx";
 
 /*
  * **Preview as**'s screens (docs/design/m4-audiences.md, sections 5.4 and
@@ -179,9 +180,5 @@ function row(lit: boolean): CSSProperties {
 
 /** The line over the DM's view once the server ended a preview, as when its Player left, until the page moves. */
 export function PreviewEnded({ words, narrow }: { words: string; narrow: boolean }) {
-  return (
-    <p role="status" style={{ ...muted, color: color.text, margin: narrow ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0` }}>
-      {words}
-    </p>
-  );
+  return <PageNews narrow={narrow}>{words}</PageNews>;
 }

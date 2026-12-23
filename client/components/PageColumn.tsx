@@ -75,9 +75,27 @@ export const titleStyle: CSSProperties = {
   ...breaksAnywhere,
 };
 
-/** A card over a page that asks for something first, as wide as a form and at the page's own edge. `narrow` is null inside a column that already has its place. */
+/** The place of what stands over a page, as wide as a form and at the page's own edge. */
+function useOverPage(narrow: boolean): { frame: CSSProperties; widest: number | undefined } {
+  const { frame, widest } = usePlace(narrow, "form");
+  return { frame: { ...frame, padding: narrow ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0` }, widest };
+}
+
+/** A line over a page that says what just happened. */
+export function PageNews({ narrow, children }: { narrow: boolean; children: ReactNode }) {
+  const { frame, widest } = useOverPage(narrow);
+  return (
+    <div style={frame}>
+      <p role="status" style={{ margin: 0, flex: "1 1 0", maxWidth: widest, lineHeight: leading.body, ...breaksAnywhere }}>
+        {children}
+      </p>
+    </div>
+  );
+}
+
+/** A card over a page that asks for something first. `narrow` is null inside a column that already has its place. */
 export function Banner({ label, narrow, children }: { label: string; narrow: boolean | null; children: ReactNode }) {
-  const { frame, widest } = usePlace(narrow ?? true, "form");
+  const { frame, widest } = useOverPage(narrow ?? true);
   const card = (
     <section
       aria-label={label}
@@ -87,5 +105,5 @@ export function Banner({ label, narrow, children }: { label: string; narrow: boo
     </section>
   );
   if (narrow === null) return <div style={{ display: "flex" }}>{card}</div>;
-  return <div style={{ ...frame, padding: narrow ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0` }}>{card}</div>;
+  return <div style={frame}>{card}</div>;
 }

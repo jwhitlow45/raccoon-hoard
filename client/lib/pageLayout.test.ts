@@ -12,7 +12,7 @@ const CLIENT = fileURLToPath(new URL("..", import.meta.url));
 const BEFORE_SIGN_IN = ["Confirm.tsx", "Forgot.tsx", "Join.tsx", "Reset.tsx", "SignIn.tsx", "SignUp.tsx", "Welcome.tsx"];
 
 /** What draws a whole page, or a card over one, outside client/pages. */
-const PAGE_PARTS = ["App.tsx", "components/ArchivedBanner.tsx", "components/CampaignHome.tsx", "components/ConfirmBanner.tsx", "components/DayOne.tsx", "components/SignOutFailed.tsx", "components/SignedOutShell.tsx"];
+const PAGE_PARTS = ["App.tsx", "components/ArchivedBanner.tsx", "components/CampaignHome.tsx", "components/ConfirmBanner.tsx", "components/DayOne.tsx", "components/Preview.tsx", "components/SignOutFailed.tsx", "components/SignedOutShell.tsx"];
 
 const WIDTHS = new Set(["width", "minWidth", "maxWidth", "inlineSize", "minInlineSize", "maxInlineSize"]);
 
@@ -59,6 +59,11 @@ test("every page a signed-in person opens stands in the shared column", () => {
   const without = pages.filter((f) => !read(`pages/${f}`).includes("<PageColumn "));
   assert.deepEqual(without, []);
   assert.match(read("App.tsx"), /<PageColumn [^>]*>\s*<Join /);
+});
+
+test("the line of an ended preview takes its place from the shared column", () => {
+  const source = read("components/Preview.tsx");
+  assert.match(source.slice(source.indexOf("export function PreviewEnded")), /<PageNews /);
 });
 
 test("the scan reads a width as a number, in a string and on either side of a condition, and leaves small marks, shares and the theme's own", () => {
