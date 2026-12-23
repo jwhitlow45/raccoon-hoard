@@ -9,7 +9,7 @@ import { layout, touch } from "./theme.ts";
 const CLIENT = fileURLToPath(new URL("..", import.meta.url));
 
 /** Drawn by SignedOutShell, whose one column is the page's width. Join is drawn by it too, and in App's PageColumn once signed in. */
-const BEFORE_SIGN_IN = ["Confirm.tsx", "Forgot.tsx", "Join.tsx", "Reset.tsx", "SignIn.tsx", "SignUp.tsx", "Welcome.tsx"];
+const BEFORE_SIGN_IN = ["Confirm.tsx", "Forgot.tsx", "Join.tsx", "Reset.tsx", "SignIn.tsx", "SignUp.tsx", "Sso.tsx", "Welcome.tsx"];
 
 /** What draws a whole page, or a card over one, outside client/pages. */
 const PAGE_PARTS = ["App.tsx", "components/ArchivedBanner.tsx", "components/CampaignHome.tsx", "components/ConfirmBanner.tsx", "components/DayOne.tsx", "components/Preview.tsx", "components/SignOutFailed.tsx", "components/SignedOutShell.tsx"];

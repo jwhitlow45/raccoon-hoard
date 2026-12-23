@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { FinishSignUpBody, type Account, type LinkInfo } from "#shared/accounts.ts";
+import { FinishSignUpBody, type Account, type LinkInfo, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, linkAlone, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
@@ -25,11 +25,23 @@ const TITLE = "Finish signing up";
  * account**, which signs this device in. A link asked for from a campaign
  * invite names the campaign above the form, and the account joins it as
  * it is made, so the page then opens the campaign
- * (docs/design/m2-campaigns.md, section 5.3).
+ * (docs/design/m2-campaigns.md, section 5.3). A link mailed before the
+ * server turned passwords off sets none, so the page says so.
  */
-export function Welcome({ account }: { account: Account | null }) {
-  const { state, retry, settle } = useLinkCheck("signup", account === null);
+export function Welcome({ config, account }: { config: ServerConfig; account: Account | null }) {
+  const { state, retry, settle } = useLinkCheck("signup", account === null && config.passwordLogin);
   if (account) return <SignedInAlready title={TITLE} account={account} />;
+  if (!config.passwordLogin) {
+    return (
+      <Notice title={TITLE} text={WORDS.passwordLoginOff}>
+        <NoticeActions>
+          <Link href="/signin" style={linkAlone}>
+            Back to Sign in
+          </Link>
+        </NoticeActions>
+      </Notice>
+    );
+  }
   return <LinkPage state={state} retry={retry} settle={settle} />;
 }
 

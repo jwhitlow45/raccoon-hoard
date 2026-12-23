@@ -4,6 +4,7 @@ import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, emailInput, linkAlone, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
+import { SignInWithProvider } from "../components/SsoButton.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, signUpToJoinWords, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, inviteWorks, signUpByEmail, signUpWithInvite } from "../lib/api.ts";
@@ -34,6 +35,11 @@ import { color, leading, space } from "../lib/theme.ts";
  * lib/heldInvite.ts, never read as a sign-up invite: the page names the
  * campaign, and the account joins it as it is made. A campaign invite link
  * that reaches it without a preview goes back to Join, which checks it.
+ *
+ * On a server with single sign-on **Sign in with {name}** stands above
+ * each form, for whoever holds an invite or needs none, and takes the
+ * invite along. While passwords are off it is all the page has
+ * (docs/design/sso.md, section 9).
  */
 export function SignUp({ config, account }: { config: ServerConfig; account: Account | null }) {
   const secret = useLinkSecret();
@@ -77,7 +83,8 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   if (joining) return <CampaignSignUp key={joining.key} config={config} joining={joining} onSent={setSentTo} onGone={(from) => setInviteGone(true, from)} />;
   if (unchecked) return <Notice title="Sign up" text={INVITE_WORDS.checking} waiting />;
   if (invite === null) {
-    if (config.email && config.signup === "open") return <EmailForm invite={null} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
+    if (!config.passwordLogin && config.sso?.newAccounts) return <ProviderSignUp config={config} next="/" />;
+    if (config.passwordLogin && config.email && config.signup === "open") return <EmailForm invite={null} config={config} siteKey={config.turnstileSiteKey} onGone={() => setWorks(false)} onSent={setSentTo} />;
     return <Notice title="Sign up" text={config.signup === "closed" ? WORDS.closed : WORDS.needsInvite} />;
   }
   if (checkFailed) {
@@ -97,9 +104,24 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   }
   if (works === false) return <Notice title="Sign up" text={WORDS.inviteGone} />;
   if (works === null) return <Notice title="Sign up" text="Checking your invite…" waiting />;
+  if (!config.passwordLogin) return <ProviderSignUp config={config} next="/" />;
   // Keyed by the invite link's opening, so an invite opened in the tab, the same one again included, gets a form of its own, not one still waiting for the last opening's answer.
-  if (config.email) return <EmailForm key={opened} invite={invite} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
-  return <InviteForm key={opened} invite={invite} onGone={() => setWorks(false)} />;
+  if (config.email) return <EmailForm key={opened} invite={invite} config={config} siteKey={null} onGone={() => setWorks(false)} onSent={setSentTo} />;
+  return <InviteForm key={opened} invite={invite} config={config} onGone={() => setWorks(false)} />;
+}
+
+/** Sign up while passwords are off: the provider's button, which a new person's account is made from. */
+function ProviderSignUp({ config, next, campaign }: { config: ServerConfig; next: string; campaign?: string }) {
+  if (config.sso === null) return <Notice title="Sign up" text={WORDS.passwordLoginOff} />;
+  return (
+    <section aria-labelledby="sign-up-title" style={card()}>
+      <h1 id="sign-up-title" style={pageHeading}>
+        Sign up
+      </h1>
+      {campaign !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signUpToJoinWords(campaign)}</p>}
+      <SignInWithProvider config={config} sso={config.sso} from="/signup" next={next} />
+    </section>
+  );
 }
 
 /**
@@ -108,7 +130,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
  * same too, and the email says the rest. `siteKey` is Turnstile's, for
  * open sign-up without an invite on a server that has it, else null.
  */
-function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null; siteKey: string | null; onGone: () => void; onSent: (email: string, from: LinkSecret | null) => void }) {
+function EmailForm({ invite, config, siteKey, onGone, onSent }: { invite: string | null; config: ServerConfig; siteKey: string | null; onGone: () => void; onSent: (email: string, from: LinkSecret | null) => void }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -204,6 +226,7 @@ function EmailForm({ invite, siteKey, onGone, onSent }: { invite: string | null;
       <h1 id="sign-up-title" style={pageHeading}>
         Sign up
       </h1>
+      {config.sso !== null && (invite !== null || config.sso.newAccounts) && <SignInWithProvider config={config} sso={config.sso} from="/signup" next="/" />}
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         {challenged && (
@@ -238,7 +261,7 @@ function emailError(err: unknown): FormError {
   }
 }
 
-function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) {
+function InviteForm({ invite, config, onGone }: { invite: string; config: ServerConfig; onGone: () => void }) {
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -289,6 +312,7 @@ function InviteForm({ invite, onGone }: { invite: string; onGone: () => void }) 
       <h1 id="sign-up-title" style={pageHeading}>
         Sign up
       </h1>
+      {config.sso !== null && <SignInWithProvider config={config} sso={config.sso} from="/signup" next="/" />}
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
@@ -355,6 +379,7 @@ function CampaignSignUp({ config, joining, onSent, onGone }: { config: ServerCon
     </NoticeActions>
   );
   if (config.signup === "closed" || closed) return <Notice title="Sign up" text={INVITE_WORDS.closed}>{signIn}</Notice>;
+  if (!config.passwordLogin) return <ProviderSignUp config={config} next="/join" campaign={joining.preview.campaign.name} />;
   return (
     <CampaignForm
       config={config}
@@ -491,6 +516,7 @@ function CampaignForm({
         Sign up
       </h1>
       <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signUpToJoinWords(name)}</p>
+      {config.sso !== null && <SignInWithProvider config={config} sso={config.sso} from="/signup" next="/join" />}
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         {!config.email && (

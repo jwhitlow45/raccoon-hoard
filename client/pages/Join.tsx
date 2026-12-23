@@ -240,6 +240,8 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
     </div>
   );
   const status = <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />;
+  // With passwords off Sign in and Sign up are the same one button, and the trip asks a new person what they want.
+  const signInOnly = config.signup === "closed" || !config.passwordLogin;
   const keepOnLeave = (e: MouseEvent) => {
     if (plainClick(e)) leavingToReturn = true;
   };
@@ -290,12 +292,12 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
           <>
             {config.signup === "closed" && <p style={muted}>{INVITE_WORDS.closed}</p>}
             <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-              {config.signup !== "closed" && (
+              {!signInOnly && (
                 <Link href="/signup" onClick={keepOnLeave} style={primaryLink}>
                   Sign up to join
                 </Link>
               )}
-              <Link href={signInPath("/join")} onClick={keepOnLeave} style={config.signup === "closed" ? primaryLink : { ...linkTarget, padding: `0 ${space(2)}px` }}>
+              <Link href={signInPath("/join")} onClick={keepOnLeave} style={signInOnly ? primaryLink : { ...linkTarget, padding: `0 ${space(2)}px` }}>
                 Sign in to join
               </Link>
             </div>

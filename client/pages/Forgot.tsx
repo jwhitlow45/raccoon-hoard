@@ -7,6 +7,7 @@ import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, forgotPassword } from "../lib/api.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { SSO_WORDS } from "../lib/ssoWords.ts";
 import { space } from "../lib/theme.ts";
 
 const TITLE = "Forgot password";
@@ -17,10 +18,11 @@ const TITLE = "Forgot password";
  * account uses the address, since the server answers the same, and an
  * email goes only to an address with an account. A server without email
  * says to ask the person who runs it, who prints a link with the admin
- * command.
+ * command, and so does one that takes no password.
  */
 export function Forgot({ config }: { config: ServerConfig }) {
   const [sent, setSent] = useState(false);
+  if (!config.passwordLogin) return <Notice title={TITLE} text={`${WORDS.passwordLoginOff} ${SSO_WORDS.askForReset}`} />;
   if (!config.email) return <Notice title={TITLE} text={WORDS.noEmail} />;
   if (sent) {
     return (

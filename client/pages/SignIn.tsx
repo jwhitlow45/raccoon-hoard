@@ -3,12 +3,14 @@ import { SignInBody, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
 import { card, emailInput, type FormError, linkTarget, linkTargetPull, muted, pageHeading, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { SignInWithProvider } from "../components/SsoButton.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, PASSWORD_REASONS, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, signIn } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
 import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { signInPath } from "../lib/router.ts";
 import { signedIn, signInTicket } from "../lib/session.ts";
 import { clearSignInHint, signInHint } from "../lib/signInHint.ts";
 import { color, space } from "../lib/theme.ts";
@@ -24,8 +26,32 @@ import { color, space } from "../lib/theme.ts";
  * When the server asks for the Turnstile check for the typed address
  * (section 4.3, step 3), the page shows it, says why and sends the sign-in
  * again once the check gives a token (lib/challenge.ts).
+ *
+ * On a server with single sign-on **Sign in with {name}** stands above the
+ * form, or alone while passwords are off (docs/design/sso.md, section 9).
  */
 export function SignIn({ next, config }: { next: string; config: ServerConfig }) {
+  if (config.passwordLogin || config.sso === null) return <PasswordSignIn next={next} config={config} />;
+  return <ProviderSignIn next={next} config={config} sso={config.sso} />;
+}
+
+function ProviderSignIn({ next, config, sso }: { next: string; config: ServerConfig; sso: NonNullable<ServerConfig["sso"]> }) {
+  const [hint] = useState(signInHint);
+  useEffect(clearSignInHint, []);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useOutcomeFocus(statusRef, hint !== null);
+  return (
+    <section aria-labelledby="sign-in-title" style={card()}>
+      <h1 id="sign-in-title" style={pageHeading}>
+        Sign in
+      </h1>
+      <StatusLine message={hint?.notice ?? null} drawn={hint !== null} tone="info" statusRef={statusRef} />
+      <SignInWithProvider config={config} sso={sso} from={signInPath(next)} next={next} />
+    </section>
+  );
+}
+
+function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }) {
   // Read in the first render and dropped after it, so a later visit starts plain.
   const [hint] = useState(signInHint);
   useEffect(clearSignInHint, []);
@@ -118,6 +144,7 @@ export function SignIn({ next, config }: { next: string; config: ServerConfig })
       <h1 id="sign-in-title" style={pageHeading}>
         Sign in
       </h1>
+      {config.sso !== null && <SignInWithProvider config={config} sso={config.sso} from={signInPath(next)} next={next} />}
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         <TextField id="password" label="Password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />

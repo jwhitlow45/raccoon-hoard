@@ -1,15 +1,17 @@
 import { useRef, useState, type FormEvent } from "react";
-import { ResetBody, type Account, type LinkInfo } from "#shared/accounts.ts";
+import { ResetBody, type Account, type LinkInfo, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, linkAlone, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, linkAlone, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
-import { commonWords, passwordSavedElsewhere, passwordWords, PASSWORD_REASONS, WORDS } from "../lib/accountWords.ts";
+import { commonWords, passwordSavedElsewhere, passwordWords, PASSWORD_REASONS, signOutToReset, WORDS } from "../lib/accountWords.ts";
 import { ApiError, resetPassword } from "../lib/api.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, type LinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
-import { sessionGeneration, signedOut } from "../lib/session.ts";
+import { sessionGeneration, signedIn, signedOut, signInTicket } from "../lib/session.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
+import { leaveAccountNotice } from "../lib/ssoTrip.ts";
+import { canForgot, resetUnlinks, SSO_WORDS } from "../lib/ssoWords.ts";
 import { space } from "../lib/theme.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { refused, useLinkCheck, type LinkState } from "../lib/useLinkCheck.ts";
@@ -25,8 +27,13 @@ const TITLE = "Reset password";
  * (D-261129-24). A device signed in to another account stays signed in,
  * so the page says the password was saved in place, with **Sign out** to
  * go on to Sign in, and leaves nothing for a later Sign in until then.
+ *
+ * While passwords are off only the owner's link works, and it signs this
+ * device in, so one signed in to another account signs out first, and the
+ * page goes on to the Account page, whose card links the provider
+ * (docs/design/sso.md, section 3.4).
  */
-export function Reset({ account }: { account: Account | null }) {
+export function Reset({ config, account }: { config: ServerConfig; account: Account | null }) {
   const { state, retry, settle } = useLinkCheck("reset", true);
   // The address whose password this device saved while signed in to another account.
   const [savedFor, setSavedFor] = useLinkOutcome<string>();
@@ -55,9 +62,11 @@ export function Reset({ account }: { account: Account | null }) {
         </Notice>
       );
     case "ok":
+      if (!config.passwordLogin && account && account.email !== state.info.email) return <SignedInAlready title={TITLE} account={account} text={signOutToReset(state.info.email, account)} />;
       // Keyed by the link's opening, so a link opened in the tab, the same one again included, gets a form of its own, not one still waiting for the last opening's answer.
-      return <ResetForm key={state.opened} token={state.token} info={state.info} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
+      return <ResetForm key={state.opened} token={state.token} info={state.info} provider={config.sso?.name ?? null} account={account} settle={settle} onSavedElsewhere={setSavedFor} />;
     default:
+      if (!canForgot(config)) return <Notice title={TITLE} text={`${WORDS.resetLinkGone} ${SSO_WORDS.askForReset}`} />;
       return (
         <Notice title={TITLE} text={WORDS.resetLinkGone}>
           <NoticeActions>
@@ -73,12 +82,14 @@ export function Reset({ account }: { account: Account | null }) {
 function ResetForm({
   token,
   info,
+  provider,
   account,
   settle,
   onSavedElsewhere,
 }: {
   token: string;
   info: LinkInfo;
+  provider: string | null;
   account: Account | null;
   settle: (next: LinkState) => void;
   onSavedElsewhere: (email: string, from: LinkSecret | null) => void;
@@ -102,8 +113,22 @@ function ResetForm({
     setError(null);
     const since = sessionGeneration();
     const link = linkSecret();
+    const ticket = signInTicket();
     try {
-      await resetPassword(token, password);
+      const now = await resetPassword(token, password);
+      if (now !== null) {
+        // The answer signed this device in, whatever link is open now.
+        signedIn(now, ticket);
+        if (!linkStillOpen(link)) {
+          setBusy(false);
+          return;
+        }
+        forgetLinkSecret();
+        outcomeReplacesControl();
+        leaveAccountNotice({ card: "sso", outcome: "back" });
+        navigate("/account", { replace: true });
+        return;
+      }
       // Every session of the account ended, this device's too when it was
       // signed in to it, whether or not another link has opened since.
       if (account?.email === info.email) signedOut(since);
@@ -141,6 +166,7 @@ function ResetForm({
       </h1>
       {/* The field below cannot wrap a long address, so it shows here in full too. */}
       <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
+      {info.linked && provider !== null && <p style={{ ...muted, ...breaksAnywhere }}>{resetUnlinks(provider)}</p>}
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" type="email" autoComplete="username" readOnly value={info.email} />
         <NewPasswordField id="password" label="New password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />

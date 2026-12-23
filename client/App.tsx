@@ -39,6 +39,7 @@ import { PageView } from "./pages/PageView.tsx";
 import { Reset } from "./pages/Reset.tsx";
 import { SignIn } from "./pages/SignIn.tsx";
 import { SignUp } from "./pages/SignUp.tsx";
+import { Sso } from "./pages/Sso.tsx";
 import { Trash } from "./pages/Trash.tsx";
 import { Welcome } from "./pages/Welcome.tsx";
 import { WhoKnows } from "./pages/WhoKnows.tsx";
@@ -116,11 +117,13 @@ export function App() {
     route.name === "signUp" ? (
       <SignUp config={session.config} account={account} />
     ) : route.name === "welcome" ? (
-      <Welcome account={account} />
+      <Welcome config={session.config} account={account} />
     ) : route.name === "forgot" ? (
       <Forgot config={session.config} />
     ) : route.name === "reset" ? (
-      <Reset account={account} />
+      <Reset config={session.config} account={account} />
+    ) : route.name === "sso" ? (
+      <Sso config={session.config} account={account} />
     ) : route.name === "confirm" ? (
       <Confirm account={account} />
     ) : null;
@@ -163,7 +166,7 @@ export function App() {
     case "newCampaign":
       return outside(["Your campaigns", "New campaign"], (narrow) => <NewCampaign narrow={narrow} />);
     case "account":
-      return outside(["Account"], (narrow) => <Account account={account} narrow={narrow} email={session.config.email} />);
+      return outside(["Account"], (narrow) => <Account account={account} narrow={narrow} config={session.config} />);
     case "join":
       return outside(["Your campaigns", "Join a campaign"], (narrow) => (
         <PageColumn narrow={narrow} width="form">

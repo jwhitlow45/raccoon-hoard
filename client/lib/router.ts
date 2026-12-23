@@ -17,6 +17,8 @@ export type Route =
   | { name: "reset" }
   | { name: "confirm" }
   | { name: "forgot" }
+  /** Where the sign-in provider sends the browser back, to finish or to answer a question (docs/design/sso.md). */
+  | { name: "sso" }
   /** Join, where a campaign invite's link opens, or its code is typed. */
   | { name: "join" }
   | { name: "account" }
@@ -42,7 +44,7 @@ const CAMPAIGN_PATH = /^\/c\/([^/]+)(?:\/([^/]+))?$/;
 const PAGE_PATH = /^\/c\/([^/]+)\/pages\/([^/]+)$/;
 
 /** The routes a signed-out device sees as they are. Every other one shows Sign in first. */
-const SIGNED_OUT = new Set<Route["name"]>(["signIn", "signUp", "welcome", "reset", "confirm", "forgot", "join"]);
+const SIGNED_OUT = new Set<Route["name"]>(["signIn", "signUp", "welcome", "reset", "confirm", "forgot", "sso", "join"]);
 
 export function parseRoute(pathname: string, search: string): Route {
   const path = pathname.replace(/\/+$/, "") || "/";
@@ -53,6 +55,7 @@ export function parseRoute(pathname: string, search: string): Route {
   if (path === "/forgot") return { name: "forgot" };
   if (path === "/reset") return { name: "reset" };
   if (path === "/confirm") return { name: "confirm" };
+  if (path === "/sso") return { name: "sso" };
   if (path === "/join") return { name: "join" };
   if (path === "/account") return { name: "account" };
   if (path === "/campaigns") return { name: "campaigns" };

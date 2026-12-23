@@ -1,0 +1,323 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { DisplayName, type Account, type ServerConfig } from "#shared/accounts.ts";
+import { Button } from "../components/Button.tsx";
+import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { Link } from "../components/Link.tsx";
+import { Notice, NoticeActions } from "../components/Notice.tsx";
+import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
+import { useTurnstile } from "../components/Turnstile.tsx";
+import { commonWords, fullAtSignUpWords, signUpSlowedWords, signUpToJoinWords, WORDS } from "../lib/accountWords.ts";
+import { ApiError } from "../lib/api.ts";
+import { checkRefusal, checkSend } from "../lib/challenge.ts";
+import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
+import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { signInPath } from "../lib/router.ts";
+import { leaveSignInHint } from "../lib/signInHint.ts";
+import { closeQuestion, finishTrip, linkPerson, makeAccount, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
+import { againWords, finishingWords, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, orSignOutAt, signInToLink, signInWith, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
+import { color, leading, space } from "../lib/theme.ts";
+
+type Asking = Extract<SsoView, { status: "asking" }>;
+
+/**
+ * `/sso`, where the sign-in provider sends the browser back
+ * (docs/design/sso.md, sections 3 and 9). It hands what the provider sent
+ * to the server, and goes on: into the app, back to the Account page, or
+ * to a question. Whoever nobody here is linked to is asked before an
+ * account is made, and a link before it is saved, since a shared
+ * browser's provider answers for whoever is signed in there. Opened with
+ * nothing to finish and nothing to ask, it says so.
+ */
+export function Sso({ config, account }: { config: ServerConfig; account: Account | null }) {
+  const view = useSsoView();
+  useEffect(() => {
+    if (view.status === "returned") void finishTrip();
+  }, [view.status]);
+  const name = config.sso?.name ?? "the sign-in provider";
+  if (view.status === "returned" || view.status === "finishing") return <Notice title={signInWith(name)} text={finishingWords(view.trip.what, name)} waiting />;
+  if (view.status === "asking") {
+    if (view.asks.kind === "ask_new") return <NewPerson key={view.asks.state} config={config} name={name} view={view} />;
+    // Another account signed in here since is not the one the question is about, and the server would refuse its answer.
+    if (account !== null && account.id === view.trip.question?.account) return <LinkPerson key={view.asks.state} name={name} account={account} view={view} />;
+  }
+  return <Over config={config} name={name} view={view} account={account} />;
+}
+
+/** A trip that is over with nothing to show for it: why, and the way to begin another. */
+function Over({ config, name, view, account }: { config: ServerConfig; name: string; view: SsoView; account: Account | null }) {
+  const failed = view.status === "failed" ? view : null;
+  const what = failed?.trip.what ?? { kind: "sign_in" as const };
+  const trip = useTrip(what, name, { password: config.passwordLogin, forgot: false });
+  const taken = failed?.error instanceof ApiError && failed.error.code === "sso_email_taken" && failed.email !== null ? failed.email : null;
+  const text = taken !== null ? takenWords(taken, name, config.passwordLogin) : failed ? tripError(failed.error, what, name, { password: config.passwordLogin, forgot: false }) : SSO_WORDS.expired;
+  // A link's or a confirm's trip starts again from its card, and somebody signed in has nothing to sign in to.
+  const again = config.sso !== null && taken === null && (failed?.resend != null || (account === null && what.kind === "sign_in"));
+  return (
+    <Notice title={signInWith(name)} text={text} tone="info">
+      {trip.status}
+      <NoticeActions>
+        {again && (
+          <Button kind="primary" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
+            Try again
+          </Button>
+        )}
+        {account !== null ? (
+          <Link href={what.kind === "sign_in" ? "/" : "/account"} style={linkTarget}>
+            {what.kind === "sign_in" ? "Back to Home" : "Back to Account"}
+          </Link>
+        ) : (
+          <Link href={taken !== null ? linkAfter(failed?.trip.next ?? "/") : (failed?.trip.from ?? "/signin")} onClick={() => taken !== null && config.passwordLogin && leaveSignInHint({ email: taken, notice: signInToLink(name) })} style={linkTarget}>
+            {failed?.trip.from.startsWith("/signup") && taken === null ? "Back to Sign up" : "Back to Sign in"}
+          </Link>
+        )}
+      </NoticeActions>
+    </Notice>
+  );
+}
+
+/** Sign in, then where the person was going, with an invite they opened among them, or else the Account page, whose card links the provider. */
+function linkAfter(next: string): string {
+  return signInPath(next === "/" ? "/account" : next);
+}
+
+/**
+ * The question for a person nobody here is linked to (D-261223-508): they
+ * may have an account already, want a new one, or be somebody else. **Make
+ * a new account** shows to whoever could make one without the provider,
+ * and only with an address the provider calls verified.
+ */
+function NewPerson({ config, name, view }: { config: ServerConfig; name: string; view: Asking }) {
+  const { asks, trip } = view;
+  const another = useTrip({ kind: "sign_in" }, name, { password: config.passwordLogin, forgot: false });
+  const [making, setMaking] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useOutcomeFocus(titleRef);
+  const { invite } = trip;
+  // One that ended while the question waited is gone from the trip, and its form may be too, so the page says why here.
+  const [had] = useState(invite);
+  const inviteEnded = had !== null && invite === null ? inviteEndedWords(had) : null;
+  const allowed = invite?.kind === "signup" || (invite?.kind === "campaign" && config.signup !== "closed") || config.sso?.newAccounts === true;
+  const busy = making || another.busy;
+  return (
+    <section aria-labelledby="sso-title" style={card()}>
+      <h1 id="sso-title" ref={titleRef} tabIndex={-1} style={{ ...pageHeading, ...breaksAnywhere, outline: "none" }}>
+        {signInWith(name)}
+      </h1>
+      {asks.again && <p role="status" style={{ ...words, color: color.text }}>{againWords(asks.label, name)}</p>}
+      <p style={words}>{nobodyWords(asks.label)}</p>
+      {config.passwordLogin ? (
+        <Button
+          onClick={() => {
+            if (busy) return;
+            leaveSignInHint({ email: "", notice: signInToLink(name) });
+            closeQuestion(linkAfter(trip.next));
+          }}
+          style={{ alignSelf: "flex-start" }}
+        >
+          {SSO_WORDS.haveAccount}
+        </Button>
+      ) : (
+        <p style={words}>{LINK_BY_OWNER}</p>
+      )}
+      {!allowed ? (
+        <p role="status" style={words}>
+          {inviteEnded ?? (config.signup === "closed" ? WORDS.closed : SSO_WORDS.needsInvite)}
+        </p>
+      ) : asks.email === null ? (
+        <p style={words}>{notVerifiedWords(name)}</p>
+      ) : (
+        <NewAccount config={config} view={view} inviteEnded={inviteEnded} email={asks.email} suggested={asks.kind === "ask_new" ? asks.name : ""} blocked={another.busy} onBusy={setMaking} />
+      )}
+      <OrLine>or</OrLine>
+      <div style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
+        <SsoButton aria-busy={another.busy || undefined} onClick={() => !making && another.go(useAnotherPerson)}>
+          {useAnother(name)}
+        </SsoButton>
+        <p style={{ ...muted, ...breaksAnywhere }}>{orSignOutAt(name)}</p>
+        {another.status}
+      </div>
+      <Button onClick={() => !busy && closeQuestion()} style={{ alignSelf: "flex-start" }}>
+        Cancel
+      </Button>
+    </section>
+  );
+}
+
+const words = { margin: 0, lineHeight: leading.body, ...breaksAnywhere } as const;
+
+/**
+ * **Make a new account**: the display name other members will see, with the
+ * provider's suggested, and the address the account gets. A campaign
+ * invite's code may ask for Cloudflare's check, as on Sign up.
+ */
+function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBusy }: { config: ServerConfig; view: Asking; inviteEnded: string | null; email: string; suggested: string; blocked: boolean; onBusy: (busy: boolean) => void }) {
+  const { invite } = view.trip;
+  const joining = invite?.kind === "campaign" ? invite : null;
+  const [displayName, setDisplayName] = useState(suggested);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  const [challenged, setChallenged] = useState(false);
+  const [pending, setPending] = useState(false);
+  // Moves focus to the check's words once they show, as on Sign up.
+  const [asked, setAsked] = useState(0);
+  const checkRef = useRef<HTMLParagraphElement>(null);
+  const turnstile = useTurnstile(joining !== null && "code" in joining.by ? config.turnstileSiteKey : null, checkRef);
+  useEffect(() => {
+    if (asked > 0) checkRef.current?.focus();
+  }, [asked]);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useFocusOnError(error, { displayName: nameRef }, statusRef);
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || blocked) return;
+    if (!DisplayName.safeParse(displayName).success) {
+      setPending(false);
+      setError({ field: "displayName", text: WORDS.badName });
+      return;
+    }
+    go();
+  }
+
+  function go() {
+    const action = checkSend(challenged, turnstile);
+    setPending(false);
+    if (action.kind === "send") void send(action.turnstileToken);
+    else if (action.kind === "wait") {
+      setError(null);
+      setPending(true);
+    } else setError({ field: null, text: WORDS.checkUnavailable });
+  }
+
+  async function send(turnstileToken: string | undefined) {
+    setBusy(true);
+    onBusy(true);
+    setError(null);
+    try {
+      await makeAccount(displayName, turnstileToken);
+    } catch (err) {
+      const refusal = checkRefusal(err);
+      if (refusal) {
+        setChallenged(true);
+        setPending(refusal.resend);
+        if (refusal.error) setError({ field: null, text: refusal.error });
+        else setAsked((n) => n + 1);
+      } else if (err instanceof ApiError && err.code === "invite_gone") setError(null);
+      else setError(newAccountError(err, joining?.preview.campaign.name ?? null));
+    } finally {
+      setBusy(false);
+      onBusy(false);
+      // A token works once, so every answer gets a fresh check.
+      if (turnstileToken) turnstile.reset();
+    }
+  }
+
+  // The check usually solves itself in a second or two, so a press that waited for it goes on by itself.
+  useEffect(() => {
+    if (pending && !busy && checkSend(challenged, turnstile).kind !== "wait") go();
+  }, [pending, busy, challenged, turnstile.token, turnstile.failed]);
+
+  return (
+    <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
+      {joining !== null && <p style={words}>{signUpToJoinWords(joining.preview.campaign.name)}</p>}
+      {inviteEnded !== null && (
+        <p role="status" style={{ ...words, color: color.dangerText }}>
+          {inviteEnded}
+        </p>
+      )}
+      <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
+      <p style={{ ...muted, ...breaksAnywhere }}>{willUse(email)}</p>
+      {challenged && (
+        <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
+          <p ref={checkRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none" }}>
+            {INVITE_WORDS.checkCode}
+          </p>
+          {turnstile.widget}
+        </div>
+      )}
+      <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
+      <Button kind="primary" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
+        Make a new account
+      </Button>
+    </form>
+  );
+}
+
+function inviteEndedWords(invite: NonNullable<Asking["trip"]["invite"]>): string {
+  if (invite.kind === "signup") return WORDS.inviteGone;
+  return "code" in invite.by ? INVITE_WORDS.codeGone : INVITE_WORDS.linkGone;
+}
+
+/** The refusals that leave the question for another try: sign-up's own, in its words (SignUp.tsx). */
+function newAccountError(err: unknown, campaign: string | null): FormError {
+  if (!(err instanceof ApiError)) return { field: null, text: commonWords(err) };
+  switch (err.code) {
+    case "campaign_full":
+      return { field: null, text: fullAtSignUpWords(campaign ?? "", err) };
+    case "invalid_body":
+      return { field: "displayName", text: WORDS.badName };
+    case "signup_closed":
+      return { field: null, text: WORDS.closed };
+    case "rate_limited": {
+      const { limit } = err.detail;
+      const joins = limit === "invite:ip" || limit === "invite:site" || limit === "join:ip" || limit === "join:campaign";
+      return { field: null, text: joins ? joinSlowedWords(err) : signUpSlowedWords(limit, err.retryAfter) };
+    }
+    default:
+      return { field: null, text: commonWords(err) };
+  }
+}
+
+/** The question before a link is saved: whom the provider named, for the account on this device. */
+function LinkPerson({ name, account, view }: { name: string; account: Account; view: Asking }) {
+  const { asks } = view;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useOutcomeFocus(titleRef);
+  useFocusOnError(error, {}, statusRef);
+
+  async function link() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await linkPerson();
+    } catch (err) {
+      setError({ field: null, text: tripError(err, { kind: "link" }, name, { password: false, forgot: false }) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-labelledby="sso-title" style={card()}>
+      <h1 id="sso-title" ref={titleRef} tabIndex={-1} style={{ ...pageHeading, ...breaksAnywhere, outline: "none" }}>
+        {linkQuestion(asks.label)}
+      </h1>
+      <dl style={{ margin: 0, display: "flex", flexDirection: "column", gap: space(3) }}>
+        <Address of="This account" email={account.email} />
+        {asks.email !== null && <Address of={`On ${name}`} email={asks.email} />}
+      </dl>
+      <p style={{ ...muted, ...breaksAnywhere }}>{someoneElse(name)}</p>
+      <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} />
+      <NoticeActions>
+        <Button kind="primary" aria-busy={busy || undefined} onClick={() => void link()}>
+          Link
+        </Button>
+        <Button onClick={() => !busy && closeQuestion()}>Cancel</Button>
+      </NoticeActions>
+    </section>
+  );
+}
+
+function Address({ of, email }: { of: string; email: string }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: space(1), ...breaksAnywhere }}>
+      <dt style={{ color: color.textMuted }}>{of}</dt>
+      <dd style={{ margin: 0 }}>{email}</dd>
+    </div>
+  );
+}

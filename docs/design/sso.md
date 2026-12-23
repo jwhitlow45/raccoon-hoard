@@ -83,9 +83,9 @@ So a link to the callback made by somebody else reaches a page whose browser has
 - The row's issuer must still be the setting's.
 - The row is deleted in the transaction that acts on it, after the account's lock where there is one. So a refusal that can pass, such as a spent budget or an ended invite, leaves the question for another try. **Cancel** uses it up, and so does an address that an account here already has. Cancel may be sent again, and answers `204` whether it found the question or not, since the question is gone either way. That `204` does not say that nothing was made: a yes from another tab may have come first.
 
-The page keeps the trip's `state` and the question's words in `sessionStorage`, with the invite, the campaign it is for and the path to return to, until the question is answered, cancelled or 10 minutes old. So a reload, or a tab the phone dropped, shows the question again, still with **Make a new account**. With neither those nor a return to finish, `/sso` shows the words of `sso_expired`. It never stays on "Signing in with {name}...".
+The page keeps the trip's `state` and the question's words in `sessionStorage`, with the invite, the campaign it is for and the path to return to, until the question is answered, cancelled or 10 minutes old. So a reload, or a tab the phone dropped, shows the question again, still with **Make a new account**. **Use another {name} account** drops the stored `state` and words as it leaves, and keeps the label and address the question named, to compare with the next. Otherwise Back from the provider would show a question whose answer always expires. With neither a question nor a return to finish, `/sso` shows the words of `sso_expired`. It never stays on "Signing in with {name}...".
 
-**Where the person ends up.** `sessionStorage` holds the path to return to, and a campaign invite or a sign-up invite the tab held, since the full-page trip drops the app's memory (D-261223-509). The app takes it out as it loads, unless a question waits, drops it when it is over 10 minutes old, and passes the path through `safeNext()`. With nothing there, a sign-in goes to Campaigns, and a link or a confirm to Account.
+**Where the person ends up.** `sessionStorage` holds the path to return to, and a campaign invite or a sign-up invite the tab held, since the full-page trip drops the app's memory (D-261223-509). The app takes it out as it loads, unless a question waits, drops it when it is over 10 minutes old, and passes the path through `safeNext()`. Only an invite that is spent, or has ended, is dropped with a question. When a question ends without spending it, by **I already have an account**, **Cancel**, or an account that another tab made meanwhile, the tab holds the invite and goes on to the path as after any trip. With nothing there, a sign-in goes to Campaigns, and a link or a confirm to Account.
 
 ### 3.1 Signing in, and making an account
 
@@ -225,6 +225,8 @@ The tests bring their own provider, which signs real tokens and can lie in each 
 ## 11. Commits
 
 1. The protocol and the test provider. 2. The tables. 3. The settings and egress. 4. Signing in, the question and accounts made with the provider. 5. Linking, unlinking, resets and the notices. 6. Confirming with the provider. 7. Passwords off, and the owner's commands. 8. The screens. 9. operations.md, FEATURES.md and the assurance case, with As built.
+
+operations.md says what each common provider sends and does: whether it sends `auth_time`, how it counts `max_age`, and that at Authelia before 4.38.16 and Pocket ID 2.6 **Use another {name} account** alone fails.
 
 ## 12. Decisions
 

@@ -1,0 +1,75 @@
+import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import type { ServerConfig } from "#shared/accounts.ts";
+import { signInAtProvider, type TripFor } from "../lib/ssoTrip.ts";
+import { signInWith, SSO_WORDS, tripError, type Ways } from "../lib/ssoWords.ts";
+import { color, font, leading, space } from "../lib/theme.ts";
+import { Button } from "./Button.tsx";
+import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
+
+/**
+ * A button whose words hold the sign-in provider's name, which the owner
+ * chose and which may be 40 characters long. So it alone among buttons may
+ * wrap on a narrow screen (docs/design/ux-pass.md, rule 11), since no
+ * shorter word would name the provider.
+ */
+export function SsoButton({ style, ...rest }: ComponentProps<typeof Button>) {
+  return <Button {...rest} style={{ alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, flex: "0 1 auto", padding: `${space(2.5)}px ${space(4)}px`, whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "left", lineHeight: leading.tight, ...style }} />;
+}
+
+/** "or with a password", between two ways to do the same thing. */
+export function OrLine({ children }: { children: ReactNode }) {
+  const line = <span aria-hidden="true" style={{ flex: "1 1 0", minWidth: space(4), height: 1, background: color.border }} />;
+  return (
+    <p style={{ margin: 0, display: "flex", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
+      {line}
+      <span style={{ minWidth: 0 }}>{children}</span>
+      {line}
+    </p>
+  );
+}
+
+/**
+ * A press that leaves for the provider. It stays busy while the browser
+ * goes, and a refusal shows in the status line beside the button, unless
+ * `own` says the page words that one itself.
+ */
+export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<FormError | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useFocusOnError(error, {}, statusRef);
+  function go(leave: () => Promise<void>, own: (err: unknown) => boolean = () => false) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    leave().catch((err: unknown) => {
+      setBusy(false);
+      if (!own(err)) setError({ field: null, text: tripError(err, what, name, ways) });
+    });
+  }
+  return { busy, go, statusRef, status: <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} /> };
+}
+
+/**
+ * **Sign in with {name}** on Sign in, and on Sign up for whoever may make
+ * an account there (docs/design/sso.md, section 9). It stands above the
+ * password form with "or with a password" between, or alone, as the one
+ * primary button, while passwords are off. `from` is the page it is on,
+ * which a cancelled trip comes back to, and `next` where a sign-in goes.
+ */
+export function SignInWithProvider({ config, sso, from, next }: { config: ServerConfig; sso: NonNullable<ServerConfig["sso"]>; from: string; next: string }) {
+  const trip = useTrip({ kind: "sign_in" }, sso.name, { password: config.passwordLogin, forgot: false });
+  return (
+    <>
+      <SsoButton
+        kind={config.passwordLogin ? "secondary" : "primary"}
+        aria-busy={trip.busy || undefined}
+        onClick={() => trip.go(() => signInAtProvider(from, next))}
+      >
+        {signInWith(sso.name)}
+      </SsoButton>
+      {trip.status}
+      {config.passwordLogin && <OrLine>{SSO_WORDS.orPassword}</OrLine>}
+    </>
+  );
+}
