@@ -5,10 +5,11 @@
  *
  * Copied from RaccoonVTT's client/components/Tooltip.tsx at commit
  * 282963d130ec: TipStage, TipTimer and placeTip, with their timings. Left
- * out are its CSS zoom, which Hoard does not use, and `addsWords`, since a
- * bar button's tip says its name and nothing more. `placeBeside` is
- * Hoard's own, for a phone's bar, whose tip must not cover the text being
- * written above or below it.
+ * out are its CSS zoom, since useTooltip.tsx hands these the sizes in the
+ * app's own pixels (client/lib/scale.ts), and `addsWords`, since a bar
+ * button's tip says its name and nothing more. `placeBeside` is Hoard's
+ * own, for a phone's bar, whose tip must not cover the text being written
+ * above or below it.
  */
 
 /** Hover waits this long, so a pointer passing along the bar shows nothing. */

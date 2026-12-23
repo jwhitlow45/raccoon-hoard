@@ -1,4 +1,5 @@
 import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
+import { inLayout, safeArea, screenHeight, screenWidth } from "../lib/scale.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
@@ -113,7 +114,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
         p.dx = dx;
         const dialog = e.currentTarget;
         dialog.style.transition = "none";
-        dialog.style.transform = `translateX(${pullOffset(dx)}px)`;
+        dialog.style.transform = `translateX(${inLayout(pullOffset(dx))}px)`;
         dialog.style.setProperty(SHOWN, String(Math.max(0, 1 + pullOffset(dx) / dialog.getBoundingClientRect().width)));
       }}
       onPointerUp={(e) => end(e, false)}
@@ -124,9 +125,9 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
         borderWidth: "0 1px 0 0",
         borderStyle: "solid",
         borderColor: color.border,
-        width: "min(320px, 88vw)",
+        width: `min(320px, ${screenWidth(88)})`,
         maxWidth: "none",
-        height: "100dvh",
+        height: screenHeight(100),
         maxHeight: "none",
         background: color.surface,
         color: color.text,
@@ -135,7 +136,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
         overscrollBehavior: "contain",
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: space(2), minHeight: "100%", boxSizing: "border-box", padding: `${space(3)}px ${space(2.5)}px calc(${space(4)}px + env(safe-area-inset-bottom, 0px))` }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: space(2), minHeight: "100%", boxSizing: "border-box", padding: `${space(3)}px ${space(2.5)}px calc(${space(4)}px + ${safeArea("bottom")})` }}>
         <button
           type="button"
           onClick={dismiss}

@@ -36,7 +36,7 @@ export function PageColumn({ narrow, width = "list", as: Column = "div", aside, 
   const between = space(7);
   const own = layout.asideWidth;
   // All or nothing: the whole row while the frame is too small for both, else the aside's own width.
-  const asideBasis = asideFrom === undefined ? `${own}px` : `clamp(${own}px, calc((${asideFrom + between + own}px - 100%) * 999), 100%)`;
+  const asideBasis = asideFrom === undefined ? `${own}px` : `clamp(min(${own}px, 100%), calc((${asideFrom + between + own}px - 100%) * 999), 100%)`;
   return (
     <div style={{ ...frame, alignItems: "flex-start", flexWrap: asideFrom === undefined ? "nowrap" : "wrap", gap: between, padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
       <Column style={{ boxSizing: "border-box", flex: `1 1 min(${asideFrom ?? 0}px, 100%)`, minWidth: 0, maxWidth: widest, display: "flex", flexDirection: "column", gap: gap.between }}>{children}</Column>

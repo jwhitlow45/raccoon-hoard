@@ -4,9 +4,11 @@ import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { useCopies } from "../lib/device.ts";
 import { navigate } from "../lib/navigation.ts";
+import { inLayout, screenWidth } from "../lib/scale.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { breaksAnywhere } from "./Form.tsx";
+import { FIRST_TO_SHRINK } from "./Header.tsx";
 import { Link } from "./Link.tsx";
 import { SignOutStep } from "./SignOutStep.tsx";
 
@@ -52,7 +54,7 @@ export function AccountMenu({ account }: { account: Account }) {
   /** Below the button, its right edge on the button's, at least 12 px inside the window. */
   function placeUnderButton() {
     const box = button.current?.getBoundingClientRect();
-    if (box) setPlace({ top: box.bottom + window.scrollY + space(1.5), right: Math.max(space(3), document.documentElement.clientWidth - box.right) });
+    if (box) setPlace({ top: inLayout(box.bottom + window.scrollY) + space(1.5), right: Math.max(space(3), inLayout(document.documentElement.clientWidth - box.right)) });
   }
 
   useEffect(() => {
@@ -147,7 +149,7 @@ export function AccountMenu({ account }: { account: Account }) {
         aria-label={`Account: ${account.displayName}`}
         style={{
           cursor: "pointer",
-          flex: "0 1 auto",
+          flex: `0 ${FIRST_TO_SHRINK} auto`,
           minWidth: touch,
           maxWidth: "40%",
           minHeight: touch,
@@ -177,7 +179,7 @@ export function AccountMenu({ account }: { account: Account }) {
               top: place.top,
               right: place.right,
               zIndex: 10,
-              width: `min(280px, calc(100vw - ${space(6)}px))`,
+              width: `min(280px, calc(${screenWidth(100)} - ${space(6)}px))`,
               boxSizing: "border-box",
               padding: space(2),
               borderRadius: radius.md,
@@ -214,7 +216,8 @@ export function AccountMenu({ account }: { account: Account }) {
               </p>
             )}
           </div>,
-          document.body,
+          // Last in the app's root, which gives it the interface's size.
+          document.getElementById("root") ?? document.body,
         )}
     </>
   );

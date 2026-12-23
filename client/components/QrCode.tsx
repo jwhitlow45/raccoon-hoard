@@ -25,7 +25,7 @@ export function QrCode(props: { value: string; size?: number; label: string }) {
   }, [props.value]);
   const size = props.size ?? 200;
   return (
-    <svg role="img" aria-label={props.label} width={size} height={size} viewBox={`0 0 ${modules} ${modules}`} shapeRendering="crispEdges" style={{ display: "block", borderRadius: radius.sm }}>
+    <svg role="img" aria-label={props.label} width={size} height={size} viewBox={`0 0 ${modules} ${modules}`} shapeRendering="crispEdges" style={{ display: "block", maxWidth: "100%", height: "auto", borderRadius: radius.sm }}>
       <rect width={modules} height={modules} fill={color.paper} />
       <path d={path} fill={color.bg} />
     </svg>

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { safeArea, screenHeight } from "../lib/scale.ts";
 import { color, font, gap, layout, space, weight } from "../lib/theme.ts";
 
 /**
@@ -11,13 +12,13 @@ export function SignedOutShell({ children }: { children: ReactNode }) {
   return (
     <div
       style={{
-        minHeight: "100dvh",
+        minHeight: screenHeight(100),
         boxSizing: "border-box",
         background: color.bg,
         color: color.text,
         display: "flex",
         justifyContent: "center",
-        padding: `calc(${space(8)}px + env(safe-area-inset-top, 0px)) ${space(4)}px calc(${space(8)}px + env(safe-area-inset-bottom, 0px))`,
+        padding: `calc(${space(8)}px + ${safeArea("top")}) ${space(4)}px calc(${space(8)}px + ${safeArea("bottom")})`,
       }}
     >
       <div style={{ width: "100%", maxWidth: layout.signedOutWidth, minWidth: 0, display: "flex", flexDirection: "column", gap: gap.section }}>

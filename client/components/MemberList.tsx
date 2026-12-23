@@ -244,7 +244,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                     {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
                   </span>
                   {dm ? (
-                    <div style={{ display: "flex", gap: space(2), flex: "0 0 auto" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), flex: "0 0 auto", maxWidth: "100%" }}>
                       <select
                         aria-label={roleLabel(m.displayName)}
                         aria-describedby={mine?.kind === "role" ? questionId(m.accountId) : undefined}

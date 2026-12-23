@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
@@ -22,6 +22,7 @@ import { AudienceControl, SharingNotice, useSharing } from "../components/Sharin
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
 import { AudienceChip, chipTargetPull } from "../components/AudienceChip.tsx";
+import { useLook } from "../lib/look.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
@@ -521,13 +522,32 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const value = textOf(state, TITLE);
   const error = state.drafts[TITLE]?.error ?? null;
+  const look = useLook();
 
-  useLayoutEffect(() => {
+  const fit = useCallback(() => {
     const box = ref.current;
     if (!box) return;
     box.style.height = "auto";
     box.style.height = `${box.scrollHeight}px`;
-  }, [value]);
+  }, []);
+  useLayoutEffect(fit, [fit, value, look]);
+  // The title wraps anew when a phone is turned, when the interface size changes its column, and when its font arrives after it was drawn.
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    let width = box.offsetWidth;
+    const resized = new ResizeObserver(() => {
+      if (box.offsetWidth === width) return;
+      width = box.offsetWidth;
+      fit();
+    });
+    resized.observe(box);
+    document.fonts.addEventListener("loadingdone", fit);
+    return () => {
+      resized.disconnect();
+      document.fonts.removeEventListener("loadingdone", fit);
+    };
+  }, [fit]);
 
   return (
     <>

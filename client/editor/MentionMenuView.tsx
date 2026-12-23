@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { Audience } from "#shared/pages.ts";
 import { PageMenuList } from "../components/PageMenuList.tsx";
+import { menuPlace } from "../lib/menuPlace.ts";
+import { layoutEdges, layoutView } from "../lib/scale.ts";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { MENU_ID, type MentionMenuStore } from "./pageLinks.ts";
 
@@ -13,17 +15,11 @@ import { MENU_ID, type MentionMenuStore } from "./pageLinks.ts";
 export function MentionMenuView({ store, audience, focusEditor }: { store: MentionMenuStore; audience: Audience; focusEditor: () => void }) {
   const state = useSyncExternalStore(store.subscribe, store.get);
   if (!state.open) return null;
-  const width = Math.min(340, innerWidth - 2 * space(4));
-  const left = Math.max(space(4), Math.min(state.rect.left, innerWidth - width - space(4)));
-  const below = innerHeight - state.rect.bottom > 320 || state.rect.top < 320;
   return (
     <div
       style={{
         position: "fixed",
-        left,
-        ...(below ? { top: state.rect.bottom + space(1) } : { bottom: innerHeight - state.rect.top + space(1) }),
-        width,
-        maxHeight: 320,
+        ...menuPlace(layoutEdges(state.rect), layoutView(), { width: 340, tallest: 320, gap: space(1), margin: space(4) }),
         overflowY: "auto",
         zIndex: 30,
         boxSizing: "border-box",

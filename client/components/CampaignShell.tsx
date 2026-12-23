@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { Account } from "#shared/accounts.ts";
 import type { PageCounts } from "#shared/pages.ts";
+import { screenHeight } from "../lib/scale.ts";
 import type { Section } from "../lib/sections.ts";
 import { color, layout, space } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
@@ -90,12 +91,12 @@ export function CampaignShell({
   const trail = narrow && page === null ? [] : inCampaign ? [...inCampaign, ...(title === undefined ? [] : [title])] : (crumbs ?? []);
 
   return (
-    <div style={{ display: "flex", minHeight: "100dvh", background: color.bg, color: color.text }}>
+    <div style={{ display: "flex", minHeight: screenHeight(100), background: color.bg, color: color.text }}>
       {!narrow && (index || loading) && (
         // The column runs the page's full height with its ground, and the index inside it stays in view as the page scrolls.
         // A scroll that reaches the index's end stops there rather than moving the page.
         <nav aria-label="Campaign" aria-busy={index ? undefined : true} style={{ flex: `0 0 ${layout.sidebarWidth}px`, minWidth: 0, background: color.surface, borderRight: `1px solid ${color.border}` }}>
-          <div style={{ position: "sticky", top: 0, height: "100dvh", overflowY: "auto", overscrollBehavior: "contain", boxSizing: "border-box", display: "flex", flexDirection: "column", padding: `${space(3.5)}px ${space(2.5)}px` }}>{index}</div>
+          <div style={{ position: "sticky", top: 0, height: screenHeight(100), overflowY: "auto", overscrollBehavior: "contain", boxSizing: "border-box", display: "flex", flexDirection: "column", padding: `${space(3.5)}px ${space(2.5)}px` }}>{index}</div>
         </nav>
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>

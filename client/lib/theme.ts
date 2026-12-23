@@ -69,6 +69,20 @@ export const font = {
   pageTitle: 32,
 } as const;
 
+/** The interface's scale as a number, which look.ts sets on the app's root beside its zoom, for the sizes CSS works out from it. */
+export const SCALE_PROPERTY = "--hoard-ui";
+
+/**
+ * `px` drawn at no less than `px` on the screen, also while the interface
+ * is smaller than 100% (docs/design/m6-players.md, section 5.12).
+ */
+export function letters(px: number): string {
+  return `max(${px}px, calc(${px}px / var(${SCALE_PROPERTY}, 1)))`;
+}
+
+/** The letters of every field a person types in or picks from: iOS zooms the page into one that draws under 16 px. */
+export const fieldLetters = letters(font.input);
+
 export const weight = tokens.weight;
 
 export const leading = { tight: 1.2, body: 1.5 } as const;
@@ -82,6 +96,8 @@ export const touch = 44;
 export const layout = {
   /** Below this width the index leaves the side and opens from a Menu button (docs/design/ux-pass.md, rule 11). */
   narrowBelow: 640,
+  /** The narrowest phone at its usual size. Less is only ever a small phone at a larger interface size, down to 246 (docs/design/m6-players.md, section 5.12). */
+  smallestPhone: 320,
   sidebarWidth: 256,
   /** A list and a campaign's Home. */
   listWidth: 760,

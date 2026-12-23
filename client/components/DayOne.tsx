@@ -12,6 +12,7 @@ import { useBoundScreen } from "../lib/pageSession.ts";
 import { dayOneHint, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
+import { useLayoutFrom } from "../lib/scale.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
@@ -40,6 +41,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
   const archived = campaign.archived;
   const invited = campaign.memberCount > 1;
   const paged = pages > 0;
+  const roomy = useLayoutFrom(layout.smallestPhone);
   return (
     <PageColumn
       narrow={narrow}
@@ -50,11 +52,11 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
             <h2 id="who-sees-what" style={{ margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.input, fontWeight: weight.bold }}>
               Who sees what
             </h2>
-            {/* One grid for the three, so their words start in one column whatever each chip's width. */}
-            <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", justifyItems: "start", gap: `${gap.between}px ${gap.within}px`, alignItems: "start" }}>
-              <Audience chip={<AudienceChip kind="only">Only you</AudienceChip>}>New pages, and secrets inside shared pages.</Audience>
-              <Audience chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
-              <Audience chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
+            {/* One grid for the three, so their words start in one column whatever each chip's width. Under each chip where a larger interface size leaves too little beside them. */}
+            <div style={{ display: "grid", gridTemplateColumns: roomy ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)", justifyItems: "start", gap: `${roomy ? gap.between : gap.line}px ${gap.within}px`, alignItems: "start" }}>
+              <Audience beside={roomy} chip={<AudienceChip kind="only">Only you</AudienceChip>}>New pages, and secrets inside shared pages.</Audience>
+              <Audience beside={roomy} chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
+              <Audience beside={roomy} chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
             </div>
             <p style={{ margin: 0, lineHeight: leading.body }}>{inlineMarkdown("Before you share, use **Preview as** on any page to see exactly what a player sees.")}</p>
           </section>
@@ -308,11 +310,11 @@ function Hint({ children }: { children: ReactNode }) {
 }
 
 /** One row of the audience grid: the chip, then what it covers. */
-function Audience({ chip, children }: { chip: ReactNode; children: ReactNode }) {
+function Audience({ chip, beside, children }: { chip: ReactNode; beside: boolean; children: ReactNode }) {
   return (
     <>
       {chip}
-      <p style={{ margin: 0, lineHeight: leading.body, color: color.textMuted, minWidth: 0, paddingTop: 2 }}>{children}</p>
+      <p style={{ margin: 0, lineHeight: leading.body, color: color.textMuted, minWidth: 0, ...(beside ? { paddingTop: 2 } : { paddingBottom: gap.within }) }}>{children}</p>
     </>
   );
 }

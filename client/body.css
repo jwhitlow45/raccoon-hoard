@@ -23,6 +23,14 @@
   color: #f1efe9;
 }
 
+/* iOS zooms the page into an editor whose text draws under 16 px, as it does into a field. So where a finger edits,
+   the text keeps 16 px while the interface is at 85%, read and edited alike, so nothing moves when an editor opens. */
+@media (pointer: coarse) {
+  :is(.hoard-editor, .hoard-body) {
+    font-size: max(17px, calc(16px / var(--hoard-ui, 1)));
+  }
+}
+
 /* The rhythm of a page's text (docs/design/ux-pass.md, section 5): a gap between paragraphs, more above a heading
    than below it, and room around what stands apart from the text. Margins meet by collapsing, so the larger of two
    neighbors' is the space between them, and an element that only wraps blocks, as TipTap's around a view and a secret

@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
-import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { useLayoutFrom } from "../lib/scale.ts";
+import { color, font, layout, radius, space, touch, weight } from "../lib/theme.ts";
 
 /**
  * A button. `primary` is crest yellow and there is one per area
@@ -9,7 +10,9 @@ import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
  * tap that acts never looks like the tap that asks, as RaccoonVTT's
  * `dangerLook` does. Every other button is `secondary`. Labels never wrap:
  * a label that does not fit gets a shorter word, never a second line
- * (rule 11).
+ * (rule 11). Only where a larger interface size lays a small phone out
+ * under 320 px, which a word like "password" fills half of, does a label
+ * wider than its whole row take one.
  */
 export function Button({
   kind = "secondary",
@@ -23,6 +26,7 @@ export function Button({
       : kind === "danger"
         ? { background: armed ? color.dangerTint : color.surfaceRaised, color: color.dangerText, border: `1px solid ${armed ? color.danger : color.border}`, fontWeight: weight.strong }
         : { background: color.surfaceRaised, color: color.text, border: `1px solid ${color.border}`, fontWeight: weight.strong };
+  const roomy = useLayoutFrom(layout.smallestPhone);
   return (
     <button
       type="button"
@@ -30,11 +34,11 @@ export function Button({
       style={{
         cursor: "pointer",
         minHeight: touch,
-        padding: `0 ${space(4)}px`,
+        padding: `${roomy ? 0 : space(1)}px ${space(4)}px`,
         borderRadius: radius.md,
         fontSize: font.body14,
-        whiteSpace: "nowrap",
         flex: "0 0 auto",
+        ...(roomy ? { whiteSpace: "nowrap" } : { maxWidth: "100%" }),
         ...look,
         ...style,
       }}

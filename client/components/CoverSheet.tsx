@@ -10,6 +10,7 @@ import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { PressGuard } from "../lib/pressAgain.ts";
+import { safeArea, screenHeight, screenWidth, steadyHeight, useLayoutFrom } from "../lib/scale.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
@@ -37,13 +38,7 @@ import { useSheetGuard } from "./rowsInPlace.ts";
 export type { SheetStep } from "../lib/coverSheet.ts";
 
 /** Where the sheet stops being a sheet and stands in the window's middle, as **Add an image** does (docs/design/m4b-images.md, section 8). */
-const DIALOG_FROM = "(width >= 1024px)";
-
-function onDialogWidth(change: () => void): () => void {
-  const list = matchMedia(DIALOG_FROM);
-  list.addEventListener("change", change);
-  return () => list.removeEventListener("change", change);
-}
+const DIALOG_FROM = 1024;
 
 /**
  * The size of an image of the page's budget the page answer does not list,
@@ -74,7 +69,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
   const setFirst = (el: HTMLElement | null) => {
     first.current = el;
   };
-  const popover = useSyncExternalStore(onDialogWidth, () => matchMedia(DIALOG_FROM).matches);
+  const popover = useLayoutFrom(DIALOG_FROM);
   const titleId = useId();
   const latest = useRef({ page, covers, close });
   latest.current = { page, covers, close };
@@ -160,7 +155,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
       style={popover ? dialogBox : sheetBox}
     >
       {/* The padding is the content's, so every press inside the sheet's box lands on its content, never on the dialog as the backdrop does. */}
-      <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: popover ? space(5) : `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom, 0px))` }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: popover ? space(5) : `${space(4)}px ${space(4)}px calc(${space(4)}px + ${safeArea("bottom")})` }}>
         <h2 ref={heading} id={titleId} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, outline: "none" }}>
           {title}
         </h2>
@@ -204,7 +199,7 @@ const sheetBox: CSSProperties = {
   margin: 0,
   width: "100%",
   maxWidth: "100%",
-  maxHeight: "92dvh",
+  maxHeight: screenHeight(92),
   overflowY: "auto",
   boxSizing: "border-box",
   padding: 0,
@@ -219,9 +214,9 @@ const sheetBox: CSSProperties = {
 /** A dialog in the window's middle from 1,024 px. */
 const dialogBox: CSSProperties = {
   boxSizing: "border-box",
-  width: "min(640px, calc(100vw - 32px))",
+  width: `min(640px, calc(${screenWidth(100)} - 32px))`,
   maxWidth: "none",
-  maxHeight: "calc(100dvh - 32px)",
+  maxHeight: `calc(${screenHeight(100)} - 32px)`,
   overflowY: "auto",
   padding: 0,
   // The sheet's longhands, since the two looks swap on one element.
@@ -339,12 +334,13 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
   const off = offCenter(picked, 1) || (header.kind !== "whole" && offCenter(picked, header.aspect));
   // The picture whole, at most the sheet's width and about half the window's height, its shape kept. A picture thinner
   // than a touch target on a side sits in the middle of a frame that is not, so a finger still reaches the marker.
-  const natural = `calc(min(45vh, ${MOVE_PICTURE_TALLEST}px) * ${picked.width} / ${picked.height})`;
+  const natural = `calc(min(${steadyHeight(45)}, ${MOVE_PICTURE_TALLEST}px) * ${picked.width} / ${picked.height})`;
   // The marker stands in the frame over its point of the picture, which the frame centers: half the frame across or
-  // down, then the point's offset from the picture's middle times the picture's width or height. The frame's width as
-  // `cqw` gives the picture's height in `top`, where a percentage would be the frame's height.
-  const drawnWidth = `min(100cqw, ${natural})`;
-  const markerAt = { left: `calc(50% + ${(picked.x - 0.5).toFixed(4)} * ${drawnWidth})`, top: `calc(50% + ${(picked.y - 0.5).toFixed(4)} * ${drawnWidth} * ${picked.height} / ${picked.width})` };
+  // down, then the point's offset from the picture's middle times the picture's width or height. Down, the offset is a
+  // margin, whose percentage is the frame's width and so gives the picture's height, where one in `top` would be the
+  // frame's height. The container's own unit for that width, `cqw`, comes out too wide in Safari under the interface size.
+  const drawnWidth = `min(100%, ${natural})`;
+  const markerAt = { left: `calc(50% + ${(picked.x - 0.5).toFixed(4)} * ${drawnWidth})`, top: "50%", marginTop: `calc(${(picked.y - 0.5).toFixed(4)} * ${drawnWidth} * ${picked.height} / ${picked.width})` };
   const headerShown = headerImage(campaignId, { ...picked }, page.type, wide, preview);
   return (
     <form
@@ -371,7 +367,7 @@ function Move({ first, campaignId, page, picked, wide, busy, error, change, save
           }}
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
-          style={{ position: "relative", flex: "0 1 auto", display: "flex", alignItems: "center", justifyContent: "center", width: `min(100%, max(${touch}px, ${natural}))`, minHeight: touch, containerType: "inline-size", touchAction: "none", cursor: "crosshair", userSelect: "none", borderRadius: radius.md, overflow: "hidden", background: color.bg }}
+          style={{ position: "relative", flex: "0 1 auto", display: "flex", alignItems: "center", justifyContent: "center", width: `min(100%, max(${touch}px, ${natural}))`, minWidth: 0, minHeight: touch, touchAction: "none", cursor: "crosshair", userSelect: "none", borderRadius: radius.md, overflow: "hidden", background: color.bg }}
         >
           {/* The picture's box has its exact shape, so the picture fills it: a thin picture's smaller files keep a side of
               at least 1 px, a shape of their own that `contain` would draw narrower than the box. */}

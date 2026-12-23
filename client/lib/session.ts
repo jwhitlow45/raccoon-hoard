@@ -3,6 +3,7 @@ import type { Account, ServerConfig } from "#shared/accounts.ts";
 import { ApiError, getAccount, getConfig, getSignedIn } from "./api.ts";
 import { device } from "./device.ts";
 import type { Ticket } from "./deviceStore.ts";
+import { applyLook } from "./look.ts";
 
 /**
  * What every page needs before it draws: the server's config and who this
@@ -127,6 +128,8 @@ export async function loadSession(): Promise<void> {
       return;
     }
     loaded = sessionId === null ? null : { generation, sessionId };
+    // Before the first signed-in screen, so it draws once, in the account's look rather than the one this device kept.
+    if (account) applyLook(account.look);
     set(next);
     if (account) tellAdopted();
     return;
@@ -285,13 +288,15 @@ export function loadedSessionId(): string | null {
  * took `ticket` as it started (`signInTicket()`). When another tab's
  * sign-in or sign-out came between, the answer is dropped and the account
  * read again, so this tab shows whoever the cookie now names. Otherwise the
- * tab adopts the new session's epoch, which deletes other accounts' copies.
+ * tab adopts the new session's epoch, which deletes other accounts' copies,
+ * and draws in the account's look (docs/design/m6-players.md, section 5.12).
  */
 export function signedIn(account: Account, ticket?: Ticket): void {
   const { epochs } = device();
   if (ticket !== undefined && !epochs.fresh(ticket)) return readAgain();
   nextSignIn();
   epochs.forsake();
+  applyLook(account.look);
   if (state.status === "ready") set({ status: "ready", config: state.config, account });
   void adoptSignedIn(epochs.ticket(), account.id, generation);
 }

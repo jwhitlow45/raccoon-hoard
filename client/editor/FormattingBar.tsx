@@ -17,7 +17,8 @@ import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { inLayout, safeArea, useScale } from "../lib/scale.ts";
+import { color, font, gap, leading, letters, radius, space, touch, weight } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { AddImage } from "./AddImage.tsx";
@@ -86,10 +87,10 @@ function useVisualViewport(read: () => number): number {
 }
 
 /**
- * How much of the window's top and bottom the bar covers, in pixels: its
- * height at the top on a laptop, where it sticks once the page scrolls,
- * and at the bottom on a phone while it rides above the keyboard. The
- * editor keeps the cursor clear of it.
+ * How much of the window's top and bottom the bar covers, in the screen's
+ * pixels, as ProseMirror counts them: its height at the top on a laptop,
+ * where it sticks once the page scrolls, and at the bottom on a phone while
+ * it rides above the keyboard. The editor keeps the cursor clear of it.
  */
 export type BarCover = { top: number; bottom: number };
 
@@ -105,6 +106,7 @@ export type BarSecret = { make: () => void };
 export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
   const inset = useVisualViewport(keyboardInset);
   const keyboard = useVisualViewport(keyboardHeight);
+  const scale = useScale();
   const bar = useRef<HTMLDivElement>(null);
   // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
   // so the text under the finger stays where it was tapped rather than jumping up by the bar's height.
@@ -155,14 +157,14 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
     if (!el) return;
     const measure = () => {
       const height = el.getBoundingClientRect().height;
-      if (!floating) setInFlow(height);
+      if (!floating) setInFlow(inLayout(height));
       coverRef.current(floating ? { top: 0, bottom: height } : { top: height, bottom: 0 });
     };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(el);
     return () => watch.disconnect();
-  }, [floating]);
+  }, [floating, scale]);
   useEffect(() => () => coverRef.current({ top: 0, bottom: 0 }), []);
 
   return (
@@ -180,7 +182,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
           if (floating && !(e.target as Element).closest("input, select")) e.preventDefault();
         }}
         style={{
-          ...(floating ? { position: "fixed", left: 0, right: 0, bottom: inset, zIndex: 20, paddingBottom: "env(safe-area-inset-bottom)" } : { position: "sticky", top: 0, zIndex: 5 }),
+          ...(floating ? { position: "fixed", left: 0, right: 0, bottom: inLayout(inset), zIndex: 20, paddingBottom: safeArea("bottom") } : { position: "sticky", top: 0, zIndex: 5 }),
           background: color.surface,
           borderBlock: `1px solid ${color.border}`,
           display: "flex",
@@ -257,12 +259,12 @@ function iconRow(narrow: boolean): CSSProperties {
 /**
  * The text style's select, as narrow as "Heading 3" allows, so the whole
  * row fits. A finger's keeps the 16 px letters under which iOS zooms the
- * page, in a little less room. Its width is set, so the bar wraps the same
- * before the page's font arrives.
+ * page, in a little less room, which grows with them at 85%. Its width is
+ * set, so the bar wraps the same before the page's font arrives.
  */
 function textStyle(finger: boolean): CSSProperties {
   const own: CSSProperties = finger
-    ? { width: 107, padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
+    ? { width: letters(107), padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
     : { width: 102, padding: `0 ${space(6)}px 0 ${space(2)}px`, background: selectGround(space(1.5), 16), fontSize: font.body14, marginInline: 2 };
   return { ...selectStyle, flex: "0 0 auto", minHeight: touch, ...own };
 }

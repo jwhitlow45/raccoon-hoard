@@ -6,6 +6,7 @@ import { previewQuery } from "../lib/imageAddress.ts";
 import type { LinkPreviews } from "../lib/linkPreview.ts";
 import { LINK_WORDS, previewNamesWords } from "../lib/linkWords.ts";
 import { markOf } from "../lib/pageWords.ts";
+import { layoutEdges, layoutView } from "../lib/scale.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
@@ -56,9 +57,11 @@ export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPrevie
     if (el !== null) setHeight(el.scrollHeight + el.offsetHeight - el.clientHeight);
   }, [state]);
   if (!state.open) return null;
-  const width = Math.min(CARD_MAX, innerWidth - 2 * GAP);
-  const left = Math.max(GAP, Math.min(state.rect.left, innerWidth - width - GAP));
-  const room = { below: innerHeight - state.rect.bottom - 2 * GAP, above: state.rect.top - 2 * GAP };
+  const link = layoutEdges(state.rect);
+  const view = layoutView();
+  const width = Math.min(CARD_MAX, view.width - 2 * GAP);
+  const left = Math.max(GAP, Math.min(link.left, view.width - width - GAP));
+  const room = { below: view.height - link.bottom - 2 * GAP, above: link.top - 2 * GAP };
   const below = height <= room.below || (height > room.above && room.below >= room.above);
   const answer = state.answer;
   return (
@@ -69,7 +72,7 @@ export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPrevie
       style={{
         position: "fixed",
         left,
-        ...(below ? { top: state.rect.bottom + GAP } : { bottom: innerHeight - state.rect.top + GAP }),
+        ...(below ? { top: link.bottom + GAP } : { bottom: view.height - link.top + GAP }),
         width,
         maxHeight: Math.max(0, below ? room.below : room.above),
         overflow: "hidden",

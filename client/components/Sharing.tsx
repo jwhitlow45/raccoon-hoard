@@ -6,6 +6,7 @@ import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
+import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords } from "../lib/revealWords.ts";
 import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
@@ -308,9 +309,9 @@ export function AudiencePicker({
       return;
     }
     const follow = () => {
-      const box = anchor.getBoundingClientRect();
+      const box = layoutBox(anchor.getBoundingClientRect());
       // The dialog's border-box holds its 1 px border around the content.
-      setPlace(pickerPlace(box, (content.current?.scrollHeight ?? 0) + 2, { width: innerWidth, height: innerHeight }, PICKER_WIDTH, space(4)));
+      setPlace(pickerPlace(box, (content.current?.scrollHeight ?? 0) + 2, layoutView(), PICKER_WIDTH, space(4)));
     };
     follow();
     const grows = new ResizeObserver(follow);
@@ -368,9 +369,9 @@ export function AudiencePicker({
   // in the window's middle, under its top.
   const sheet: CSSProperties = wide
     ? place === null && anchor === null
-      ? { position: "fixed", top: "12vh", left: "50%", transform: "translateX(-50%)", margin: 0, width: `min(${PICKER_WIDTH}px, calc(100vw - ${2 * space(4)}px))`, maxHeight: "76vh", borderRadius: radius.lg }
-      : { position: "fixed", top: place?.top ?? 0, left: place?.left ?? 0, margin: 0, width: `min(${PICKER_WIDTH}px, calc(100vw - ${2 * space(4)}px))`, maxHeight: place?.maxHeight ?? "none", borderRadius: radius.lg }
-    : { position: "fixed", top: "auto", right: 0, bottom: 0, left: 0, margin: 0, width: "100%", maxWidth: "none", maxHeight: "85dvh", borderRadius: `${radius.lg}px ${radius.lg}px 0 0` };
+      ? { position: "fixed", top: steadyHeight(12), left: "50%", transform: "translateX(-50%)", margin: 0, width: `min(${PICKER_WIDTH}px, calc(${screenWidth(100)} - ${2 * space(4)}px))`, maxHeight: steadyHeight(76), borderRadius: radius.lg }
+      : { position: "fixed", top: place?.top ?? 0, left: place?.left ?? 0, margin: 0, width: `min(${PICKER_WIDTH}px, calc(${screenWidth(100)} - ${2 * space(4)}px))`, maxHeight: place?.maxHeight ?? "none", borderRadius: radius.lg }
+    : { position: "fixed", top: "auto", right: 0, bottom: 0, left: 0, margin: 0, width: "100%", maxWidth: "none", maxHeight: screenHeight(85), borderRadius: `${radius.lg}px ${radius.lg}px 0 0` };
 
   // The words and the buttons stay in view while a long list scrolls, unless they would leave it less than 180 px, as on
   // a phone held sideways. The room they cover keeps a row the keyboard reaches out from under them.
@@ -404,7 +405,7 @@ export function AudiencePicker({
       }}
       style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", scrollPaddingBottom: footStays ? footHeight : 0, ...sheet }}
     >
-      <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + env(safe-area-inset-bottom, 0px))` }}>
+      <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + ${safeArea("bottom")})` }}>
         <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere" }}>
           {heading}
         </h2>
@@ -484,7 +485,7 @@ export function AudiencePicker({
 const PICKER_WIDTH = 400;
 
 /** The room under the picker's buttons while its list scrolls below them, a phone's own strip at the bottom included, or the pull that takes it back. */
-const under = (sign: 1 | -1) => `calc(${sign} * (${gap.between}px + env(safe-area-inset-bottom, 0px)))`;
+const under = (sign: 1 | -1) => `calc(${sign} * (${gap.between}px + ${safeArea("bottom")}))`;
 
 /** Whether two audiences name the same readers, `idsOf()`'s own order of them. */
 function sameAudience(a: AudienceIds, b: AudienceIds): boolean {

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { formatInviteCode } from "#shared/inviteCode.ts";
 import { INVITE_WORDS, scanWords } from "../lib/inviteWords.ts";
+import { screenWidth } from "../lib/scale.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere } from "./Form.tsx";
@@ -44,7 +45,7 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
       }}
       style={{
         boxSizing: "border-box",
-        width: "min(360px, calc(100vw - 32px))",
+        width: `min(360px, calc(${screenWidth(100)} - 32px))`,
         maxWidth: "none",
         padding: 0,
         border: `1px solid ${color.border}`,

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { TURNSTILE_POLICY, TURNSTILE_WIDGET_PAGE } from "#shared/turnstile.ts";
+import { layoutBox } from "../lib/scale.ts";
 import { COMPACT_WIDTH, loadTurnstile, readFrameMessage, SCRIPT_URL, START_MS, WIDGET_HEIGHT, widgetSize, type TrustedScriptUrl, type TrustedTypePolicyFactory, type WidgetSize } from "../lib/turnstile.ts";
 import { Button } from "./Button.tsx";
 
@@ -113,8 +114,9 @@ function TurnstileWidget(props: { siteKey: string; onToken(token: string | null)
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    setSize(widgetSize(el.getBoundingClientRect().width));
-    const watch = new ResizeObserver(() => setSize(widgetSize(el.getBoundingClientRect().width)));
+    const measure = () => setSize(widgetSize(layoutBox(el.getBoundingClientRect()).width));
+    measure();
+    const watch = new ResizeObserver(measure);
     watch.observe(el);
     return () => watch.disconnect();
   }, []);

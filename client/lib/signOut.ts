@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { ApiError, signOut } from "./api.ts";
 import { device } from "./device.ts";
+import { keepLook } from "./look.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { adoptAgain, onSignedOutElsewhere, sessionGeneration, signedOut } from "./session.ts";
 import { clearSignInHint, leaveSignInHint } from "./signInHint.ts";
@@ -14,11 +15,16 @@ import { dropTripInvite } from "./ssoTrip.ts";
  * each place that offers **Sign out**: the account menu, the notice a
  * page such as Sign up shows a device already signed in, and the screen
  * after a sign-out failed (SignOutStep.tsx).
+ *
+ * The look this device last drew stays, so whoever reads it reads the next
+ * screen too (docs/design/m6-players.md, section 5.12). `Clear-Site-Data`
+ * takes it with the rest, so each way out keeps it again after the answer.
  */
 
-/** The person at this browser left it, so what a trip to the sign-in provider kept for them goes, its invite too. */
+/** The person at this browser left it, so what a trip to the sign-in provider kept for them goes, its invite too. The look stays. */
 function showSignedOut(): void {
   dropTripInvite();
+  keepLook();
   signedOut();
 }
 

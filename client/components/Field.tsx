@@ -1,9 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
-import { color, font, gap, radius, space, touch } from "../lib/theme.ts";
+import { color, fieldLetters, font, gap, radius, space, touch } from "../lib/theme.ts";
 
 /**
- * Every text field and select: 44 px tall and 16 px text, so iOS never zooms
- * the page when one takes focus. The outline is controlBorder, because a
+ * Every text field and select: 44 px tall and 16 px text, at every size of
+ * the interface, so iOS never zooms the page when one takes focus. The outline is controlBorder, because a
  * field's edge is all that shows where it is, and the decorative border
  * shows it at only 1.5:1 on a card. The border is set in longhands, since a
  * field with an error sets its own `borderColor` beside them, which beside
@@ -21,7 +21,7 @@ export const fieldStyle: CSSProperties = {
   borderColor: color.controlBorder,
   background: color.bg,
   color: color.text,
-  fontSize: font.input,
+  fontSize: fieldLetters,
 };
 
 /**

@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLook } from "../lib/look.ts";
+import { inLayout } from "../lib/scale.ts";
 import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 
@@ -16,12 +18,13 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
   // The width of the page's own crumb, whole, which the breadcrumb asks room for.
   const hereRef = useRef<HTMLLIElement>(null);
   const [hereWidth, setHereWidth] = useState(0);
+  const look = useLook();
   useLayoutEffect(() => {
-    const measure = () => setHereWidth(Math.ceil(hereRef.current?.firstElementChild?.getBoundingClientRect().width ?? 0));
+    const measure = () => setHereWidth(Math.ceil(inLayout(hereRef.current?.firstElementChild?.getBoundingClientRect().width ?? 0)));
     measure();
     // The webfont can arrive after the first layout and widen the words.
     void document.fonts?.ready.then(measure);
-  }, [here]);
+  }, [here, look]);
   const before = crumbs.length - 1;
   return (
     <header
@@ -66,9 +69,11 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
         At least the least of each crumb before the page's and the page's
         own whole, so on a crowded phone the account's button gives up its
         room first. Never past 45% of the header, which leaves Menu and the
-        account's button the rest.
+        account's button the rest. On a header too small for that too, the
+        crumbs give up what is still missing, once the account's button is
+        as small as a target may be (`FIRST_TO_SHRINK`).
       */}
-      <nav aria-label="Breadcrumb" style={{ flex: 1, minWidth: `min(calc(${3 * before}ch + ${before} * ${SEPARATOR} + ${hereWidth}px), 45%)` }}>
+      <nav aria-label="Breadcrumb" style={{ flex: `1 1 min(calc(${3 * before}ch + ${before} * ${SEPARATOR} + ${hereWidth}px), 45%)`, minWidth: 0 }}>
         {/* The crumbs before the last give up their room first, so a long campaign name ends in an ellipsis and the page's own name stays whole while it fits. */}
         <ol style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
           {crumbs.slice(0, -1).map((crumb, i) => (
@@ -96,6 +101,9 @@ export function Header({ crumbs: trail, narrow, onMenu, account }: { crumbs: rea
     </header>
   );
 }
+
+/** The account button's share of a header's missing room beside the crumbs' share of 1: all of it, until the button is at its least. */
+export const FIRST_TO_SHRINK = 1_000_000;
 
 /** The room between two crumbs, which holds their "/". */
 const SEPARATOR = "1em";

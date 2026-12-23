@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AddressField } from "../components/AddressField.tsx";
 import { Button } from "../components/Button.tsx";
 import { useSheetGuard } from "../components/rowsInPlace.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { safeArea, useLayoutFrom } from "../lib/scale.ts";
 import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 
 /*
@@ -17,17 +18,11 @@ import { color, font, gap, leading, radius, space, weight } from "../lib/theme.t
  */
 
 /** Where Add an image stops being a sheet and sits under the bar (section 8). */
-const POPOVER_FROM = "(width >= 1024px)";
-
-function subscribe(onChange: () => void): () => void {
-  const list = matchMedia(POPOVER_FROM);
-  list.addEventListener("change", onChange);
-  return () => list.removeEventListener("change", onChange);
-}
+const POPOVER_FROM = 1024;
 
 /** Whether the window is wide enough for Add an image under the bar. */
 export function usePopover(): boolean {
-  return useSyncExternalStore(subscribe, () => matchMedia(POPOVER_FROM).matches);
+  return useLayoutFrom(POPOVER_FROM);
 }
 
 /**
@@ -126,7 +121,7 @@ function Sheet({ close, children }: { close: () => void; children: ReactNode }) 
         width: "100%",
         maxWidth: "100%",
         boxSizing: "border-box",
-        padding: `${space(4)}px ${space(4)}px calc(${space(4)}px + env(safe-area-inset-bottom))`,
+        padding: `${space(4)}px ${space(4)}px calc(${space(4)}px + ${safeArea("bottom")})`,
         borderWidth: "1px 0 0",
         borderStyle: "solid",
         borderColor: color.border,

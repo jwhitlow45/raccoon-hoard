@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
+import { menuPlace } from "../lib/menuPlace.ts";
+import { layoutEdges, layoutView } from "../lib/scale.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import type { SlashStore } from "./slash.ts";
 
@@ -7,20 +9,13 @@ import type { SlashStore } from "./slash.ts";
 export function SlashMenuView({ store }: { store: SlashStore }) {
   const state = useSyncExternalStore(store.subscribe, store.get);
   if (!state.open) return null;
-  const width = Math.min(260, innerWidth - 2 * space(4));
-  const left = Math.max(space(4), Math.min(state.rect.left, innerWidth - width - space(4)));
-  // Below the slash when there is room, else above it.
-  const below = innerHeight - state.rect.bottom > 280 || state.rect.top < 280;
   return (
     <div
       role="listbox"
       aria-label="Blocks"
       style={{
         position: "fixed",
-        left,
-        ...(below ? { top: state.rect.bottom + space(1) } : { bottom: innerHeight - state.rect.top + space(1) }),
-        width,
-        maxHeight: 280,
+        ...menuPlace(layoutEdges(state.rect), layoutView(), { width: 260, tallest: 280, gap: space(1), margin: space(4) }),
         overflowY: "auto",
         zIndex: 30,
         boxSizing: "border-box",

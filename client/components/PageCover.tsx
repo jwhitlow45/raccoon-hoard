@@ -10,6 +10,7 @@ import { previewQuery } from "../lib/imageAddress.ts";
 import { sendImage, type ImageCalls } from "../lib/imageCalls.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
+import { steadyHeight, useLayoutFrom } from "../lib/scale.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
@@ -26,15 +27,9 @@ import { Button } from "./Button.tsx";
  * client/components/CoverSheet.tsx the sheet that picks and moves it.
  */
 
-function onWidth(change: () => void): () => void {
-  const list = matchMedia(`(width >= ${COVER_WIDE_FROM}px)`);
-  list.addEventListener("change", change);
-  return () => list.removeEventListener("change", change);
-}
-
-/** Whether the window is 768 px wide or more, where a portrait stands beside the title and a banner is 4:1. */
+/** Whether the window lays out 768 px wide or more, where a portrait stands beside the title and a banner is 4:1. */
 export function useCoverWide(): boolean {
-  return useSyncExternalStore(onWidth, () => matchMedia(`(width >= ${COVER_WIDE_FROM}px)`).matches);
+  return useLayoutFrom(COVER_WIDE_FROM);
 }
 
 /**
@@ -109,13 +104,13 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   if (cover === null) return null;
   const frame = headerFrame(page.type, wide);
   const corners = headerCorners(page.type);
-  const wholeWidth = `min(100%, ${cover.width}px, calc(${WHOLE_MAX_VH}vh * ${cover.width} / ${cover.height}))`;
+  const wholeWidth = `min(100%, ${cover.width}px, calc(${steadyHeight(WHOLE_MAX_VH)} * ${cover.width} / ${cover.height}))`;
   const box: CSSProperties =
     frame.kind === "side"
       ? { width: frame.side, height: frame.side, flex: "0 0 auto" }
       : frame.kind === "across"
         ? { width: "100%", aspectRatio: String(frame.aspect) }
-        : { maxWidth: "100%", maxHeight: `${WHOLE_MAX_VH}vh`, aspectRatio: `${cover.width} / ${cover.height}`, width: wholeWidth };
+        : { maxWidth: "100%", maxHeight: steadyHeight(WHOLE_MAX_VH), aspectRatio: `${cover.width} / ${cover.height}`, width: wholeWidth };
   const frameStyle: CSSProperties = { ...box, boxSizing: "border-box", position: "relative", overflow: "hidden", borderRadius: corners, background: color.surfaceRaised, display: "block" };
   const img = headerImage(campaignId, cover, page.type, wide, previewQuery(campaignId));
   const lost = failed === cover.id;

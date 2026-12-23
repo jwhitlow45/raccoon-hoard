@@ -182,7 +182,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                   {row.title}
                 </PageEntry>
                 {acts && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), flex: "0 0 auto" }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), flex: "0 0 auto", maxWidth: "100%" }}>
                     <Button aria-busy={busy.get(row.id) === "restore" || undefined} onClick={() => void act(row, "restore")}>
                       {TRASH_WORDS.restore}
                     </Button>

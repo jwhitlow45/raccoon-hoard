@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { layoutBox, layoutView, type LayoutBox } from "../lib/scale.ts";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { hideFromTop, placeBeside, placeTip, showOnTop, TipStage, TipTimer, tipMaxWidth, type TipClick, type TipClock } from "./tooltip.ts";
 
 /*
  * A formatting bar button's name as a tooltip (D-261207-1), from
  * RaccoonVTT's `useTooltip()` in client/components/Tooltip.tsx at commit
- * 282963d130ec, without its zoom and its description. The rules of when
+ * 282963d130ec, without its description. The rules of when
  * and where are tooltip.ts's.
  */
 
@@ -49,12 +50,12 @@ export type TipAnchor = {
  * the button.
  */
 export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; tip: ReactNode } {
-  const [at, setAt] = useState<DOMRect | null>(null);
+  const [at, setAt] = useState<LayoutBox | null>(null);
   const anchorEl = useRef<HTMLElement | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const besideRef = useRef(beside);
   besideRef.current = beside;
-  const timer = useMemo(() => new TipTimer(BROWSER_CLOCK, (shown) => setAt(shown && anchorEl.current ? anchorEl.current.getBoundingClientRect() : null), BAR_TIPS), []);
+  const timer = useMemo(() => new TipTimer(BROWSER_CLOCK, (shown) => setAt(shown && anchorEl.current ? layoutBox(anchorEl.current.getBoundingClientRect()) : null), BAR_TIPS), []);
   useEffect(() => () => timer.dispose(), [timer]);
   // Before paint, so a tip never draws a frame where it would cover what it must not.
   useLayoutEffect(() => {
@@ -62,10 +63,10 @@ export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; 
     const tip = tipRef.current;
     if (!tip) return;
     showOnTop(tip);
-    const view = { width: window.innerWidth };
+    const view = layoutView();
     // Capped before it is measured, so the width placed is the width drawn.
     tip.style.maxWidth = `${tipMaxWidth(view)}px`;
-    const place = (besideRef.current ? placeBeside : placeTip)(at, tip.getBoundingClientRect(), view);
+    const place = (besideRef.current ? placeBeside : placeTip)(at, layoutBox(tip.getBoundingClientRect()), view);
     tip.style.top = `${place.top}px`;
     tip.style.left = `${place.left}px`;
     tip.style.visibility = "visible";
