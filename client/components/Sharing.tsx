@@ -2,17 +2,19 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, historyLine, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, choiceRoom, historyLine, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
-import { notYetWords } from "../lib/revealWords.ts";
+import { notYetRoom, notYetWords } from "../lib/revealWords.ts";
 import { historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
+import { HeldRoom } from "./HeldRoom.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /*
  * The audience chip under a page's title, the audience picker it opens for
@@ -214,6 +216,15 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  * is the item's audience, `subject` names it in the lines, `page` is the
  * page's audience, for the line that says who cannot read the page yet,
  * and `item` picks its history.
+ *
+ * No choice moves a row or a button, since a Player's row under a finger
+ * that aimed at another's would share with the wrong person: every Player
+ * shows whatever is picked, a tap on one picks **Chosen players** too, and
+ * the lines and the button hold the room of the longest a choice can
+ * bring. After what does move them, the picker opening, a refusal, a
+ * Player who left, no press counts for a moment (`usePressGuard()`), on
+ * the backdrop either, which the second tap of the one that opened it may
+ * land on.
  */
 export function AudiencePicker({
   shown,
@@ -249,10 +260,28 @@ export function AudiencePicker({
   const [picked, setPicked] = useState<readonly string[]>(from.readers);
   const [place, setPlace] = useState<PickerPlace | null>(null);
 
+  // The Players and the history are on their way as the picker opens. It waits for both, since what came in later would
+  // move the rest, but for 300 ms at most, as the app's own start does. Then it opens with what there is, so no share
+  // waits for the history.
+  const ready = state.players !== null || state.playersError !== null;
+  const told = state.history !== null || state.historyError !== null;
+  const [late, setLate] = useState(false);
   useEffect(() => {
+    if (ready && told) return;
+    const timer = setTimeout(() => setLate(true), 300);
+    return () => clearTimeout(timer);
+  }, [ready, told]);
+  const opens = (ready && told) || late;
+  const [opened, setOpened] = useState(false);
+  // Before the browser draws it, so no press comes between the picker's opening and its guard's knowing of it.
+  useLayoutEffect(() => {
     const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
+    if (dialog === null || !opens) return;
+    if (!dialog.open) dialog.showModal();
+    // The choices that came late take the focus the dialog gave **Cancel**, as they have it from the start otherwise.
+    else if (ready) dialog.querySelector("input")?.focus({ preventScroll: true });
+    setOpened(true);
+  }, [opens, ready]);
 
   // From 1,024 px the picker hangs under the chip, kept inside the window, moving up over the chip as far as its
   // content needs, and follows the chip when the window moves or its content grows.
@@ -293,9 +322,21 @@ export function AudiencePicker({
   }, [state.players]);
   const to: AudienceIds = { kind, readers: kind === "chosen" ? [...stillPicked].sort() : [] };
   const what = kind === "chosen" && stillPicked.length === 0 ? null : changeKind(from, to);
-  const line = what === null ? null : changeLine(from, to, names, subject);
+  const ids = listed.map((p) => p.accountId);
+  const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
+  const labelFor = (choice: AudienceIds) => (changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
+  const line = what === null ? null : lineFor(to);
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
+  const notYetHeld = page === null ? [] : notYetRoom(page, ids, names);
+  const guard = usePressGuard([opened ? (ready ? "open" : "loading") : "", told ? "history" : "", state.error ?? "", ...ids]);
+
+  const tick = (id: string, on: boolean) => {
+    // The boxes stand unticked under another choice, so the first tick there starts from none.
+    const now = kind === "chosen" ? picked.filter((other) => other !== id) : [];
+    setKind("chosen");
+    setPicked(on ? [...now, id] : now);
+  };
 
   const share = async () => {
     if (what === null) return;
@@ -310,60 +351,109 @@ export function AudiencePicker({
       : { position: "fixed", top: place?.top ?? 0, left: place?.left ?? 0, margin: 0, width: `min(${PICKER_WIDTH}px, calc(100vw - ${2 * space(4)}px))`, maxHeight: place?.maxHeight ?? "none", borderRadius: radius.lg }
     : { position: "fixed", top: "auto", right: 0, bottom: 0, left: 0, margin: 0, width: "100%", maxWidth: "none", maxHeight: "85dvh", borderRadius: `${radius.lg}px ${radius.lg}px 0 0` };
 
+  // The words and the buttons stay in view while a long list scrolls, unless they would leave it less than 180 px, as on
+  // a phone held sideways. The room they cover keeps a row the keyboard reaches out from under them.
+  const foot = useRef<HTMLDivElement>(null);
+  const [footStays, setFootStays] = useState(true);
+  const [footHeight, setFootHeight] = useState(0);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    const box = foot.current;
+    if (dialog === null || box === null) return;
+    const measure = () => {
+      setFootHeight(box.offsetHeight);
+      setFootStays(dialog.clientHeight - box.offsetHeight >= 180);
+    };
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(dialog);
+    sizes.observe(box);
+    return () => sizes.disconnect();
+  }, []);
+
   return (
     <dialog
       ref={ref}
       aria-labelledby={titleId}
       data-hoard-sheet=""
+      {...guard}
       onClose={onClose}
       onClick={(e) => {
         // A click on the dialog's own box rather than its content is the backdrop.
         if (e.target === e.currentTarget) onClose();
       }}
-      style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", ...sheet }}
+      style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", scrollPaddingBottom: footStays ? footHeight : 0, ...sheet }}
     >
       <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + env(safe-area-inset-bottom, 0px))` }}>
         <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere" }}>
           {heading}
         </h2>
-        <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
-          <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
-            {AUDIENCE_WORDS.onlyYou}
-          </Choice>
-          <Choice name={titleId} kind="party" checked={kind === "party"} onPick={() => setKind("party")} line={AUDIENCE_WORDS.partySees}>
-            {AUDIENCE_WORDS.theParty}
-          </Choice>
-          <Choice name={titleId} kind="chosen" checked={kind === "chosen"} disabled={noPlayers && listed.length === 0} onPick={() => setKind("chosen")}>
-            {AUDIENCE_WORDS.chosenPlayers}
-          </Choice>
-          {kind === "chosen" && listed.length > 0 && (
-            <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, paddingLeft: space(6), minWidth: 0 }}>
-              {listed.map((p) => (
-                <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={stillPicked.includes(p.accountId)} onChange={(on) => setPicked((now) => (on ? [...now.filter((id) => id !== p.accountId), p.accountId] : now.filter((id) => id !== p.accountId)))}>
-                  {p.displayName}
-                </Checkbox>
-              ))}
-            </div>
-          )}
-        </fieldset>
+        {ready && (
+          <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
+            <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
+              {AUDIENCE_WORDS.onlyYou}
+            </Choice>
+            <Choice name={titleId} kind="party" checked={kind === "party"} onPick={() => setKind("party")} line={AUDIENCE_WORDS.partySees}>
+              {AUDIENCE_WORDS.theParty}
+            </Choice>
+            <Choice name={titleId} kind="chosen" checked={kind === "chosen"} disabled={noPlayers && listed.length === 0} onPick={() => setKind("chosen")}>
+              {AUDIENCE_WORDS.chosenPlayers}
+            </Choice>
+            {listed.length > 0 && (
+              <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, paddingLeft: space(6), minWidth: 0 }}>
+                {listed.map((p) => (
+                  <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={kind === "chosen" && stillPicked.includes(p.accountId)} onChange={(on) => tick(p.accountId, on)}>
+                    {p.displayName}
+                  </Checkbox>
+                ))}
+              </div>
+            )}
+          </fieldset>
+        )}
         {noPlayers && <p style={muted}>{AUDIENCE_WORDS.noPlayers}</p>}
         {state.playersError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.playersError}</p>}
-        {line !== null && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{line}</p>}
-        {notYet !== null && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{notYet}</p>}
-        {state.error !== null && (
-          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-            {state.error}
-          </p>
+        <div
+          ref={foot}
+          style={{
+            position: footStays ? "sticky" : "relative",
+            bottom: 0,
+            zIndex: 1,
+            display: "flex",
+            flexDirection: "column",
+            gap: gap.between,
+            // Its ground reaches the sheet's edges, and the room under the buttons lies behind the history until the list scrolls under them.
+            margin: `0 -${space(5)}px ${under(-1)}`,
+            padding: `${gap.between}px ${space(5)}px ${under(1)}`,
+            borderTop: `1px solid ${color.border}`,
+            background: color.surface,
+          }}
+        >
+          <HeldRoom room={ready ? choiceRoom(from, ids, names, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
+            {!ready ? AUDIENCE_WORDS.loadingPlayers : (line ?? (kind === "chosen" && stillPicked.length === 0 ? AUDIENCE_WORDS.pickOne : AUDIENCE_WORDS.nothingChanged))}
+          </HeldRoom>
+          {ready && notYetHeld.length > 0 && (
+            <HeldRoom room={notYetHeld} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
+              {notYet}
+            </HeldRoom>
+          )}
+          {state.error !== null && (
+            <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+              {state.error}
+            </p>
+          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: gap.within }}>
+            <Button kind="primary" disabled={what === null || !ready} aria-busy={state.busy || undefined} onClick={() => void share()} style={{ maxWidth: "100%" }}>
+              <HeldRoom inline room={ready ? [primary, ...choiceRoom(from, ids, names, labelFor)] : [primary]} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                {what === null ? primary : labelFor(to)}
+              </HeldRoom>
+            </Button>
+            <Button onClick={onClose}>Cancel</Button>
+          </div>
+        </div>
+        {told && (
+          <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, borderTop: `1px solid ${color.border}`, paddingTop: gap.between, minWidth: 0 }}>
+            <HistoryList state={state} item={item} audience={shown.kind} />
+          </div>
         )}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: gap.within }}>
-          <Button kind="primary" disabled={what === null} aria-busy={state.busy || undefined} onClick={() => void share()}>
-            {what === "hide" ? AUDIENCE_WORDS.hideAgain : primary}
-          </Button>
-          <Button onClick={onClose}>Cancel</Button>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, borderTop: `1px solid ${color.border}`, paddingTop: gap.between, minWidth: 0 }}>
-          <HistoryList state={state} item={item} audience={shown.kind} />
-        </div>
       </div>
     </dialog>
   );
@@ -371,6 +461,9 @@ export function AudiencePicker({
 
 /** The picker's width from 1,024 px. */
 const PICKER_WIDTH = 400;
+
+/** The room under the picker's buttons while its list scrolls below them, a phone's own strip at the bottom included, or the pull that takes it back. */
+const under = (sign: 1 | -1) => `calc(${sign} * (${gap.between}px + env(safe-area-inset-bottom, 0px)))`;
 
 /**
  * One audience in the picker: a radio whose whole 44 px square takes the

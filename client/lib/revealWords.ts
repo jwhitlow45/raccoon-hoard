@@ -1,6 +1,6 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { changeOf, type AudienceIds, type HistoryChange, type Page, type PageAudience, type RevealItem, type SharedAudience, type TrueValuePart } from "#shared/pages.ts";
-import { playersWords, type Names } from "./audienceWords.ts";
+import { fewChosen, playersWords, type Names } from "./audienceWords.ts";
 import type { Audience as Look } from "./theme.ts";
 
 /*
@@ -78,6 +78,11 @@ export function notYetWords(page: PageAudience, to: AudienceIds, names: Names): 
   if (past.length === 0) return null;
   const who = playersWords(past);
   return past.length === 1 ? `${who} can't read this page yet, so ${who} sees this once you share the page.` : `${who} can't read this page yet, so they see this once you share the page.`;
+}
+
+/** Every line `notYetWords()` can bring as the picker's choice changes, for the room the picker holds for it. None while the party reads the page. */
+export function notYetRoom(page: PageAudience, listed: readonly string[], names: Names): string[] {
+  return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed, names)].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
 }
 
 /** A value's audience in a row's label: "only you", "shared with Bree", "the party sees it". */

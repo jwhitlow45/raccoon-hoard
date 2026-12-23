@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -165,8 +165,32 @@ function chipButton(page: Page, words: string): Locator {
 async function openPicker(page: Page, size: Size, words: string, title: string): Promise<Locator> {
   await press(size, chipButton(page, words));
   const dialog = page.getByRole("dialog", { name: `Who sees ${title}` });
-  await dialog.waitFor();
+  // Its choices and its history, since it opens without them where they take more than 300 ms.
+  await dialog.getByRole("radio").first().waitFor();
+  await dialog.getByRole("list", { name: "History" }).or(dialog.getByText(/^Not shared/)).first().waitFor();
   return dialog;
+}
+
+/** Where each control of the picker stands in the window, by its name, to a hundredth of a pixel. */
+async function places(picker: Locator): Promise<Record<string, string>> {
+  const at: Record<string, string> = {};
+  for (const control of await picker.locator("input, button").all()) {
+    const name = await control.evaluate((el: { tagName: string; labels: ArrayLike<{ textContent: string }> | null; textContent: string }) => (el.tagName === "BUTTON" ? (el.textContent === "Cancel" ? "Cancel" : "The button that shares") : el.labels![0]!.textContent));
+    const box = (await control.boundingBox())!;
+    at[name] = [box.x, box.y, box.width, box.height].map((n) => n.toFixed(2)).join(" ");
+  }
+  return at;
+}
+
+/** Taps, or clicks on a wide window, a spot of the window, whatever stands there now, as a finger that aimed before a move does. */
+async function pressSpot(page: Page, size: Size, spot: { x: number; y: number }): Promise<void> {
+  if (size.phone) await page.touchscreen.tap(spot.x, spot.y);
+  else await page.mouse.click(spot.x, spot.y);
+}
+
+async function middleOf(control: Locator): Promise<{ x: number; y: number }> {
+  const box = (await control.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
 const remember = "You can hide it again, but anyone who read it will remember.";
@@ -297,6 +321,108 @@ describe("sharing a page, end to end", () => {
       await press(PHONE, picker.getByRole("button", { name: "Cancel" }));
       await picker.waitFor({ state: "hidden" });
       assert.deepEqual(await stored(made.id), { audience: "dms", readers: 0 });
+    } finally {
+      await done(context);
+    }
+  });
+});
+
+describe("the audience picker holds still", () => {
+  test("two Players ticked one after the other where they stood before the first tick are the two picked and shared with, on a phone", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const picker = await openPicker(page, PHONE, "Only you", "Ledger");
+      await press(PHONE, picker.getByRole("radio", { name: "Chosen players" }));
+      const spots = [await middleOf(picker.getByRole("checkbox", { name: "Corin", exact: true })), await middleOf(picker.getByRole("checkbox", { name: "Dana", exact: true }))];
+      for (const spot of spots) await pressSpot(page, PHONE, spot);
+      const ticked: string[] = [];
+      for (const name of PLAYER_NAMES) if (await picker.getByRole("checkbox", { name, exact: true }).isChecked()) ticked.push(name);
+      assert.deepEqual(ticked, ["Corin", "Dana"]);
+      await press(PHONE, picker.getByRole("button", { name: "Share", exact: true }));
+      await picker.waitFor({ state: "hidden" });
+      const { rows } = await db.query<{ email: string }>("select u.email from pages p join users u on u.id = any(p.readers) where p.id = $1", [made.id]);
+      assert.deepEqual(rows.map((r) => r.email).sort(), [w.players[1]!.email, w.players[2]!.email].sort());
+    } finally {
+      await done(context);
+    }
+  });
+
+  for (const size of [SIZES[0]!, PHONE, LAPTOP]) {
+    test(`every row and button of the picker keeps its place on each choice, from each audience, with a name of 40 characters, at ${size.width} px`, async () => {
+      const w = await campaignWithCast();
+      const { rows } = await db.query<{ id: string }>("select id from users where email = any($1)", [w.players.slice(2).map((p) => p.email)]);
+      const title = longTitle(`Mira still ${size.width}`);
+      const made = await newPage(w.dm, w.id, "person", title);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        for (const [chip, audience] of [
+          ["Only you", { audience: "dms" }],
+          ["The party sees this page", { audience: "party" }],
+          ["Shared with 3 players", { audience: "chosen", readers: rows.map((r) => r.id) }],
+        ] as const) {
+          assert.equal((await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, audience)).status, 200);
+          await page.reload();
+          const picker = await openPicker(page, size, chip, title);
+          const box = (name: string) => picker.getByRole("checkbox", { name, exact: true });
+          const at = await places(picker);
+          const choices: Array<[string, Locator]> = [
+            ["the party", picker.getByRole("radio", { name: /^The party/ })],
+            ["chosen players", picker.getByRole("radio", { name: "Chosen players" })],
+            ...[...PLAYER_NAMES, ...PLAYER_NAMES].map((name): [string, Locator] => [name, box(name)]),
+            ["only you", picker.getByRole("radio", { name: /^Only you/ })],
+            // A tap on a Player under another choice picks Chosen players with that one alone.
+            ["Corin, from only you", box("Corin")],
+          ];
+          for (const [name, control] of choices) {
+            await press(size, control);
+            // The list scrolls on a small phone, so each place is read from its top.
+            await picker.evaluate((el: { scrollTop: number }) => (el.scrollTop = 0));
+            assert.deepEqual(await places(picker), at, `from ${chip}, after ${name}`);
+          }
+          assert.equal(Object.keys(at).length, 3 + PLAYER_NAMES.length + 2, "every Player shows from the start");
+          assert.deepEqual(await Promise.all(PLAYER_NAMES.map((name) => box(name).isChecked())), PLAYER_NAMES.map((name) => name === "Corin"));
+          assert.equal(await picker.getByRole("radio", { name: "Chosen players" }).isChecked(), true);
+          await layoutOk(page, size, `picker-still-${audience.audience}`, { dialog: true });
+          await press(size, picker.getByRole("button", { name: "Cancel" }));
+          await picker.waitFor({ state: "hidden" });
+        }
+      } finally {
+        await done(context);
+      }
+    });
+  }
+});
+
+describe("a history that comes in late", () => {
+  test("keeps no share waiting, and as it moves the Players' rows no tap picks the one that came up, on a phone", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const held: Route[] = [];
+      await context.route(`**/pages/${made.id}/history`, (route) => {
+        held.push(route);
+      });
+      await page.reload();
+      await press(PHONE, chipButton(page, "Only you"));
+      const picker = page.getByRole("dialog", { name: "Who sees Ledger" });
+      const share = picker.getByRole("button", { name: "Share", exact: true });
+      await press(PHONE, picker.getByRole("checkbox", { name: "Bree", exact: true }));
+      assert.equal(await share.isDisabled(), false);
+      await holdClock(page);
+      const spot = await middleOf(picker.getByRole("checkbox", { name: "Corin", exact: true }));
+      for (const route of held) await route.continue();
+      await picker.getByText(/^Not shared/).waitFor();
+      const dana = (await picker.getByRole("checkbox", { name: "Dana", exact: true }).boundingBox())!;
+      assert.ok(spot.y > dana.y && spot.y < dana.y + dana.height, `Dana's box came up where Corin's was (${JSON.stringify({ spot, dana })})`);
+      await pressSpot(page, PHONE, spot);
+      await sleep(200);
+      assert.equal(await picker.getByRole("checkbox", { name: "Dana", exact: true }).isChecked(), false);
+      await pastDoubleTap(page);
+      await pressSpot(page, PHONE, spot);
+      await waitFor("a tap that counts", () => picker.getByRole("checkbox", { name: "Dana", exact: true }).isChecked());
     } finally {
       await done(context);
     }

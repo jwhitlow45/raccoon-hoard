@@ -2,7 +2,7 @@
    base document, native controls drawn in the page's font and dark scheme,
    the hidden attribute, focus rings, link hover, placeholders, selection,
    the menu's backdrop and slide, the boot message's delay, the wrap rules every
-   heading and paragraph share, and reduced motion. Everything else is
+   heading and paragraph share, words held as room, and reduced motion. Everything else is
    inline from lib/theme.ts, as in RaccoonVTT. */
 
 /* Inter, the interface font (lib/interFont.ts, which says why one font),
@@ -87,6 +87,13 @@ h3 {
 p,
 li {
   text-wrap: pretty;
+}
+
+/* Words drawn unseen for the room they take (components/HeldRoom.tsx). They
+   come from an attribute, so no screen reader and no search of the page
+   finds words nobody said. */
+[data-room]::before {
+  content: attr(data-room);
 }
 
 a {

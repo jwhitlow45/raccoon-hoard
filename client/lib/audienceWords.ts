@@ -16,6 +16,11 @@ export const AUDIENCE_WORDS = {
   chosenPlayers: "Chosen players",
   partySees: "Every player and Viewer sees it.",
   noPlayers: "No players yet. Invite them from Members.",
+  loadingPlayers: "Loading players…",
+  /** In the room of the picker's line while the choice is the audience it opened with. */
+  nothingChanged: "Nothing changed yet.",
+  /** The same under **Chosen players** with no box ticked. */
+  pickOne: "Pick at least one player.",
   share: "Share",
   hideAgain: "Hide again",
   readOnly: "You can read this page but not change it.",
@@ -156,6 +161,46 @@ export function changeLine(from: AudienceIds, to: AudienceIds, names: Names, tit
   }
   const lose = losersWords(from, to, names);
   return lose === null ? null : `Hide ${title} from ${lose}? Anyone who already read it may remember it.`;
+}
+
+/** How many names `eachFew()` pairs. */
+const NAMES_PAIRED = 8;
+
+/**
+ * The groups of Players whose words can be the longest a choice brings:
+ * each alone, each two, and all of them as "5 players". Of more than eight
+ * it takes the eight longest names, since the pairs of a large group
+ * would be hundreds and a shorter name needs no more lines.
+ */
+function eachFew(ids: readonly string[], names: Names): string[][] {
+  const longest = [...ids].sort((a, b) => nameOf(names, b).length - nameOf(names, a).length).slice(0, NAMES_PAIRED);
+  // In the order a choice sends them, since two names the other way around may break into other lines.
+  longest.sort();
+  const pairs = longest.flatMap((a, i) => longest.slice(i + 1).map((b) => [a, b]));
+  return [...longest.map((id) => [id]), ...pairs, ...(ids.length > 2 ? [[...ids]] : [])];
+}
+
+/**
+ * Everything a choice in the picker can make a part of it say, by `say`,
+ * with the longest there is among it, so the picker holds that room from
+ * the start (section 8) and a tick never moves the Players under the
+ * finger that makes the next one.
+ */
+export function choiceRoom(from: AudienceIds, listed: readonly string[], names: Names, say: (to: AudienceIds) => string | null): string[] {
+  const chosen = (readers: string[]): AudienceIds => ({ kind: "chosen", readers: readers.sort() });
+  const others = listed.filter((id) => !from.readers.includes(id));
+  const choices: AudienceIds[] = [
+    { kind: "dms", readers: [] },
+    { kind: "party", readers: [] },
+    ...eachFew(others, names).map((ids) => chosen([...from.readers, ...ids])),
+    ...eachFew(from.readers, names).map((ids) => chosen(from.readers.filter((id) => !ids.includes(id)))),
+  ];
+  return choices.map((to) => (to.kind === "chosen" && to.readers.length === 0 ? null : say(to))).filter((words) => words !== null);
+}
+
+/** Every audience of one, of two and of all the Players listed, for `notYetRoom()` in client/lib/revealWords.ts. */
+export function fewChosen(listed: readonly string[], names: Names): AudienceIds[] {
+  return eachFew(listed, names).map((readers) => ({ kind: "chosen", readers }));
 }
 
 /** The line a change leaves by the chip, with **Undo**: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.". */

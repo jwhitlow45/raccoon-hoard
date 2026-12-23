@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryChange, Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
-import { everShared, itemAudience, itemChips, itemName, notYetWords, partLead, partWords, revealHeading } from "./revealWords.ts";
+import { everShared, itemAudience, itemChips, itemName, notYetRoom, notYetWords, partLead, partWords, revealHeading } from "./revealWords.ts";
 
 /**
  * The words of revealing a page's items (docs/design/m4-audiences.md,
@@ -54,6 +54,17 @@ test("the picker names each item, and says who cannot read the page yet", () => 
   assert.equal(notYetWords({ kind: "chosen", readers: [bree] }, { kind: "chosen", readers: ["b"] }, names), null);
   assert.match(notYetWords({ kind: "chosen", readers: [bree] }, { kind: "party", readers: [] }, names) ?? "", /^Not every player can read this page yet/);
   assert.equal(notYetWords({ kind: "party", readers: [] }, { kind: "party", readers: [] }, names), null);
+});
+
+test("the picker's room holds every line on who can't read the page yet, and none while the party reads it", () => {
+  const names = new Map([
+    ["b", "Bree"],
+    ["c", "Corin"],
+  ]);
+  const only = { kind: "dms" as const, readers: [] };
+  const lines = [{ kind: "party" as const, readers: [] }, ...[["b"], ["c"], ["b", "c"]].map((readers) => ({ kind: "chosen" as const, readers }))].map((to) => notYetWords(only, to, names));
+  assert.deepEqual(notYetRoom(only, ["b", "c"], names), lines);
+  assert.deepEqual(notYetRoom({ kind: "party", readers: [] }, ["b", "c"], names), []);
 });
 
 test("a value's row names who reads it, and an item's audience comes from the DM's answer", () => {

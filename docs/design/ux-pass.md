@@ -160,6 +160,27 @@ edited:
 - Two spaces that meet do not add up: the larger one holds. The start and
   the end of the text, of a box, of a quote and of a table's cell add none.
 
+**Nothing moves under a finger.** A second tap comes before the eye has
+found out that the first one moved the page, and a tap that lands on
+another player's row, or on the next page's **Restore**, can show
+something that can't be taken back. So:
+
+- Words that change with a choice hold their room from the start. The
+  place is as tall as the longest words any choice there can bring, at any
+  width and with any names, and says what is so while there is nothing
+  else to say: "Nothing changed yet." (`client/components/HeldRoom.tsx`)
+- What an answer moves can't hold room, such as a list whose row goes or a
+  refusal that comes in. Where the next tap could then show, give back or
+  delete something else, no press there does anything for half a second
+  after they moved, as long as a double click may take. The controls keep
+  their look and their focus. A press is judged by when it was made, not by
+  a timer, since a slow phone can run a tap long after the finger made it.
+  RaccoonVTT's `usePressGuard()` takes the click
+  (`client/components/rowsInPlace.ts` and `client/lib/pressAgain.ts`, from
+  its commit `bc494897`), so a tap on a sheet doesn't fall through to the
+  backdrop and close it either. Enter pressed twice counts once as well,
+  and Enter after Tab or an arrow always counts, since somebody went there.
+
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside
 its line, so lines of 15, 16 and 17 px in one row stand up to 1.4 px apart.
