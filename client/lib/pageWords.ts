@@ -39,6 +39,9 @@ export const PAGE_WORDS = {
    * readers' deletion stamps grow the page (docs/design/m4-audiences.md, As built of milestone 4c's commit 4's review
    * fixes), worded as the other changes the floor stops.
    */
+  /** In the room of **Change type**'s step while the page's own type is chosen, and for a type that keeps every field. */
+  typeUnchanged: "Nothing changed yet.",
+  typeKeepsAll: "Every field stays.",
   typeShortOfSpace: "The server is short of space, so the type isn't changed. Try again later.",
 } as const;
 

@@ -180,6 +180,42 @@ describe("Members", () => {
   });
 });
 
+describe("a page", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`Change type and Delete page keep their places whatever type is chosen, at ${size.width} px`, async () => {
+      const w = await table();
+      const place = await newPage(w.dm, w.id, "place", "Saltmere");
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { status: "alive", location: [{ pageId: place.id }] } });
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        await press(size, page.getByRole("button", { name: "Page actions" }));
+        const actions = page.getByRole("group", { name: "Page actions" });
+        const type = actions.getByLabel("Change type", { exact: true });
+        const places = async () => {
+          const scrolled = await page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
+          return Promise.all(["Change type", "Delete page"].map(async (name) => {
+            const box = (await actions.getByRole("button", { name, exact: true }).boundingBox())!;
+            return [name, box.x, box.y + scrolled];
+          }));
+        };
+        await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+        const at = await places();
+        const kinds = await type.locator("option").evaluateAll((options: Array<{ value: string }>) => options.map((o) => o.value));
+        assert.ok(kinds.length > 5);
+        for (const kind of [...kinds, "person"]) {
+          await type.selectOption(kind);
+          assert.deepEqual(await places(), at, kind);
+        }
+        await type.selectOption("place");
+        await actions.getByText("Make Mira Vell a Place? Status and Location don't belong to a Place, so they're removed.").waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
 test("no page logged an error or a warning", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
   for (const watch of consoles) {

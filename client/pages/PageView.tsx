@@ -7,6 +7,7 @@ import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
 import { selectStyle } from "../components/Field.tsx";
 import { linkAlone } from "../components/Form.tsx";
+import { HeldRoom } from "../components/HeldRoom.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
@@ -16,6 +17,7 @@ import { PageColumn, titleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
@@ -621,8 +623,14 @@ function PageActions({
   const busy = typeChanging(state);
   const error = state.typeError;
   // A DM's `fields` hold each value only some read, so a dropped key drops that value, and its reveal history goes with it (B4-FABLE-4).
-  const dropped = to === null ? [] : keptFields(page.type, to, page.fields).dropped;
-  const sharedDropped = (page.values?.parts ?? []).filter((p) => p.part !== "title" && dropped.includes(p.part) && everShared(p, history)).map((p) => p.part);
+  const stepWords = (type: PageType): string => {
+    const dropped = keptFields(page.type, type, page.fields).dropped;
+    if (dropped.length === 0) return PAGE_WORDS.typeKeepsAll;
+    const sharedDropped = (page.values?.parts ?? []).filter((p) => p.part !== "title" && dropped.includes(p.part) && everShared(p, history)).map((p) => p.part);
+    return changeTypeWords(page.title, type, dropped, page.type, sharedDropped);
+  };
+  // A refusal that comes or goes moves **Delete page**, which acts on one tap, to where **Change type** was.
+  const guard = usePressGuard([error ?? "", copyError ?? ""]);
   const change = async (type: PageType) => {
     if (busy) return;
     if (await store.changeType(type)) {
@@ -632,7 +640,7 @@ function PageActions({
   };
 
   return (
-    <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
+    <div id="page-actions" role="group" aria-label="Page actions" {...guard} style={actions}>
       {/* Apart from the page's own changes, so the list's highlighted row and Duplicate each lead an area of their own. */}
       {previewAs !== null && <div style={{ borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>{previewAs}</div>}
       {addCover !== null && (
@@ -679,7 +687,10 @@ function PageActions({
               </option>
             ))}
           </select>
-          {to !== null && dropped.length > 0 && <p style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{changeTypeWords(page.title, to, dropped, page.type, sharedDropped)}</p>}
+          {/* The room of the longest step any type has, so no choice puts **Delete page** where **Change type** stood. */}
+          <HeldRoom room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: to === null ? color.textMuted : undefined }}>
+            {to === null ? PAGE_WORDS.typeUnchanged : stepWords(to)}
+          </HeldRoom>
           {error !== null && (
             <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
               {error}
