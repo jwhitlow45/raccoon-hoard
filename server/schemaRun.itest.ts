@@ -370,7 +370,8 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         },
         { what: "a flag in server_facts, which a migration waits on", change: "update server_facts set labels_set = false", back: "select labels_set from server_facts" },
         { what: "the settings row deleted, as the app's role may", change: "delete from server_settings", back: "select count(*) = 1 from server_settings" },
-        { what: "a function's cost", change: "alter function hoard_account_id() cost 7", back: "select procost = 100 from pg_proc where proname = 'hoard_account_id'" },
+        // A cost of 100.0001, which a numeric's six digits would round to the 100 the file sets.
+        { what: "a function's cost", change: "alter function hoard_account_id() cost 100.0001", back: "select procost = 100 from pg_proc where proname = 'hoard_account_id'" },
       ];
       for (const { what, change, back } of changes) {
         const before = await lastRun(pool);
