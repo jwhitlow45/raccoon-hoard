@@ -171,7 +171,7 @@ export class ReloadPress {
     }, RELOAD_STUCK_MS);
   }
 
-/** `promise`'s answer, or undefined once `ms` passed first or it failed. */
+  /** `promise`'s answer, or undefined once `ms` passed first or it failed. */
   #within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
     return new Promise((resolve) => {
       const cancel = this.#deps.schedule(() => resolve(undefined), ms);
