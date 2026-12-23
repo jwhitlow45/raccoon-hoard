@@ -2452,9 +2452,12 @@ create table if not exists schema_last_run (
 -- which that block removes from every database, and the objects it owns, counted as that block counts them. The
 -- sign-up mode changes in use, so only the row's count goes in. It reads the catalog's own columns, stored
 -- expressions included, rather than pg_get_expr(), which locks the table it describes. Those columns hold this
--- database's OIDs, so a state compares only with the same database's.
+-- database's OIDs, so a state compares only with the same database's. Its text must not follow the session's
+-- settings: the time zone is pinned for server_facts' created_at, and a function's cost is read as a numeric, since a
+-- float's text follows extra_float_digits.
 create or replace function hoard_schema_state(app_role text) returns text language sql stable
   set search_path = pg_catalog, pg_temp
+  set timezone = 'UTC'
   as $$
   select encode(sha256(convert_to(array_to_string(array[
     (select format('%L %L', n.nspowner::regrole, n.nspacl) from pg_namespace n where n.nspname = 'public'),
@@ -2488,9 +2491,9 @@ create or replace function hoard_schema_state(app_role text) returns text langua
                               p.polqual, p.polwithcheck), E'\n'
                        order by p.polrelid::regclass::text collate "C", p.polname collate "C")
        from pg_policy p join pg_class c on c.oid = p.polrelid where c.relnamespace = 'public'::regnamespace),
-    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L %L %L %L %L %L', f.oid::regprocedure, f.proowner::regrole, f.prokind,
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L %L %L %L %L %L %L', f.oid::regprocedure, f.proowner::regrole, f.prokind,
                               f.prolang, f.prosecdef, f.provolatile, f.proisstrict, f.proleakproof, f.proparallel, f.proretset,
-                              f.prorettype::regtype, f.proargnames, f.proconfig, f.proacl, f.prosrc, f.prosqlbody), E'\n'
+                              f.prorettype::regtype, f.proargnames, f.proconfig, f.proacl, f.prosrc, f.prosqlbody, f.procost::numeric), E'\n'
                        order by f.oid::regprocedure::text collate "C")
        from pg_proc f where f.pronamespace = 'public'::regnamespace),
     (select row_to_json(s)::text from public.server_facts s),

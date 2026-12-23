@@ -308,6 +308,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         },
         { what: "a flag in server_facts, which a migration waits on", change: "update server_facts set labels_set = false", back: "select labels_set from server_facts" },
         { what: "the settings row deleted, as the app's role may", change: "delete from server_settings", back: "select count(*) = 1 from server_settings" },
+        { what: "a function's cost", change: "alter function hoard_account_id() cost 7", back: "select procost = 100 from pg_proc where proname = 'hoard_account_id'" },
       ];
       for (const { what, change, back } of changes) {
         const before = await lastRun(pool);
@@ -358,6 +359,19 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
     } finally {
       await throwaways.cleanup();
     }
+  });
+
+  test("the check answers the same in a session of another time zone and float format, which server_facts' created_at and a function's cost would follow", async () => {
+    await withDatabase(async (pool) => {
+      const client = await pool.connect();
+      try {
+        await client.query("set timezone = 'Pacific/Chatham'; set extra_float_digits = -15");
+        assert.ok(await schemaRunCurrent(client, schemaKey(TEST_APP_ROLE, await schemaFile()), TEST_APP_ROLE));
+      } finally {
+        await client.query("reset timezone; reset extra_float_digits");
+        client.release();
+      }
+    });
   });
 
   test("a column's storage or compression changed by hand is a change the check sees, so a schema that sets one puts it back at the next start", async () => {
