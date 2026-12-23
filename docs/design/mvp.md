@@ -216,7 +216,7 @@ Tiers:
   - Only a note's author changes who reads or edits it. A DM cannot widen a player's note.
 - DMs write notes on pages too, with the same audiences, so a DM can leave a note for Bree on a page the party reads.
 - **Journal**: a player's own pages, each with its own audience, starting as only me. An entry can be tied to any session, one already played included, so notes written days later sit in the right place.
-- **Party notes**: pages the whole party edits, such as a party journal or a list of leads. A DM or a player makes one with **The party can edit**.
+- **Party notes**: pages the whole party edits, such as a party journal or a list of leads. A DM or a player makes one with **The party can edit**. Each player can let the party edit up to 20 pages and 50 notes, and the DMs up to 200 between them.
 - A player makes their own Character page, edits its text and fields, and links their D&D Beyond sheet. A DM can add secrets and DM-only fields to it that the player never sees.
 - On a phone, a player has the tabs **Home**, **Browse**, **Party notes** and **Journal**.
 
