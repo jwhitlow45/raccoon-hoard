@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { BANNER_MS, livePath } from "#shared/live/limits.ts";
-import { useCopies } from "../lib/device.ts";
 import { pageSession } from "../lib/pageSession.ts";
 import { browserEnv, connectLive, liveUrl, type LiveState } from "./connection.ts";
+import { reloadGate, useReloadView, type GateView } from "./reloadGate.ts";
 
 /** What the campaign's screens show of the live connection. */
 export type LiveView = {
   status: LiveState["status"];
   /** Whether the banner shows: 3 seconds or more without a connection (docs/design/m5-coediting.md, section 8). */
   banner: boolean;
+  /** After `4005`: where the tab's reload stands (client/live/reloadGate.ts). */
+  reload: GateView;
 };
 
 /** One tab's ID for the page's life, which every `hello` names. */
@@ -19,10 +21,10 @@ const TAB = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.ran
  * section 5.1): opened as the campaign's screens mount, moved when the
  * campaign changes, and closed `1000` as they go. `recheck` reads the
  * account and the campaign again after a `4001`, and says whether both
- * answered. After a `4005` the page reloads once no copy of this
- * campaign's pages waits to be sent from this device.
+ * answered. After a `4005` the reload gate takes over: the page reloads
+ * once every open page and form says what it holds is saved or kept.
  */
-export function useLive(campaignId: string, opts: { account: string; enabled: boolean; recheck: () => Promise<boolean> }): LiveView {
+export function useLive(campaignId: string, opts: { enabled: boolean; recheck: () => Promise<boolean> }): LiveView {
   const [state, setState] = useState<LiveState | null>(null);
   const [, setTick] = useState(0);
   const recheck = useRef(opts.recheck);
@@ -56,15 +58,12 @@ export function useLive(campaignId: string, opts: { account: string; enabled: bo
     return () => clearTimeout(timer);
   }, [due]);
 
-  const copies = useCopies(opts.account);
-  const sending = copies.some((c) => c.campaign === campaignId.toLowerCase() && c.stuck === null);
-  const reloading = useRef(false);
   useEffect(() => {
-    if (state?.status !== "updating" || sending || reloading.current) return;
-    reloading.current = true;
-    location.reload();
-  }, [state?.status, sending]);
+    if (state?.status === "updating") reloadGate().start();
+    else if (state?.status === "open") reloadGate().welcomed();
+  }, [state?.status]);
+  const reload = useReloadView();
 
-  if (state === null) return { status: "connecting", banner: false };
-  return { status: state.status, banner: due !== null && Date.now() >= due };
+  if (state === null) return { status: "connecting", banner: false, reload };
+  return { status: state.status, banner: due !== null && Date.now() >= due, reload };
 }

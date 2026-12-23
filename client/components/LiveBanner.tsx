@@ -1,3 +1,4 @@
+import { reloadGate } from "../live/reloadGate.ts";
 import type { LiveView } from "../live/useLive.ts";
 import { LIVE_WORDS } from "../lib/liveWords.ts";
 import { color, font, leading, space } from "../lib/theme.ts";
@@ -9,11 +10,14 @@ import { Button } from "./Button.tsx";
  * and with no button, one for those who may change the campaign's pages
  * and one for those who only read. Live editing stopped by the server
  * (`4003`) says so with **Reload**, and a new version (`4005`) says the
- * page reloads once its changes are saved.
+ * page reloads once its changes are saved, what a form must do first, or,
+ * with **Reload**, what would be lost or that a reload brought the same
+ * version back (client/live/reloadGate.ts).
  */
 export function LiveBanner({ live, writer, narrow }: { live: LiveView; writer: boolean; narrow: boolean }) {
-  const words = live.status === "stopped" ? LIVE_WORDS.stopped : live.status === "updating" ? LIVE_WORDS.updating : live.banner ? (writer ? LIVE_WORDS.lostWriter : LIVE_WORDS.lostReader) : null;
+  const words = bannerWords(live, writer);
   if (words === null) return null;
+  const offerReload = live.status === "updating" && (live.reload.phase === "lost" || live.reload.phase === "again");
   return (
     <div
       role="status"
@@ -37,6 +41,24 @@ export function LiveBanner({ live, writer, narrow }: { live: LiveView; writer: b
           Reload
         </Button>
       )}
+      {offerReload && (
+        <Button kind="main" onClick={() => reloadGate().reloadNow()}>
+          Reload
+        </Button>
+      )}
     </div>
   );
+}
+
+function bannerWords(live: LiveView, writer: boolean): string | null {
+  if (live.status === "stopped") return LIVE_WORDS.stopped;
+  if (live.status === "updating") {
+    const reload = live.reload;
+    if (reload.phase === "typing") return LIVE_WORDS.typing;
+    if (reload.phase === "lost") return LIVE_WORDS.lost(reload.what);
+    if (reload.phase === "again") return LIVE_WORDS.again;
+    return LIVE_WORDS.updating;
+  }
+  if (!live.banner) return null;
+  return writer ? LIVE_WORDS.lostWriter : LIVE_WORDS.lostReader;
 }

@@ -11,6 +11,7 @@ import { makePage, makesPages } from "../lib/newPage.ts";
 import { useBoundScreen } from "../lib/pageSession.ts";
 import { newPageAudienceWords, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
+import { useHeldText } from "../live/reloadGate.ts";
 import { color, leading } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 
@@ -24,6 +25,8 @@ import { DOING } from "../lib/working.ts";
  */
 export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; dmCount: number; startType: PageType | null; narrow: boolean; retry: () => void }) {
   const [title, setTitle] = useState("");
+  // A name typed and not yet sent is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
+  useHeldText(title.trim() !== "");
   const [type, setType] = useState<PageType>(startType ?? "person");
   const [error, setError] = useState<FormError | null>(null);
   const [busy, setBusy] = useState(false);

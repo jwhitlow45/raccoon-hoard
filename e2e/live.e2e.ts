@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import pg from "pg";
 import type { Browser, BrowserContext, Page, WebSocketRoute } from "playwright-core";
 import { CLOSE, LIVE_VERSION } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
@@ -29,7 +30,10 @@ let server: Server;
 let browser: Browser;
 const consoles: ConsoleWatch[] = [];
 
+let db: pg.Pool;
+
 before(async () => {
+  db = new pg.Pool({ connectionString: DATABASE_URL });
   server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
   await clearLoopbackLimits();
   browser = await launchChrome();
@@ -38,7 +42,12 @@ before(async () => {
 after(async () => {
   await browser?.close();
   await server?.stop();
+  await db?.end();
 });
+
+async function storedBody(pageId: string): Promise<unknown> {
+  return (await db.query<{ body: unknown }>("select body from pages where id = $1", [pageId])).rows[0]?.body;
+}
 
 async function open(size: Size, account: TestAccount, route?: (ws: WebSocketRoute) => void): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
@@ -186,7 +195,7 @@ describe("the banner", () => {
       }
     });
 
-    test(`4003 stops live editing with Reload, and 4005 waits for the waiting change and then reloads once, at ${size.width} px`, async () => {
+    test(`4003 stops live editing with Reload, and 4005 on a device that keeps no copy waits for the waiting change and then reloads once, at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });
       const campaign = await newCampaign(server, dm, "Lanterns of Vel");
       const made = await newPage(dm, campaign.id, "The Hidden Vault");
@@ -206,11 +215,13 @@ describe("the banner", () => {
         await first.context.close();
       }
 
-      // The new version's close comes while a change is out, held here, so the page says it reloads once that is saved.
+      // The new version's close comes while a change is out, held here, on a device that keeps no copy, so the page
+      // says it reloads once that is saved. A device that keeps it reloads at once (D-261223-107).
       const updated = standIn(() => ({ welcome: true }));
       const second = await open(size, dm, updated.route);
       let held = 0;
       try {
+        await second.context.addInitScript(REFUSE_COPIES);
         await go(second.page, `/c/${campaign.id}/pages/${made}`);
         await waitFor("the first socket", () => updated.hellos() >= 1);
         await second.page.route("**/body", () => {
@@ -233,6 +244,169 @@ describe("the banner", () => {
       }
     });
   }
+});
+
+/** A device out of room: every write of a page's copy throws, as a full or blocked storage does. */
+const REFUSE_COPIES = `
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (String(key).startsWith("hoard.draft.") && !String(value).includes('"edits":null')) throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+`;
+
+/** Opens a writer's page with a stand-in that welcomes every hello, and devices that keep copies or refuse them. */
+async function updatingPage(refuse: boolean): Promise<{ context: BrowserContext; page: Page; stand: ReturnType<typeof standIn>; campaign: string; made: string }> {
+  const dm = await signedUpAccount(server, { displayName: "Bree" });
+  const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+  const made = await newPage(dm, campaign.id, "The Hidden Vault");
+  const stand = standIn(() => ({ welcome: true }));
+  const { context, page } = await open(LAPTOP, dm, stand.route);
+  if (refuse) await context.addInitScript(REFUSE_COPIES);
+  return { context, page, stand, campaign: campaign.id, made };
+}
+
+/** Waits for the page's editor to take typing, since text typed into it before then goes nowhere. */
+async function editing(page: Page): Promise<void> {
+  const text = page.getByRole("textbox", { name: "Page text" });
+  await waitFor("the editor editable", async () => (await text.getAttribute("contenteditable")) === "true", 15_000);
+}
+
+const inert = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { body: { inert: boolean } } }).document.body.inert);
+
+describe("the reload after a new version's 4005", () => {
+  test("a keystroke just before 4005 is kept through the reload and stored", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(false);
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      // One input event, and the close right behind it: before the copy's 300 ms and the save's pause.
+      await page.keyboard.insertText("Typed just before the update.");
+      stand.latest()!.close({ code: CLOSE.version });
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 30_000);
+      // The device's copy carries the text through the reload, and the reloaded tab sends it. What the reloaded editor
+      // then shows is milestone 3's opening, which races the copy's sender (docs/design/m5-coediting.md, As built).
+      await waitFor("the text stored", async () => JSON.stringify(await storedBody(made)).includes("Typed just before the update."), 15_000);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("with a device that keeps no copy the page freezes, waits for the save and then reloads with the text", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(true);
+    const held: Array<{ continue: () => Promise<void> }> = [];
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/body", (route) => {
+        held.push(route);
+      });
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Kept nowhere but the server.");
+      stand.latest()!.close({ code: CLOSE.version });
+      await page.waitForTimeout(2_000);
+      assert.equal(stand.hellos(), 1, "no reload while the save is out");
+      assert.equal(await inert(page), true, "nothing takes typing while the page gets ready");
+      await banner(page).getByText(LIVE_WORDS.updating).waitFor();
+      await waitFor("the save asked for at once", () => held.length >= 1, 10_000);
+      // Taking the route away lets the held saves through.
+      await page.unroute("**/body");
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 30_000);
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Kept nowhere but the server.").waitFor({ timeout: 15_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("past 10 seconds the page takes typing again, and the next save reloads it", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(true);
+    const held: Array<{ continue: () => Promise<void> }> = [];
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/body", (route) => {
+        held.push(route);
+      });
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("First words.");
+      stand.latest()!.close({ code: CLOSE.version });
+      await waitFor("the page frozen", async () => (await inert(page)) === true, 5_000);
+      await waitFor("the page given back", async () => (await inert(page)) === false, 15_000);
+      assert.equal(stand.hellos(), 1, "no reload while the save is out");
+      // Taking the route away lets the held saves through.
+      await page.unroute("**/body");
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 30_000);
+      await page.getByRole("textbox", { name: "Page text" }).getByText("First words.").waitFor({ timeout: 15_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a New page form with a name typed holds the reload until it is cleared", async () => {
+    const { context, page, stand, campaign } = await updatingPage(false);
+    try {
+      await go(page, `/c/${campaign}/pages/new`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.getByLabel("Name").fill("Mira Vell");
+      stand.latest()!.close({ code: CLOSE.version });
+      await page.waitForTimeout(2_000);
+      assert.equal(stand.hellos(), 1, "no reload while the form holds a name");
+      await banner(page).getByText(LIVE_WORDS.typing).waitFor();
+      await layoutOk(page, LAPTOP, "updating-typing");
+      await page.getByLabel("Name").fill("");
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a second 4005 right after its reload shows Reload instead of reloading again", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const created = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, created.id, "The Hidden Vault");
+    const stand = standIn(() => ({ welcome: false, close: CLOSE.version }));
+    for (const size of [PHONE, LAPTOP]) {
+      const { context, page } = await open(size, dm, stand.route);
+      const before = stand.hellos();
+      try {
+        await go(page, `/c/${created.id}/pages/${made}`);
+        await waitFor("the reload's socket", () => stand.hellos() >= before + 2, 20_000);
+        await page.waitForTimeout(3_000);
+        assert.equal(stand.hellos(), before + 2, "one reload, then none");
+        await banner(page).getByText(LIVE_WORDS.again).waitFor();
+        await layoutOk(page, size, "updating-again");
+        await banner(page).getByRole("button", { name: "Reload" }).waitFor();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test("a save refused on a device that keeps no copy names the page, with Reload", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(true);
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/body", (route) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "invalid_body" }) }));
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Refused and kept nowhere.");
+      stand.latest()!.close({ code: CLOSE.version });
+      await page.waitForTimeout(2_000);
+      assert.equal(stand.hellos(), 1, "no reload while the text would be lost");
+      await banner(page).getByText(LIVE_WORDS.lost(["The Hidden Vault"])).waitFor({ timeout: 15_000 });
+      await layoutOk(page, LAPTOP, "updating-lost");
+      assert.equal(await inert(page), false, "the text can still be copied");
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 describe("the live pages' console", () => {

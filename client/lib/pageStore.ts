@@ -66,6 +66,13 @@ type BodyAsk = { resolve: (answer: unknown) => void; reject: (error: unknown) =>
  * the copy, exactly as it goes, before it goes, and none goes when the copy
  * says the sign-in or the page moved on (`false`).
  */
+/**
+ * What the editor answers before a reload after `4005` (client/live/reloadGate.ts):
+ * its copy on the device holds every edit of the page's, its save stopped
+ * for good with the device keeping nothing, or neither.
+ */
+export type DeviceKeeps = "kept" | "halted" | "not_kept";
+
 export type CopyHooks = {
   sending: (req: SaveRequest) => Promise<boolean>;
   /** Whether the copy is still its hold's, checked just before its properties go again (M3D-SEC-03). */
@@ -316,6 +323,26 @@ export class PageStore {
   beforeClose(run: () => void): () => void {
     this.#beforeClose.add(run);
     return () => this.#beforeClose.delete(run);
+  }
+
+  /** The editor's answer to whether the device keeps every edit of the page, for the reload after `4005`. */
+  readonly #keeps = new Set<() => Promise<DeviceKeeps>>();
+
+  /** Registers `keeps`, which writes the page's copy at once and answers what the device holds. Answers how to stop. */
+  onDevice(keeps: () => Promise<DeviceKeeps>): () => void {
+    this.#keeps.add(keeps);
+    return () => this.#keeps.delete(keeps);
+  }
+
+  /**
+   * Whether the device keeps every edit of the page now: `kept` only when
+   * an editor answers and each says so, since the page's properties live in
+   * the editor's copy, and `halted` when one says its save stopped for good.
+   */
+  async deviceKeeps(): Promise<DeviceKeeps> {
+    const answers = await Promise.all([...this.#keeps].map((k) => k().catch((): DeviceKeeps => "not_kept")));
+    if (answers.length > 0 && answers.every((a) => a === "kept")) return "kept";
+    return answers.includes("halted") ? "halted" : "not_kept";
   }
 
   /** What sends the editor's last body edits at once, as the editor registers it, for **Duplicate** (`settle()`). */

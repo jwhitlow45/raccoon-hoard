@@ -267,7 +267,6 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   const [since] = useState(sessionGeneration);
   // The tab's live socket for the campaign, while the campaign is on screen (docs/design/m5-coediting.md, section 5.1).
   const live = useLive(id, {
-    account: account.id,
     enabled: !takenOver && view.status === "ready",
     // After a 4001: the account first, then the campaign, read again only to decide whether to reconnect. The screens
     // learn what changed at their next tap, as before, and a cookie that now names another account or session reads

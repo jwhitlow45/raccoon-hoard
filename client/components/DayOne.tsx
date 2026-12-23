@@ -24,6 +24,7 @@ import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine, TextField } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
+import { useHeldText } from "../live/reloadGate.ts";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
 
@@ -180,6 +181,8 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
  */
 function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "id" | "archived">; dmCount: number; retry: () => void }) {
   const [title, setTitle] = useState("");
+  // A name typed and not yet sent is kept nowhere, so it holds the reload after `4005` (client/live/reloadGate.ts).
+  useHeldText(title.trim() !== "");
   const [type, setType] = useState<PageType>("person");
   const [error, setError] = useState<FormError | null>(null);
   const [added, setAdded] = useState<{ id: string; title: string } | null>(null);
