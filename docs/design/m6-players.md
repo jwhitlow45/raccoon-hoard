@@ -384,7 +384,7 @@ Milestones 3 to 5's suites and file names. The property tests use fast-check wit
 
 | Requirement | Test | Suite |
 | --- | --- | --- |
-| Schema | Applies twice to a fresh database and once to milestone 5's, the format stays 1, the new tables' and columns' grants and policies and no others, each check (party editing only on the party outside the trash, no owner or author among its readers, only me only with an owner, the journal type, a take-down's mark only in the trash and off Only me, a Session page with no owner and no party editing), commit 1's run turning a Player's Session page into a Journal entry whose first line holds its Number and Date, its Yjs state cleared, its bytes counted again and no time moved, applied to a copy holding one, the party's `page_bytes` row, `note_links` and `page_links`' key per document, a campaign's deletion taking every note, and the catalog and no-scope tests over every new table, definer function and trigger, each refusing a missing actor, campaign or argument first, and the catalog's refusal of a policy for all verbs on any table with a policy for `select` | `server/pages/notesSchema.itest.ts`, `rls.itest.ts`, `catalog.itest.ts` |
+| Schema | Applies twice to a fresh database and once to milestone 5's, the format stays 1, the new tables' and columns' grants and policies and no others, each check (party editing only on the party outside the trash, no owner or author among its readers, only me only with an owner, the journal type, a take-down's mark only in the trash and off Only me, a Session page with no owner and no party editing), commit 1's run turning a Player's Session page into a Journal entry whose first line holds its Number and Date, its Yjs state cleared, its bytes counted again and no time moved, applied to a copy holding one, the party's `page_bytes` row, `note_links` and `page_links`' key per document, a campaign's deletion taking every note, and the catalog and no-scope tests over every new table, definer function and trigger, each refusing a missing actor, campaign or argument first, and the catalog's refusal of a policy for all verbs on any table with a policy for `select`. Every new write policy starts each clause with `(select hoard_no_preview()) and`, with milestone 4's list of exceptions still empty. The writing definers `hoard_alias_sources(uuid,uuid,text)`, `hoard_count_note(uuid)`, `hoard_count_page(uuid)`, `hoard_drop_hidden_values(uuid)`, `hoard_lock_page(uuid,uuid)`, `hoard_pass_to_dms(uuid,uuid,text)`, `hoard_place_secrets(uuid,uuid[],integer[],integer[],bytea[])`, `hoard_restore_taken_down(uuid,uuid)`, `hoard_sync_body(uuid,jsonb,jsonb)`, `hoard_sync_note(uuid,jsonb)` and `hoard_take_down(uuid,uuid)` join `WRITING_DEFINERS`, and `hoard_new_for_you(timestamp with time zone)` and `hoard_secret_anchors(uuid)` join `READING_DEFINERS`. Each new write the app's role holds, on `page_notes`, `page_pins`, `page_favorites`, `note_choices`, `pages` through B and `reveals`, passes with no preview and is refused in a preview of the party and of a Player, each new writing definer it calls answers its exact refusal in a preview with no transaction ID, and a departure, a member's removal and the purge's pass after them go through with no preview | `server/pages/notesSchema.itest.ts`, `rls.itest.ts`, `catalog.itest.ts`, `server/campaigns/previewWrites.itest.ts` |
 | Only me, by every path | A property test over random campaigns with owned pages and notes in every audience, run for every DM and every DM preview, finds no other member's only-me page or note, nor its ID, title, text, link row, count, byte count, time or existence, in any answer of any route, any socket message, the history, **Who knows what**, **New for you**, the homes, the sidebar, the trash, the counts, the matches, **Linked from**, a **Duplicate** of any page they can open, and the departures and held seats a DM reads. A DM's direct queries under the policies read none of their rows, and a DM made a Player then a DM again reads none | `server/pages/onlyMe.prop.itest.ts`, `server/http/twins.prop.itest.ts` |
 | Access | R, W, B, S, NR, NW and NA held to their predicates for every role and preview, each write refused by the database whatever a route checks: a party editor changing a title, field, cover, type, audience, party editing, trash, secret or true value, a DM writing an owned page's body or a DMs' part of an owned page that is only me or no Character page, a Player writing a DMs' part, a reader or editor of a note changing its audience or readers, a DM widening a Player's note, a Viewer writing a note, and a favorite or pin of a page the asker cannot read. A Player, and a DM previewing as that Player, read no link row of a party-edited note whose target is hidden from them, whose page they no longer read or whose page is gone, and that Player's store removing such a link detaches it through `hoard_sync_note()` and keeps every other row. The invoker triggers pass every definer step and foreign key's action: leaving, removal, promotion, demotion and account deletion with the member a chosen reader of a DM page, an owned page and a note, and the deletion of a DM who is a page's `trashed_by`. As a B-only editor they refuse a title, audience, `secret_rev` or party editing, a lowered `body_rev` and an `updated_at` past the clock. Every route that needs W refuses a party editor, though the row lock returns the page to them, and `hoard_lock_page()` locks for a note's writer and a DM on an owned Character page and refuses anyone else. OPUS-11's cap test: a Player who reads other owners' pages finds only their own counted | `server/pages/access.itest.ts`, `access.prop.itest.ts`, `server/notes/access.itest.ts` |
 | Projection | `project.prop.itest.ts` compares every answer, notes, owned pages' audiences and bylines, `canEditBody` and `canEditSecrets`, Journal rows with their sessions, the sidebar, the homes and **New for you**, with the model for every viewer, and finds that a change to rows a viewer cannot read changes none of that viewer's answers | `server/pages/project.prop.itest.ts` |
@@ -411,7 +411,7 @@ One commit per creation point, each with its tests, FEATURES.md, docs/operations
 
 **Milestone 6a:**
 
-1. `feat(db): keep notes, party editing and players' audiences under row-level security`, with section 1's tables, columns and checks, the run that turns players' Session pages into Journal entries before the Session check, `note_links`, `item_shares`, `taken_down_at` and `page_links`' key per document, R's three clauses, B, S, NR, NW and NA, the take-down steps, the invoker column triggers, `hoard_lock_page()`, the triggers that move a page's notes' bytes and delete its notes with no author, the counting and placing definer steps, `hoard_forget_reader()` over notes, `note_choices` and `item_shares`, `hoard_pass_to_dms()` with its two modes in the purge, `deleteAccount()` and `finish-restore`, `hoard_drop_hidden_values()`, the purge and `hoard_named_campaigns()` over notes, `page_bytes`' new key and rows and every existing page counted again into `text_bytes` and `dm_bytes`, `dms_left_at`, passed images, `reveals` read only for pages the viewer reads, and the Schema and Access rows.
+1. `feat(db): keep notes, party editing and players' audiences under row-level security`, with section 1's tables, columns and checks, the run that turns players' Session pages into Journal entries before the Session check, `note_links`, `item_shares`, `taken_down_at` and `page_links`' key per document, R's three clauses, B, S, NR, NW and NA, the take-down steps, the invoker column triggers, `hoard_lock_page()`, the triggers that move a page's notes' bytes and delete its notes with no author, the counting and placing definer steps, `hoard_forget_reader()` over notes, `note_choices` and `item_shares`, `hoard_pass_to_dms()` with its two modes in the purge, `deleteAccount()` and `finish-restore`, `hoard_drop_hidden_values()`, the preview helper first in every new write policy and writing definer, the purge and `hoard_named_campaigns()` over notes, `page_bytes`' new key and rows and every existing page counted again into `text_bytes` and `dm_bytes`, `dms_left_at`, passed images, `reveals` read only for pages the viewer reads, and the Schema and Access rows.
 2. `feat(audiences): let players share their own pages and keep what they shared after they go`, with the owner's picker, every widening's relabel and refusal, **Take it down**, no history for owned pages, **Preview as** reading Bree's shared pages, **Who knows what** of the DMs' items alone, departures passing to the DMs with their images, the join rule, account deletion's step and box with the Journal's rule, Leave's box, `item_shares` and its trigger, the alias's definer step over owned pages, `PAGES_PER_PLAYER` at 300, and the Only me, Projection, Twins, Preview as, Owners' audiences and Departures rows for pages.
 3. `feat(notes): write notes on any page you can read, each with its own audience`, with the note routes, the Notes tab, the picker's memory, notes as live documents with modes per document and their whole metadata, `follow`, rooms that load each document for its first reader and a note at its first edit, heap charged by pool and by what an account holds, per-document guard records, per-document revisions and the protocol's version, since a note's writer on a DM page must never receive the page-wide `rev` (FABLE-23), client IDs from the server, copies and undo per document, note stores, `note_links`, a note's `item_shares` rows at its first store with text, the trash, `my-notes`, `NOTES_PER_MEMBER` and `NEW_NOTES_PER_DAY`, and the Notes row and the other rows grown to notes.
 4. `feat(live): let the party edit a page's text with secrets it cannot see`, with **The party can edit** on pages and notes, **New party page**, the party's budget and each member's party row with their refusals, the caps on set items, the DMs' new default, the bounds of a page a writer without S can write, the guard's rule for anyone but a DM with the one counter for `body_rev` and `cut_rev`, relays alike for every block a DM adds or removes, stores per document and a secret action's one store, `hoard_sync_body()` and the anchors built again, cursors and presence by mode, and the Budgets, Live writers, guard and Races rows.
@@ -653,7 +653,10 @@ alter table item_shares enable row level security;
 alter table page_pins enable row level security;
 alter table page_favorites enable row level security;
 alter table note_choices enable row level security;
--- pages_make, milestone 4's, gains New party page and the empty mark, its first lines unchanged:
+-- Every insert, update and delete policy below starts its using and its with check with (select hoard_no_preview()) and,
+-- as milestone 4's PREVIEW-WRITE-POLICIES has it, so no write through a policy runs in a preview. The read policies
+-- keep their own test of hoard_preview().
+-- pages_make, milestone 4's, gains New party page and the empty mark, its first lines, the helper's included, unchanged:
 --   ... and taken_down_at is null
 --   and ((audience = 'dms' and owner_id is null and not party_edits and (select hoard_role(hoard_campaign_id())) = 'dm')
 --     or (audience = 'party' and party_edits and type <> 'session'
@@ -676,10 +679,10 @@ create policy pages_read on pages for select using (
 -- B beside W's pages_change: permissive policies add, so an update passes W or B, and the trigger below keeps B to the body.
 drop policy if exists pages_party_body on pages;
 create policy pages_party_body on pages for update
-  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
          and party_edits and audience = 'party' and trashed_at is null
          and (select hoard_role(hoard_campaign_id())) in ('dm', 'player'))
-  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
               and party_edits and audience = 'party' and trashed_at is null
               and (select hoard_role(hoard_campaign_id())) in ('dm', 'player'));
 
@@ -723,7 +726,8 @@ drop trigger if exists pages_columns on pages;
 create trigger pages_columns before update on pages for each row execute function hoard_page_columns();
 
 -- S, over a page p read through the pages policies, in every policy of page_secrets, page_true_values,
--- secret_order_changes, secret_stamps, page_deleted_secrets, and page_links' and asset_uses' rows of a secret or value.
+-- secret_order_changes, secret_stamps, page_deleted_secrets, and page_links' and asset_uses' rows of a secret or value,
+-- after the helper in each write policy.
 --   (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
 --   and (p.owner_id is null or (p.audience <> 'author' and p.trashed_at is null))
 -- and, in the insert policies of page_secrets and page_true_values alone, (p.owner_id is null or p.type = 'character').
@@ -747,26 +751,26 @@ create policy notes_read on page_notes for select using (
 -- A note's author makes it, on a page they read outside the trash, with no preview.
 drop policy if exists notes_make on page_notes;
 create policy notes_make on page_notes for insert with check (
-  campaign_id = (select hoard_campaign_id()) and author_id = (select hoard_account_id()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and author_id = (select hoard_account_id())
   and (select hoard_can_write()) and trashed_at is null
   and exists (select 1 from pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id and p.trashed_at is null));
 
 -- NA for every granted column, and the party's NW for the body's columns alone (hoard_note_columns(), as hoard_page_columns()).
 drop policy if exists notes_change on page_notes;
 create policy notes_change on page_notes for update
-  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
          and (author_id = (select hoard_account_id()) or (author_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')))
-  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
               and (author_id = (select hoard_account_id()) or (author_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')));
 -- The party's NW: the note's setting, the note and its page the party's outside the trash, and the page read.
 drop policy if exists notes_party_body on page_notes;
 create policy notes_party_body on page_notes for update
-  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
          and party_edits and audience = 'party' and trashed_at is null
          and (select hoard_role(hoard_campaign_id())) in ('dm', 'player')
          and exists (select 1 from pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id
                        and p.audience = 'party' and p.trashed_at is null))
-  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
               and party_edits and audience = 'party' and trashed_at is null
               and (select hoard_role(hoard_campaign_id())) in ('dm', 'player'));
 drop trigger if exists page_notes_columns on page_notes;
@@ -789,7 +793,7 @@ drop policy if exists note_links_write on note_links;
 -- The insert policies of pages and page_notes add taken_down_at is null.
 drop policy if exists notes_delete on page_notes;
 create policy notes_delete on page_notes for delete using (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and trashed_at is not null
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and trashed_at is not null
   and (author_id = (select hoard_account_id()) or (author_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')));
 
 -- Pins, favorites and the picker's memory.
@@ -800,17 +804,17 @@ create policy pins_read on page_pins for select using (
 drop policy if exists pins_write on page_pins;
 drop policy if exists pins_make on page_pins;
 create policy pins_make on page_pins for insert with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
   and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id and p.owner_id is null));
 drop policy if exists pins_move on page_pins;
 create policy pins_move on page_pins for update
-  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
          and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id and p.owner_id is null))
-  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
               and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id and p.owner_id is null));
 drop policy if exists pins_delete on page_pins;
 create policy pins_delete on page_pins for delete using (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
   and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id and p.owner_id is null));
 drop policy if exists favorites_read on page_favorites;
 create policy favorites_read on page_favorites for select using (
@@ -818,15 +822,23 @@ create policy favorites_read on page_favorites for select using (
   and exists (select 1 from pages p where p.campaign_id = page_favorites.campaign_id and p.id = page_favorites.page_id));
 drop policy if exists favorites_make on page_favorites;
 create policy favorites_make on page_favorites for insert with check (
-  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id())
   and exists (select 1 from pages p where p.campaign_id = page_favorites.campaign_id and p.id = page_favorites.page_id));
 drop policy if exists favorites_delete on page_favorites;
 create policy favorites_delete on page_favorites for delete using (
-  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '');
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()));
+-- The picker's memory, one policy a command, since a write policy names one command and starts with the helper.
 drop policy if exists note_choices_own on note_choices;
-create policy note_choices_own on note_choices for all
-  using (campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '')
-  with check (campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '');
+drop policy if exists note_choices_read on note_choices;
+create policy note_choices_read on note_choices for select using (
+  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '');
+drop policy if exists note_choices_make on note_choices;
+create policy note_choices_make on note_choices for insert with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()));
+drop policy if exists note_choices_change on note_choices;
+create policy note_choices_change on note_choices for update
+  using ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()))
+  with check ((select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()));
 
 -- A share's time reads to its recipient alone, with no preview, only while they read the item under R or NR, so a
 -- row its item's narrowing, trash or deletion left behind tells nobody anything. Only hoard_record_shares() writes it.
@@ -849,7 +861,7 @@ create policy reveals_read on reveals for select using (
 -- recorded (D-261222-208). No note writes a row.
 drop policy if exists reveals_make on reveals;
 create policy reveals_make on reveals for insert with check (
-  campaign_id = (select hoard_campaign_id()) and by_id = (select hoard_account_id())
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and by_id = (select hoard_account_id())
   and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
   and exists (select 1 from pages p where p.campaign_id = reveals.campaign_id and p.id = reveals.page_id
                 and (p.owner_id is null
@@ -883,6 +895,8 @@ create policy bytes_read on page_bytes for select using (
 - `hoard_sync_note(note uuid, rows jsonb)`, run by every store of a note and by a widening's relabel of it, refuses an actor without `hoard_can_write()`, without NW of the note or in a preview, locks the note's row, detaches the row of each handle the note no longer holds, reattaches the row of a handle an undo brings back with its own label, as milestone 4c's save does, a row with a null label excepted, whose mention the room removes under milestone 5's label rule, refreshes the sentence of each row still attached, adds each new handle's row with the target and label the room checked under its writer's scope, sets only the labels the room sends, which a widening takes from the rows its writer reads under `note_links_read`, never changes a row's target, never drops or relabels a row because its writer cannot read the target, and returns nothing.
 - `hoard_pass_to_dms(c uuid, account uuid, mode text) returns table (pages_passed int, notes_passed int, pages_deleted int, notes_deleted int)` runs only inside `hoard_purge_campaign()`, `hoard_join_campaign()` for a freed seat rejoining, the account's deletion and `finish-restore`, refuses a `mode` other than `'departure'` or `'account'`, deletes the account's `author` pages and notes, its notes on no page or on a page the DMs cannot read, its pages and notes in the trash, its images no passed page uses and, for `'account'`, its Journal entries whose `party_edits` is false, in the campaign, sets `owner_id` and `author_id` to null on the rest, keeps each page's `text_bytes` and `dm_bytes` apart, and sets `passed_at` on the images the passed pages use, moving their `image_bytes` to the DMs' row in the same step. `hoard_join_campaign()` and the invite's redemption refuse a new member while the DMs' `page_bytes` or `image_bytes` row, or the party's `page_bytes` row, stands past twice its limit, or more than 200 pages and notes of the campaign with no owner or author have `party_edits` set, each read inside the definer with no policy and, for a freed seat rejoining, after its pass, and the purge, under the campaign's hold, deletes the DMs' parts of each page whose `dms_left_at` is 30 days old, counts the page again and clears the time, moving no budget, 1,000 pages a call.
 - `hoard_new_for_you(since timestamptz) returns table (page_id uuid, item text, secret_id uuid, value_id uuid, field_key text, kind text, at timestamptz)` reads the viewer's role and ID once, then each item's newest change since `since` or the viewer's join, whichever is later, whose audience widened to admit that viewer, the party for a Player or Viewer, or a chosen list naming a Player, and returns `kind`, `'party'` or `'you'`, for which of the two admitted them, and no reader, other audience or actor, leaving out the viewer's own pages and notes.
+
+**Previews** (milestone 4's PREVIEW-WRITE-POLICIES). Every definer above that writes checks `public.hoard_no_preview()` first, beside missing input, and in a preview answers as for missing input, so each refusal of a preview above is that check: `hoard_count_page()` and `hoard_pass_to_dms()` return no row, `hoard_count_note()` null, `hoard_lock_page()`, `hoard_take_down()` and `hoard_restore_taken_down()` false, `hoard_place_secrets()` 0, and `hoard_alias_sources()`, `hoard_drop_hidden_values()`, `hoard_sync_body()` and `hoard_sync_note()` nothing, each touching and locking no row. `hoard_secret_anchors()` and `hoard_new_for_you()` only read, so each is marked stable and calls no volatile function. `hoard_join_campaign()` and `hoard_purge_campaign()` keep milestone 4's first check, which now covers the budgets the join reads and the DMs' parts the purge deletes. The trigger functions need no check, since each runs only for a row that a policy, a definer or an account's deletion let through. A departure and a member's removal run with no preview, so they and the pass that follows them go through as before.
 
 The app's role gains `select`, `insert (campaign_id, page_id, id, author_id, audience, readers, party_edits, body)`, `update (audience, readers, party_edits, body, ydoc, ydoc_id, ydoc_structs, ydoc_build_structs, store_rev, updated_at, trashed_at, trashed_by)` and `delete` on `page_notes`, as `pages` is granted by column, `insert (party_edits)` and `update (party_edits, cut_rev)` on `pages`, `update (store_rev)` on `page_secrets`, `select` alone on `note_links`, `select, insert, update (place), delete` on `page_pins`, `select, insert, delete` on `page_favorites`, `select, insert, update` on `note_choices`, `select` on `item_shares`, `update (ui_scale, easy_font)` on `users`, and `execute` on the definer functions above but `hoard_pass_to_dms()` and the trigger functions, whose execute schema.sql revokes from PUBLIC and the app's role, and loses `update (text_bytes)` on `pages`.
 
