@@ -39,7 +39,7 @@ import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
-import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, type TakenCopy } from "./deviceCopy.ts";
+import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
 import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
@@ -266,7 +266,13 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // again too, and shows read only, so the line that says why stays over the text that wasn't saved. Whether the
   // device keeps that text too decides the line's words.
   const [stopped, setStopped] = useState<Halt | null>(restored?.halt ?? null);
-  const [stoppedKept, setStoppedKept] = useState(() => restored === null || copyHeld(latest.id));
+  const [stoppedKept, setStoppedKept] = useState(() => restored === null || (restored.inCopy && copyHeld(latest.id)));
+  // Beside the state, for a take-up that runs before the screen draws again.
+  const stoppedKeptRef = useRef(stoppedKept);
+  const tellKept = (inCopy: boolean) => {
+    stoppedKeptRef.current = inCopy;
+    setStoppedKept(inCopy);
+  };
   const stoppedRef = useRef(stopped);
   stoppedRef.current = stopped;
   /** The revision the text shown after a stop builds on, so saving it again conflicts when the page moved on meanwhile. */
@@ -330,11 +336,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * once the hold went to another tab, or the sign-in moved, while it
    * waited, nothing is taken and nothing shows (M3D-ASTRA-17), and the
    * answer is false. `at` is the newest read, its body and its revision
-   * together.
+   * together. Over words the device refused to keep, `mine`, the copy holds
+   * an older text at most: its title, names, fields and kept values come,
+   * and the words stay on screen to be saved (TYP-OPUS-4).
    */
-  const takeUp = async (account: string, fence: Fence, at: PageRead): Promise<boolean> => {
-    const held = await takeUpCopy(account, latest.id, fence);
+  const takeUp = async (account: string, fence: Fence, at: PageRead, mine: boolean): Promise<boolean> => {
+    const found = await takeUpCopy(account, latest.id, fence);
     if (!stands(fence)) return false;
+    const held = found !== null && mine ? { ...found, edits: withoutBody(found.edits) } : found;
     // A save the background sender built only to delete, from a read older than this one, goes no more, and a copy of
     // deletions alone opens on the page as read, with the secrets it deleted taken out, as the sender builds its save:
     // the DM's own edits, never the server's older document (M4C2-SEC-09).
@@ -366,7 +375,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // that went last and never one beside it from the same base (docs/design/m4-audiences.md, section 5.9).
     await deletes.allSent();
     const fresh = replaceKept === null ? null : await reload(replaceKept, fence);
-    if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current))) return setMode("edit");
+    const mine = replaceKept !== true && stoppedRef.current !== null && !stoppedKeptRef.current;
+    if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current, mine))) return setMode("edit");
     if (!acquisition.holds() || !held.here.holds()) return;
     held.lock.letGo(acquisition);
     setMode("dropped");
@@ -387,7 +397,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       const left = sessionRef.current;
       if (left !== null && !left.settled() && stoppedRef.current === null) {
         keptBase.current = left.storedRevision();
-        setStoppedKept(left.view().copy !== "unkept");
+        tellKept(left.view().copy !== "unkept");
         setStopped(turnedHalt(readOnly));
       }
       setMode("read");
@@ -443,6 +453,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
           await copy.close();
           store.keepCopies(null);
         }
+        // The copy's last write says whether the device holds the words typed last, or an older text (TYP-OPUS-4). With
+        // no session nothing was typed since, so what was known stands. A session that never got a copy has none kept.
+        if (copy !== null && leaving !== null) tellKept(copy.state() !== "unkept");
+        else if (leaving?.view().copy === "unkept") tellKept(false);
         unfollow?.();
         return outcome;
       });
@@ -453,7 +467,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       void sent.then((outcome) => {
         if (!mounted.current || outcome?.kind !== "refused") return;
         keptBase.current = leaving?.storedRevision() ?? null;
-        setStoppedKept(copy !== null);
+        tellKept(copy !== null && copy.state() !== "unkept");
         setStopped(keptHalt(outcome, null));
       });
     };
@@ -474,7 +488,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       }
       keptBase.current = entry.baseRev;
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
-      setStoppedKept(copyHeld(latest.id));
+      tellKept(entry.inCopy && copyHeld(latest.id));
       setStopped(entry.halt);
       dropKept(keepKey, signIn);
     });
@@ -493,7 +507,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       void closingRef.current.then((outcome) => {
         const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
         // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
-        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt) }, signIn);
+        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt), inCopy: stoppedKeptRef.current }, signIn);
       });
     };
   }, []);
@@ -693,7 +707,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     if (halt?.kind === "refused" && MOVED_ON.includes(halt.code)) {
       keptBase.current = sessionRef.current?.revision() ?? null;
       setStopped(halt);
-      setStoppedKept(copyKept);
+      tellKept(copyKept);
       if (halt.code === "not_found" && copyRef.current !== null) {
         // The page screen shows the page gone next, and says the unsaved changes went with it.
         if (copyHeld(latest.id)) copyForgotten(latest.id);
@@ -830,10 +844,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       );
   }
 
-  // The body on screen is picked here alone. Words typed here that nobody stored come first: while the editor is
-  // stopped over them it is never made again, whatever the page turned into, since a new editor would open on an older
-  // body, and **Copy my text** and **Keep my version** would give that one. After them, a page shown read only with a
-  // copy kept on this device shows the copy's text, and says why it waits. Else the page's own body shows.
+  // What a page shown read only shows. Words typed here that nobody stored come first: while the editor is stopped over
+  // them it is not made again, whatever the page turned into, since a new editor would open on an older body, and
+  // **Copy my text** and **Keep my version** would give that one. After them, a copy kept on this device shows its text,
+  // and says why it waits. Else the page's own body shows. Only the copy that holds those words takes their place, as
+  // the page is taken up again (`takeUp()`), or the person, by giving them up (`reload()`).
   const readOnlyCopy = mode === "read" && stopped === null ? readCopyEdits : null;
   const readOnlyBody = readOnlyCopy === null ? null : copyBody(readOnlyCopy);
   // A page moved to the trash while it was written says who moved it, and offers Restore page, which the reader may use (Appendix G).

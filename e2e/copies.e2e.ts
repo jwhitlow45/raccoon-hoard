@@ -463,9 +463,11 @@ describe("unsaved edits kept on the device", () => {
    * device's copy, none of it sent, as the page's next read finds it in the
    * trash. The tab's clock is held between the copy's write, 300 ms after
    * the typing, and the save, due after a second, so the read always lands
-   * between them.
+   * between them. `unkept` is typed after that and `before` ms before the
+   * read, and the device refuses to keep it (`REFUSES_MORE`): on its own
+   * write after 300 ms, or only as the closing editor writes the copy.
    */
-  async function trashedOverTyping(context: BrowserContext, account: TestAccount, path: string, pageId: string): Promise<Page> {
+  async function trashedOverTyping(context: BrowserContext, account: TestAccount, path: string, pageId: string, unkept = "", before = 400): Promise<Page> {
     const page = await context.newPage();
     const watch = new ConsoleWatch();
     watch.attach(page);
@@ -481,6 +483,12 @@ describe("unsaved edits kept on the device", () => {
     await page.keyboard.type("Typed before the trash.");
     await page.clock.runFor(400);
     await waitFor("the copy", () => copyHolds(page, "Typed before the trash."));
+    if (unkept !== "") {
+      await page.keyboard.type(unkept);
+      await page.clock.runFor(before);
+      assert.ok(await copyHolds(page, "Typed before the trash."), "the older copy stays");
+      assert.equal(await copyHolds(page, unkept), false);
+    }
     assert.deepEqual(saves, [], "no save went yet");
     await db.query("update pages set trashed_at = now(), trashed_by = (select id from users where email = $2) where id = $1", [pageId, account.email]);
     await shownAgain(page);
@@ -526,6 +534,94 @@ describe("unsaved edits kept on the device", () => {
       await context.close();
     }
   });
+
+  // A device that keeps a copy of the page until it holds the words typed last, which it refuses.
+  const REFUSES_MORE = `
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (String(key).startsWith("hoard.draft.") && String(value).includes("And more.")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  `;
+  for (const left of [false, true]) {
+    test(`words the device refused to keep are not replaced by the copy's older ones on Restore page${left ? ", after leaving the page too" : ""}, and nothing says this device keeps them (TYP-OPUS-4)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "Under it");
+      const path = `/c/${campaign.id}/pages/${made.id}`;
+      const context = await newContext(LAPTOP, dm, REFUSES_MORE);
+      try {
+        const page = await trashedOverTyping(context, dm, path, made.id, " And more.", left ? 400 : 100);
+        const words = "Typed before the trash. And more.";
+        if (left) {
+          await goWithin(page, `/c/${campaign.id}`);
+          await waitFor("the page closed", async () => (await editorOf(page).count()) === 0 || null);
+          await goWithin(page, path);
+          await editorOf(page).waitFor();
+        }
+        await wordsToCopy(page, words);
+        assert.equal(await page.getByText("kept on this device", { exact: false }).count(), 0);
+        await page.getByRole("button", { name: "Restore page" }).click();
+        await waitFor("the words stored", async () => (await storedText(made.id)).text.includes(words) || null);
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+        assert.equal((await editorOf(page).innerText()).trim(), words);
+        assert.equal(await page.getByRole("button", { name: "Keep my version" }).count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const [name, refuses] of [
+    ["the words typed last", REFUSES_MORE],
+    // Every write but a page's own release, so the editor never gets the older copy to write into.
+    ["any copy", `
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (String(key).startsWith("hoard.draft.") && globalThis.deviceIsFull) throw new DOMException("full", "QuotaExceededError");
+        return setItem.call(this, key, value);
+      };
+    `],
+  ] as const) {
+    test(`words typed while saves fail, on a device that refuses to keep ${name}, are still the page's text once it is left and opened again, not an older copy's (TYP-OPUS-4)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "Under it");
+      const path = `/c/${campaign.id}/pages/${made.id}`;
+      const context = await newContext(LAPTOP, dm, refuses);
+      try {
+        const page = await openPage(context, name === "any copy" ? `/c/${campaign.id}` : path);
+        await adopted(page);
+        await savesFail(page);
+        if (name === "any copy") {
+          // An older text of another opening, which waits for the person.
+          const older = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "An older text." }] }] };
+          await seedCopy(page, made.id, campaign.id, { baseRev: 0, body: older, stuck: "conflict" });
+          await page.evaluate(() => void ((globalThis as unknown as { deviceIsFull: boolean }).deviceIsFull = true));
+          await goWithin(page, path);
+        }
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await editorOf(page).click();
+        await page.keyboard.type("Typed before the trash.");
+        if (name !== "any copy") await waitFor("the copy", () => copyHolds(page, "Typed before the trash."));
+        await page.keyboard.type(" And more.");
+        const words = "Typed before the trash. And more.";
+        await waitFor("the words on screen", async () => (await editorOf(page).innerText()).trim() === words || null);
+        await goWithin(page, `/c/${campaign.id}`);
+        await waitFor("the page closed", async () => (await editorOf(page).count()) === 0 || null);
+        await sleep(500);
+        assert.equal(await copyHolds(page, "And more."), false);
+        await page.evaluate(() => void ((globalThis as unknown as { deviceIsFull: boolean }).deviceIsFull = false));
+        await page.unroute("**/body");
+        await goWithin(page, path);
+        await waitFor("the words stored", async () => (await storedText(made.id)).text.includes(words) || null);
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+        assert.equal((await editorOf(page).innerText()).trim(), words);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 
   test("a title waiting behind a save, over a campaign archived and reopened before that save's answer, stays in this device's copy and is stored (TYP-OPUS-2)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });

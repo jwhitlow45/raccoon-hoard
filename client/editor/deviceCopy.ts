@@ -46,6 +46,19 @@ export function keptBody(doc: unknown): BodyJson | null {
   }
 }
 
+/**
+ * A copy's edits without its text, for an editor that shows newer words the
+ * device refused to keep: the body since, the pending save and the
+ * deletions go, with what was said of them. A save whose outcome is not
+ * known still goes first, and each deletion is still named, as this tab
+ * keeps both too (client/lib/secretDeletes.ts).
+ */
+export function withoutBody(edits: Edits | null): Edits | null {
+  if (edits === null) return null;
+  const { deletesOnly: _only, deleted: _deleted, ...rest } = edits;
+  return { ...rest, pending: null, body: null, newLinks: {}, stuck: null };
+}
+
 /** The body a copy's editor opens on: its body since, else its pending save's, or null when it keeps none. */
 export function copyBody(edits: Edits | null): BodyJson | null {
   if (edits === null) return null;
