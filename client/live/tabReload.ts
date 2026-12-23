@@ -68,11 +68,21 @@ export function watchFields(doc: Document): void {
  * store, its editor, its values only the DMs see, its images and its cover
  * hold (`useUnsaved()`), a closed page's writes still out and its held
  * name, the text and the deletions this tab keeps for a page's next
- * editor, any other field the person changed, and any request still out
- * that may change something (client/lib/api.ts).
+ * editor, any other field the person changed, any request still out
+ * that may change something (client/lib/api.ts), and an open dialog.
  */
 export function tabUnsaved(): boolean {
-  return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any() || changesOutNow() > 0;
+  return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any() || changesOutNow() > 0 || dialogOpen();
+}
+
+/**
+ * Whether a dialog is open, each of the app's a modal one. The banner is
+ * inert under it, so one open at the check was opened after the press, and
+ * may hold a choice not yet sent that no field shows, as a cover picked
+ * and not yet uploaded (M5A1-FABLE-30).
+ */
+function dialogOpen(): boolean {
+  return document.querySelector("dialog[open]") !== null;
 }
 
 /** Sends what the page's parts hold at once, then waits for every request that may change something to be answered. */
