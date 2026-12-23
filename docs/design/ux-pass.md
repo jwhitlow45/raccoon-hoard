@@ -102,3 +102,54 @@ the app, each task timed and each wrong turn noted:
 
 A task most people cannot finish unaided is a bug, fixed before the first
 release.
+
+## 5. Layout and spacing
+
+**Every page stands in one column, `PageColumn`**
+(`client/components/PageColumn.tsx`), and none sets a width of its own.
+`client/lib/pageLayout.test.ts` fails on one that does.
+
+- A page beside the index is left-aligned. The index fills the left of the
+  window, so the page starts at one edge whatever its width, and going from
+  a list to a page to Settings moves nothing.
+- A page with no index is centered: Your campaigns, New campaign, Account,
+  Join a campaign and a page not found. Nothing stands on its left, so at
+  the edge it would leave the window lopsided. Its title stays at the
+  column's left edge.
+- Text to read, a list and a campaign's Home are up to 760 px wide.
+  Settings, Members, Account and every form are up to 560 px.
+
+**The space between two things says how much they belong together.** The
+steps are `gap` in `client/lib/theme.ts`, and no other size stands between
+two things:
+
+| Step | px | Between |
+| --- | --- | --- |
+| `line` | 4 | the parts of one thing: a label and its field, a title and the line that explains it |
+| `within` | 8 | a heading and what it heads, buttons in a row, chips, rows of a list, one field's controls |
+| `between` | 16 | the fields of a form, words and their buttons, the cards of a page |
+| `section` | 24 | a page's title and what it holds, one part of a page and the next |
+
+A card holds its content 20 px from its edge. The card of a page before
+sign-in holds the page's title too, 16 px above the rest. Three places keep
+a size of their own: the inside of a control, such as an icon and its word,
+the index's rows, 2 px apart so each is a whole target and the list fits,
+and what stands beside a page's column, 28 px from it. A target smaller
+than 44 px to the eye, such as a link on a line of its own, reaches past
+its line with a negative margin, so the words keep their step.
+
+**A page's text has its own rhythm** (`client/body.css`), the same read and
+edited:
+
+- 12 px between paragraphs, 4 px between a list's items, 16 px around a
+  quote, a table, an image and a secret's box, 24 px around a divider.
+- A heading stands closer to what it heads than to what it follows: 8 px
+  below it, and 32, 28 or 24 px above it by its level.
+- Two spaces that meet do not add up: the larger one holds. The start and
+  the end of the text, of a box, of a quote and of a table's cell add none.
+
+**A line of a control or a label is 20 px tall whatever the size of its
+letters.** The browser rounds each size's letters to whole pixels inside
+its line, so lines of 15, 16 and 17 px in one row stand up to 1.4 px apart.
+Lines of one height stand level. Text that runs over several lines keeps
+1.5 times its size, and a heading 1.2.
