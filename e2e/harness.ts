@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright-core";
+import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { TEST_APP_ROLE } from "../server/testing.ts";
 
 /**
@@ -144,15 +145,53 @@ export async function launchChrome() {
   // E2E_CPU_THROTTLE=20 runs every page's CPU 20 times slower, through its DevTools session, to look for the races a slow
   // runner meets. Each suite makes its own contexts, so the hook goes on `newContext()` rather than in each suite's `open()`.
   const rate = Number(process.env.E2E_CPU_THROTTLE ?? 0);
-  if (rate > 1) {
-    const newContext = browser.newContext.bind(browser);
-    browser.newContext = async (...args) => {
-      const context = await newContext(...args);
-      context.on("page", (page) => void context.newCDPSession(page).then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate })).catch(() => undefined));
-      return context;
-    };
-  }
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (...args) => {
+    const context = await newContext(...args);
+    // Twice the guard's time, since a press can come before what it answers has finished drawing.
+    await context.addInitScript(unhurried, 2 * PRESS_AGAIN_MS);
+    if (rate > 1) context.on("page", (page) => void context.newCDPSession(page).then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate })).catch(() => undefined));
+    return context;
+  };
   return browser;
+}
+
+type Presses = { MouseEvent: { prototype: object }; Event: { prototype: object } };
+
+/**
+ * Stamps every press on the page `later` milliseconds after it was made. A
+ * test answers what a press brought up at once, sooner than anyone could
+ * read it, and `usePressGuard()` (client/components/rowsInPlace.ts) takes
+ * such a press for the second tap of a double tap. Stamped later, it counts
+ * as one that somebody made who had read it, and no test waits. Each kind
+ * of press moves by the same time, so how long a swipe took stays true.
+ * Runs in the page, so it names nothing outside itself.
+ */
+function unhurried(later: number): void {
+  const { MouseEvent, Event } = globalThis as unknown as Presses;
+  // Read anew each time, since a page whose clock a test holds has its own.
+  Object.defineProperty(MouseEvent.prototype, "timeStamp", { configurable: true, get: function (this: object) { return (Reflect.get(Event.prototype, "timeStamp", this) as number) + later; } });
+}
+
+/** Gives the page's presses the time they are made at, for a test of a second tap too early to be meant. */
+export async function hurried(page: Page): Promise<void> {
+  await page.evaluate(() => void Reflect.deleteProperty((globalThis as unknown as Presses).MouseEvent.prototype, "timeStamp"));
+}
+
+/**
+ * Stops the page's clock, so every press from here on is made at one
+ * moment, as a double tap's two nearly are, however slow the machine,
+ * until `pastDoubleTap()`.
+ */
+export async function holdClock(page: Page): Promise<void> {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await hurried(page);
+}
+
+/** Moves the held clock past a double tap, so the next press counts as one of its own. */
+export async function pastDoubleTap(page: Page): Promise<void> {
+  await page.clock.runFor(PRESS_AGAIN_MS);
 }
 
 /** Numbered screenshots that never overwrite an earlier run's. `dir` null takes none. */
