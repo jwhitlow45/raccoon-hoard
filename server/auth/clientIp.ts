@@ -15,7 +15,7 @@ import type { FastifyRequest } from "fastify";
  *
  * Copied from raccoon-vtt's server/auth/clientIp.ts at commit d2768be0258d.
  */
-export function clientIp(req: FastifyRequest, trustCfConnectingIp: boolean): string {
+export function clientIp(req: Pick<FastifyRequest, "socket" | "headers">, trustCfConnectingIp: boolean): string {
   let ip = req.socket.remoteAddress ?? "";
   if (trustCfConnectingIp) {
     const header = req.headers["cf-connecting-ip"];

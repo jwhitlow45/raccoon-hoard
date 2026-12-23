@@ -9,6 +9,7 @@ import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import { pruneEmailLinks } from "./accounts/emailLinks.ts";
 import { pruneInvites } from "./accounts/invites.ts";
 import { addressHmac, addressKey } from "./auth/addressKey.ts";
+import { clientIp } from "./auth/clientIp.ts";
 import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
@@ -105,8 +106,8 @@ export type AppDeps = {
   images?: Pick<ImagesOptions, "decoder" | "slots" | "fetchSlots" | "fetchTimeoutMs" | "hourly" | "body" | "now">;
   /** The live socket's caps, budgets and timings (docs/design/m5-coediting.md, section 7). Unset, the server's own. Tests pass smaller ones. */
   live?: LiveOptions;
-  /** The HTTP class's cap and the slow readers' answers (server/live/connections.ts). Unset, 64 connections and 8 MiB. */
-  connections?: { cap?: number; answerCap?: number };
+  /** The HTTP class's cap, the slow readers' answers and its timings (server/live/connections.ts). Unset, the server's own. */
+  connections?: { cap?: number; answerCap?: number; patienceMs?: number; speedWindowMs?: number; upgradeMs?: number };
 };
 
 /** How long /healthz waits for the database before it reports it unreachable. */
@@ -231,8 +232,16 @@ export async function buildApp({
   // the JSON answers they wait to write to slow readers at most 8 MiB
   // (docs/design/m5-coediting.md, section 7, Connections). Image and
   // static files stream, so only an answer sent whole is counted.
-  const connections = new HttpConnections({ ...connectionCaps, log: app.log });
+  const trustCf = config.TRUST_CF_CONNECTING_IP === "1";
+  const connections = new HttpConnections({ ...connectionCaps, addressOf: (req) => clientIp(req, trustCf), log: app.log });
   connections.attach(app.server);
+  // The first hook: a request sent before its connection's previous answer
+  // was out, or whose connection is already gone, reaches no route and no
+  // other hook (D-261223-106). Its connection closes once the answer in
+  // flight is out, or is closed already.
+  app.addHook("onRequest", async (req, reply) => {
+    if (connections.drops(req.raw)) reply.hijack();
+  });
   app.addHook("onSend", async (_req, reply, payload) => {
     if (typeof payload === "string" || Buffer.isBuffer(payload)) connections.answering(reply.raw);
     return payload;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import net from "node:net";
+import { Readable } from "node:stream";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -14,17 +15,27 @@ import { liveOf } from "./socket.ts";
 
 /**
  * The HTTP class (docs/design/m5-coediting.md, section 7, Connections,
- * section 12's Upgrade row, D-261222-44, D-261222-185, D-261222-186): with
- * the cap saturated by idle and slow connections, idle ones close first,
- * existing WebSockets stay untouched, an upgrade succeeds once a slot
- * frees, excess connections are refused at accept, and answers waiting on
- * slow readers past the cap close the connection holding the most. The
- * app's caps here are small, so a few connections fill them.
+ * section 12's Upgrade row, D-261222-44, D-261222-185, D-261222-186,
+ * D-261223-104 to 106) on real connections: with the cap saturated, idle
+ * ones close first, then connections that never finished their headers,
+ * then the oldest request of the address holding the most, at any age,
+ * and with every address holding one the new connection is refused until
+ * the oldest request is past the patience. Existing WebSockets stay
+ * untouched, an answer under its speed floor closes, a request sent before
+ * the previous answer never runs, and answers waiting on slow readers past
+ * the cap close the connection holding the most. The app's caps and times
+ * here are small, so a few connections fill them. The rule's every case
+ * is in connections.test.ts.
  */
 
 const CAP = 4;
 const ANSWER_CAP = 4 * 1024 * 1024;
 const BIG = 3 * 1024 * 1024;
+/** The tests' stand-ins for the 5 seconds a request may wait and the 30 seconds an answer is timed over. */
+const PATIENCE_MS = 1_500;
+// Long enough that the slow readers below, paused for a moment, are judged by the answers' cap alone.
+const SPEED_WINDOW_MS = 3_000;
+let counted = 0;
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
@@ -38,10 +49,23 @@ before(async () => {
   await prepareTestDatabase(db.url);
   pool = testPool({ connectionString: db.url });
   owner = ownerPool(db.url);
-  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, connections: { cap: CAP, answerCap: ANSWER_CAP } });
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, connections: { cap: CAP, answerCap: ANSWER_CAP, patienceMs: PATIENCE_MS, speedWindowMs: SPEED_WINDOW_MS } });
   // A JSON answer as large as a full page's, for the slow readers.
   const body = JSON.stringify({ text: "x".repeat(BIG) });
   app.get("/api/test-big", async (_req, reply) => reply.type("application/json").send(body));
+  // A streamed answer, as a file of the build or an image is sent.
+  app.get("/api/test-stream", async (_req, reply) => reply.type("application/octet-stream").send(Readable.from((function* () {
+    for (let i = 0; i < BIG / 65_536; i++) yield Buffer.alloc(65_536, 0x61);
+  })())));
+  app.post("/api/test-upload", async () => ({ ok: true }));
+  app.get("/api/test-count", async () => {
+    counted++;
+    return { ok: true };
+  });
+  // A connection the server let go of while it read the request, as the cap's closing does.
+  app.server.prependListener("request", (req) => {
+    if (req.headers["x-test-cut"]) req.socket.destroy();
+  });
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
 });
@@ -92,6 +116,35 @@ async function slowConnection(): Promise<Awaited<ReturnType<typeof connect>>> {
   return c;
 }
 
+/** A request from `address` whose headers arrived whole, and whose body never comes. */
+async function slowUpload(address: string): Promise<Awaited<ReturnType<typeof connect>>> {
+  const c = await connect();
+  c.socket.write(`POST /api/test-upload HTTP/1.1\r\nhost: 127.0.0.1\r\ncf-connecting-ip: ${address}\r\nsec-fetch-site: same-origin\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{`);
+  return c;
+}
+
+/** `GET /healthz` from `address` on a connection of its own: its status, or 0 when the connection closed unanswered. */
+async function healthz(address: string): Promise<number> {
+  const c = await connect().catch(() => null);
+  if (!c) return 0;
+  const status = new Promise<number>((resolve) => {
+    let seen = "";
+    c.socket.on("data", (b: Buffer) => {
+      seen += b.toString("latin1");
+      const line = /^HTTP\/1\.1 (\d{3})/.exec(seen);
+      if (line && seen.includes("\r\n\r\n")) resolve(Number(line[1]));
+    });
+    void c.closed.then(() => resolve(0));
+  });
+  c.socket.write(`GET /healthz HTTP/1.1\r\nhost: 127.0.0.1\r\ncf-connecting-ip: ${address}\r\n\r\n`);
+  const answer = await status;
+  c.socket.destroy();
+  return answer;
+}
+
+/** A moment for the server to read what was sent. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+
 async function liveSocket(): Promise<TestSocket> {
   const dm = await signedIn(owner);
   const campaign = await seedCampaign(owner, [[dm.account, "dm"]]);
@@ -115,32 +168,70 @@ describe("the HTTP class", () => {
     ws.ws.close();
   });
 
-  test("with slow connections only, a new connection is refused at accept, an upgrade too, and the upgrade succeeds once a slot frees", async () => {
+  test("connections that never finish their headers: the oldest closes for a new one, an upgrade included, and the WebSocket already open never notices", async () => {
     const ws = await liveSocket();
     await until("the class holds nothing", () => liveOf(app).connections.size === 0);
     const slow = [];
     for (let i = 0; i < CAP; i++) slow.push(await slowConnection());
-    const refused = await connect();
-    await refused.closed;
     const dm = await signedIn(owner);
     const campaign = await seedCampaign(owner, [[dm.account, "dm"]]);
-    const upgrade = new WebSocket(`ws://127.0.0.1:${port}/api/campaigns/${campaign}/live`, { headers: { cookie: dm.cookie, origin: "https://hoard.example.com", "cf-connecting-ip": freshIp() } });
-    const failed = await new Promise<boolean>((resolve) => {
-      upgrade.once("open", () => resolve(false));
-      upgrade.once("error", () => resolve(true));
-    });
-    assert.ok(failed, "the upgrade that could not send its headers is refused");
-    // The existing WebSocket never noticed.
-    ws.send({ t: "ping" });
-    await ws.next("pong");
-    slow[0]!.socket.destroy();
-    await slow[0]!.closed;
-    await new Promise((resolve) => setTimeout(resolve, 50));
     const s = await openSocket({ port, campaign, cookie: dm.cookie, headers: { "cf-connecting-ip": freshIp() } });
     await s.hello(dm);
+    await slow[0]!.closed;
+    assert.ok(slow.slice(1).every((c) => !c.isClosed()), "only the oldest closed");
+    ws.send({ t: "ping" });
+    await ws.next("pong");
     for (const c of slow) c.socket.destroy();
     for (const x of [s, ws]) x.ws.close();
-    assert.ok(log.entries().some((e) => e.msg === "server overload" && e.cap === "http"));
+  });
+
+  test("one address holding every slot with uploads whose bodies never come loses its oldest to another address, at any age", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const uploads = [];
+    for (let i = 0; i < CAP; i++) uploads.push(await slowUpload("198.51.100.1"));
+    await settled();
+    assert.equal(await healthz("198.51.100.2"), 200);
+    await uploads[0]!.closed;
+    assert.ok(uploads.slice(1).every((c) => !c.isClosed()), "only the oldest closed");
+    for (const c of uploads) c.socket.destroy();
+  });
+
+  test("one address holding every slot with streamed answers it never reads loses its oldest the same way", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const readers = [];
+    for (let i = 0; i < CAP; i++) {
+      const c = await connect();
+      c.socket.pause();
+      c.socket.write(`GET /api/test-stream HTTP/1.1\r\nhost: 127.0.0.1\r\ncf-connecting-ip: 198.51.100.3\r\n\r\n`);
+      readers.push(c);
+    }
+    await settled();
+    assert.equal(await healthz("198.51.100.4"), 200);
+    for (const c of readers) c.socket.resume();
+    await readers[0]!.closed;
+    for (const c of readers) c.socket.destroy();
+  });
+
+  test("with every address holding one request, a new connection is refused until the oldest is past the patience, then that one closes", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const uploads = [];
+    for (let i = 0; i < CAP; i++) uploads.push(await slowUpload(`198.51.100.${10 + i}`));
+    await settled();
+    assert.equal(await healthz("198.51.100.20"), 0, "refused at accept");
+    await new Promise((resolve) => setTimeout(resolve, PATIENCE_MS));
+    assert.equal(await healthz("198.51.100.21"), 200);
+    await uploads[0]!.closed;
+    for (const c of uploads) c.socket.destroy();
+  });
+
+  test("an IPv6 address counts by its /56 for this rule", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const uploads = [await slowUpload("198.51.100.30"), await slowUpload("2001:db8:1:100::1"), await slowUpload("198.51.100.31"), await slowUpload("2001:db8:1:1ff::2")];
+    await settled();
+    assert.equal(await healthz("198.51.100.32"), 200);
+    await uploads[1]!.closed;
+    assert.ok(!uploads[0]!.isClosed() && !uploads[2]!.isClosed() && !uploads[3]!.isClosed());
+    for (const c of uploads) c.socket.destroy();
   });
 
   test("an upgraded connection leaves the class: more WebSockets than the cap stay open beside it", async () => {
@@ -153,6 +244,55 @@ describe("the HTTP class", () => {
     }
     idle.socket.destroy();
     for (const s of sockets) s.ws.close();
+  });
+});
+
+describe("an answer's speed", () => {
+  test("an answer that moves less than its floor in the window with bytes still waiting closes, and one that is read never does", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const stuck = await connect();
+    stuck.socket.pause();
+    stuck.socket.write(`GET /api/test-stream HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+    // A reader that reads gets its whole answer meanwhile, on a connection that then closes, so the class empties for the next test.
+    const reader = await connect();
+    let read = 0;
+    reader.socket.on("data", (b: Buffer) => (read += b.length));
+    reader.socket.write(`GET /api/test-stream HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n`);
+    await reader.closed;
+    assert.ok(read > BIG, "the reader that reads got its whole answer");
+    await new Promise((resolve) => setTimeout(resolve, 2 * SPEED_WINDOW_MS));
+    let received = 0;
+    stuck.socket.on("data", (b: Buffer) => (received += b.length));
+    // A paused connection hears of its close only once it reads again.
+    stuck.socket.resume();
+    const closedInTime = await Promise.race([stuck.closed.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2 * SPEED_WINDOW_MS))]);
+    assert.ok(closedInTime, "the stuck answer's connection closed");
+    assert.ok(received < BIG, "and its answer was cut short");
+    assert.ok(log.entries().some((e) => e.msg === "slow answers closed" && e.cap === "speed"));
+  });
+});
+
+describe("one request at a time on a connection", () => {
+  test("a second request sent before the first one's answer never runs, and the connection closes once the first answer is out", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const before = counted;
+    const c = await connect();
+    let seen = "";
+    c.socket.on("data", (b: Buffer) => (seen += b.toString("latin1")));
+    c.socket.write(`GET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\nGET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+    await c.closed;
+    assert.equal(counted - before, 1, "one handler ran");
+    assert.equal(seen.match(/HTTP\/1\.1 200/g)?.length, 1, "one answer");
+  });
+
+  test("a request whose connection is already gone never runs, nor one read with it", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const before = counted;
+    const c = await connect();
+    c.socket.write(`GET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\nx-test-cut: 1\r\n\r\nGET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+    await c.closed;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(counted - before, 0);
   });
 });
 
