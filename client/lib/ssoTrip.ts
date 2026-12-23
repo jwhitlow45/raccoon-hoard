@@ -69,11 +69,13 @@ export function ssoView(): SsoView {
   return view;
 }
 
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 export function useSsoView(): SsoView {
-  return useSyncExternalStore((listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  }, ssoView);
+  return useSyncExternalStore(subscribe, ssoView);
 }
 
 /** A browser that keeps nothing loses the return path, the invite and a reloaded question, and signs in all the same. */
@@ -162,8 +164,8 @@ export function takeReturn(loc: Address, replace: (url: string) => void): SsoFin
  * storage, unless a question waits, which stays there until it is answered.
  * `/sso` opened in the middle of a trip, as Back from **Use another {name}
  * account** does, has no question left to show, but says so with the way the
- * trip was on. A return of another trip than the one the tab kept, which some providers
- * open in the tab of their choice, uses none of it.
+ * trip was on. A return of another trip than the one the tab kept, which
+ * some providers open in the tab of their choice, uses none of it.
  */
 export function openTrip(loc: Address, replace: (url: string) => void): void {
   const here = isHere(loc);
@@ -193,17 +195,30 @@ export function leftForProvider(): boolean {
   return left;
 }
 
-/** Counts what ends a departure under way, so a start that answers after it does not take the browser to the provider. */
+/** Counts what ends a departure under way, so a start that answers after it does not take the browser to the provider, and its button is free again. */
 let stays = 0;
 function stay(): void {
   stays++;
   // The browser may wait for the provider's page already.
   if (left) window.stop();
   left = false;
+  for (const listener of listeners) listener();
+}
+export function departuresEnded(): number {
+  return stays;
+}
+export function useDeparturesEnded(): number {
+  return useSyncExternalStore(subscribe, departuresEnded);
 }
 
-/** Goes to the provider. Throws the server's refusal, with the page as it was. */
+/**
+ * Goes to the provider. Throws the server's refusal, with the page as it
+ * was. A browser that still waits for an earlier trip's page, or whose
+ * person stopped that load, gives it up first, since the server has only
+ * the newest.
+ */
 async function leave(start: SsoStartInput, trip: Omit<Trip, "at" | "question" | "state">): Promise<void> {
+  if (left) stay();
   const since = stays;
   const url = await startSso(start);
   if (since !== stays) return;
@@ -350,6 +365,8 @@ function ended(error: unknown, asks: Question, trip: Trip): void {
 export async function makeAccount(displayName: string, turnstileToken: string | undefined): Promise<void> {
   const now = asking();
   if (now === null) return;
+  // A way to the provider that **Use another {name} account** began, and the person stopped.
+  if (left) stay();
   const { asks, trip } = now;
   const invite = inviteNow();
   const joining = heldInvite();

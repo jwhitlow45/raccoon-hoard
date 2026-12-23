@@ -848,6 +848,31 @@ describe("with passwords off", () => {
     await on(PHONE, `/reset#token=${gone}`, undefined, (page) => said(page, "This link no longer works. Each link works once, until it expires. Ask whoever runs this server for a reset link."));
   });
 
+  test("the button works again after its person stopped the way to a provider that never answers", async () => {
+    const who = person();
+    await linked(account.email, who);
+    await on(PHONE, "/signin?next=%2Faccount", undefined, async (page) => {
+      const provided = button(page, "Sign in with Example ID");
+      await provided.waitFor();
+      let asked = 0;
+      await page.route(`${provider.issuer}/**`, () => void asked++);
+      // Playwright waits for a load that is under way before it touches the page, so the page stops it itself, half a second into it.
+      await page.evaluate(() => {
+        const page = globalThis as unknown as { document: { querySelector(of: string): unknown }; setTimeout(run: () => void, ms: number): void; stop(): void };
+        const watch = () => (page.document.querySelector('button[aria-busy="true"]') ? page.setTimeout(() => page.stop(), 500) : page.setTimeout(watch, 20));
+        watch();
+      });
+      await provided.tap({ noWaitAfter: true });
+      await page.waitForTimeout(900);
+      assert.deepEqual([page.url(), asked], [`${server.origin}/signin?next=%2Faccount`, 1], "the load had begun, and was stopped");
+      await page.unroute(`${provider.issuer}/**`);
+      await provided.tap();
+      await atProvider(page);
+      await page.waitForURL(`${server.origin}/account`);
+      await said(card(page, "Single sign-on"), `Linked to ${who.label} on Example ID.`);
+    });
+  });
+
   test("the owner's reset link asks another account's browser to sign out first, then signs in to a card that links the provider", async () => {
     const reset = await resetPath(account.email, env());
     const who = person();

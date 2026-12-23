@@ -2,7 +2,7 @@ import { useRef, useState, type ComponentProps, type ReactNode, type RefObject }
 import type { ServerConfig } from "#shared/accounts.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useMaybeAtProvider } from "../lib/signOut.ts";
-import { signInAtProvider, type TripFor } from "../lib/ssoTrip.ts";
+import { departuresEnded, leftForProvider, signInAtProvider, useDeparturesEnded, type TripFor } from "../lib/ssoTrip.ts";
 import { hasPasswordInstead, signInWith, SSO_WORDS, stillAtProvider, tripError, type Ways } from "../lib/ssoWords.ts";
 import { color, font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -33,23 +33,39 @@ export function OrLine({ children }: { children: ReactNode }) {
 /**
  * A press that leaves for the provider. It stays busy while the browser
  * goes, and a refusal shows in the status line beside the button, unless
- * `own` says the page words that one itself.
+ * `own` says the page words that one itself. `starting` says that a press
+ * still waits for the server, so another changes nothing. Once the browser
+ * has left, another begins anew: nothing tells the page that its person
+ * stopped the load, and this may be the only button on it.
  */
-export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
-  const [busy, setBusy] = useState(false);
+export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolean; starting: () => boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
+  // How many departures had ended when the press began its own, so it is over with the next that ends, whatever ended it.
+  const [pressed, setPressed] = useState<number | null>(null);
+  const busy = pressed === useDeparturesEnded();
   const [error, setError] = useState<FormError | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, {}, statusRef);
+  const starting = () => busy && !leftForProvider();
   function go(leave: () => Promise<void>, own: (err: unknown) => boolean = () => false) {
-    if (busy) return;
-    setBusy(true);
+    if (starting()) return;
     setError(null);
-    leave().catch((err: unknown) => {
-      setBusy(false);
-      if (!own(err)) setError({ field: null, text: tripError(err, what, name, ways) });
-    });
+    const leaving = leave();
+    // Counted after it began, since it gives up an earlier departure first.
+    const mine = departuresEnded();
+    setPressed(mine);
+    leaving.then(
+      () => {
+        if (mine === departuresEnded() && !leftForProvider()) setPressed(null);
+      },
+      (err: unknown) => {
+        // A refusal of a start that had ended is nobody's any longer, and the button may wait for a newer one.
+        if (mine !== departuresEnded()) return;
+        setPressed(null);
+        if (!own(err)) setError({ field: null, text: tripError(err, what, name, ways) });
+      },
+    );
   }
-  return { busy, go, statusRef, status: <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} /> };
+  return { busy, starting, go, statusRef, status: <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} /> };
 }
 
 /**

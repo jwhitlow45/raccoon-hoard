@@ -268,6 +268,29 @@ test("Back from Use another account finds no question that would only expire, an
   assert.deepEqual([at(), heldInvite()?.preview.campaign.name], ["/join", "Lanterns of Vel"]);
 });
 
+test("a press after its load was stopped begins a new trip, once the old load is given up", async () => {
+  const trips = await load("/signin");
+  const before = trips.departuresEnded();
+  await trips.signInAtProvider("/signin", "/");
+  const first = row!.state;
+  assert.deepEqual([trips.leftForProvider(), trips.departuresEnded()], [true, before], "a page that is leaving has not ended its trip");
+  stopped = 0;
+  const again = trips.signInAtProvider("/signin", "/");
+  assert.deepEqual([stopped, trips.leftForProvider(), trips.departuresEnded()], [1, false, before + 1], "before the server hears of the new one");
+  await again;
+  assert.deepEqual([page.searchParams.get("state") === row!.state, row!.state === first, trips.leftForProvider()], [true, false, true]);
+
+  // The same for an account asked for after Use another account was stopped, whose question the new trip ended.
+  const asked = await back(row!.state);
+  await asked.finishTrip();
+  await asked.useAnotherPerson();
+  stopped = 0;
+  await asked.makeAccount("Bree", undefined);
+  const view = asked.ssoView();
+  assert.ok(view.status === "failed" && (view.error as ApiError).code === "sso_expired");
+  assert.deepEqual([stopped, asked.leftForProvider()], [1, false]);
+});
+
 test("Cancel works while the browser is on its way to the provider, and stops it", async () => {
   // Pressed while the start is under way, and once the browser waits for the provider's page.
   for (const started of [false, true]) {

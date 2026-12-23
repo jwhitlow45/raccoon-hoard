@@ -522,7 +522,7 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
 
   function startLink(e: FormEvent) {
     e.preventDefault();
-    if (trip.busy || !typed()) return;
+    if (trip.starting() || !typed()) return;
     const since = sessionGeneration();
     trip.go(
       () => linkAtProvider(password),

@@ -157,7 +157,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
       ) : asks.email === null ? (
         <p style={words}>{notVerifiedWords(name)}</p>
       ) : (
-        <NewAccount config={config} view={view} inviteEnded={inviteEnded} email={asks.email} suggested={asks.kind === "ask_new" ? asks.name : ""} blocked={another.busy} onBusy={setMaking} />
+        <NewAccount config={config} view={view} inviteEnded={inviteEnded} email={asks.email} suggested={asks.kind === "ask_new" ? asks.name : ""} blocked={another.starting} onBusy={setMaking} />
       )}
       <OrLine>or</OrLine>
       <div style={{ display: "flex", flexDirection: "column", gap: gap.within }}>
@@ -181,7 +181,7 @@ const words = { margin: 0, lineHeight: leading.body, ...breaksAnywhere } as cons
  * provider's suggested, and the address the account gets. A campaign
  * invite's code may ask for Cloudflare's check, as on Sign up.
  */
-function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBusy }: { config: ServerConfig; view: Asking; inviteEnded: string | null; email: string; suggested: string; blocked: boolean; onBusy: (busy: boolean) => void }) {
+function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBusy }: { config: ServerConfig; view: Asking; inviteEnded: string | null; email: string; suggested: string; blocked: () => boolean; onBusy: (busy: boolean) => void }) {
   const { invite } = view.trip;
   const joining = invite?.kind === "campaign" ? invite : null;
   const [displayName, setDisplayName] = useState(suggested);
@@ -202,7 +202,7 @@ function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBu
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy || blocked) return;
+    if (busy || blocked()) return;
     if (!DisplayName.safeParse(displayName).success) {
       setPending(false);
       setError({ field: "displayName", text: WORDS.badName });
