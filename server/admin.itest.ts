@@ -113,7 +113,7 @@ describe("usage", () => {
       const out = await admin(args);
       assert.equal(out.code, 0);
       assert.match(out.stdout, /^Usage: node server\/admin\.ts \[--no-schema\] <command>/);
-      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out ", "unlink ", "test-email "]) assert.ok(out.stdout.includes(`  ${command}`), command);
+      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out ", "recover ", "test-email "]) assert.ok(out.stdout.includes(`  ${command}`), command);
     }
   });
 
@@ -1096,11 +1096,13 @@ describe("reset-link", () => {
 
     const on = await admin(["reset-link", email], db.url, provider);
     assert.match(on.stdout, /Every device is signed out when it is used:\n/);
-    assert.match(on.stdout, /It also unlinks Example ID, if the account is linked there\.\nIf somebody else gets into the account that way, .* Run `unlink` for the account first/);
+    assert.match(on.stdout, /\nIt also unlinks Example ID, if the account is linked there\.\nIf somebody else gets into the account, they can end this link before it is used\. Run `recover` for the account instead\.\n$/);
     const off = await admin(["reset-link", email], db.url, { ...provider, OIDC_PASSWORD_LOGIN: "false" });
     assert.match(off.stdout, /Whoever uses it is signed in to the account, and every other device is signed out:\n/);
     assert.equal(await count("select 1 from email_tokens where user_id = $1 and purpose = 'reset' and by_owner and used_at is null", [id]), 1);
-    assert.doesNotMatch((await admin(["reset-link", email])).stdout, /unlink/);
+    const without = (await admin(["reset-link", email])).stdout;
+    assert.doesNotMatch(without, /unlink/);
+    assert.match(without, /Run `recover` for the account instead\.\n$/);
   });
 
   test("help lists it", async () => {
@@ -1108,55 +1110,69 @@ describe("reset-link", () => {
   });
 });
 
-describe("unlink", () => {
+describe("recover", () => {
   const provider = { OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "hoard", OIDC_PROVIDER_NAME: "Example ID" };
 
-  async function linkedAccount(devices: number): Promise<{ id: string; email: string }> {
-    const email = `linked-${randomUUID().slice(0, 8)}@example.com`;
+  /** An account somebody else gets into: with a password and a link, on that many devices. */
+  async function overrun(devices: number): Promise<{ id: string; email: string }> {
+    const email = `overrun-${randomUUID().slice(0, 8)}@example.com`;
     canaries.push(email);
     const id = await insertAccount(pool, { email });
-    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2::text, $2::text::uuid, 'linked')", [provider.OIDC_ISSUER, id]);
+    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2::text, $2::text::uuid, 'overrun')", [provider.OIDC_ISSUER, id]);
     for (let i = 0; i < devices; i++) await signIn(id);
     return { id, email };
   }
-  const left = async (id: string) => [await count("select 1 from sso_identities where user_id = $1", [id]), await count("select 1 from auth_sessions where user_id = $1", [id])];
-
-  test("removes the account's link and ends every session, of that account alone, and leaves the owner's reset link working", async () => {
-    const [a, b] = [await linkedAccount(2), await linkedAccount(1)];
-    assert.equal((await admin(["reset-link", a.email], db.url, provider)).code, 0);
-    const out = await admin(["unlink", ` ${a.email.toUpperCase()} `], db.url, provider);
-    assert.equal(out.code, 0, out.stderr);
-    assert.equal(out.stdout, `Unlinked ${a.email}, and signed out 2 devices.\n`);
-    assert.deepEqual(
-      records(out.stderr).map(({ msg, accountId, reason, count: n, by }) => ({ msg, accountId, reason, n, by })),
-      [
-        { msg: "sessions ended", accountId: a.id, reason: "unlinked", n: 2, by: undefined },
-        { msg: "sso unlinked", accountId: a.id, reason: undefined, n: undefined, by: "owner" },
-      ],
-    );
-    assert.deepEqual([await left(a.id), await left(b.id)], [[0, 0], [1, 1]]);
-    assert.equal(await count("select 1 from email_tokens where user_id = $1 and purpose = 'reset' and used_at is null and expires_at > now()", [a.id]), 1);
+  const left = async (id: string) => ({
+    passwords: await count("select 1 from users where id = $1 and password_hash is not null", [id]),
+    links: await count("select 1 from sso_identities where user_id = $1", [id]),
+    sessions: await count("select 1 from auth_sessions where user_id = $1", [id]),
   });
 
-  test("says so when nobody can sign in to the account after it, which takes a password that counts", async () => {
-    const without = await linkedAccount(0);
-    await pool.query("update users set password_hash = null where id = $1", [without.id]);
-    const words = /^Unlinked .*, and signed out 0 devices\.\nNobody can sign in to the account now\. .*`reset-link`\.\n$/;
-    assert.match((await admin(["unlink", without.email], db.url, provider)).stdout, words);
-    assert.match((await admin(["unlink", (await linkedAccount(0)).email], db.url, { ...provider, OIDC_PASSWORD_LOGIN: "false" })).stdout, words);
+  // What each part ends, alone and in a race, is server/accounts/recover.itest.ts's. This is the command around it.
+  test("ends every way into that account alone, and prints a link that opens it, with single sign-on or without", async () => {
+    const other = await overrun(1);
+    for (const [env, opens] of [[{}, "Every device is signed out when it is used:"], [provider, "Every device is signed out when it is used:"], [{ ...provider, OIDC_PASSWORD_LOGIN: "false" }, "Whoever uses it is signed in to the account, and every other device is signed out:"]] as const) {
+      const a = await overrun(2);
+      const earlier = /#token=(\S+)/.exec((await admin(["reset-link", a.email], db.url, env)).stdout)?.[1] ?? "";
+      const out = await admin(["recover", ` ${a.email.toUpperCase()} `], db.url, env);
+      assert.equal(out.code, 0, out.stderr);
+      const token = /#token=([A-Za-z0-9_-]{43})$/m.exec(out.stdout)?.[1] ?? "";
+      canaries.push(earlier, token);
+      assert.equal(
+        out.stdout,
+        [
+          `Ended every way into the account of ${a.email}: its password, its link to a sign-in provider, every link sent for it, and 2 signed-in devices. Its pages and campaigns are as they were.`,
+          `A link that sets a new password for ${a.email}, for 24 hours. ${opens}`,
+          `${ORIGIN}/reset#token=${token}`,
+          "The link is shown only now. Send it to the person it is for, and only to their own address or in person.",
+          "",
+        ].join("\n"),
+      );
+      assert.deepEqual(
+        records(out.stderr).map(({ msg, accountId, reason, count: n }) => ({ msg, accountId, reason, n })),
+        [
+          { msg: "sessions ended", accountId: a.id, reason: "recovered", n: 2 },
+          { msg: "account recovered", accountId: a.id, reason: undefined, n: undefined },
+        ],
+      );
+      assert.deepEqual(await left(a.id), { passwords: 0, links: 0, sessions: 0 });
+      const { rows } = await pool.query<{ token_hash: Buffer; by_owner: boolean; hours: number }>("select token_hash, by_owner, round(extract(epoch from expires_at - created_at) / 3600)::int as hours from email_tokens where user_id = $1", [a.id]);
+      assert.deepEqual(rows, [{ token_hash: sha256(token), by_owner: true, hours: 24 }]);
+    }
+    assert.deepEqual(await left(other.id), { passwords: 1, links: 1, sessions: 1 });
   });
 
-  test("changes nothing for an account with no link, and works after single sign-on was turned off", async () => {
-    const a = await linkedAccount(1);
-    assert.equal((await admin(["unlink", a.email])).stdout, `Unlinked ${a.email}, and signed out 1 device.\n`);
-    await signIn(a.id);
-    const again = await admin(["unlink", a.email], db.url, provider);
-    assert.deepEqual([again.code, again.stdout, records(again.stderr)], [0, `${a.email} is not linked to a sign-in provider. Nothing was changed.\n`, []]);
-    assert.deepEqual(await left(a.id), [0, 1]);
+  test("works on an account with nothing left to end, and refuses an address no account uses", async () => {
+    const a = await overrun(0);
+    await admin(["recover", a.email]);
+    const again = await admin(["recover", a.email]);
+    assert.match(again.stdout, /, and 0 signed-in devices\. .*\nA link that sets a new password for /);
+    assert.deepEqual(records(again.stderr).map(({ msg }) => msg), ["account recovered"]);
+    assert.equal(await count("select 1 from email_tokens where user_id = $1", [a.id]), 1);
     const nobody = `nobody-${randomUUID().slice(0, 8)}@example.com`;
     canaries.push(nobody);
-    const none = await admin(["unlink", nobody], db.url, provider);
-    assert.deepEqual([none.code, none.stderr], [2, "No account uses that address.\n"]);
+    const none = await admin(["recover", nobody], db.url, provider);
+    assert.deepEqual([none.code, none.stdout, none.stderr], [2, "", "No account uses that address.\n"]);
   });
 });
 
@@ -1225,11 +1241,13 @@ describe("an account that moves while a command waits for its lock", () => {
     assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a.id]), 1);
   });
 
-  test("unlink keeps the link and the session", async () => {
+  test("recover prints nothing, and leaves the password, the link and the session", async () => {
     const a = await signedInAccount();
     await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ('https://id.example.com', $1::text, $1::text::uuid, 'mover')", [a.id]);
-    const out = await movedUnderLock(a.id, () => admin(["unlink", a.email]));
-    assert.deepEqual([out.code, out.stderr], [2, "No account uses that address.\n"]);
+    const out = await movedUnderLock(a.id, () => admin(["recover", a.email]));
+    assert.deepEqual([out.code, out.stdout, out.stderr], [2, "", "No account uses that address.\n"]);
+    const { rows } = await pool.query("select password_hash is not null as password, auth_epoch from users where id = $1", [a.id]);
+    assert.deepEqual(rows, [{ password: true, auth_epoch: 1 }]);
     assert.deepEqual([await count("select 1 from sso_identities where user_id = $1", [a.id]), await count("select 1 from auth_sessions where user_id = $1", [a.id])], [1, 1]);
   });
 

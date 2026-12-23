@@ -170,8 +170,10 @@ export async function mintSignupLink(tx: Queryable, email: string, inviteId: str
 /**
  * `mintResetLink()` (section 4.5): under the account's row lock, deletes
  * its unused reset links and stores a new one bound to the account, its
- * auth epoch and its address, for `minutes`. Null when the account is
- * gone. It spends no mail budget itself: a queued email charges its
+ * auth epoch and its address, for `minutes`. One to be mailed leaves the
+ * owner's printed link alone, since anybody who knows the address can ask
+ * for a mail and would end it before its person used it (D-261223-517).
+ * Whichever is used first ends the other. Null when the account is gone. It spends no mail budget itself: a queued email charges its
  * budgets first in the same transaction (server/mail/queue.ts), so a skip
  * writes nothing and never voids the last good link, and the admin
  * command's `reset-link` prints the link instead, and alone marks it as
@@ -182,7 +184,7 @@ export async function mintResetLink(tx: Queryable, accountId: string, minutes: n
   const { rows } = await tx.query<{ email: string; auth_epoch: number }>("select email, auth_epoch from users where id = $1 for update", [accountId]);
   const row = rows[0];
   if (!row) return null;
-  await tx.query("delete from email_tokens where user_id = $1 and purpose = 'reset' and used_at is null", [accountId]);
+  await tx.query("delete from email_tokens where user_id = $1 and purpose = 'reset' and used_at is null and (not by_owner or $2)", [accountId, byOwner]);
   const token = randomToken();
   await tx.query(
     `insert into email_tokens (token_hash, purpose, email, user_id, auth_epoch, by_owner, expires_at)

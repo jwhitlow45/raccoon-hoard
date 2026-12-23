@@ -5,6 +5,7 @@ import { typedNameMatches, type OnlyDmCampaign } from "#shared/campaigns.ts";
 import { deleteAccount } from "./accounts/deleteAccount.ts";
 import { ADMIN_RESET_MINUTES, mintResetLink, resetLink } from "./accounts/emailLinks.ts";
 import { INVITE_DAYS, INVITE_NOTE_MAX, INVITE_USES, inviteLink, liveInvites, mintInvite, revokeInvite } from "./accounts/invites.ts";
+import { recoverAccount } from "./accounts/recover.ts";
 import { effectiveSignupMode, setSignupMode, storedSignupMode } from "./accounts/signupMode.ts";
 import { endSessions, type SessionLog } from "./auth/sessions.ts";
 import { everyCampaign, readCampaign } from "./campaigns/campaigns.ts";
@@ -20,7 +21,6 @@ import { testEmail } from "./mail/texts.ts";
 import { createMailTransport, describeSendFailure, responseCodeOf } from "./mail/transport.ts";
 import { printable } from "./printable.ts";
 import { ChoiceRefused, ChoicesNeeded, finishRestore, noteDeletedAccount, RestoreRefused, type OrphanedCampaign, type RestoreChoice } from "./restore.ts";
-import { unlink } from "./sso/identities.ts";
 
 /**
  * The admin command (docs/design/m1-accounts.md, section 4.7). It runs in
@@ -56,7 +56,8 @@ const USAGE = `Usage: node server/admin.ts [--no-schema] <command>
                                               whether it has a password and is linked to the sign-in provider
   reset-link <email>                          print a link that sets a new password
   sign-out <email>                            sign out every device of an account
-  unlink <email>                              unlink an account from the sign-in provider, and sign out its devices
+  recover <email>                             end every way into an account that somebody else gets into, and print a link
+                                              that sets a new password
   delete-account <email>                      delete an account, after typing its address again
   campaigns                                   every campaign: id, name, members, archived, made
   delete-campaign <id>                        delete a campaign, after typing its name again
@@ -103,6 +104,14 @@ async function ask(question: string): Promise<string> {
   } finally {
     rl.close();
   }
+}
+
+/** The owner's reset link, with what whoever sends it on has to know. */
+function printResetLink(config: Config, email: string, token: string): void {
+  if (config.passwordLogin) console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
+  else console.log(`A link that sets a new password for ${email}, for 24 hours. Whoever uses it is signed in to the account, and every other device is signed out:`);
+  console.log(resetLink(config.publicOrigin, token));
+  console.log("The link is shown only now. Send it to the person it is for, and only to their own address or in person.");
 }
 
 /** A time as the owner reads it: the date and the minute, in UTC. */
@@ -211,7 +220,7 @@ async function main(argv: string[]): Promise<void> {
     console.log(USAGE);
     return;
   }
-  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "unlink", "delete-account", "campaigns", "delete-campaign", "test-email", "finish-restore"];
+  const known = ["invite", "invites", "revoke-invite", "signup-mode", "accounts", "reset-link", "sign-out", "recover", "delete-account", "campaigns", "delete-campaign", "test-email", "finish-restore"];
   // Without what was typed, which can be an address or a name given before its command.
   if (!known.includes(command)) throw new UsageError(`That is not a command.\n\n${USAGE}`);
   // Read before anything else, so a mistake in them reaches no database.
@@ -323,14 +332,9 @@ async function main(argv: string[]): Promise<void> {
           if (!made || made.account.email !== email) throw new UsageError(NO_ACCOUNT);
           return made;
         });
-        if (config.passwordLogin) console.log(`A link that sets a new password for ${email}, for 24 hours. Every device is signed out when it is used:`);
-        else console.log(`A link that sets a new password for ${email}, for 24 hours. Whoever uses it is signed in to the account, and every other device is signed out:`);
-        console.log(resetLink(config.publicOrigin, minted.token));
-        if (config.sso !== null) {
-          console.log(`It also unlinks ${config.sso.name}, if the account is linked there.`);
-          console.log("If somebody else gets into the account that way, they can end this link before it is used. Run `unlink` for the account first, then `reset-link` again.");
-        }
-        console.log("The link is shown only now. Send it to the person it is for, and only to their own address or in person.");
+        printResetLink(config, email, minted.token);
+        if (config.sso !== null) console.log(`It also unlinks ${config.sso.name}, if the account is linked there.`);
+        console.log("If somebody else gets into the account, they can end this link before it is used. Run `recover` for the account instead.");
         record("reset link made", { accountId });
         break;
       }
@@ -347,28 +351,18 @@ async function main(argv: string[]): Promise<void> {
         console.log(ended.length === 0 ? `${email} has no signed-in devices.` : `Signed out ${plural(ended.length, "device", "devices")} of ${email}.`);
         break;
       }
-      case "unlink": {
-        // Whoever holds a link can change the account, which ends the
-        // owner's reset link, as often as one is printed. So the link and
-        // the sessions it opened end together, before the next is.
+      case "recover": {
         const email = emailArg(rest[0]);
         const { rows } = await pool.query<{ id: string }>("select id from users where email = $1", [email]);
         const accountId = rows[0]?.id;
         if (accountId === undefined) throw new UsageError(NO_ACCOUNT);
+        // recoverAccount() writes the stderr lines once this commits.
         const done = await withTx(pool, async (tx) => {
           await lockAtAddress(tx, accountId, email);
-          if (!(await unlink(tx, accountId))) return null;
-          const ended = await endSessions(tx, accountId, { all: true }, "unlinked", stderrLog);
-          const { rows: found } = await tx.query<{ has: boolean }>("select password_hash is not null as has from users where id = $1", [accountId]);
-          return { ended: ended.length, wayIn: found[0]?.has === true && config.passwordLogin };
+          return recoverAccount(tx, accountId, ADMIN_RESET_MINUTES, stderrLog);
         });
-        if (done === null) {
-          console.log(`${email} is not linked to a sign-in provider. Nothing was changed.`);
-          break;
-        }
-        console.log(`Unlinked ${email}, and signed out ${plural(done.ended, "device", "devices")}.`);
-        if (!done.wayIn) console.log("Nobody can sign in to the account now. Print a link for the person it is for with `reset-link`.");
-        record("sso unlinked", { accountId, by: "owner" });
+        console.log(`Ended every way into the account of ${email}: its password, its link to a sign-in provider, every link sent for it, and ${plural(done.devices, "signed-in device", "signed-in devices")}. Its pages and campaigns are as they were.`);
+        printResetLink(config, email, done.token);
         break;
       }
       case "delete-account": {

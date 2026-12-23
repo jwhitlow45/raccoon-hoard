@@ -544,7 +544,7 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([race tests](../server/http/ssoRaces.prop.itest.ts)).
 - **With passwords off**, every route that takes a password from a browser
   with no session, or mails a link to set one, answers `403`, and the
-  owner's `reset-link` is the one way around the provider. A test walks the
+  link the owner prints is the one way around the provider. A test walks the
   routes the app registers, so a new one that takes a password fails it
   until it is off too, or stands there with its reason ([tests](../server/http/passwordsOff.itest.ts)).
 - **Sign in with Discord** (v1) will use OAuth 2 with the authorization
@@ -726,7 +726,8 @@ The app follows the classic principles of Saltzer and Schroeder:
 - A reset token is bound to the account's auth epoch, which every password
   change, reset and email change advances, and to the address it went to, so
   any of those voids every reset outstanding, and a new reset request voids
-  the older ones. A confirmation token is bound to the address it confirms,
+  the older ones. It leaves one that the server's owner printed, which
+  anybody who knows the address could otherwise end by asking for a mail. A confirmation token is bound to the address it confirms,
   so it cannot confirm a later one. A sign-up token is bound to its address
   and its invite, and a newer sign-up link to the address voids it. An
   email change token is bound to the account's auth epoch when its
@@ -2186,8 +2187,8 @@ network that the two stacks share.
   sign-up mode, lists accounts, prints a reset link for one, which works
   for 24 hours and spends no mail budget
   ([D-261129-15](design/m1-accounts.md#14-decisions)), signs out every
-  device of one, unlinks one from the sign-in provider, which signs it out
-  too, and deletes one, and lists campaigns and deletes one
+  device of one, takes one back from somebody else who gets into it, and
+  deletes one, and lists campaigns and deletes one
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
   [operations.md](operations.md#the-admin-command)). It runs in the app's
   container with the server's own settings, takes an account's row lock
@@ -2457,8 +2458,7 @@ network that the two stacks share.
   ([signUp.ts](../server/http/signUp.ts),
   [emailLinks.ts](../server/http/emailLinks.ts)). A sign-in through the
   provider writes `signed in` with `method: "sso"`, a link made or removed
-  `sso linked` or `sso unlinked`, with `by: "owner"` where the owner's command
-  did it, a fresh sign-in `sso confirmed`, each with the account's ID, and a trip that failed `sso failed` with a reason from a
+  `sso linked` or `sso unlinked`, a fresh sign-in `sso confirmed`, each with the account's ID, and a trip that failed `sso failed` with a reason from a
   fixed list
   ([sso.ts](../server/http/sso.ts),
   [ssoLinks.ts](../server/http/ssoLinks.ts)). A sign-up from a
