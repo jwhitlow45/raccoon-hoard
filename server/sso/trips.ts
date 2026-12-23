@@ -19,7 +19,7 @@ import type { TripSecrets } from "./oidc.ts";
 export const TRIP_SECONDS = 600;
 
 /** What a trip is for. Only signing in needs no account to begin with. */
-export type Trip = { kind: "sign_in" };
+export type Trip = { kind: "sign_in" | "link" | "confirm" };
 
 /** Whom the provider sent back, while the page asks its question. */
 export type Named = Identity & {

@@ -76,7 +76,7 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
       // Before anything else of the return is read, so somebody's link to the callback ends no trip under way.
       if (!sameText(state, secrets.state)) throw expired();
       const taken = await takeTrip(pool, token);
-      if (taken === null || !taken.live) throw expired();
+      if (taken === null || !taken.live || taken.trip.kind !== "sign_in") throw expired();
 
       // Read now, so a sign-in the budget would refuse never spends the provider's code.
       enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
@@ -101,8 +101,9 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
         return reply.code(204).send();
       }
       const question = await readQuestion(pool, token);
-      // One asked before the owner changed the provider names a person of the old one.
-      if (question === null || question.who.issuer !== settings.issuer) throw expired();
+      // One asked before the owner changed the provider names a person of the old one. The row's own kind says what an
+      // answer may do, never the body, or a stolen session could link its thief with no password asked.
+      if (question === null || question.who.issuer !== settings.issuer || question.trip.kind !== "sign_in") throw expired();
       return accounts.make(req, reply, token, question.who, body);
     });
   });
