@@ -3,10 +3,13 @@ import type { MadeInvite } from "#shared/campaigns.ts";
 import { INVITE_WORDS } from "../lib/inviteWords.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { font, gap, space } from "../lib/theme.ts";
+import { useNarrow } from "../lib/useNarrow.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 import { StatusLine } from "./Form.tsx";
 import { QrSheet } from "./QrSheet.tsx";
+
+const SHOW_QR = "Show QR code";
 
 /**
  * A new invite's link, shown once (D-261201-10), with **Copy link**,
@@ -24,6 +27,8 @@ export function InviteLink({ made, code, label, campaignName, primaryCopy, below
   const copyRef = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(copyRef, true, made.invite.id);
   const id = `invite-link-${made.invite.id}`;
+  // On a phone the three don't fit one line, and buttons that stand under each other are as wide as the widest.
+  const widest = useNarrow() ? SHOW_QR : undefined;
   const canShare = typeof navigator.share === "function" && (navigator.canShare?.({ url: made.link }) ?? true);
 
   async function copy() {
@@ -53,11 +58,15 @@ export function InviteLink({ made, code, label, campaignName, primaryCopy, below
         <input id={id} ref={field} type="text" readOnly value={made.link} onFocus={(e) => e.currentTarget.select()} style={{ ...fieldStyle, fontFamily: font.mono }} />
       </Field>
       <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-        <Button ref={copyRef} kind={primaryCopy ? "main" : "act"} onClick={() => void copy()}>
+        <Button ref={copyRef} kind={primaryCopy ? "main" : "act"} widest={widest} onClick={() => void copy()}>
           Copy link
         </Button>
-        {canShare && <Button onClick={() => void share()}>Share</Button>}
-        <Button onClick={() => setQr(true)}>Show QR code</Button>
+        {canShare && (
+          <Button widest={widest} onClick={() => void share()}>
+            Share
+          </Button>
+        )}
+        <Button onClick={() => setQr(true)}>{SHOW_QR}</Button>
       </div>
       <StatusLine message={copied === "copied" ? INVITE_WORDS.copied : copied === "failed" ? INVITE_WORDS.copyFailed : null} drawn={copied !== null} tone={copied === "failed" ? "error" : "info"} />
       {below}

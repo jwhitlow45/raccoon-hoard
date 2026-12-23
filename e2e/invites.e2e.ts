@@ -99,9 +99,9 @@ async function press(size: Size, target: ReturnType<Page["getByRole"]>): Promise
   else await target.click();
 }
 
-/** The words of the element that has focus. */
+/** The words of the element that has focus, without the unseen ones whose room it holds. */
 async function focusedText(page: Page): Promise<string | undefined> {
-  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent?.trim());
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { innerText: string } | null } }).document.activeElement?.innerText.trim());
 }
 
 /** A link's path and fragment, as a page opens it. */
@@ -145,6 +145,8 @@ describe("inviting and joining, end to end", () => {
       const link = await page.getByLabel("Invite link, good for 7 days").inputValue();
       assert.match(link, new RegExp(`^${server.origin}/join#invite=[A-Za-z0-9_-]{43}$`));
       assert.equal(await focusedText(page), "Copy link", "the link took the button's place, and focus went to Copy link");
+      const wide = async (name: string) => (await page.getByRole("button", { name, exact: true }).boundingBox())!.width;
+      assert.equal(await wide("Copy link"), await wide("Show QR code"), "buttons that stand under each other on a phone are as wide as the widest");
       const code = await dayOneCode(page);
       await page.getByRole("button", { name: "Copy link" }).tap();
       await page.getByText("Copied.").waitFor();
