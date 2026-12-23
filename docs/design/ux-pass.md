@@ -175,14 +175,23 @@ something that can't be taken back. So:
   after they moved, as long as a double click may take. The controls keep
   their look and their focus. A press is judged by when it was made, not by
   a timer, since a slow phone can run a tap long after the finger made it.
-  RaccoonVTT's `usePressGuard()` takes the click
-  (`client/components/rowsInPlace.ts` and `client/lib/pressAgain.ts`, from
-  its commit `bc494897`), so a tap on a sheet doesn't fall through to the
-  backdrop and close it either. Enter pressed twice counts once as well,
-  and Enter after Tab or an arrow always counts, since somebody went there.
-- What stood behind a sheet does nothing for the same half second after
-  the sheet has closed, since the second tap of a double tap on **Share**
-  or **Cancel** lands there (`client/components/guardBehind.ts`).
+  `usePressGuard()` takes the click (`client/components/rowsInPlace.ts` and
+  `client/lib/pressAgain.ts`, files that RaccoonVTT and Hoard keep alike),
+  so a tap on a sheet doesn't fall through to the backdrop and close it
+  either. Enter pressed twice counts once as well, and Enter after Tab or
+  an arrow always counts, since somebody went there.
+- A guard refuses no press that nothing moved under, or a first tap would
+  do nothing. So a list names a row's state to it only where that state
+  moves the rows under it, and a button that turns into another in place is
+  guarded alone.
+- A sheet comes up under the finger that opened it and goes from under the
+  one that closed it. So nothing in it, nor its backdrop, counts for its
+  first half second, and what stood behind it, or the page that a link in
+  it opened, does nothing for half a second after it has closed. The second
+  tap of a double tap on **Done** would land on the **Revoke** of an invite
+  there. Every sheet takes both from `useSheetGuard()`, in the same file. A
+  sheet that an answer may make taller or shorter gives it its content too,
+  so any change of its height is a move.
 
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside

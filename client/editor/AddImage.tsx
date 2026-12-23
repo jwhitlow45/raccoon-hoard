@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { AddressField } from "../components/AddressField.tsx";
 import { Button } from "../components/Button.tsx";
+import { useSheetGuard } from "../components/rowsInPlace.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
@@ -102,9 +103,11 @@ function Sheet({ close, children }: { close: () => void; children: ReactNode }) 
     if (dialog !== null && !dialog.open) dialog.showModal();
     return () => dialog?.close();
   }, []);
+  const guard = useSheetGuard(true);
   return (
     <dialog
       ref={ref}
+      {...guard}
       className="hoard-image-sheet"
       aria-label={IMAGE_WORDS.addTitle}
       onCancel={(e) => {

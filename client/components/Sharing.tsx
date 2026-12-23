@@ -13,9 +13,8 @@ import { color, font, gap, leading, radius, space, touch, weight } from "../lib/
 import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
-import { useGuardBehind } from "./guardBehind.ts";
 import { HeldRoom } from "./HeldRoom.tsx";
-import { usePressGuard } from "./rowsInPlace.ts";
+import { useSheetGuard } from "./rowsInPlace.ts";
 
 /*
  * The audience chip under a page's title, the audience picker it opens for
@@ -225,9 +224,8 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  * shows whatever is picked, a tap on one picks **Chosen players** too, and
  * the lines and the button hold the room of the longest a choice can
  * bring. After what does move them, the picker opening, a refusal, a
- * Player who left, no press counts for a moment (`usePressGuard()`), on
- * the backdrop either, which the second tap of the one that opened it may
- * land on, nor on the page behind once it has closed (`useGuardBehind()`).
+ * Player who left, no press counts for a moment, on the backdrop either,
+ * nor on the page behind once it has closed (`useSheetGuard()`).
  */
 export function AudiencePicker({
   shown,
@@ -281,15 +279,12 @@ export function AudiencePicker({
     return () => clearTimeout(timer);
   }, [ready, told]);
   const opens = (ready && told) || late;
-  const [opened, setOpened] = useState(false);
-  // Before the browser draws it, so no press comes between the picker's opening and its guard's knowing of it.
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (dialog === null || !opens) return;
     if (!dialog.open) dialog.showModal();
     // The choices that came late take the focus the dialog gave **Cancel**, as they have it from the start otherwise.
     else if (ready) dialog.querySelector("input")?.focus({ preventScroll: true });
-    setOpened(true);
   }, [opens, ready]);
 
   // Another DM's change, read while the picker is open, joins the choice, so a share drops no one they added unsaid.
@@ -349,8 +344,7 @@ export function AudiencePicker({
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
   const notYetHeld = page === null ? [] : notYetRoom(page, ids, names);
-  useGuardBehind();
-  const guard = usePressGuard([opened ? (ready ? "open" : "loading") : "", told ? "history" : "", state.error ?? "", ...ids]);
+  const guard = useSheetGuard(opens, [ready ? "ready" : "loading", told ? "history" : "", state.error ?? "", ...ids]);
 
   const tick = (id: string, on: boolean) => {
     // The boxes stand unticked under another choice, so the first tick there starts from none.

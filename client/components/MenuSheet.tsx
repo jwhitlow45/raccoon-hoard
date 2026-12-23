@@ -1,6 +1,7 @@
 import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
+import { useSheetGuard } from "./rowsInPlace.ts";
 import { liftsClick, pullCloses, pullOffset, swipeIntent, type SheetClick } from "./sheetSwipe.ts";
 
 /** How long the sheet takes to slide in or out, as globals.css's slide in has it. */
@@ -27,6 +28,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
   const pull = useRef<Pull | null>(null);
   // When a pull's finger last let go, whose lift can still click what was under it, which is not a tap on it (liftsClick).
   const lifted = useRef<number | null>(null);
+  const guard = useSheetGuard(open);
 
   // Closed by the shell, as when a link in it opens another page, it goes at once, with the page it opened.
   useEffect(() => {
@@ -83,7 +85,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
       onClickCapture={(e) => {
         const lift = liftsClick(e.nativeEvent as unknown as SheetClick, lifted.current);
         lifted.current = null;
-        if (!lift) return;
+        if (!lift) return guard.onClickCapture(e);
         e.preventDefault();
         e.stopPropagation();
       }}

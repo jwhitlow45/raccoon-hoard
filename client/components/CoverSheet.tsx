@@ -14,8 +14,7 @@ import { color, font, gap, leading, radius, space, touch, weight } from "../lib/
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
-import { useGuardBehind } from "./guardBehind.ts";
-import { usePressGuard } from "./rowsInPlace.ts";
+import { useSheetGuard } from "./rowsInPlace.ts";
 
 /*
  * **Add a cover**, **Change cover**, **Move** and **Description**
@@ -126,8 +125,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
   const title = view === "move" ? COVER_WORDS.move : view === "describe" ? COVER_WORDS.description : open.step === "choose" && open.mode === "add" ? COVER_WORDS.add : COVER_WORDS.change;
   const error = said ?? state.error;
   // A picture's step takes the sheet's place at once, on a phone with its **Save** where a picture was.
-  const guard = usePressGuard([view, error ?? ""]);
-  useGuardBehind();
+  const guard = useSheetGuard(true, [view, error ?? ""]);
 
   return (
     <dialog

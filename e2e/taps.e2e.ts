@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign } from "./campaigns.ts";
+import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -18,7 +18,9 @@ import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoub
  */
 
 type Size = { width: number; height: number; phone: boolean };
+const SMALL: Size = { width: 320, height: 640, phone: true };
 const PHONE: Size = { width: 390, height: 844, phone: true };
+const TABLET: Size = { width: 768, height: 1024, phone: true };
 const LAPTOP: Size = { width: 1280, height: 800, phone: false };
 
 let server: Server;
@@ -87,6 +89,46 @@ async function api(account: TestAccount, method: string, path: string, body?: un
 
 async function newPage(account: TestAccount, campaignId: string, type: string, title: string): Promise<PageAnswer> {
   return ((await (await api(account, "POST", `/api/campaigns/${campaignId}/pages`, { type, title })).json()) as { page: PageAnswer }).page;
+}
+
+type Behind = { behind: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
+
+/** Counts the clicks that reach the page outside any sheet from here on. */
+async function countBehind(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const win = globalThis as unknown as Behind;
+    win.behind = 0;
+    win.document.addEventListener("click", (e) => void (e.target.closest("dialog") === null && win.behind++), true);
+  });
+  return () => page.evaluate(() => (globalThis as unknown as Behind).behind);
+}
+
+/** Opens a sheet with two taps on one spot, which leave it open. */
+async function opensOnce(page: Page, size: Size, button: Locator, sheet: Locator): Promise<void> {
+  const spot = await spotOf(button);
+  await holdClock(page);
+  await pressSpot(page, size, spot);
+  await sheet.waitFor();
+  await pressSpot(page, size, spot);
+  await sleep(200);
+  assert.equal(await sheet.isVisible(), true, "the sheet stays open");
+  await pastDoubleTap(page);
+}
+
+/** Closes a sheet, which may slide out first, with two taps on one spot. The page behind takes a tap there only once a double tap is over. */
+async function closesAlone(page: Page, size: Size, sheet: Locator, button: Locator, slides = 0): Promise<void> {
+  const spot = await spotOf(button);
+  const behind = await countBehind(page);
+  await holdClock(page);
+  await pressSpot(page, size, spot);
+  if (slides > 0) await page.clock.runFor(slides);
+  await sheet.waitFor({ state: "hidden" });
+  await pressSpot(page, size, spot);
+  await sleep(200);
+  assert.equal(await behind(), 0);
+  await pastDoubleTap(page);
+  await pressSpot(page, size, spot);
+  await waitFor("a tap on the page", async () => (await behind()) === 1 || null);
 }
 
 /** A DM with a campaign of their own. */
@@ -287,30 +329,164 @@ describe("a page", () => {
   });
 });
 
-test("a double tap on Cancel in the cover's sheet closes it and reaches nothing behind it, on a phone", async () => {
-  const w = await table();
-  const made = await newPage(w.dm, w.id, "person", "Mira Vell");
-  const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
-  try {
-    await press(PHONE, page.getByRole("button", { name: "Page actions" }));
-    await press(PHONE, page.getByRole("button", { name: "Add a cover", exact: true }));
-    const sheet = page.getByRole("dialog");
-    const spot = await spotOf(sheet.getByRole("button", { name: "Cancel", exact: true }));
-    type Win = { behind: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
-    await page.evaluate(() => {
-      const win = globalThis as unknown as Win;
-      win.behind = 0;
-      win.document.addEventListener("click", (e) => void (e.target.closest("dialog") === null && win.behind++), true);
+describe("a sheet", () => {
+  test("a double tap on Cancel in the cover's sheet closes it and reaches nothing behind it, on a phone", async () => {
+    const w = await table();
+    const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Page actions" }));
+      await press(PHONE, page.getByRole("button", { name: "Add a cover", exact: true }));
+      const sheet = page.getByRole("dialog");
+      await closesAlone(page, PHONE, sheet, sheet.getByRole("button", { name: "Cancel", exact: true }));
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const size of [SMALL, PHONE]) {
+    test(`a double tap on Close, or on a list, in the index closes it and reaches nothing on the page then on screen, at ${size.width} px`, async () => {
+      const w = await table();
+      for (const by of ["Close", "Trash"]) {
+        const { context, page } = await open(size, `/c/${w.id}`, w.dm);
+        try {
+          await press(size, page.getByRole("button", { name: "Menu", exact: true }));
+          const sheet = page.getByRole("dialog", { name: "Index" });
+          const button = by === "Close" ? sheet.getByRole("button", { name: by, exact: true }) : sheet.getByRole("link", { name: /^Trash/ });
+          await closesAlone(page, size, sheet, button, by === "Close" ? 200 : 0);
+        } finally {
+          await context.close();
+        }
+      }
     });
-    await holdClock(page);
-    await pressSpot(page, PHONE, spot);
-    await sheet.waitFor({ state: "hidden" });
-    await pressSpot(page, PHONE, spot);
-    await sleep(200);
-    assert.equal(await page.evaluate(() => (globalThis as unknown as Win).behind), 0);
-  } finally {
-    await context.close();
   }
+
+  for (const size of [SMALL, PHONE, TABLET]) {
+    test(`a double tap on Image opens Add an image and leaves it open, and one on Cancel closes it and reaches nothing in the text, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "lore", "The Harbor's Ledger");
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const sheet = page.getByRole("dialog", { name: "Add an image" });
+        await opensOnce(page, size, page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Image", exact: true }), sheet);
+        await closesAlone(page, size, sheet, sheet.getByRole("button", { name: "Cancel", exact: true }));
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on Show QR code opens the code and leaves it open, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        await press(size, page.getByRole("button", { name: "Make invite", exact: true }));
+        await opensOnce(page, size, page.getByRole("button", { name: "Show QR code", exact: true }), page.getByRole("dialog", { name: /^Scan to join/ }));
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on Done, where an invite's Revoke stands behind it, closes the QR code and revokes nothing, at ${size.width} px`, async () => {
+      const w = await table();
+      for (let i = 0; i < 5; i++) await newInvite(server, w.dm, w.id);
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        await press(size, page.getByRole("button", { name: "Make invite", exact: true }));
+        const sheet = page.getByRole("dialog", { name: /^Scan to join/ });
+        const show = page.getByRole("button", { name: "Show QR code", exact: true });
+        const done = sheet.getByRole("button", { name: "Done", exact: true });
+        await press(size, show);
+        await sheet.waitFor();
+        const over = (await done.boundingBox())!;
+        await press(size, done);
+        await sheet.waitFor({ state: "hidden" });
+        // The page scrolled so that a Revoke stands where Done comes up.
+        const revokes = page.getByRole("region", { name: "Invites that still work" }).getByRole("button", { name: "Revoke", exact: true });
+        await waitFor("six invites", async () => (await revokes.count()) === 6 || null);
+        const away = (await revokes.nth(2).boundingBox())!;
+        await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), away.y - over.y);
+        const revoke = (await revokes.nth(2).boundingBox())!;
+        const spot = { x: Math.max(revoke.x + revoke.width / 2, over.x + 4), y: revoke.y + revoke.height / 2 };
+        await holdClock(page);
+        await show.dispatchEvent("click");
+        await sheet.waitFor();
+        asked.length = 0;
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await sheet.waitFor({ state: "hidden" });
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.deepEqual(asked, []);
+        // The same tap a moment later is one of its own, which shows that Revoke was there.
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await waitFor("the invite revoked", async () => (await revokes.count()) === 5 || null);
+        assert.equal(asked.length, 1);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("a second tap where Add a cover stood chooses no picture and closes nothing, on a phone", async () => {
+    const w = await table();
+    const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      let picking = 0;
+      page.on("filechooser", () => picking++);
+      await press(PHONE, page.getByRole("button", { name: "Page actions" }));
+      const add = page.getByRole("button", { name: "Add a cover", exact: true });
+      const spot = await spotOf(add);
+      const sheet = page.getByRole("dialog");
+      await holdClock(page);
+      await pressSpot(page, PHONE, spot);
+      await sheet.waitFor();
+      await pressSpot(page, PHONE, spot);
+      const choose = await spotOf(sheet.getByRole("button", { name: "Choose a picture", exact: true }));
+      await pressSpot(page, PHONE, choose);
+      await sleep(200);
+      assert.equal(await sheet.isVisible(), true, "the sheet stays open");
+      assert.equal(picking, 0);
+      await pastDoubleTap(page);
+      await pressSpot(page, PHONE, choose);
+      await waitFor("the file picker", async () => picking === 1 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Enter pressed twice on Show QR code opens the code and leaves it open, on a wide window", async () => {
+    const w = await table();
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/members`, w.dm);
+    try {
+      await press(LAPTOP, page.getByRole("button", { name: "Make invite", exact: true }));
+      const sheet = page.getByRole("dialog", { name: /^Scan to join/ });
+      const show = page.getByRole("button", { name: "Show QR code", exact: true });
+      // The words for the invite take the focus once it is made, and Tab goes on from them.
+      await waitFor("the invite's words with the focus", async () => (await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } | null } }).document.activeElement?.getAttribute("role"))) === "status" || null);
+      await show.focus();
+      // To it by keys, as somebody would go there, which says nothing of what they press in the sheet.
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await holdClock(page);
+      for (const opening of ["first", "second"]) {
+        await pastDoubleTap(page);
+        await page.keyboard.press("Enter");
+        await sheet.waitFor();
+        await page.keyboard.press("Enter");
+        await sleep(200);
+        assert.equal(await sheet.isVisible(), true, `the ${opening} time`);
+        await pastDoubleTap(page);
+        await page.keyboard.press("Enter");
+        await sheet.waitFor({ state: "hidden" });
+      }
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 test("no page logged an error or a warning", () => {

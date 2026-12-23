@@ -6,6 +6,7 @@ import { Button } from "./Button.tsx";
 import { breaksAnywhere } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { QrCode } from "./QrCode.tsx";
+import { useSheetGuard } from "./rowsInPlace.ts";
 
 /** The QR code's side, in CSS pixels (docs/design/m2-campaigns.md, section 8). */
 export const QR_SIZE = 240;
@@ -16,7 +17,8 @@ export const QR_SIZE = 240;
  * the code under it in groups of four and **Done**, for a player at the
  * table to scan from the DM's screen. A modal dialog, so it takes the
  * browser's own focus trap and Escape, and focus returns to **Show QR
- * code** when it closes.
+ * code** when it closes. On Members a live invite's **Revoke**, which asks
+ * nothing, may stand behind **Done** (`useSheetGuard()`).
  */
 export function QrSheet({ open, link, code, campaignName, onClose }: { open: boolean; link: string; code: string | null; campaignName: string; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -27,12 +29,14 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
     if (open && !dialog.open) dialog.showModal();
     if (!open && dialog.open) dialog.close();
   }, [open]);
+  const guard = useSheetGuard(open);
 
   return (
     <dialog
       ref={ref}
       aria-labelledby="qr-sheet-title"
       data-hoard-sheet=""
+      {...guard}
       onClose={onClose}
       onClick={(e) => {
         // A click on the dialog's own box rather than its content is the backdrop.
