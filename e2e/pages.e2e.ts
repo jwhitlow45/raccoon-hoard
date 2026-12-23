@@ -678,7 +678,7 @@ describe("the panel's saves", () => {
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status", { exact: true }).selectOption("dead");
       // Away to the type's list while the first save is out and the second waits behind it.
-      await page.getByRole("link", { name: "Character", exact: true }).tap();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Characters", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
       held.release();
       await waitForStored(corin.id, (p) => p?.fields?.class === "Fighter 2" && p.fields.status === "dead");
@@ -716,7 +716,7 @@ describe("the panel's saves", () => {
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status", { exact: true }).selectOption("dead");
       away = true;
-      await page.getByRole("link", { name: "Character", exact: true }).tap();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Characters", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
       // An archived campaign refuses each save, which on an open page would read the page again.
       await db.query("update campaigns set archived_at = now() where id = $1", [campaign.id]);
@@ -754,7 +754,7 @@ describe("the panel's saves", () => {
       await held.sent;
       await title.fill("Corin Vale");
       await title.press("Enter");
-      await page.getByRole("link", { name: "Character", exact: true }).tap();
+      await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Characters", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
       await signOutDeletingCopy(page, "Corin Vale");
       await page.waitForURL(`${server.origin}/signin`);
@@ -827,7 +827,7 @@ describe("the panel's saves", () => {
         await title.press("Enter");
         // In the second order the title is out, held, when the page opens again.
         const second = answeredFirst ? await hold(page, properties, "POST", "first") : null;
-        await page.getByRole("link", { name: "Character", exact: true }).tap();
+        await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Characters", exact: true }).tap();
         await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
         if (second !== null) {
           first.release();
