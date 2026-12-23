@@ -268,33 +268,49 @@ async function seed(count: number): Promise<Array<{ session: string; token: stri
  * kernel's buffers for it are full, then three sockets filling all that
  * is kept above the floors, 64 MiB counted in all. Each relay is 16 KiB,
  * sent as a frame with a 4-byte header, and counted with the fixed cost
- * of a queued message.
+ * of a queued message. Whole relays leave each floor and the room above
+ * the floors short of their bound by less than a relay, so a last, shorter
+ * relay fills each to its bound exactly, and the cap the run checks is
+ * the one the counts reach.
  */
 async function queueOutbound(): Promise<Record<string, unknown>> {
   const live = liveOf(app);
   const sockets = [...live.sockets];
   const relay = Buffer.alloc(16 * KIB, 0x61);
-  const frame = relay.length + 4;
   const counted = relay.length + SEND_BUFFER.perMessage;
   const log = { warn: (f: Record<string, unknown>, m: string) => console.log(JSON.stringify({ ...f, msg: m })) };
   const sent = new Map<Outlet, number>();
-  const send = (s: Outlet) => {
-    if (queue(s, Buffer.from(relay), live.buffers, log)) sent.set(s, (sent.get(s) ?? 0) + frame);
+  /** Queues a relay of `bytes`, counts its frame, header and all, as sent, and says whether it was queued. */
+  const send = (s: Outlet, bytes = relay.length) => {
+    const queued = queue(s, Buffer.alloc(bytes, 0x61), live.buffers, log);
+    if (queued) sent.set(s, (sent.get(s) ?? 0) + bytes + (bytes < 126 ? 2 : 4));
+    return queued;
+  };
+  /**
+   * Fills `room()` with whole relays, a round of sockets at a time, then
+   * one shorter relay, so less than a message's fixed cost is left. Stops
+   * at a relay the counts refuse, which the gates report. Answers how many
+   * it sent.
+   */
+  const fill = (to: Outlet[], room: () => number) => {
+    let added = 0;
+    while (room() >= counted) {
+      if (!send(to[added % to.length]!)) return added;
+      added++;
+    }
+    const rest = room() - SEND_BUFFER.perMessage;
+    if (rest > 0 && send(to[added % to.length]!, rest)) added++;
+    return added;
   };
   // The kernel takes what its buffers hold a moment after each send, so the floors are topped up until it takes no more.
   for (let round = 0; round < 50; round++) {
     let added = 0;
-    for (const s of sockets) {
-      while (s.queued + counted <= SEND_BUFFER.floor) {
-        send(s);
-        added++;
-      }
-    }
+    for (const s of sockets) added += fill([s], () => SEND_BUFFER.floor - s.queued);
     if (added === 0 && round > 0) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const deep = sockets.slice(0, 3);
-  for (let i = 0; live.buffers.aboveFloors + counted <= live.buffers.aboveFloorCap && i < 10_000; i++) send(deep[i % deep.length]!);
+  fill(deep, () => live.buffers.aboveFloorCap - live.buffers.aboveFloors);
   await new Promise((resolve) => setTimeout(resolve, 2_000));
   // What left the process for each socket and is not in ws's buffer waits in the kernel, at either end of the connection.
   const inKernel = sockets.map((s) => (sent.get(s) ?? 0) - s.ws.bufferedAmount);
