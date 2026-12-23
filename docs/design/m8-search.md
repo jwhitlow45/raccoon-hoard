@@ -589,169 +589,1371 @@ Never in any line: the search's text, a snippet, a name, a place's words, a pass
 
 ## Appendix F. The schema's security SQL
 
-Every function sets `search_path = pg_catalog, public, pg_temp`, names its tables with their schema and has `execute` revoked from PUBLIC, as milestone 2's catalog test requires. The grants: `select, insert, delete` on both index tables, `execute` on the four search definers and none on `hoard_search_query()`, `update (facts, lexemes, value_id, stale)` on `search_cards` and `update (block, heading)` on `search_passages`, nothing on `search_groups`, and `select` and `insert` on `search_builds` with `update (version, built_at)`. `search_passages` takes `fillfactor = 80` and keys a passage by its digest, not its place, so a store's move of `block` and `heading`, which no index holds, is a heap-only update that adds no entry to the GIN index whenever its heap page has room, about half of the moves measured in Appendix G:
+The whole of the milestone's SQL, as the lane ran it on Postgres 17.11 over milestone 4c's schema with milestones 6, 7 and 7b's tables beneath it, then probed it as the app's role ([Appendix G](#appendix-g-measured-numbers)). Every function sets `search_path = pg_catalog, public, pg_temp`, names its tables with their schema and has `execute` revoked from PUBLIC, as milestone 2's catalog test requires, and part 5 grants the app's role exactly what it runs. Every statement applies twice. Section 1 shows the tables with the long checks shortened, and this appendix holds them whole.
 
 ```sql
--- The viewer's tags (section 5.4), from the functions the content policies read.
-create or replace function hoard_search_tags() returns text[] language sql stable security definer
-  set search_path = pg_catalog, public, pg_temp as $$
-  select case public.hoard_viewer_role()
-           when 'dm' then array[k.n || '.d', k.n || '.p']
-           when 'player' then array[k.n || '.p'] || array(select k.n || '.g' || g.no from public.search_groups g
-                                                           where g.campaign_id = public.hoard_campaign_id()
-                                                             and g.readers @> array[public.hoard_viewer_id()] order by g.no)
-           when 'viewer' then array[k.n || '.p']
-           else '{}'::text[] end
-         || case when public.hoard_preview() = '' and public.hoard_role(public.hoard_campaign_id()) is not null
-                 then array[k.n || '.o' || (select u.search_no from public.users u where u.id = public.hoard_account_id())]
-                 else '{}'::text[] end
-    from (select c.search_no as n from public.campaigns c where c.id = public.hoard_campaign_id()) k $$;
+-- Appendix F, part 1: the tables, after milestones 6, 7 and 7b's.
+alter table campaigns add column if not exists search_no bigint generated always as identity unique;  -- the campaign's short name in keys
+alter table users add column if not exists search_no bigint generated always as identity unique;      -- an account's, for its own items
 
--- One group a set of named readers, made the first time a set needs one.
-create or replace function hoard_search_group(c uuid, readers uuid[]) returns bigint language plpgsql volatile security definer
-  set search_path = pg_catalog, public, pg_temp as $$
-declare
-  sorted uuid[] := array(select distinct x from unnest(readers) x order by x);
-  found bigint;
-begin
-  insert into public.search_groups (campaign_id, readers) values (c, sorted) on conflict do nothing;
-  select g.no into found from public.search_groups g where g.campaign_id = c and g.readers = sorted;
-  return found;
-end $$;
+-- Each set of named readers some entry had, so one key names the set (D-261222-410). The purge deletes a set no entry names.
+create table if not exists search_groups (
+  campaign_id uuid not null references campaigns on delete cascade,
+  no bigint generated always as identity,
+  readers uuid[] not null,                               -- sorted and distinct
+  primary key (campaign_id, no), unique (campaign_id, readers));
+create index if not exists search_groups_readers on search_groups using gin (readers);
 
--- An entry's tags: its page's readers narrowed by its item's, with an item's author (section 5.4). Nothing in the trash.
--- A null set means the whole party.
-create or replace function hoard_search_entry_tags(c uuid, page uuid, item_audience text, item_readers uuid[],
-                                                   item_author uuid default null, item_trashed boolean default false)
-  returns text[] language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  p record;
-  n bigint := (select x.search_no from public.campaigns x where x.id = c);
-  page_set uuid[];
-  item_set uuid[];
-  shared uuid[];
-begin
-  select pg.audience, pg.readers, pg.owner_id, pg.trashed_at into p from public.pages pg where pg.campaign_id = c and pg.id = page;
-  if not found or p.trashed_at is not null or item_trashed then return '{}'; end if;
-  if p.audience = 'author' then return array[n || '.o' || (select u.search_no from public.users u where u.id = p.owner_id)]; end if;
-  if item_audience = 'author' then return array[n || '.o' || (select u.search_no from public.users u where u.id = item_author)]; end if;
-  page_set := case p.audience when 'party' then null
-                              when 'chosen' then array_remove(p.readers || p.owner_id, null)
-                              else array_remove(array[p.owner_id], null) end;            -- 'dms': its owner, if any
-  item_set := case coalesce(item_audience, 'party') when 'party' then null
-                                                    when 'chosen' then item_readers
-                                                    else '{}'::uuid[] end;                  -- 'dms'
-  shared := case when page_set is null then item_set
-                 when item_set is null then page_set
-                 else array(select x from unnest(page_set) x where x = any(item_set)) end;
-  if shared is null then return array[n || '.p']; end if;
-  if item_author is not null then shared := array_append(array_remove(shared, item_author), item_author); end if;
-  if cardinality(shared) = 0 then return array[n || '.d']; end if;
-  return array[n || '.d', n || '.g' || public.hoard_search_group(c, shared)];
-end $$;
+-- What names a page: its own card, a card for the public value of each field that also has a true value, and a card
+-- for each true value, which only that value's readers reach (D-261222-438).
+create table if not exists search_cards (
+  id bigint generated always as identity primary key,    -- what the search definers return
+  campaign_id uuid not null,
+  page_id uuid not null,
+  part text not null check (part ~ '^[a-z_]{1,32}$'),   -- 'page' for the page's own card, else the value's part
+  value_id uuid,                                         -- the true value's, null for the page's card and a public value's
+  facts jsonb not null,                                  -- what ranking reads: names with their keys, type, fields, Status
+  lexemes text[] not null,                               -- untagged keys, made by hoard_search_put_cards() (section 5.1)
+  tags text[] not null default '{}',                     -- who reaches it, set by its trigger alone (section 5.4)
+  stale boolean not null default false,                  -- the app changed its source and has not written it again yet
+  check (part <> 'page' or value_id is null),
+  unique nulls not distinct (page_id, part, value_id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  foreign key (page_id, part, value_id) references page_true_values (page_id, part, id) on delete cascade);
 
--- The index's keys, an expression of each row's tags and lexemes (D-261222-435). It comes before the tables' indexes.
+-- What a document says: one passage a top-level block or a piece of a long one, each keyed by its own source.
+create table if not exists search_passages (
+  id bigint generated always as identity primary key,
+  campaign_id uuid not null,
+  page_id uuid,                                          -- null for a note's, whose page page_notes holds
+  part text not null,
+  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid,  -- its source, one for each part that has one
+  block int not null check (block >= 0),                 -- its index in its document, moved in place as blocks move
+  piece smallint not null default 0 check (piece >= 0),  -- 0, or the piece of a block past 1,000 code points
+  kind text not null check (kind in ('heading', 'text', 'description')),
+  heading int,                                           -- the block of the heading above it in the same document
+  digest bytea not null check (length(digest) = 32),     -- SHA-256 of the block's JSON, labels included, and its piece
+  dup smallint not null default 0 check (dup >= 0),      -- how many equal blocks come before it in its document
+  written_at timestamptz not null default clock_timestamp(),  -- when this block's words were last written
+  text text not null,                                    -- its words as stored, each mention left out and placed by marks
+  marks jsonb not null,                                  -- [[at, handle, path]] for each mention and page link in it
+  lexemes text[] not null,
+  tags text[] not null default '{}',
+  constraint search_passages_part check (case part
+    when 'body' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
+    when 'cover' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
+    when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id) = 0
+    when 'true_cover' then page_id is not null and value_id is not null and num_nonnulls(secret_id, note_id, entry_id, pin_id) = 0
+    when 'note' then page_id is null and note_id is not null and num_nonnulls(secret_id, value_id, entry_id, pin_id) = 0
+    when 'log' then page_id is not null and entry_id is not null and num_nonnulls(secret_id, value_id, note_id, pin_id) = 0
+    when 'pin' then page_id is not null and pin_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id) = 0
+    else false end),
+  constraint search_passages_key unique nulls not distinct (page_id, part, secret_id, value_id, note_id, entry_id, pin_id, digest, dup),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  foreign key (page_id, secret_id) references page_secrets (page_id, id) on delete cascade,
+  foreign key (page_id, value_id) references page_true_values (page_id, id) on delete cascade,
+  foreign key (note_id) references page_notes on delete cascade,
+  foreign key (page_id, entry_id) references session_log (page_id, id) on delete cascade,
+  foreign key (pin_id) references map_pins on delete cascade) with (fillfactor = 80);
+create index if not exists search_passages_note on search_passages (note_id) where note_id is not null;
+create index if not exists search_passages_pin on search_passages (pin_id) where pin_id is not null;
+
+-- The words of each mention as its source stores them, one row a passage and target, kept for the readers of the
+-- passage who cannot open the target (D-261222-440). A hide deletes a target's rows.
+create table if not exists search_labels (
+  id bigint generated always as identity primary key,
+  passage_id bigint not null references search_passages on delete cascade,
+  target uuid not null,                                  -- no foreign key: a deleted target's label still shows
+  lexemes text[] not null,                               -- 'm' and the label's folded words
+  tags text[] not null default '{}',                     -- its passage's, copied by trigger
+  unique (passage_id, target));
+create index if not exists search_labels_target on search_labels (target);
+
+-- The index's keys, an expression of each row's tags and lexemes (D-261222-435). It comes before the GIN indexes.
 create or replace function hoard_search_terms(tags text[], lexemes text[]) returns tsvector language sql immutable
   set search_path = pg_catalog, public, pg_temp as $$
   select array_to_tsvector(array(select distinct t || '/' || l from unnest(tags) t, unnest(lexemes) l)) $$;
+create index if not exists search_cards_terms on search_cards using gin (hoard_search_terms(tags, lexemes)) with (fastupdate = off);
+create index if not exists search_passages_terms on search_passages using gin (hoard_search_terms(tags, lexemes)) with (fastupdate = off);
+create index if not exists search_labels_terms on search_labels using gin (hoard_search_terms(tags, lexemes)) with (fastupdate = off);
 
--- Tags come from the sources alone, whatever the app wrote.
-create or replace function hoard_search_passage_set() returns trigger language plpgsql security definer
+-- The index's version for a campaign, and what the build has done for each source.
+create table if not exists search_builds (
+  campaign_id uuid primary key references campaigns on delete cascade,
+  version int not null,                                  -- every source a current member reads is built at it
+  built_at timestamptz not null default now(),
+  groups_changed_at timestamptz,                         -- a group was made or an entry retagged since the purge checked
+  groups_checked_at timestamptz);
+create table if not exists search_sources (
+  campaign_id uuid not null,
+  page_id uuid,                                          -- null for a note, as in search_passages
+  part text not null,                                    -- 'page' is a page's cards, body and cover
+  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid,
+  version int not null default 0,                        -- the index version the build last wrote it at
+  queued_at timestamptz,                                 -- a change the schema made emptied some of its keys
+  waiting boolean not null default false,                -- no current member reads it, so it waits for one who does
+  constraint search_sources_part check (case part
+    when 'page' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
+    when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id) = 0
+    when 'value' then page_id is not null and value_id is not null and num_nonnulls(secret_id, note_id, entry_id, pin_id) = 0
+    when 'note' then page_id is null and note_id is not null and num_nonnulls(secret_id, value_id, entry_id, pin_id) = 0
+    when 'log' then page_id is not null and entry_id is not null and num_nonnulls(secret_id, value_id, note_id, pin_id) = 0
+    when 'pin' then page_id is not null and pin_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id) = 0
+    else false end),
+  unique nulls not distinct (page_id, part, secret_id, value_id, note_id, entry_id, pin_id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  foreign key (page_id, secret_id) references page_secrets (page_id, id) on delete cascade,
+  foreign key (page_id, value_id) references page_true_values (page_id, id) on delete cascade,
+  foreign key (note_id) references page_notes on delete cascade,
+  foreign key (page_id, entry_id) references session_log (page_id, id) on delete cascade,
+  foreign key (pin_id) references map_pins on delete cascade);
+create index if not exists search_sources_queued on search_sources (campaign_id) where queued_at is not null;
+create index if not exists search_sources_note on search_sources (note_id) where note_id is not null;
+create index if not exists search_sources_pin on search_sources (pin_id) where pin_id is not null;
+```
+
+```sql
+-- Appendix F, part 2: who reaches an entry (section 5.4). Every function here runs as the schema's owner, sets its
+-- search path with pg_temp last, and is not executable by PUBLIC.
+
+-- A set of readers: everyone (`party`), the DMs with named readers (`dms`), one owner alone (`owner`), or nobody.
+do $$ begin
+  if not exists (select 1 from pg_type where typname = 'hoard_search_reach' and typnamespace = 'public'::regnamespace) then
+    create type hoard_search_reach as (kind text, named uuid[]);
+  end if;
+end $$;
+
+-- Who reads a page under R, the trash left out, since search leaves the trash out. Nobody for a page that is gone.
+create or replace function hoard_search_page_reach(c uuid, page uuid) returns hoard_search_reach language sql stable
   set search_path = pg_catalog, public, pg_temp as $$
-declare s record;
+  select coalesce((select case when p.trashed_at is not null then row('none', '{}')::public.hoard_search_reach
+                               when p.audience = 'author' then row('owner', array[p.owner_id])::public.hoard_search_reach
+                               when p.audience = 'party' then row('party', null)::public.hoard_search_reach
+                               when p.audience = 'chosen' then row('dms', array_remove(p.readers || p.owner_id, null))::public.hoard_search_reach
+                               else row('dms', array_remove(array[p.owner_id], null))::public.hoard_search_reach end
+                     from public.pages p where p.campaign_id = c and p.id = page),
+                  row('none', '{}')::public.hoard_search_reach) $$;
+
+-- An item's own audience as a set of readers. Only me and `linked` are their callers' to read.
+create or replace function hoard_search_audience(audience text, readers uuid[]) returns hoard_search_reach language sql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+  select case audience when 'party' then row('party', null)::public.hoard_search_reach
+                       when 'dms' then row('dms', '{}'::uuid[])::public.hoard_search_reach
+                       when 'chosen' then row('dms', readers)::public.hoard_search_reach
+                       else row('none', '{}'::uuid[])::public.hoard_search_reach end $$;
+
+-- Those who read both: a page's readers narrowed by an item's, or a pin's map's by its target's.
+create or replace function hoard_search_meet(a hoard_search_reach, b hoard_search_reach) returns hoard_search_reach
+  language sql immutable set search_path = pg_catalog, public, pg_temp as $$
+  select case
+    when a.kind = 'none' or b.kind = 'none' then row('none', '{}'::uuid[])::public.hoard_search_reach
+    when a.kind = 'party' then b
+    when b.kind = 'party' then a
+    when a.kind = 'dms' and b.kind = 'dms'
+      then row('dms', array(select distinct x from unnest(a.named) x where x = any(b.named) order by x))::public.hoard_search_reach
+    when a.kind = 'owner' and ((b.kind = 'owner' and b.named[1] = a.named[1]) or (b.kind = 'dms' and a.named[1] = any(b.named))) then a
+    when b.kind = 'owner' and a.kind = 'dms' and b.named[1] = any(a.named) then b
+    else row('none', '{}'::uuid[])::public.hoard_search_reach end $$;
+
+-- One group a set of named readers, made the first time a set needs one. The purge, which deletes a set no entry
+-- names, takes the campaign's lock alone, so a group is never deleted while an entry is being tagged with it.
+create or replace function hoard_search_group(c uuid, named uuid[]) returns bigint language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  sorted uuid[] := array(select distinct x from unnest(named) x where x is not null order by x);
+  got bigint;
 begin
-  if new.part = 'secret' then
-    select x.audience, x.readers into s from public.page_secrets x where x.page_id = new.page_id and x.id = new.part_id;
-    if not found then raise exception 'search entry without its secret' using errcode = '23503'; end if;
-    new.tags := public.hoard_search_entry_tags(new.campaign_id, new.page_id, s.audience, s.readers);
-  elsif new.part = 'true_cover' then
-    select x.audience, x.readers into s from public.page_true_values x where x.page_id = new.page_id and x.part = 'title';
-    new.tags := case when found then public.hoard_search_entry_tags(new.campaign_id, new.page_id, s.audience, s.readers) else '{}' end;
+  perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(c));
+  select g.no into got from public.search_groups g where g.campaign_id = c and g.readers = sorted;
+  if got is null then
+    insert into public.search_groups (campaign_id, readers) values (c, sorted) on conflict (campaign_id, readers) do nothing;
+    select g.no into got from public.search_groups g where g.campaign_id = c and g.readers = sorted;
+    update public.search_builds set groups_changed_at = now() where campaign_id = c;
+  end if;
+  return got;
+end $$;
+
+-- The tags of a set of readers, with an item's author, who always reaches their own item outside its trash.
+create or replace function hoard_search_tags_for(c uuid, r hoard_search_reach, author uuid default null) returns text[]
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n text := (select x.search_no::text from public.campaigns x where x.id = c);
+  t text[];
+begin
+  t := case r.kind
+         when 'party' then array[n || '.p']
+         when 'dms' then array[n || '.d']
+                         || case when cardinality(r.named) > 0 then array[n || '.g' || public.hoard_search_group(c, r.named)]
+                                 else '{}'::text[] end
+         when 'owner' then array[n || '.o' || (select u.search_no from public.users u where u.id = r.named[1])]
+         else '{}'::text[] end;
+  if author is not null and r.kind <> 'party' and not (author = any(coalesce(r.named, '{}'))) then
+    t := t || (n || '.o' || (select u.search_no from public.users u where u.id = author));
+  end if;
+  return t;
+end $$;
+
+-- A note (milestone 6's NR, the trash left out): its author always, and others as its page's readers narrowed by its
+-- audience, with its author in the group only while they read the page, so a preview of them matches NR.
+create or replace function hoard_search_note_tags(note uuid) returns text[] language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n record;
+  pr public.hoard_search_reach;
+  r public.hoard_search_reach;
+begin
+  select x.campaign_id, x.page_id, x.author_id, x.audience, x.readers, x.trashed_at into n from public.page_notes x where x.id = note;
+  if not found then return null; end if;
+  if n.trashed_at is not null then return '{}'; end if;
+  if n.audience = 'author' then return public.hoard_search_tags_for(n.campaign_id, row('none', '{}')::public.hoard_search_reach, n.author_id); end if;
+  pr := public.hoard_search_page_reach(n.campaign_id, n.page_id);
+  r := public.hoard_search_meet(pr, public.hoard_search_audience(n.audience, n.readers));
+  if n.author_id is not null and r.kind = 'dms' and (pr.kind = 'party' or n.author_id = any(pr.named)) then
+    r := row('dms', array(select distinct x from unnest(r.named || n.author_id) x order by x))::public.hoard_search_reach;
+  end if;
+  return public.hoard_search_tags_for(n.campaign_id, r, n.author_id);
+end $$;
+
+-- A pin, written from milestone 7b's plan for P (its round 1 items 1 and 3). Commit 6 writes it again from 7b's final
+-- policy. Its writers: the DMs for a DM pin, its owner for their own. Others: the map's readers, its target's when it
+-- has one, and its audience, `linked` meaning the readers of both pages, and an own pin only while its owner reads
+-- the map. A pin whose target is gone reads to its writers alone, and a pin reads to nobody while its map is in the
+-- trash or its owner no longer reads the map.
+create or replace function hoard_search_pin_tags(pin uuid) returns text[] language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  m record;
+  mr public.hoard_search_reach;
+  r public.hoard_search_reach;
+  owner_reads boolean;
+  t text[];
+begin
+  select x.campaign_id, x.page_id, x.owner_id, x.audience, x.readers, x.target_id, x.had_target into m from public.map_pins x where x.id = pin;
+  if not found then return null; end if;
+  mr := public.hoard_search_page_reach(m.campaign_id, m.page_id);
+  owner_reads := m.owner_id is not null and (mr.kind = 'party' or m.owner_id = any(mr.named)
+                 or (mr.kind = 'dms' and exists (select 1 from public.campaign_members cm where cm.campaign_id = m.campaign_id
+                                                   and cm.account_id = m.owner_id and cm.role = 'dm')));
+  if (m.target_id is null and m.had_target) or m.audience = 'author' or (m.owner_id is not null and not owner_reads) then
+    r := row('none', '{}'::uuid[])::public.hoard_search_reach;
   else
-    new.tags := public.hoard_search_entry_tags(new.campaign_id, new.page_id, null, null);
+    r := public.hoard_search_meet(mr, case when m.audience = 'linked' then row('party', null)::public.hoard_search_reach
+                                           else public.hoard_search_audience(m.audience, m.readers) end);
+    if m.target_id is not null then r := public.hoard_search_meet(r, public.hoard_search_page_reach(m.campaign_id, m.target_id)); end if;
+  end if;
+  if m.owner_id is null and mr.kind in ('party', 'dms') and r.kind in ('none', 'owner') then
+    r := row('dms', '{}'::uuid[])::public.hoard_search_reach;            -- a DM pin's writers read it on their map
+  end if;
+  if owner_reads and m.audience <> 'author' and r.kind = 'dms' and not (m.owner_id = any(r.named)) then
+    r := row('dms', array(select distinct x from unnest(r.named || m.owner_id) x order by x))::public.hoard_search_reach;
+  end if;
+  t := public.hoard_search_tags_for(m.campaign_id, r, case when owner_reads then m.owner_id end);
+  -- A preview of its owner reads an own pin that is not only me wherever they read its map, as P's third clause has it.
+  if owner_reads and m.audience <> 'author' and r.kind = 'none' and mr.kind <> 'owner' then
+    t := t || ((select x.search_no::text from public.campaigns x where x.id = m.campaign_id) || '.g'
+               || public.hoard_search_group(m.campaign_id, array[m.owner_id]));
+  end if;
+  return t;
+end $$;
+
+-- The viewer's tags, from the functions the content policies read: a DM `d` and `p`, a Player or a Viewer `p` and
+-- every group holding them, a DM's preview of a Player that Player's `p` and groups, the party's preview `p` alone,
+-- and with no preview the member's own `o`.
+create or replace function hoard_search_tags() returns text[] language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+  select coalesce((
+    select case when k.r is null then '{}'::text[] else
+             (case when k.r = 'dm' then array[k.n || '.d'] else '{}'::text[] end)
+             || array[k.n || '.p']
+             || (case when k.r = 'dm' or k.v is null then '{}'::text[]
+                      else array(select k.n || '.g' || g.no from public.search_groups g
+                                  where g.campaign_id = k.c and g.readers @> array[k.v] order by g.no) end)
+             || (case when public.hoard_preview() = ''
+                      then array[k.n || '.o' || (select u.search_no from public.users u where u.id = public.hoard_account_id())]
+                      else '{}'::text[] end) end
+      from (select c.id as c, c.search_no::text as n, public.hoard_viewer_role() as r, public.hoard_viewer_id() as v
+              from public.campaigns c where c.id = public.hoard_campaign_id()) k), '{}'::text[]) $$;
+
+-- The viewer's tags 64 at a time, so one query's size has a bound however many groups hold the viewer (section 5.4).
+create or replace function hoard_search_batches() returns setof text[] language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+  select array_agg(t order by i) from unnest(public.hoard_search_tags()) with ordinality u(t, i)
+   group by (i - 1) / 64 order by (i - 1) / 64 $$;
+
+-- Which of these pages the viewer reads: those whose own card their tags reach.
+create or replace function hoard_search_reads(pages uuid[], vt text[]) returns uuid[] language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+  select coalesce(array_agg(c.page_id), '{}') from public.search_cards c
+   where c.page_id = any(pages) and c.part = 'page' and c.tags && vt and cardinality(pages) <= 400 $$;
+```
+
+```sql
+-- Appendix F, part 3: tags set by trigger, the two write definers, keeping cards true, and the queue.
+
+-- Tags come from the sources alone, whatever the writer sent. A closed list of parts: any other is refused.
+create or replace function hoard_search_passage_tags() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.search_passages'::regclass then
+    raise exception 'hoard_search_passage_tags() runs only on search_passages' using errcode = 'insufficient_privilege';
+  end if;
+  new.tags := case new.part
+    when 'body' then public.hoard_search_tags_for(new.campaign_id, public.hoard_search_page_reach(new.campaign_id, new.page_id))
+    when 'cover' then public.hoard_search_tags_for(new.campaign_id, public.hoard_search_page_reach(new.campaign_id, new.page_id))
+    when 'secret' then (select public.hoard_search_tags_for(new.campaign_id, public.hoard_search_meet(
+                                 public.hoard_search_page_reach(new.campaign_id, new.page_id), public.hoard_search_audience(x.audience, x.readers)))
+                          from public.page_secrets x where x.page_id = new.page_id and x.id = new.secret_id)
+    when 'true_cover' then (select public.hoard_search_tags_for(new.campaign_id, public.hoard_search_meet(
+                                     public.hoard_search_page_reach(new.campaign_id, new.page_id), public.hoard_search_audience(x.audience, x.readers)))
+                              from public.page_true_values x where x.page_id = new.page_id and x.id = new.value_id and x.part = 'title')
+    when 'log' then (select public.hoard_search_tags_for(new.campaign_id, public.hoard_search_meet(
+                              public.hoard_search_page_reach(new.campaign_id, new.page_id), public.hoard_search_audience(x.audience, x.readers)))
+                       from public.session_log x where x.page_id = new.page_id and x.id = new.entry_id)
+    when 'note' then public.hoard_search_note_tags(new.note_id)
+    when 'pin' then public.hoard_search_pin_tags(new.pin_id)
+  end;
+  if new.tags is null then
+    raise exception 'search entry without its source' using errcode = 'foreign_key_violation';
   end if;
   return new;
 end $$;
-create trigger search_passages_set before insert or update of lexemes, tags, part, part_id, page_id on search_passages
-  for each row execute function hoard_search_passage_set();
--- Milestone 6's notes, 7's log entries and 7b's pins add branches that pass their row's audience, readers, author and
--- trash, a log entry with no author since the DMs write it.
--- hoard_search_card_set() is the same for cards: the page's tags for `page`, the true value's for any other part,
--- and empty tags while `stale`.
+create or replace trigger search_passages_tags before insert or update of tags, part, page_id, secret_id, value_id, note_id, entry_id, pin_id
+  on search_passages for each row execute function hoard_search_passage_tags();
 
--- An audience change retags every entry it decides, in its own transaction.
+create or replace function hoard_search_card_tags() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.search_cards'::regclass then
+    raise exception 'hoard_search_card_tags() runs only on search_cards' using errcode = 'insufficient_privilege';
+  end if;
+  if new.stale then
+    new.tags := '{}';
+  elsif new.value_id is null then
+    new.tags := public.hoard_search_tags_for(new.campaign_id, public.hoard_search_page_reach(new.campaign_id, new.page_id));
+  else
+    new.tags := (select public.hoard_search_tags_for(new.campaign_id, public.hoard_search_meet(
+                          public.hoard_search_page_reach(new.campaign_id, new.page_id), public.hoard_search_audience(x.audience, x.readers)))
+                   from public.page_true_values x where x.page_id = new.page_id and x.id = new.value_id);
+    if new.tags is null then
+      raise exception 'search card without its value' using errcode = 'foreign_key_violation';
+    end if;
+  end if;
+  return new;
+end $$;
+create or replace trigger search_cards_tags before insert or update of tags, stale, page_id, part, value_id on search_cards
+  for each row execute function hoard_search_card_tags();
+
+-- A label row reads to its passage's readers: its tags are its passage's, copied on insert and on every retag.
+create or replace function hoard_search_label_tags() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid = 'public.search_labels'::regclass then
+    new.tags := (select s.tags from public.search_passages s where s.id = new.passage_id);
+    if new.tags is null then
+      raise exception 'search label without its passage' using errcode = 'foreign_key_violation';
+    end if;
+    return new;
+  elsif tg_relid = 'public.search_passages'::regclass then
+    update public.search_labels l set tags = new.tags where l.passage_id = new.id and l.tags is distinct from new.tags;
+    return null;
+  end if;
+  raise exception 'hoard_search_label_tags() runs only on the index''s tables' using errcode = 'insufficient_privilege';
+end $$;
+create or replace trigger search_labels_tags before insert or update of tags, passage_id on search_labels
+  for each row execute function hoard_search_label_tags();
+create or replace trigger search_passages_label_tags after update of tags on search_passages
+  for each row when (old.tags is distinct from new.tags) execute function hoard_search_label_tags();
+
+-- An audience change retags every entry it decides, in its own transaction. A widening from Only me first deletes the
+-- item's label rows, since milestone 6 relabels its mentions then, and queues the item so the build adds the new ones.
 create or replace function hoard_search_retag() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if tg_table_name = 'pages' then
-    update public.search_passages set tags = '{}' where page_id = new.id;
-    update public.search_cards set tags = '{}' where page_id = new.id;
-  elsif tg_table_name = 'page_secrets' then
-    update public.search_passages set tags = '{}' where page_id = new.page_id and part = 'secret' and part_id = new.id;
-  else
-    update public.search_cards set tags = '{}' where page_id = new.page_id and part = new.part;
-    if new.part = 'title' then
-      update public.search_passages set tags = '{}' where page_id = new.page_id and part = 'true_cover';
+  if tg_relid = 'public.pages'::regclass then
+    if old.audience = 'author' and new.audience <> 'author' then
+      delete from public.search_labels l using public.search_passages s where l.passage_id = s.id and s.page_id = new.id;
+      perform public.hoard_search_queue(new.campaign_id, new.id, null, null);
     end if;
+    update public.search_cards set tags = '{}' where page_id = new.id;
+    update public.search_passages set tags = '{}' where page_id = new.id;
+    update public.search_passages set tags = '{}' where note_id in (select n.id from public.page_notes n where n.page_id = new.id);
+    update public.search_passages set tags = '{}' where pin_id in (select m.id from public.map_pins m where m.target_id = new.id);
+  elsif tg_relid = 'public.page_secrets'::regclass then
+    update public.search_passages set tags = '{}' where page_id = new.page_id and secret_id = new.id;
+  elsif tg_relid = 'public.page_true_values'::regclass then
+    update public.search_cards set tags = '{}' where page_id = new.page_id and value_id = new.id;
+    update public.search_passages set tags = '{}' where page_id = new.page_id and value_id = new.id;
+  elsif tg_relid = 'public.page_notes'::regclass then
+    if old.audience = 'author' and new.audience <> 'author' then
+      delete from public.search_labels l using public.search_passages s where l.passage_id = s.id and s.note_id = new.id;
+      perform public.hoard_search_queue(new.campaign_id, null, null, new.id);
+    end if;
+    update public.search_passages set tags = '{}' where note_id = new.id;
+  elsif tg_relid = 'public.session_log'::regclass then
+    update public.search_passages set tags = '{}' where page_id = new.page_id and entry_id = new.id;
+  elsif tg_relid = 'public.map_pins'::regclass then
+    update public.search_passages set tags = '{}' where pin_id = new.id;
+  else
+    raise exception 'hoard_search_retag() runs only on the index''s sources' using errcode = 'insufficient_privilege';
   end if;
+  update public.search_builds set groups_changed_at = now()
+   where campaign_id = new.campaign_id and groups_changed_at is distinct from now();
   return null;
 end $$;
-create trigger pages_search_retag after update of audience, readers, owner_id, trashed_at on pages for each row
+create or replace trigger pages_search_retag after update of audience, readers, owner_id, trashed_at on pages for each row
   when ((old.audience, old.readers, old.owner_id, old.trashed_at) is distinct from (new.audience, new.readers, new.owner_id, new.trashed_at))
   execute function hoard_search_retag();
-create trigger secrets_search_retag after update of audience, readers on page_secrets for each row
+create or replace trigger secrets_search_retag after update of audience, readers on page_secrets for each row
   when ((old.audience, old.readers) is distinct from (new.audience, new.readers)) execute function hoard_search_retag();
-create trigger true_values_search_retag after update of audience, readers on page_true_values for each row
+create or replace trigger true_values_search_retag after update of audience, readers on page_true_values for each row
   when ((old.audience, old.readers) is distinct from (new.audience, new.readers)) execute function hoard_search_retag();
+create or replace trigger notes_search_retag after update of audience, readers, author_id, trashed_at, page_id on page_notes for each row
+  when ((old.audience, old.readers, old.author_id, old.trashed_at, old.page_id)
+        is distinct from (new.audience, new.readers, new.author_id, new.trashed_at, new.page_id))
+  execute function hoard_search_retag();
+create or replace trigger log_search_retag after update of audience, readers on session_log for each row
+  when ((old.audience, old.readers) is distinct from (new.audience, new.readers)) execute function hoard_search_retag();
+create or replace trigger pins_search_retag after update of owner_id, audience, readers, target_id, had_target, page_id on map_pins for each row
+  when ((old.owner_id, old.audience, old.readers, old.target_id, old.had_target, old.page_id)
+        is distinct from (new.owner_id, new.audience, new.readers, new.target_id, new.had_target, new.page_id))
+  execute function hoard_search_retag();
 
--- The viewer's keys for some words: each word under each of the viewer's tags as each kind's key, a prefix when asked,
--- `s` as its English stem, the words ANDed. Words arrive folded (section 5.1), and the check keeps tsquery syntax out.
-create or replace function hoard_search_query(words text[], kinds text[], prefix boolean) returns tsquery
+-- The asker's right to write a source's entries: W for a page's own card and cover, B for its body, S for secrets,
+-- true values and the true cover, NW for a note, the DMs for a session's log, and a pin's writers for a pin. The
+-- server's own work, with no account in scope, passes, as hoard_purge_campaign() runs (section 5.10).
+create or replace function hoard_search_may(page uuid, part text, item uuid) returns boolean language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a uuid := public.hoard_account_id();
+  c uuid := public.hoard_campaign_id();
+  r text;
+  p record;
+  n record;
+begin
+  if a is null then return c is not null; end if;
+  if c is null or public.hoard_preview() <> '' or not public.hoard_can_write() then return false; end if;
+  r := public.hoard_role(c);
+  if part = 'note' then
+    select x.author_id, x.audience, x.party_edits, x.trashed_at, x.page_id into n from public.page_notes x where x.campaign_id = c and x.id = item;
+    if not found then return false; end if;
+    return coalesce(n.author_id = a or (n.author_id is null and r = 'dm')
+                    or (n.party_edits and n.audience = 'party' and n.trashed_at is null and r in ('dm', 'player')
+                        and exists (select 1 from public.pages x where x.campaign_id = c and x.id = n.page_id
+                                      and x.audience = 'party' and x.trashed_at is null)), false);
+  end if;
+  select x.owner_id, x.audience, x.party_edits, x.trashed_at into p from public.pages x where x.campaign_id = c and x.id = page;
+  if not found then return false; end if;
+  return coalesce(case part
+    when 'page' then (p.owner_id is null and r = 'dm') or p.owner_id = a
+    when 'cover' then (p.owner_id is null and r = 'dm') or p.owner_id = a
+    when 'body' then (p.owner_id is null and r = 'dm') or p.owner_id = a
+                     or (p.party_edits and p.audience = 'party' and p.trashed_at is null and r in ('dm', 'player'))
+    when 'secret' then r = 'dm' and (p.owner_id is null or (p.audience <> 'author' and p.trashed_at is null))
+    when 'value' then r = 'dm' and (p.owner_id is null or (p.audience <> 'author' and p.trashed_at is null))
+    when 'true_cover' then r = 'dm' and (p.owner_id is null or (p.audience <> 'author' and p.trashed_at is null))
+    when 'log' then r = 'dm' and p.owner_id is null
+    when 'pin' then exists (select 1 from public.map_pins m where m.id = item and m.page_id = page
+                              and ((m.owner_id is null and r = 'dm' and p.owner_id is null) or m.owner_id = a))
+    else false end, false);
+end $$;
+
+-- A folded word as the app's fold() gives it: 1 to 64 characters, none of them ASCII but a lower-case letter or a
+-- digit. A word that fails is refused, never dropped, so no search or entry quietly means less than was asked.
+create or replace function hoard_search_word(w text) returns text language plpgsql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if w is null or length(w) not between 1 and 64 or w ~ '[\x01-\x2f\x3a-\x60\x7b-\x7f]' then
+    raise exception 'search word refused' using errcode = 'invalid_parameter_value';
+  end if;
+  return w;
+end $$;
+
+-- A name word's trigrams, `^` and `$` marking its ends, for typos (section 5.1).
+create or replace function hoard_search_grams(w text) returns setof text language sql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+  select distinct 'g' || substr('^' || w || '$', i, 3) from generate_series(1, length(w)) i where length(w) >= 3 $$;
+
+-- A page's cards, written by those who may write them: the page's own card and its public values' by W, a true
+-- value's by S. Name keys come from the source rows' own keys, links from its pages fields' link rows, stems from
+-- Postgres's dictionary. Writing the page's own card also deletes a public value's card the call leaves out, since
+-- that value's words went back to the page's card when its true value went.
+create or replace function hoard_search_put_cards(page uuid, cards jsonb) returns void language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  c uuid := public.hoard_campaign_id();
+  card jsonb;
+  v uuid;
+  pt text;
+  k text[];
+  lex text[];
+begin
+  if page is null or c is null or jsonb_typeof(cards) is distinct from 'array' or jsonb_array_length(cards) not between 1 and 40 then
+    raise exception 'search cards refused' using errcode = 'invalid_parameter_value';
+  end if;
+  for card in select x from jsonb_array_elements(cards) x loop
+    v := (card ->> 'value')::uuid;
+    pt := coalesce(card ->> 'part', 'page');
+    if not public.hoard_search_may(page, case when v is null then 'page' else 'value' end, v) then
+      raise exception 'search card not the asker''s to write' using errcode = 'insufficient_privilege';
+    end if;
+    if v is not null then
+      k := (select coalesce(t.keys, '{}') from public.page_true_values t
+             where t.campaign_id = c and t.page_id = page and t.id = v and t.part = pt);
+    elsif pt = 'page' then
+      k := (select p.title_keys from public.pages p where p.campaign_id = c and p.id = page)
+           || coalesce((select f.match_keys from public.page_fields f where f.page_id = page and f.key = 'other_names'), '{}');
+    else
+      k := case when exists (select 1 from public.page_true_values t where t.page_id = page and t.part = pt)
+                 and exists (select 1 from public.pages p where p.campaign_id = c and p.id = page) then '{}'::text[] end;
+    end if;
+    if k is null then
+      raise exception 'search card without its source' using errcode = 'foreign_key_violation';
+    end if;
+    lex := array(select distinct x from (
+             select 'k' || left(y, 64) as x from unnest(k) y
+             union all select 'n' || public.hoard_search_word(w) from jsonb_array_elements_text(coalesce(card #> '{words,n}', '[]')) w
+             union all select g from jsonb_array_elements_text(coalesce(card #> '{words,n}', '[]')) w, public.hoard_search_grams(w) g
+             union all select 'y' || public.hoard_search_word(w) from jsonb_array_elements_text(coalesce(card #> '{words,y}', '[]')) w
+             union all select 'f' || public.hoard_search_word(w) from jsonb_array_elements_text(coalesce(card #> '{words,f}', '[]')) w
+             union all select 's' || z.s from jsonb_array_elements_text(coalesce(card #> '{words,n}', '[]') || coalesce(card #> '{words,f}', '[]')) w,
+                                       lateral (select (ts_lexize('english_stem', w))[1] as s) z where z.s is not null and z.s <> w
+             union all select 'l' || replace(l.target_page_id::text, '-', '') from public.page_links l
+               where l.source_page_id = page and l.source_secret is null and l.source_value is not distinct from v
+                 and l.source_part <> 'body' and l.target_page_id is not null and l.detached_at is null
+                 and (v is not null or pt = 'page'
+                      or l.source_part = pt)
+                 and (v is not null or pt <> 'page'
+                      or not exists (select 1 from public.page_true_values t where t.page_id = page and t.part = l.source_part))) q);
+    insert into public.search_cards as s (campaign_id, page_id, part, value_id, facts, lexemes, stale)
+      values (c, page, pt, v, coalesce(card -> 'facts', '{}'), lex, false)
+      on conflict (page_id, part, value_id) do update set facts = excluded.facts, lexemes = excluded.lexemes, stale = false;
+  end loop;
+  if exists (select 1 from jsonb_array_elements(cards) x where coalesce(x ->> 'part', 'page') = 'page' and x ->> 'value' is null) then
+    delete from public.search_cards s where s.page_id = page and s.value_id is null and s.part <> 'page'
+       and not exists (select 1 from jsonb_array_elements(cards) x where x ->> 'part' = s.part and x ->> 'value' is null);
+  end if;
+end $$;
+
+-- A document's passages, written by those who may write that document. The app sends each block of the document in
+-- order: in full when the index lacks it, else its digest with its new place. A mention arrives as its handle, and the
+-- definer finds its target in the source's own link rows, so no writer names a page they cannot read.
+create or replace function hoard_search_put_passages(page uuid, part text, item uuid, passages jsonb) returns void
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  c uuid := public.hoard_campaign_id();
+  own uuid;
+  sid uuid; vid uuid; nid uuid; eid uuid; pid uuid;
+  pin_target uuid;
+  e jsonb;
+  new_id bigint;
+begin
+  if c is null or part is null or jsonb_typeof(passages) is distinct from 'array' or jsonb_array_length(passages) > 4000 then
+    raise exception 'search passages refused' using errcode = 'invalid_parameter_value';
+  end if;
+  if not public.hoard_search_may(page, part, item) then
+    raise exception 'search passages not the asker''s to write' using errcode = 'insufficient_privilege';
+  end if;
+  case part
+    when 'body' then if item is not null then raise exception 'search passages refused' using errcode = 'invalid_parameter_value'; end if;
+    when 'cover' then if item is not null then raise exception 'search passages refused' using errcode = 'invalid_parameter_value'; end if;
+    when 'secret' then sid := item;
+    when 'true_cover' then vid := item;
+    when 'note' then nid := item;
+    when 'log' then eid := item;
+    when 'pin' then pid := item;
+    else raise exception 'search passages refused' using errcode = 'invalid_parameter_value';
+  end case;
+  if part = 'note' then
+    select n.page_id into own from public.page_notes n where n.campaign_id = c and n.id = item;
+    page := null;
+  else
+    own := page;
+  end if;
+  if part = 'pin' then
+    select m.target_id into pin_target from public.map_pins m where m.id = item;
+  end if;
+
+  delete from public.search_passages s
+   where s.page_id is not distinct from page and s.part = hoard_search_put_passages.part and s.secret_id is not distinct from sid
+     and s.value_id is not distinct from vid and s.note_id is not distinct from nid and s.entry_id is not distinct from eid
+     and s.pin_id is not distinct from pid
+     and not exists (select 1 from jsonb_array_elements(passages) x
+                      where decode(x ->> 'digest', 'hex') = s.digest and coalesce((x ->> 'dup')::int, 0) = s.dup);
+  update public.search_passages s set block = (x ->> 'block')::int, piece = coalesce((x ->> 'piece')::int, 0),
+         heading = (x ->> 'heading')::int
+    from jsonb_array_elements(passages) x
+   where s.page_id is not distinct from page and s.part = hoard_search_put_passages.part and s.secret_id is not distinct from sid
+     and s.value_id is not distinct from vid and s.note_id is not distinct from nid and s.entry_id is not distinct from eid
+     and s.pin_id is not distinct from pid
+     and s.digest = decode(x ->> 'digest', 'hex') and s.dup = coalesce((x ->> 'dup')::int, 0)
+     and (s.block, s.piece, s.heading) is distinct from ((x ->> 'block')::int, coalesce((x ->> 'piece')::int, 0), (x ->> 'heading')::int);
+
+  for e in select x from jsonb_array_elements(passages) x
+             where not exists (select 1 from public.search_passages s
+                                where s.page_id is not distinct from page and s.part = hoard_search_put_passages.part
+                                  and s.secret_id is not distinct from sid and s.value_id is not distinct from vid
+                                  and s.note_id is not distinct from nid and s.entry_id is not distinct from eid
+                                  and s.pin_id is not distinct from pid
+                                  and s.digest = decode(x ->> 'digest', 'hex') and s.dup = coalesce((x ->> 'dup')::int, 0)) loop
+    if not (e ? 'text') then
+      raise exception 'search passage missing, send it whole' using errcode = 'no_data_found';
+    end if;
+    insert into public.search_passages (campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id,
+                                        block, piece, kind, heading, digest, dup, text, marks, lexemes)
+    values (c, page, hoard_search_put_passages.part, sid, vid, nid, eid, pid, (e ->> 'block')::int, coalesce((e ->> 'piece')::int, 0),
+            e ->> 'kind', (e ->> 'heading')::int, decode(e ->> 'digest', 'hex'), coalesce((e ->> 'dup')::int, 0),
+            e ->> 'text', coalesce(e -> 'marks', '[]'),
+            array(select distinct x from (
+              select 'w' || public.hoard_search_word(w) as x from jsonb_array_elements_text(coalesce(e -> 'words', '[]')) w
+                where ts_lexize('english_stem', w) is distinct from '{}'::text[]
+              union all select 's' || z.s from jsonb_array_elements_text(coalesce(e -> 'words', '[]')) w,
+                                        lateral (select (ts_lexize('english_stem', w))[1] as s) z where z.s is not null and z.s <> w
+              union all select 'p' || replace(own::text, '-', '') where own is not null
+              union all select 'l' || replace(t::text, '-', '') from public.hoard_search_targets(c, page, part, item, e -> 'marks') t
+              union all select 'l' || replace(pin_target::text, '-', '') where pin_target is not null) q))
+    returning id into new_id;
+    insert into public.search_labels (passage_id, target, lexemes)
+      select new_id, t.target, array(select distinct 'm' || public.hoard_search_word(w) from jsonb_array_elements_text(lb -> 'words') w
+                                      where ts_lexize('english_stem', w) is distinct from '{}'::text[])
+        from jsonb_array_elements(coalesce(e -> 'labels', '[]')) lb,
+             lateral (select public.hoard_search_target(c, page, part, item, lb ->> 'handle') as target) t
+       where t.target is not null
+      on conflict (passage_id, target) do update set lexemes = array(select distinct x from unnest(search_labels.lexemes || excluded.lexemes) x);
+  end loop;
+end $$;
+
+-- A handle's target, from the source's own link rows: attached, with a target, in that document's handle space.
+create or replace function hoard_search_target(c uuid, page uuid, part text, item uuid, handle text) returns uuid
   language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
-  select string_agg('(' || (select string_agg(quote_literal(t || '/' || k || case when k = 's'
-                                                then coalesce((ts_lexize('english_stem', w))[1], w) else w end)
-                                              || case when prefix and k <> 's' then ':*' else '' end, ' | ')
-                            from unnest(public.hoard_search_tags()) t, unnest(kinds) k) || ')', ' & ')::tsquery
-    from unnest(words) w where w ~ '^[[:alnum:]]{1,64}$' $$;
+  select case when part = 'note' then
+           (select l.target_page_id from public.note_links l where l.note_id = item and l.id = handle::uuid and l.detached_at is null)
+         when part in ('body', 'secret', 'log') then
+           (select l.target_page_id from public.page_links l
+             where l.campaign_id = c and l.source_page_id = page and l.id = handle::uuid and l.detached_at is null
+               and l.source_value is null
+               and l.source_secret is not distinct from case when part = 'secret' then item end
+               and l.source_entry is not distinct from case when part = 'log' then item end
+               and (part <> 'body' or l.source_part = 'body')) end $$;
+create or replace function hoard_search_targets(c uuid, page uuid, part text, item uuid, marks jsonb) returns setof uuid
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select distinct t from jsonb_array_elements(coalesce(marks, '[]')) m,
+         lateral (select public.hoard_search_target(c, page, part, item, m ->> 1) as t) x where t is not null $$;
 
--- The one path to passages by their words (D-261222-434). `@@` is not leakproof, so under the policies Postgres keeps
--- it out of the GIN index. This reads the index as the owner, with keys under the viewer's tags alone, and returns IDs
--- in section 5.2's fixed order, which the route reads back under the policies.
-create or replace function hoard_search_passage_ids(words text[], cap int) returns setof bigint
-  language sql stable security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off as $$
-  with q as materialized (select public.hoard_search_query(words, array['w', 's'], true) as any_form,
-                                 array(select 'w' || w from unnest(words) w) as whole)
-  select s.id from public.search_passages s, q where public.hoard_search_terms(s.tags, s.lexemes) @@ q.any_form
-   order by (s.lexemes @> q.whole) desc, s.page_id, s.part, s.part_id, s.block, s.piece limit least(cap, 2000) $$;
--- hoard_search_card_ids() is the same over cards' `k` keys of the joined words and `n`, `y` and `f` keys of each,
--- limit 400. hoard_search_typo_ids() reads cards by the padded trigrams of a word under the viewer's tags.
--- hoard_search_link_ids() reads `l` keys of the targets whose page card the viewer's tags reach, so a caller never
--- learns what links to a page they cannot read, and hoard_search_link_counts() counts them for importance.
-
--- Read: the viewer's tags, and the source under its own policy.
-alter table search_passages enable row level security;
-create policy search_passages_read on search_passages for select using (
-  campaign_id = (select hoard_campaign_id()) and tags && (select hoard_search_tags())
-  and exists (select 1 from pages p where p.campaign_id = search_passages.campaign_id and p.id = search_passages.page_id)
-  and (part <> 'secret' or exists (select 1 from page_secrets s where s.page_id = search_passages.page_id and s.id = search_passages.part_id))
-  and (part <> 'true_cover' or exists (select 1 from page_true_values v where v.page_id = search_passages.page_id and v.part = 'title')));
--- search_cards_read is the same, its true value read by `value_id`. Insert, update and delete on both take links_make's,
--- links_change's and links_delete's W on the page, and search_builds is read by members and written by a DM of the campaign.
-
--- A card whose source changed matches nothing until writeCards() runs, and a commit that leaves one so is refused.
+-- Keeping cards true (D-261222-417). A change the app makes to a card's words marks that card stale until its write
+-- path writes it again, and a commit that leaves it so is refused. A change the schema makes itself, through a
+-- definer or a foreign key's action, empties the card's keys and queues its source, and never refuses anything.
+-- Only the card whose own words changed is marked, so a write never depends on a card its writer cannot read.
+create or replace function hoard_search_card_stale(page uuid, pt text, v uuid) returns void language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if not public.hoard_search_may(page, case when v is null then 'page' else 'value' end, v) then
+    return;                                              -- only the trigger of a write the asker may make marks a card
+  end if;
+  insert into public.search_cards (campaign_id, page_id, part, value_id, facts, lexemes, stale)
+    select p.campaign_id, p.id, pt, v, '{}', '{}', true from public.pages p
+     where p.campaign_id = public.hoard_campaign_id() and p.id = page
+       and (v is null or exists (select 1 from public.page_true_values t where t.page_id = page and t.id = v and t.part = pt))
+    on conflict (page_id, part, value_id) do update set stale = true;
+end $$;
+create or replace function hoard_search_card_queue(page uuid, pt text, v uuid) returns void language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare c uuid := (select p.campaign_id from public.pages p where p.id = page);
+begin
+  if c is null then return; end if;
+  update public.search_cards set lexemes = '{}', stale = false where page_id = page and part = pt and value_id is not distinct from v;
+  perform public.hoard_search_queue(c, page, v, null);
+end $$;
+-- Which card holds a field's public words: its own when the field also has a true value, else the page's.
+create or replace function hoard_search_card_part(page uuid, field text) returns text language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+  select case when field not in ('title', 'other_names')
+                   and exists (select 1 from public.page_true_values t where t.page_id = page and t.part = field) then field
+              else 'page' end $$;
+create or replace function hoard_search_card_changed() returns trigger language plpgsql security invoker
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  schema_made boolean := current_user = (select pg_get_userbyid(x.relowner) from pg_class x where x.oid = tg_relid);
+  marks text[][] := '{}';        -- (page, part, value) of each card whose words changed
+  m text[];
+begin
+  if tg_relid = 'public.pages'::regclass then
+    marks := array[array[new.id::text, 'page', null]];
+  elsif tg_relid = 'public.page_fields'::regclass then
+    marks := array[array[coalesce(new.page_id, old.page_id)::text,
+                         public.hoard_search_card_part(coalesce(new.page_id, old.page_id), coalesce(new.key, old.key)), null]];
+  elsif tg_relid = 'public.page_true_values'::regclass then
+    if tg_op <> 'DELETE' then
+      marks := array[array[new.page_id::text, new.part, new.id::text]];
+    end if;
+    -- A field's true value coming or going moves its public words between the page's card and its own.
+    if tg_op in ('INSERT', 'DELETE') and coalesce(new.part, old.part) not in ('title', 'other_names') then
+      marks := marks || array[array[coalesce(new.page_id, old.page_id)::text, 'page', null]];
+      if tg_op = 'INSERT' then marks := marks || array[array[new.page_id::text, new.part, null]]; end if;
+    end if;
+  else
+    raise exception 'hoard_search_card_changed() runs only on a card''s sources' using errcode = 'insufficient_privilege';
+  end if;
+  if cardinality(marks) = 0 then return null; end if;
+  foreach m slice 1 in array marks loop
+    if schema_made then
+      perform public.hoard_search_card_queue(m[1]::uuid, m[2], m[3]::uuid);
+    else
+      perform public.hoard_search_card_stale(m[1]::uuid, m[2], m[3]::uuid);
+    end if;
+  end loop;
+  return null;
+end $$;
+create or replace trigger pages_search_card after update of title, title_keys, type on pages for each row
+  when ((old.title, old.title_keys, old.type) is distinct from (new.title, new.title_keys, new.type))
+  execute function hoard_search_card_changed();
+create or replace trigger fields_search_card after insert or update or delete on page_fields for each row
+  execute function hoard_search_card_changed();
+drop trigger if exists true_values_search_card on page_true_values;
+create trigger true_values_search_card after insert or update of value, keys or delete on page_true_values for each row
+  execute function hoard_search_card_changed();
 create or replace function hoard_search_card_fresh() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if exists (select 1 from public.search_cards c where c.page_id = new.page_id and c.part = new.part and c.stale) then
-    raise exception 'search card left stale' using errcode = '23514', constraint = 'search_card_stale';
+  if tg_relid is distinct from 'public.search_cards'::regclass then
+    raise exception 'hoard_search_card_fresh() runs only on search_cards' using errcode = 'insufficient_privilege';
+  end if;
+  if exists (select 1 from public.search_cards x where x.id = new.id and x.stale) then
+    raise exception 'search card left stale' using errcode = 'check_violation', constraint = 'search_card_stale';
   end if;
   return null;
 end $$;
+drop trigger if exists search_cards_fresh on search_cards;
 create constraint trigger search_cards_fresh after insert or update of stale on search_cards deferrable initially deferred
   for each row when (new.stale) execute function hoard_search_card_fresh();
--- hoard_search_card_stale() sets `stale` and empties `tags` on the page's cards, fired after an update of pages' title,
--- title_keys or type, a change of a page_fields row whose value holds no `link`, any change of page_true_values, a
--- change of a pages field's page_links row's target, and a change of a cover's or true cover's description.
+
+-- A cover's passage goes with any change of the cover, and its write puts the new one in the same transaction.
+create or replace function hoard_search_cover_changed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.asset_uses'::regclass then
+    raise exception 'hoard_search_cover_changed() runs only on asset_uses' using errcode = 'insufficient_privilege';
+  end if;
+  delete from public.search_passages s where s.page_id = old.page_id and s.part in ('cover', 'true_cover')
+     and s.part = old.part;
+  return null;
+end $$;
+create or replace trigger asset_uses_search_cover after update of part, page_id, description, asset_id on asset_uses for each row
+  when (old.part in ('cover', 'true_cover')
+        and (old.part, old.page_id, old.description, old.asset_id) is distinct from (new.part, new.page_id, new.description, new.asset_id))
+  execute function hoard_search_cover_changed();
+create or replace trigger asset_uses_search_cover_gone after delete on asset_uses for each row
+  when (old.part in ('cover', 'true_cover')) execute function hoard_search_cover_changed();
+
+-- The queue: a source whose keys the schema emptied, built again right after the commit (section 5.10).
+create or replace function hoard_search_queue(c uuid, page uuid, v uuid, note uuid) returns void language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  insert into public.search_sources (campaign_id, page_id, part, value_id, note_id, queued_at)
+    select c, page, case when note is not null then 'note' when v is not null then 'value' else 'page' end, v, note, now()
+     where (note is not null and exists (select 1 from public.page_notes n where n.id = note))
+        or (note is null and exists (select 1 from public.pages p where p.id = page))
+    on conflict (page_id, part, secret_id, value_id, note_id, entry_id, pin_id) do update set queued_at = now();
+  perform pg_notify('hoard_search_queue', c::text);
+end $$;
+
+-- A hide: the old label of every mention of the target goes in the hide's own transaction, in SQL, with no test of
+-- the asker's right, since the hide reaches documents its asker cannot write. The build adds the new labels.
+create table if not exists search_relabels (
+  campaign_id uuid not null references campaigns on delete cascade,
+  target uuid not null,
+  queued_at timestamptz not null default now(),
+  primary key (campaign_id, target));
+create or replace function hoard_search_strip_labels(target_page uuid) returns bigint language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  c uuid := public.hoard_campaign_id();
+  n bigint;
+begin
+  if c is null or target_page is null then
+    raise exception 'search labels refused' using errcode = 'invalid_parameter_value';
+  end if;
+  delete from public.search_labels l using public.search_passages s
+   where l.target = target_page and s.id = l.passage_id and s.campaign_id = c;
+  get diagnostics n = row_count;
+  insert into public.search_relabels (campaign_id, target) values (c, target_page)
+    on conflict (campaign_id, target) do update set queued_at = now();
+  perform pg_notify('hoard_search_queue', c::text);
+  return n;
+end $$;
+```
+
+```sql
+-- Appendix F, part 4: the read definers (D-261222-434). `@@` is not leakproof, so under the policies Postgres keeps
+-- it out of the GIN index. These read the index as the schema's owner, with keys under the viewer's tags alone, a
+-- batch of at most 64 tags a statement, and return IDs in section 5.2's fixed order, which the route reads back under
+-- the policies. Only a bitmap scan is left to them, and the plan test holds that it reads the GIN index.
+
+-- A page's Status as this viewer reads it: the true value when their tags reach it, else the public one (D-261222-428).
+create or replace function hoard_search_status(page uuid, vt text[]) returns text language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+  select coalesce(
+    (select c.facts ->> 'status' from public.search_cards c where c.page_id = page and c.part = 'status' and c.value_id is not null and c.tags && vt),
+    (select c.facts ->> 'status' from public.search_cards c where c.page_id = page and c.part = 'status' and c.value_id is null),
+    (select c.facts ->> 'status' from public.search_cards c where c.page_id = page and c.part = 'page')) $$;
+-- A public value's card counts for nobody who reads the true value of the same part (D-261222-438).
+create or replace function hoard_search_shadowed(page uuid, part text, v uuid, vt text[]) returns boolean language sql stable
+  security definer set search_path = pg_catalog, public, pg_temp as $$
+  select v is null and part <> 'page'
+         and exists (select 1 from public.search_cards t where t.page_id = page and t.part = hoard_search_shadowed.part
+                        and t.value_id is not null and t.tags && vt) $$;
+-- A word's trigrams for a match inside a name's word, from 3 letters, and with its ends marked for a typo, from 5.
+create or replace function hoard_search_query_grams(w text) returns setof text language sql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+  select distinct 'g' || substr(w, i, 3) from generate_series(1, length(w) - 2) i where length(w) >= 3
+  union
+  select g from public.hoard_search_grams(w) g where length(w) >= 5 $$;
+
+-- A query's slots, each checked before any is read: at most 10, each with 1 to 4 forms, each form a folded word.
+create or replace function hoard_search_slots(slots jsonb) returns jsonb language plpgsql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if jsonb_typeof(slots) is distinct from 'array' or jsonb_array_length(slots) not between 1 and 10
+     or exists (select 1 from jsonb_array_elements(slots) x
+                 where jsonb_typeof(x -> 'forms') is distinct from 'array' or jsonb_array_length(x -> 'forms') not between 1 and 4
+                    or (x ? 'pages' and (jsonb_typeof(x -> 'pages') is distinct from 'array' or jsonb_array_length(x -> 'pages') > 20))
+                    or (x ? 'links' and (jsonb_typeof(x -> 'links') is distinct from 'array' or jsonb_array_length(x -> 'links') > 20)))
+     or exists (select 1 from jsonb_array_elements(slots) x, jsonb_array_elements(x -> 'forms') f
+                 where jsonb_typeof(f) is distinct from 'string' or public.hoard_search_word(f #>> '{}') is null) then
+    raise exception 'search refused' using errcode = 'invalid_parameter_value';
+  end if;
+  return slots;
+end $$;
+
+-- One query word, its forms and the pages it names (`pages`, whose passages it lends its words to, and `links`,
+-- whose mentions say it), as untagged keys of one kind of entry (section 5.1). The word as
+-- typed comes first. In passages a start counts from 3 letters, in names from 1, and a stopword asks nothing of a
+-- passage. Keys are quoted lexemes, and every word passed hoard_search_word(), so no tsquery syntax gets in.
+create or replace function hoard_search_keys(slot jsonb, kind text, vt text[] default null) returns text[] language plpgsql stable
+  security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  f text;
+  s text;
+  k text[] := '{}';
+  pages uuid[];
+begin
+  if jsonb_typeof(slot -> 'forms') is distinct from 'array' or jsonb_array_length(slot -> 'forms') not between 1 and 4 then
+    raise exception 'search word refused' using errcode = 'invalid_parameter_value';
+  end if;
+  for f in select public.hoard_search_word(x) from jsonb_array_elements_text(slot -> 'forms') x loop
+    s := (ts_lexize('english_stem', f))[1];
+    if kind = 'text' then
+      k := k || (quote_literal('w' || f) || case when length(f) >= 3 then ':*' else '' end);
+      if s is not null and s <> f then k := k || quote_literal('s' || s) || quote_literal('w' || s); end if;
+      if s is not null and s = f then k := k || quote_literal('s' || s); end if;
+    elsif kind = 'label' then
+      k := k || (quote_literal('m' || f) || case when length(f) >= 3 then ':*' else '' end);
+    elsif kind = 'name' then
+      k := k || (quote_literal('n' || f) || ':*') || (quote_literal('y' || f) || ':*') || (quote_literal('f' || f) || ':*');
+      if s is not null then k := k || quote_literal('s' || s) || quote_literal('n' || s); end if;
+    elsif kind = 'small' then
+      k := k || quote_literal('n' || f);                 -- a query of small words alone: each a whole name word
+    end if;
+  end loop;
+  if kind = 'text' and vt is not null and jsonb_typeof(slot -> 'pages') = 'array' then
+    pages := array(select x::uuid from jsonb_array_elements_text(slot -> 'pages') x limit 20);
+    k := k || array(select quote_literal('p' || replace(p::text, '-', '')) from unnest(public.hoard_search_reads(pages, vt)) p);
+  end if;
+  if kind = 'text' and vt is not null and jsonb_typeof(slot -> 'links') = 'array' then
+    pages := array(select x::uuid from jsonb_array_elements_text(slot -> 'links') x limit 20);
+    k := k || array(select quote_literal('l' || replace(p::text, '-', '')) from unnest(public.hoard_search_reads(pages, vt)) p);
+  end if;
+  return k;
+end $$;
+
+-- The keys of some slots under some tags: each slot's keys under every tag ORed, the slots ANDed, or ORed when `any`.
+create or replace function hoard_search_query(keys text[][], tags text[], any_slot boolean default false) returns tsquery
+  language sql immutable set search_path = pg_catalog, public, pg_temp as $$
+  select string_agg('(' || (select string_agg(regexp_replace(k, '^''', '''' || t || '/'), ' | ')
+                              from unnest(tags) t, unnest(keys[i:i]) k where k is not null) || ')',
+                    case when any_slot then ' | ' else ' & ' end)::tsquery
+    from generate_subscripts(keys, 1) i $$;
+
+-- An array padded to a fixed width, so the slots' keys make one row each of a two-dimensional array.
+create or replace function hoard_search_row(keys text[]) returns text[] language sql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+  select keys[1:100] || array_fill(null::text, array[greatest(100 - cardinality(keys), 0)]) $$;
+
+-- Passages for Text, Sections and the places of Mentioned in that name a page as plain text. Each row comes with
+-- masks over the query's slots: matched by the passage's own words, whole as typed, by its page's name, by a mention
+-- of a page the word names, and by the label of a mention whose target this viewer cannot open. A row needs every
+-- word, one of them its own or a label's. A mention may stand for that word in a query of two words or more, since
+-- in a query of one word the mention is a place of Mentioned in.
+create or replace function hoard_search_passage_ids(slots jsonb, filters jsonb default '{}', cap int default 2000)
+  returns table (id bigint, own int, whole int, by_page int, by_link int, by_label int, capped boolean)
+  language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off as $$
+declare
+  vt text[] := public.hoard_search_tags();
+  n int := jsonb_array_length(public.hoard_search_slots(slots));
+  req int := 0;
+  slot jsonb;
+  i int := 0;
+  pos int[] := '{}';     -- the slot each row of the keys below stands for
+  kt text[] := '{}';     -- each asking slot's text keys, one row a slot
+  kl text[] := '{}';     -- and its label keys
+  w text[] := '{}';      -- each asking slot's word as typed, whole
+  qo tsquery[] := '{}';  -- each asking slot's word keys untagged, for the masks
+  qk tsquery[] := '{}';  -- and its mention keys
+  qm tsquery[] := '{}';
+  qs tsquery[] := '{}';  -- one tagged query a batch
+  ql tsquery[] := '{}';
+  b text[];
+  t_keys text[];
+  l_keys text[];
+  types text[] := array(select jsonb_array_elements_text(coalesce(filters -> 'types', '[]')));
+  statuses text[] := array(select jsonb_array_elements_text(coalesce(filters -> 'statuses', '[]')));
+  sess uuid := (filters ->> 'session')::uuid;
+begin
+  if jsonb_typeof(slots) is distinct from 'array' or n not between 1 and 10 or cap not between 1 and 2000 then
+    raise exception 'search refused' using errcode = 'invalid_parameter_value';
+  end if;
+  if sess is not null and cardinality(public.hoard_search_reads(array[sess], vt)) = 0 then
+    return;                                              -- a session the viewer cannot read matches as a missing one
+  end if;
+  -- A slot asks something of a passage unless it is a small word. A query of small words alone leaves Text empty.
+  for slot in select x from jsonb_array_elements(slots) x loop
+    if ts_lexize('english_stem', public.hoard_search_word(slot #>> '{forms,0}')) is distinct from '{}'::text[] then
+      req := req | (1 << i);
+      pos := pos || i;
+      t_keys := public.hoard_search_keys(slot, 'text', vt);
+      l_keys := public.hoard_search_keys(slot, 'label');
+      kt := kt || array[public.hoard_search_row(t_keys)];
+      kl := kl || array[public.hoard_search_row(l_keys)];
+      w := w || ('w' || (slot #>> '{forms,0}'));
+      qo := qo || array_to_string(array(select k from unnest(t_keys) k where k !~ '^''[pl]'), ' | ')::tsquery;
+      qk := qk || coalesce(nullif(array_to_string(array(select k from unnest(t_keys) k where k ~ '^''l'), ' | '), ''), '''-''')::tsquery;
+      qm := qm || array_to_string(l_keys, ' | ')::tsquery;
+    end if;
+    i := i + 1;
+  end loop;
+  if req = 0 then return; end if;
+  for b in select * from public.hoard_search_batches() loop
+    qs := qs || public.hoard_search_query(kt, b);
+    ql := ql || public.hoard_search_query(kl, b, true);
+  end loop;
+  return query
+  with lab as (                                          -- labels of mentions whose target this viewer cannot open
+    select distinct l.passage_id, l.lexemes from unnest(ql) q,
+           lateral (select x.passage_id, x.target, x.lexemes from public.search_labels x
+                     where public.hoard_search_terms(x.tags, x.lexemes) @@ q) l
+     where l.target is null or cardinality(public.hoard_search_reads(array[l.target], vt)) = 0),
+  hit as (
+    select h.id from unnest(qs) q,
+           lateral (select s.id from public.search_passages s where public.hoard_search_terms(s.tags, s.lexemes) @@ q) h
+    union
+    select lab.passage_id from lab),
+  ordered as (
+    select s.id, s.lexemes, s.part, s.page_id, s.note_id, s.kind, s.written_at, (s.lexemes @> w) as all_whole,
+           count(*) over () as found
+      from hit join public.search_passages s on s.id = hit.id
+     order by (s.lexemes @> w) desc, (s.kind = 'heading') desc, s.written_at desc, s.id desc
+     limit 20000),
+  masked as (
+    select o.*, v.own, v.by_page, v.by_link, v.by_label, v.whole,
+           case when o.part = 'note' then (select n.page_id from public.page_notes n where n.id = o.note_id
+                                              and cardinality(public.hoard_search_reads(array[n.page_id], vt)) = 1)
+                else o.page_id end as page_of
+      from ordered o,
+           lateral (select array_to_tsvector(o.lexemes) as tv) t,
+           lateral (select coalesce(sum(1 << pos[k]) filter (where t.tv @@ qo[k]), 0)::int as own,
+                           coalesce(sum(1 << pos[k]) filter (where t.tv @@ qk[k]), 0)::int as by_link,
+                           coalesce(sum(1 << pos[k]) filter (where o.lexemes && array(
+                             select 'p' || replace(x::text, '-', '') from jsonb_array_elements_text(slots -> pos[k] -> 'pages') x)), 0)::int as by_page,
+                           coalesce(sum(1 << pos[k]) filter (where exists (select 1 from lab where lab.passage_id = o.id
+                                                                              and array_to_tsvector(lab.lexemes) @@ qm[k])), 0)::int as by_label,
+                           coalesce(sum(1 << pos[k]) filter (where o.lexemes @> array[w[k]]), 0)::int as whole
+                      from generate_subscripts(qo, 1) k) v),
+  kept as (
+    select m.* from masked m
+     where (m.own | m.by_page | m.by_link | m.by_label) & req = req
+       and ((m.own | m.by_label) <> 0 or (m.by_link <> 0 and bit_count(req::bit(10)) >= 2))
+       and (cardinality(types) = 0 or exists (select 1 from public.pages p where p.id = m.page_of and p.type = any(types)))
+       and (cardinality(statuses) = 0 or public.hoard_search_status(m.page_of, vt) = any(statuses))
+       and (sess is null or m.page_of = sess
+            or exists (select 1 from public.search_cards c where c.page_id = m.page_of and c.value_id is null
+                          and c.facts ->> 'session' = sess::text)))
+  select k.id, k.own, k.whole, k.by_page, k.by_link, k.by_label, (k.found > 20000 or count(*) over () > cap) as capped
+    from kept k
+   order by k.all_whole desc, (k.kind = 'heading') desc, k.written_at desc, k.id desc
+   limit cap;
+end $$;
+
+-- Pages for Pages: each word on any card of the page the viewer's tags reach, joined by page across batches, or the
+-- words joined as the start of a name's key. Each matched card comes back with its masks, the route grading the tiers.
+-- With any_word, a page that holds some of the words comes after those, most words first: the pages a query's words
+-- name, read in the same statement.
+create or replace function hoard_search_card_ids(slots jsonb, filters jsonb default '{}', cap int default 400, any_word boolean default false)
+  returns table (page_id uuid, id bigint, matched int, named int, whole int, joined boolean, capped boolean)
+  language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off as $$
+declare
+  vt text[] := public.hoard_search_tags();
+  n int := jsonb_array_length(public.hoard_search_slots(slots));
+  all_small boolean := true;
+  req int := 0;
+  slot jsonb;
+  i int := 0;
+  keys text[];
+  kn text[] := '{}';
+  qn tsquery[] := '{}';
+  qa tsquery[] := '{}';  -- each slot's name keys alone, for the mask of words a page's names hold
+  qs tsquery[] := '{}';
+  joined_word text := '';
+  qj tsquery;
+  b text[];
+  types text[] := array(select jsonb_array_elements_text(coalesce(filters -> 'types', '[]')));
+  statuses text[] := array(select jsonb_array_elements_text(coalesce(filters -> 'statuses', '[]')));
+  sess uuid := (filters ->> 'session')::uuid;
+begin
+  if jsonb_typeof(slots) is distinct from 'array' or n not between 1 and 10 or cap not between 1 and 400 then
+    raise exception 'search refused' using errcode = 'invalid_parameter_value';
+  end if;
+  if sess is not null and cardinality(public.hoard_search_reads(array[sess], vt)) = 0 then
+    return;
+  end if;
+  for slot in select x from jsonb_array_elements(slots) x loop
+    if ts_lexize('english_stem', public.hoard_search_word(slot #>> '{forms,0}')) is distinct from '{}'::text[] then
+      all_small := false;
+    end if;
+    joined_word := joined_word || (slot #>> '{forms,0}');
+  end loop;
+  -- A small word is optional in names while another word is not small. In a query of small words alone, each is
+  -- required as a whole name word.
+  for slot in select x from jsonb_array_elements(slots) x loop
+    if all_small or ts_lexize('english_stem', slot #>> '{forms,0}') is distinct from '{}'::text[] then
+      req := req | (1 << i);
+    end if;
+    keys := public.hoard_search_keys(slot, case when all_small then 'small' else 'name' end);
+    kn := kn || array[public.hoard_search_row(keys)];
+    qn := qn || array_to_string(keys, ' | ')::tsquery;
+    qa := qa || array_to_string(array(select k from unnest(keys) k where k ~ '^''n'), ' | ')::tsquery;
+    i := i + 1;
+  end loop;
+  qj := (quote_literal('k' || left(joined_word, 64)) || ':*')::tsquery;
+  if not all_small then
+    kn := kn || array[public.hoard_search_row(array[quote_literal('k' || left(joined_word, 64)) || ':*'])];
+  end if;
+  for b in select * from public.hoard_search_batches() loop
+    qs := qs || public.hoard_search_query(kn, b, true);
+  end loop;
+  return query
+  with hit as (
+    select distinct h.id from unnest(qs) q,
+           lateral (select c.id from public.search_cards c where public.hoard_search_terms(c.tags, c.lexemes) @@ q) h),
+  cards as (
+    select c.id, c.page_id, v.matched, v.named, v.whole, (not all_small and array_to_tsvector(c.lexemes) @@ qj) as joined
+      from hit join public.search_cards c on c.id = hit.id and not public.hoard_search_shadowed(c.page_id, c.part, c.value_id, vt),
+           lateral (select coalesce(sum(1 << (k - 1)) filter (where array_to_tsvector(c.lexemes) @@ qn[k]), 0)::int as matched,
+                           coalesce(sum(1 << (k - 1)) filter (where array_to_tsvector(c.lexemes) @@ qa[k]), 0)::int as named,
+                           coalesce(sum(1 << (k - 1)) filter (where c.lexemes && array[
+                             'n' || (slots -> (k - 1) -> 'forms' ->> 0), 'y' || (slots -> (k - 1) -> 'forms' ->> 0),
+                             'f' || (slots -> (k - 1) -> 'forms' ->> 0)]), 0)::int as whole
+                      from generate_subscripts(qn, 1) k) v),
+  pages as (
+    select c.page_id, bit_or(c.matched) as m, bit_or(c.whole) as wh, bool_or(c.joined) as j
+      from cards c group by c.page_id
+    having bool_or(c.joined) or bit_or(c.matched) & req = req or (any_word and bit_or(c.matched) <> 0)),
+  -- Each page's best place among the pages holding one of its words, so with any_word every word keeps its own
+  -- candidates however many pages another word names.
+  fair as (
+    select x.page_id, min(x.r) as r from (
+      select p.page_id, row_number() over (partition by k order by (p.wh >> k) & 1 desc, p.j desc, p.page_id) as r
+        from pages p, generate_series(0, n - 1) k where (p.m >> k) & 1 = 1) x
+     group by x.page_id),
+  kept as (
+    select p.*, coalesce(f.r, 0) as r, count(*) over () as found from pages p left join fair f on f.page_id = p.page_id
+     where (cardinality(types) = 0 or exists (select 1 from public.pages x where x.id = p.page_id and x.type = any(types)))
+       and (cardinality(statuses) = 0 or public.hoard_search_status(p.page_id, vt) = any(statuses))
+       and (sess is null or p.page_id = sess
+            or exists (select 1 from public.search_cards c where c.page_id = p.page_id and c.value_id is null
+                          and c.facts ->> 'session' = sess::text))
+     order by (p.j or p.m & req = req) desc, p.j desc, bit_count(p.m::bit(10)) desc,
+              case when any_word then f.r end, bit_count(p.wh::bit(10)) desc, p.page_id
+     limit cap)
+  select c.page_id, c.id, c.matched, c.named, c.whole, c.joined, k.found > cap
+    from cards c join kept k on k.page_id = c.page_id
+   order by (k.j or k.m & req = req) desc, k.j desc, bit_count(k.m::bit(10)) desc,
+            case when any_word then k.r end, bit_count(k.wh::bit(10)) desc, c.page_id, c.id;
+end $$;
+
+-- Names by a match inside a word (from 3 letters) or a typo (from 5): cards that share a word's trigrams, most shared
+-- first. The route keeps those within the floors of section 5.1.
+create or replace function hoard_search_typo_ids(words text[], filters jsonb default '{}', cap int default 400)
+  returns table (page_id uuid, id bigint, shared int, capped boolean)
+  language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off as $$
+declare
+  vt text[] := public.hoard_search_tags();
+  grams text[];
+  qs tsquery[] := '{}';
+  b text[];
+  types text[] := array(select jsonb_array_elements_text(coalesce(filters -> 'types', '[]')));
+  statuses text[] := array(select jsonb_array_elements_text(coalesce(filters -> 'statuses', '[]')));
+begin
+  if cardinality(words) not between 1 and 10 or cap not between 1 and 400 then
+    raise exception 'search refused' using errcode = 'invalid_parameter_value';
+  end if;
+  grams := array(select distinct g from unnest(words) w, public.hoard_search_query_grams(public.hoard_search_word(w)) g);
+  if cardinality(grams) = 0 then return; end if;
+  for b in select * from public.hoard_search_batches() loop
+    qs := qs || public.hoard_search_query(array[public.hoard_search_row(array(select quote_literal(g) from unnest(grams) g))], b, true);
+  end loop;
+  return query
+  with hit as (
+    select distinct h.id from unnest(qs) q,
+           lateral (select c.id from public.search_cards c where public.hoard_search_terms(c.tags, c.lexemes) @@ q) h),
+  scored as (
+    select c.page_id, c.id, cardinality(array(select unnest(c.lexemes) intersect select unnest(grams)))::int as shared,
+           count(*) over () as found
+      from hit join public.search_cards c on c.id = hit.id and not public.hoard_search_shadowed(c.page_id, c.part, c.value_id, vt)
+     where (cardinality(types) = 0 or exists (select 1 from public.pages x where x.id = c.page_id and x.type = any(types)))
+       and (cardinality(statuses) = 0 or public.hoard_search_status(c.page_id, vt) = any(statuses)))
+  select s.page_id, s.id, s.shared, s.found > cap from scored s order by s.shared desc, s.id limit cap;
+end $$;
+
+-- The places that link these pages, for Mentioned in, and only for targets whose own card the viewer reaches, so no
+-- caller learns what links to a page they cannot read.
+create or replace function hoard_search_link_ids(targets uuid[], cap int default 2000)
+  returns table (kind text, id bigint, page_id uuid, target uuid, capped boolean)
+  language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off as $$
+declare
+  vt text[] := public.hoard_search_tags();
+  ts uuid[];
+  keys text[];
+  qs tsquery[] := '{}';
+  b text[];
+begin
+  if cardinality(targets) not between 1 and 3 or cap not between 1 and 2000 then
+    raise exception 'search refused' using errcode = 'invalid_parameter_value';
+  end if;
+  ts := public.hoard_search_reads(targets, vt);
+  if cardinality(ts) = 0 then return; end if;
+  keys := array(select quote_literal('l' || replace(t::text, '-', '')) from unnest(ts) t);
+  for b in select * from public.hoard_search_batches() loop
+    qs := qs || public.hoard_search_query(array[public.hoard_search_row(keys)], b, true);
+  end loop;
+  return query
+  with hit as (
+    select 'card'::text as kind, h.id from unnest(qs) q,
+           lateral (select c.id from public.search_cards c where public.hoard_search_terms(c.tags, c.lexemes) @@ q) h
+    union
+    select 'passage', h.id from unnest(qs) q,
+           lateral (select s.id from public.search_passages s where public.hoard_search_terms(s.tags, s.lexemes) @@ q) h),
+  rows as (
+    select hit.kind, hit.id, coalesce(c.page_id, s.page_id,
+             (select n.page_id from public.page_notes n where n.id = s.note_id
+                 and cardinality(public.hoard_search_reads(array[n.page_id], vt)) = 1)) as page_id,
+           t as target, coalesce(c.lexemes, s.lexemes) as lexemes
+      from hit
+      left join public.search_cards c on hit.kind = 'card' and c.id = hit.id
+      left join public.search_passages s on hit.kind = 'passage' and s.id = hit.id,
+           unnest(ts) t
+     where coalesce(c.lexemes, s.lexemes) @> array['l' || replace(t::text, '-', '')]
+       and (c.id is null or not public.hoard_search_shadowed(c.page_id, c.part, c.value_id, vt)))
+  select r.kind, r.id, r.page_id, r.target, count(*) over () > cap from rows r
+   order by (r.kind = 'card') desc, r.page_id, r.id limit cap;
+end $$;
+
+-- Importance: how many pages the viewer reads link to each target (D-261222-427), counted through the link keys
+-- under the viewer's tags, up to 100 a target.
+create or replace function hoard_search_link_counts(targets uuid[]) returns table (target uuid, pages int)
+  language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off as $$
+declare
+  vt text[] := public.hoard_search_tags();
+  ts uuid[];
+  keys text[];
+  qs tsquery[] := '{}';
+  b text[];
+begin
+  if cardinality(targets) not between 1 and 400 then
+    raise exception 'search refused' using errcode = 'invalid_parameter_value';
+  end if;
+  ts := public.hoard_search_reads(targets, vt);
+  if cardinality(ts) = 0 then return; end if;
+  keys := array(select 'l' || replace(t::text, '-', '') from unnest(ts) t);
+  for b in select * from public.hoard_search_batches() loop
+    qs := qs || public.hoard_search_query(array[public.hoard_search_row(array(select quote_literal(k) from unnest(keys) k))], b, true);
+  end loop;
+  return query
+  with hit as (
+    select distinct h.page_id, h.lexemes from unnest(qs) q,
+           lateral (select c.page_id, c.lexemes from public.search_cards c where public.hoard_search_terms(c.tags, c.lexemes) @@ q
+                    union all
+                    select s.page_id, s.lexemes from public.search_passages s
+                     where public.hoard_search_terms(s.tags, s.lexemes) @@ q and s.page_id is not null) h)
+  select substr(k, 2)::uuid, least(count(distinct hit.page_id), 100)::int
+    from hit, unnest(hit.lexemes) k where k = any(keys) and hit.page_id <> substr(k, 2)::uuid
+   group by k;
+end $$;
+```
+
+```sql
+-- Appendix F, part 5: the build's own steps, the purge of groups, policies and grants.
+
+-- The server's own work: each runs only with no account in scope, as hoard_purge_campaign() does.
+-- The sources of a campaign the build owes: never built at this version, or queued. Each comes with the account that
+-- reads it, through whom the build reads it under the policies: a DM for the DMs' parts and DM pages, the owner or
+-- author for their own, and none for one no current member reads, which waits for its owner's return.
+create or replace function hoard_search_due(c uuid, version int, n int)
+  returns table (page_id uuid, part text, secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid, reader uuid)
+  language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  dm uuid := (select m.account_id from public.campaign_members m where m.campaign_id = c and m.role = 'dm' order by m.joined_at, m.account_id limit 1);
+begin
+  if public.hoard_account_id() is not null or c is null or n not between 1 and 500 then return; end if;
+  return query
+  with src as (
+    select p.id as page_id, 'page'::text as part, null::uuid as secret_id, null::uuid as value_id, null::uuid as note_id,
+           null::uuid as entry_id, null::uuid as pin_id,
+           case when p.owner_id is null then dm
+                when exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = p.owner_id) then p.owner_id
+                when p.audience <> 'author' and p.trashed_at is null then dm end as reader
+      from public.pages p where p.campaign_id = c
+    union all
+    select x.page_id, 'secret', x.id, null, null, null, null,
+           case when p.owner_id is null or (p.audience <> 'author' and p.trashed_at is null) then dm end
+      from public.page_secrets x join public.pages p on p.id = x.page_id where x.campaign_id = c
+    union all
+    select x.page_id, 'value', null, x.id, null, null, null,
+           case when p.owner_id is null or (p.audience <> 'author' and p.trashed_at is null) then dm end
+      from public.page_true_values x join public.pages p on p.id = x.page_id where x.campaign_id = c
+    union all
+    select null, 'note', null, null, x.id, null, null,
+           case when x.author_id is null then dm
+                when exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = x.author_id) then x.author_id
+                when x.audience <> 'author' and x.trashed_at is null then dm end
+      from public.page_notes x where x.campaign_id = c
+    union all
+    select x.page_id, 'log', null, null, null, x.id, null, dm from public.session_log x where x.campaign_id = c
+    union all
+    select x.page_id, 'pin', null, null, null, null, x.id,
+           case when x.owner_id is null then dm
+                when exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = x.owner_id) then x.owner_id end
+      from public.map_pins x where x.campaign_id = c)
+  select s.* from src s
+    left join public.search_sources b on b.page_id is not distinct from s.page_id and b.part = s.part
+          and b.secret_id is not distinct from s.secret_id and b.value_id is not distinct from s.value_id
+          and b.note_id is not distinct from s.note_id and b.entry_id is not distinct from s.entry_id
+          and b.pin_id is not distinct from s.pin_id
+   where b.part is null or b.version < hoard_search_due.version or b.queued_at is not null
+   order by (b.queued_at is null), s.page_id, s.part
+   limit n;
+end $$;
+
+-- A source built at a version, or found waiting. A queue mark set after the build began stays, so its change is built
+-- again. The campaign's version is recorded once no source a current member reads is behind it.
+create or replace function hoard_search_built(c uuid, version int, began timestamptz, sources jsonb) returns boolean
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if public.hoard_account_id() is not null or c is null then return false; end if;
+  insert into public.search_sources as b (campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id, version, waiting)
+    select c, (x ->> 'page_id')::uuid, x ->> 'part', (x ->> 'secret_id')::uuid, (x ->> 'value_id')::uuid, (x ->> 'note_id')::uuid,
+           (x ->> 'entry_id')::uuid, (x ->> 'pin_id')::uuid,
+           case when (x ->> 'waiting')::boolean then 0 else version end, coalesce((x ->> 'waiting')::boolean, false)
+      from jsonb_array_elements(sources) x
+    on conflict (page_id, part, secret_id, value_id, note_id, entry_id, pin_id) do update
+      set version = excluded.version, waiting = excluded.waiting,
+          queued_at = case when b.queued_at <= began then null else b.queued_at end;
+  return true;
+end $$;
+create or replace function hoard_search_finish(c uuid, version int) returns boolean
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if public.hoard_account_id() is not null or c is null then return false; end if;
+  if exists (select 1 from public.hoard_search_due(c, version, 1) d where d.reader is not null) then return false; end if;
+  insert into public.search_builds (campaign_id, version) values (c, version)
+    on conflict (campaign_id) do update set version = excluded.version, built_at = now();
+  return true;
+end $$;
+
+-- A group no entry names goes, checked only when a group was made or an entry retagged since the last check. It
+-- takes the campaign's lock alone, against hoard_search_group()'s shared one.
+create or replace function hoard_search_purge_groups(c uuid) returns bigint
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n text := (select x.search_no::text from public.campaigns x where x.id = c);
+  used text[];
+  gone bigint;
+begin
+  if public.hoard_account_id() is not null or c is null
+     or not exists (select 1 from public.search_builds b where b.campaign_id = c
+                     and b.groups_changed_at is not null
+                     and (b.groups_checked_at is null or b.groups_checked_at < b.groups_changed_at)) then
+    return 0;
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
+  used := array(select distinct t from (
+            select unnest(s.tags) t from public.search_passages s join public.pages p on p.id = s.page_id where p.campaign_id = c
+            union all select unnest(s.tags) from public.search_passages s join public.page_notes x on x.id = s.note_id where x.campaign_id = c
+            union all select unnest(k.tags) from public.search_cards k join public.pages p on p.id = k.page_id where p.campaign_id = c) u
+           where t like n || '.g%');
+  delete from public.search_groups g where g.campaign_id = c and not (n || '.g' || g.no = any(used));
+  get diagnostics gone = row_count;
+  update public.search_builds set groups_checked_at = now() where campaign_id = c;
+  return gone;
+end $$;
+
+-- Read: an entry whose tags meet the viewer's, its source read under the source's own policy, a closed list of parts.
+alter table search_cards enable row level security;
+alter table search_passages enable row level security;
+alter table search_labels enable row level security;
+alter table search_groups enable row level security;
+alter table search_builds enable row level security;
+alter table search_sources enable row level security;
+alter table search_relabels enable row level security;
+drop policy if exists search_cards_read on search_cards;
+create policy search_cards_read on search_cards for select using (
+  campaign_id = (select hoard_campaign_id()) and tags && (select hoard_search_tags())
+  and exists (select 1 from pages p where p.campaign_id = search_cards.campaign_id and p.id = search_cards.page_id)
+  and (value_id is null or exists (select 1 from page_true_values v where v.page_id = search_cards.page_id and v.id = search_cards.value_id)));
+drop policy if exists search_passages_read on search_passages;
+create policy search_passages_read on search_passages for select using (
+  campaign_id = (select hoard_campaign_id()) and tags && (select hoard_search_tags())
+  and case part
+        when 'body' then exists (select 1 from pages p where p.campaign_id = search_passages.campaign_id and p.id = search_passages.page_id)
+        when 'cover' then exists (select 1 from pages p where p.campaign_id = search_passages.campaign_id and p.id = search_passages.page_id)
+        when 'secret' then exists (select 1 from page_secrets x where x.page_id = search_passages.page_id and x.id = search_passages.secret_id)
+        when 'true_cover' then exists (select 1 from page_true_values x where x.page_id = search_passages.page_id and x.id = search_passages.value_id)
+        when 'note' then exists (select 1 from page_notes x where x.id = search_passages.note_id)
+        when 'log' then exists (select 1 from session_log x where x.page_id = search_passages.page_id and x.id = search_passages.entry_id)
+        when 'pin' then exists (select 1 from map_pins x where x.id = search_passages.pin_id)
+        else false end);
+drop policy if exists search_builds_read on search_builds;
+create policy search_builds_read on search_builds for select using (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_role(hoard_campaign_id())) is not null);
+-- search_labels, search_groups, search_sources and search_relabels have no policy for the app's role, which reaches
+-- them through the definers alone.
+
+-- Grants: the app's role reads the columns a result needs and writes nothing.
+revoke all on search_cards, search_passages, search_labels, search_groups, search_builds, search_sources, search_relabels from hoard_test_app;
+grant select (id, campaign_id, page_id, part, value_id, facts) on search_cards to hoard_test_app;
+grant select (id, campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id, block, piece, kind, heading,
+              written_at, text, marks) on search_passages to hoard_test_app;
+grant select (campaign_id, version, built_at) on search_builds to hoard_test_app;
+do $$
+declare f text;
+begin
+  for f in select p.oid::regprocedure::text from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'hoard_search%' loop
+    execute 'revoke all on function ' || f || ' from public';
+  end loop;
+end $$;
+grant execute on function hoard_search_tags(), hoard_search_put_cards(uuid, jsonb), hoard_search_put_passages(uuid, text, uuid, jsonb),
+  hoard_search_passage_ids(jsonb, jsonb, int), hoard_search_card_ids(jsonb, jsonb, int, boolean), hoard_search_typo_ids(text[], jsonb, int),
+  hoard_search_link_ids(uuid[], int), hoard_search_link_counts(uuid[]), hoard_search_card_stale(uuid, text, uuid), hoard_search_card_part(uuid, text),
+  hoard_search_strip_labels(uuid), hoard_search_due(uuid, int, int), hoard_search_built(uuid, int, timestamptz, jsonb),
+  hoard_search_finish(uuid, int), hoard_search_purge_groups(uuid) to hoard_test_app;
 ```
 
 ## Appendix G. Measured numbers
