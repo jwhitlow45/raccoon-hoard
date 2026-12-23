@@ -389,6 +389,9 @@ async function storedText(pageId: string): Promise<string> {
   return rows[0]?.t ?? "";
 }
 
+/** Whether a text says Dead, the Status only the DMs read. The random IDs in it are left out, since one can hold the same four letters. */
+const saysDead = (text: string): boolean => /dead/i.test(text.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, " "));
+
 /** Bree's read of a page through the API, whole. */
 async function breeReads(w: Awaited<ReturnType<typeof world>>, pageId: string): Promise<string> {
   const res = await api(w.bree, "GET", `/api/campaigns/${w.id}/pages/${pageId}`);
@@ -400,9 +403,9 @@ async function breeReads(w: Awaited<ReturnType<typeof world>>, pageId: string): 
 async function nothingHidden(w: Awaited<ReturnType<typeof world>>, pageId: string): Promise<void> {
   const real = w.mira.title;
   const read = await breeReads(w, pageId);
-  assert.ok(!read.includes(real) && !/dead/i.test(read), `Bree reads ${read}`);
+  assert.ok(!read.includes(real) && !saysDead(read), `Bree reads ${read}`);
   const stored = await storedText(pageId);
-  assert.ok(!stored.includes(real) && !/dead/i.test(stored), `the page stores ${stored}`);
+  assert.ok(!stored.includes(real) && !saysDead(stored), `the page stores ${stored}`);
 }
 
 /** The world with Mira Vell's alias set and her Status only the DMs read as Dead, through the routes. */
@@ -514,7 +517,7 @@ describe("names in text a DM's editor turns into words", () => {
       const copied = await clip(dm.page, "copy");
       assert.ok(copied.html.includes(`data-hoard-page="${w.mira.id}"`), copied.html);
       for (const held of [copied.html, copied.text]) {
-        assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !/dead/i.test(held), held);
+        assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !saysDead(held), held);
       }
       await trash(w);
       // To the end of the text by keys: a click on the line could land on the mention, which is a link, as long as the title.
@@ -559,7 +562,7 @@ describe("names in text a DM's editor turns into words", () => {
         return { html: dt.getData("text/html"), text: dt.getData("text/plain") };
       });
       assert.ok(copied.html.includes(`data-hoard-page="${w.mira.id}"`), copied.html);
-      for (const held of [copied.html, copied.text]) assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !/dead/i.test(held), held);
+      for (const held of [copied.html, copied.text]) assert.ok(held.includes(ALIAS) && !held.includes(w.mira.title) && !saysDead(held), held);
       assert.equal(copied.text, `Ask ${ALIAS} at dawn, by the harbor.`);
     } finally {
       await done(dm.context);
@@ -745,7 +748,7 @@ function holdsAlias(w: Awaited<ReturnType<typeof world>>, got: Clipped, what: st
   for (const held of [got.html, got.text]) {
     assert.ok(held.includes(ALIAS), `${what}: ${held}`);
     for (const part of [w.mira.title, "Mira", "Vel"]) assert.ok(!held.includes(part), `${what} holds ${part}: ${held}`);
-    assert.ok(!/dead/i.test(held), `${what}: ${held}`);
+    assert.ok(!saysDead(held), `${what}: ${held}`);
   }
 }
 
@@ -826,7 +829,7 @@ describe("a copy or a drag of a name drawn live", () => {
       const all = await copyAll(dm.page);
       assert.ok(all.prevented, "Select all");
       const text = textOfClass(all.html, "hoard-editor");
-      assert.ok(text.includes(`Ask ${ALIAS} at dawn.`) && !text.includes(real(w)) && !/dead/i.test(text), text);
+      assert.ok(text.includes(`Ask ${ALIAS} at dawn.`) && !text.includes(real(w)) && !saysDead(text), text);
     } finally {
       await done(dm.context);
     }
@@ -848,7 +851,7 @@ describe("a copy or a drag of a name drawn live", () => {
       await selectAll(into.page);
       const copied = await clip(into.page, "copy");
       assert.equal(copied.text, `Ask ${ALIAS} at dawn.`);
-      assert.ok(copied.html.includes(`>${ALIAS}</span>`) && !copied.html.includes(w.mira.title) && !/dead/i.test(copied.html), copied.html);
+      assert.ok(copied.html.includes(`>${ALIAS}</span>`) && !copied.html.includes(w.mira.title) && !saysDead(copied.html), copied.html);
       await savedNow(into.page);
       await waitFor("the paste stored", async () => (await storedText(notes.id)).includes(ALIAS) || null);
       await nothingHidden(w, notes.id);
