@@ -144,6 +144,7 @@ function rawOf(s: TestSocket): Socket {
 
 const TEXT = 0x1;
 const CONTINUATION = 0x0;
+const PING = 0x9;
 const PONG = 0xa;
 
 describe("received bytes", () => {
@@ -172,8 +173,9 @@ describe("received bytes", () => {
     const pong = frame(PONG, Buffer.alloc(125, 0x70));
     const pongs = Math.floor((RECEIVED_BYTES - 256 - first.length) / pong.length);
     rawOf(s).write(Buffer.concat([...Array.from({ length: 6 }, () => frame(TEXT, ping)), first, ...Array.from({ length: pongs }, () => pong)]));
-    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length === 6);
+    await until("a pong", () => s.messages.some((m) => m.t === "pong"));
     await quiet();
+    assert.equal(s.messages.filter((m) => m.t === "pong").length, 1, "the six pings were read, and answered one at a time: the five behind the first found its answer still waiting");
     assert.equal(s.ws.readyState, WebSocket.OPEN);
     assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account), "no whole message counts toward the bound");
     rawOf(s).write(Buffer.concat(Array.from({ length: 3 }, () => pong)));
@@ -301,6 +303,60 @@ describe("the heartbeat and shutdown", () => {
     await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
     const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
     assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: null }, "the server chose no code");
+  });
+
+  test("pongs that never echo the server's ping keep nothing alive, however many come", async () => {
+    const { campaign, dm } = await member();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${livePath(campaign)}`, { headers: { cookie: dm.cookie, origin: ORIGIN, "cf-connecting-ip": freshIp() }, autoPong: false });
+    ws.on("error", () => undefined);
+    await new Promise((resolve) => ws.once("open", resolve));
+    ws.send(JSON.stringify({ t: "hello", v: 1, session: dm.id, tab: randomUUID() }));
+    // Unasked pongs, and pongs with a payload of their own, several a ping: a peer that never reads could keep itself open with them.
+    const pongs = setInterval(() => {
+      ws.pong();
+      ws.pong(randomBytes(8));
+    }, PING_TEST_MS / 4);
+    try {
+      const code = await new Promise<number>((resolve) => ws.once("close", (c) => resolve(c)));
+      assert.equal(code, 1006, "cut off at the second ping, as one that answers nothing is");
+    } finally {
+      clearInterval(pongs);
+    }
+  });
+
+  test("a tab that only answers the server's pings, for more pings than 8 KiB of pongs, is never cut for their bytes", async () => {
+    const fast = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { pingMs: 5 } });
+    await fast.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      const { campaign, dm } = await member();
+      const s = await openSocket({ port: (fast.server.address() as AddressInfo).port, campaign, cookie: dm.cookie, headers: { "cf-connecting-ip": freshIp() } });
+      await s.hello(dm);
+      let pings = 0;
+      s.ws.on("ping", () => pings++);
+      // Each echo is 14 bytes on the wire, so 8 KiB of them is 586.
+      await until("700 pings answered", () => pings >= 700 || s.ws.readyState !== WebSocket.OPEN, 60_000);
+      assert.equal(s.ws.readyState, WebSocket.OPEN);
+      assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account));
+      s.ws.close();
+    } finally {
+      await fast.close();
+    }
+  });
+
+  test("the peer's own pings are answered one at a time, so a peer that pings and never reads holds one answer", async () => {
+    const { s, dm } = await opened();
+    await s.hello(dm);
+    let pongs = 0;
+    s.ws.on("pong", () => pongs++);
+    // Thirty pings in one write are read in one go, so every answer after the first finds it still waiting.
+    rawOf(s).write(Buffer.concat(Array.from({ length: 30 }, () => frame(PING, Buffer.from("tab")))));
+    await until("an answer", () => pongs > 0);
+    await quiet();
+    assert.equal(pongs, 1);
+    // Once it is written, the next ping is answered.
+    s.ws.ping(Buffer.from("again"));
+    await until("the next answer", () => pongs === 2);
+    s.ws.close();
   });
 
   test("a socket that answers stays open past many pings", async () => {

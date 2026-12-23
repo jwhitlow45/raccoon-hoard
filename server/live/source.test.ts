@@ -7,7 +7,7 @@ import { MESSAGE_CLASSES } from "./deliver.ts";
 
 /**
  * Only server/live/deliver.ts writes to a socket (docs/design/m5-coediting.md,
- * section 5.15, D-261222-153): any other `send(`, `.write(` or `.ping(` on a
+ * section 5.15, D-261222-153): any other `send(`, `.write(`, `.ping(` or `.pong(` on a
  * socket under server/ fails here, so no message can skip its class's
  * check. Tests and their fixtures are left out, since they play the
  * client's side.
@@ -16,8 +16,8 @@ import { MESSAGE_CLASSES } from "./deliver.ts";
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
 const DELIVER = path.join(SERVER, "live", "deliver.ts");
 
-/** A send, write or ping on anything named as a socket. */
-const WRITE = /\b(?:ws|socket|sockets?\[[^\]]*\]|websocket|client\.ws|o\.ws|s\.ws)\s*\??\.\s*(?:send|write|ping)\s*\(/gi;
+/** A send, write, ping or pong on anything named as a socket. */
+const WRITE = /\b(?:ws|socket|sockets?\[[^\]]*\]|websocket|client\.ws|o\.ws|s\.ws)\s*\??\.\s*(?:send|write|ping|pong)\s*\(/gi;
 
 function writes(text: string): string[] {
   return [...text.matchAll(WRITE)].map((m) => m[0]);
@@ -32,7 +32,7 @@ function sources(dir: string): string[] {
 }
 
 describe("the socket's one way out", () => {
-  test("no file under server/ but deliver.ts sends, writes or pings on a socket", () => {
+  test("no file under server/ but deliver.ts sends, writes, pings or pongs on a socket", () => {
     const files = sources(SERVER);
     assert.ok(files.includes(DELIVER), "the scan reaches deliver.ts");
     assert.ok(writes(readFileSync(DELIVER, "utf8")).length >= 2, "and finds its own sends there");
@@ -43,7 +43,7 @@ describe("the socket's one way out", () => {
   });
 
   test("the scan catches each way of writing to a socket, and not a reply or a file", () => {
-    for (const text of ["ws.send(x)", "s.ws.send(x)", "socket.write(chunk)", "socket?.write(b)", "websocket.ping()", "o.ws.ping()", "sockets[0].send('x')"]) assert.notDeepEqual(writes(text), [], text);
+    for (const text of ["ws.send(x)", "s.ws.send(x)", "socket.write(chunk)", "socket?.write(b)", "websocket.ping()", "o.ws.ping()", "ws.pong(data)", "sockets[0].send('x')"]) assert.notDeepEqual(writes(text), [], text);
     for (const text of ["reply.send(x)", "reply.code(403).send({ error })", "file.write(line)", "process.stdout.write(line)", "child.send(request)"]) assert.deepEqual(writes(text), [], text);
   });
 

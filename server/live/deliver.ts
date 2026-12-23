@@ -206,14 +206,14 @@ function bump(map: Map<string, number>, key: string, by: number): void {
  * socket is closing, or the message closed it, or the account it goes to,
  * `1013`.
  */
-export function deliver(o: Outlet, msg: SocketMessage, buffers: SendBuffers, log: OverloadLog): boolean {
+export function deliver(o: Outlet, msg: SocketMessage, buffers: SendBuffers, log: OverloadLog, written?: () => void): boolean {
   if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;
   const bytes = Buffer.from(JSON.stringify(msg), "utf8");
-  return queue(o, bytes, buffers, log);
+  return queue(o, bytes, buffers, log, written);
 }
 
 /** Queues one encoded message, after the shares and the server's cap. Exported for the tests of the counts alone. */
-export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: OverloadLog): boolean {
+export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: OverloadLog, written?: () => void): boolean {
   const size = bytes.length;
   for (let share = buffers.pastShare(o, size); share !== null; share = buffers.pastShare(o, size)) {
     // A share's largest holder above its floor pays, so one stalled reader loses its own socket and not the one being
@@ -230,7 +230,10 @@ export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: Overl
     if (victim === o) return false;
   }
   buffers.add(o, size);
-  o.ws.send(bytes, { binary: false }, () => buffers.written(o, size));
+  o.ws.send(bytes, { binary: false }, () => {
+    buffers.written(o, size);
+    written?.();
+  });
   return true;
 }
 
@@ -240,10 +243,17 @@ function overload(o: Outlet, buffers: SendBuffers): void {
   buffers.settle(o);
 }
 
-/** The protocol's ping, for the heartbeat. */
-export function ping(o: Outlet): void {
+/** The protocol's answer to the peer's own ping, echoing its payload. `written` is called once it is written, or the socket is gone. */
+export function pong(o: Outlet, data: Buffer, written: () => void): boolean {
+  if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;
+  o.ws.pong(data, undefined, () => written());
+  return true;
+}
+
+/** The protocol's ping, for the heartbeat, with the payload its pong must echo. */
+export function ping(o: Outlet, data: Buffer): void {
   if (o.closing || o.ws.readyState !== o.ws.OPEN) return;
-  o.ws.ping();
+  o.ws.ping(data);
 }
 
 /**

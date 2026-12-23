@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import fastifyWebsocket from "@fastify/websocket";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
@@ -16,7 +16,7 @@ import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import { RateGate, type Clock } from "./budgets.ts";
 import type { HttpConnections } from "./connections.ts";
-import { cut, deliver, ping, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
+import { cut, deliver, ping, pong, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
 import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
 
 /**
@@ -49,8 +49,8 @@ import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
  * `hello` within 10 seconds closes it `4002`, which the client retries.
  * `hello` names the session the tab holds, and another one than the
  * cookie's closes `4001`, and a version other than the server's `4005`.
- * The server pings every 30 seconds and ends a socket that did not answer
- * the last ping. A session that ends, a member who leaves or is removed,
+ * The server pings every 30 seconds with a payload of its own and ends a
+ * socket that did not echo the last one. A session that ends, a member who leaves or is removed,
  * and a campaign deleted close the socket `4001`, and shutdown closes every
  * socket `1012`. An overloaded or abusive socket is ended at once, logged
  * `1013` or `4008` (D-261223-109).
@@ -59,6 +59,11 @@ import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
  * commit 8f2aff5f790f, and the shutdown's close its `preClose`, written
  * for Hoard (D-261222-129). Message bodies are never logged (section 9).
  */
+
+/** The server's ping payload, random each ping. */
+const PING_BYTES = 8;
+/** A control frame from a client: 2 bytes of header and a 4-byte mask, its payload under 126 bytes. */
+const MASKED_CONTROL_HEADER_BYTES = 6;
 
 export type LiveOptions = {
   caps?: Partial<Caps>;
@@ -84,6 +89,11 @@ export class LiveSocket implements Outlet {
   /** The tab `hello` named. */
   tab: string | null = null;
   alive = true;
+  /** The payload of the server's last ping, which only its own pong echoes. */
+  pingData: Buffer | null = null;
+  /** An answer to the peer's own ping, or to its `ping` message, still waiting to be written: a second waits for none. */
+  pongOwed = false;
+  pongMessageOwed = false;
   queued = 0;
   settled = false;
   closing = false;
@@ -303,7 +313,12 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // network read it came in, so a message may come in one fragment only,
     // and a frame in at most 64 reads. The byte bound in `open` is the
     // first line, these the second (D-261223-103).
-    options: { maxPayload: MAX_FRAME_BYTES, maxFragments: 1, maxBufferedChunks: 64, perMessageDeflate: false },
+    //
+    // The received bytes are judged as ws reads each network read, so its
+    // messages and pongs must come in the same call (`allowSynchronousEvents`,
+    // pinned against a change of ws's default). It answers no ping itself
+    // (`autoPong`): the socket answers one at a time.
+    options: { maxPayload: MAX_FRAME_BYTES, maxFragments: 1, maxBufferedChunks: 64, perMessageDeflate: false, allowSynchronousEvents: true, autoPong: false },
     errorHandler(error, socket, request) {
       request.log.warn({ err: error }, "websocket error");
       // ws closes a socket itself for a frame it refuses, `1009` past the
@@ -454,7 +469,13 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     const control = () => {
       if (!s.closing && s.frames.accept(now()) === "abuse") abuse("frames");
     };
-    ws.on("ping", control);
+    // A peer's own ping is answered once its last answer is written, so a
+    // peer that pings and never reads holds one pong, not one a ping.
+    ws.on("ping", (data: Buffer) => {
+      control();
+      if (s.pongOwed) return;
+      s.pongOwed = pong(s, data, () => (s.pongOwed = false));
+    });
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
       try {
@@ -486,16 +507,25 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         const other = s.other.accept(now());
         if (other === "abuse") return abuse("other");
         if (other === "drop") return;
-        deliver(s, { t: "pong" }, buffers, log);
+        // One `pong` waits at a time, for the same reason as a protocol ping's answer.
+        if (s.pongMessageOwed) return;
+        s.pongMessageOwed = deliver(s, { t: "pong" }, buffers, log, () => (s.pongMessageOwed = false));
       } catch (err) {
         log.error({ err, ...ids() }, "live message failed");
         close(CLOSE.internal, "internal error");
       }
     });
 
-    ws.on("pong", () => {
-      s.alive = true;
+    // Only the pong that echoes the server's own last ping keeps the socket,
+    // as a browser's does by the protocol, so a peer that never reads cannot
+    // keep itself alive with pongs of its own (M5A1-FABLE-26). That pong's
+    // bytes come off the received count, at most one a ping, so a tab that
+    // only answers pings for hours is never cut for them (M5A1-FABLE-19).
+    ws.on("pong", (data: Buffer) => {
       control();
+      if (s.alive || s.pingData === null || !data.equals(s.pingData)) return;
+      s.alive = true;
+      received = Math.max(0, received - (MASKED_CONTROL_HEADER_BYTES + data.length));
     });
 
     // `code` is what the connection reported, `1006` for one ended at once,
@@ -527,7 +557,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         return;
       }
       s.alive = false;
-      ping(s);
+      s.pingData = randomBytes(PING_BYTES);
+      ping(s, s.pingData);
       later(pingMs, heartbeat);
     };
     later(pingMs, heartbeat);
