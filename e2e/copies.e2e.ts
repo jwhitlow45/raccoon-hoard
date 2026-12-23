@@ -454,18 +454,28 @@ describe("unsaved edits kept on the device", () => {
       await page.reload();
       await page.getByText(words).waitFor();
       await editorOf(page).getByText("Before the change.").waitFor();
-      // It asks first, and Cancel keeps the copy and gives the focus back to the button.
-      await page.getByRole("button", { name: "Discard my changes" }).tap();
+      // It asks first, under the line, whose buttons stay where they were, so Copy my text is never where the red one opens
+      // and a second tap in the same place only puts the question away. Cancel keeps the copy and gives the focus back.
+      const [copyMine, discard] = [page.getByRole("button", { name: "Copy my text" }), page.getByRole("button", { name: "Discard my changes" }).first()];
+      const places = () => Promise.all([copyMine.boundingBox(), discard.boundingBox()]);
+      const before = await places();
+      await discard.tap();
       const step = page.getByRole("group", { name: "Discard your changes to this page? They can't come back." });
       await step.waitFor();
       assert.equal(await focusedText(page), "Discard your changes to this page? They can't come back.", "the question has the focus");
-      await step.getByRole("button", { name: "Copy my text" }).waitFor();
+      assert.deepEqual(await places(), before, "nothing moved");
+      const asks = await step.boundingBox();
+      assert.ok(asks && before[0] && before[1] && asks.y >= Math.max(before[0].y + before[0].height, before[1].y + before[1].height), "the question stands under both");
       await layoutOk(page, PHONE, "read-only-discard");
+      await discard.tap();
+      await step.waitFor({ state: "detached" });
+      assert.ok(await copyHolds(page, "Before the change."), "a second tap in the same place discards nothing");
+      await discard.tap();
       await step.getByRole("button", { name: "Cancel" }).tap();
       await step.waitFor({ state: "detached" });
       assert.equal(await focusedText(page), "Discard my changes");
       assert.ok(await copyHolds(page, "Before the change."), "Cancel keeps it");
-      await page.getByRole("button", { name: "Discard my changes" }).tap();
+      await discard.tap();
       await step.getByRole("button", { name: "Discard my changes" }).tap();
       await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
       await waitFor("the stored page", async () => (await editorOf(page).getByText("Before the change.").count()) === 0 || null);
@@ -1008,9 +1018,9 @@ describe("unsaved edits kept on the device", () => {
       const step = again.getByRole("group", { name: question });
       await step.waitFor();
       assert.equal(await focusedText(again), question);
-      await step.getByRole("button", { name: "Copy my text" }).waitFor();
+      await again.getByRole("button", { name: "Copy my text" }).waitFor();
       await step.getByRole("button", { name: "Cancel" }).tap();
-      await again.getByText(words).waitFor();
+      await step.waitFor({ state: "detached" });
       assert.equal(await focusedText(again), "Discard");
       assert.equal((await kept(again)).copies.length, 1, "Cancel keeps it");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();

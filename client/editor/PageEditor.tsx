@@ -296,8 +296,6 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   known.current = Math.max(known.current, revisionOf(current.page));
   const [mode, setMode] = useState<Mode>(canEdit ? "taking" : "read");
   const [session, setSession] = useState<PageSession | null>(null);
-  const [confirming, setConfirming] = useState<"use_newer" | "discard" | null>(null);
-  const discardAsker = useAsker();
   const lockRef = useRef<Held | null>(null);
   const sessionRef = useRef<PageSession | null>(null);
   sessionRef.current = session;
@@ -820,7 +818,6 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const held = lockRef.current;
     const account = accountId();
     if (!held || account === null) return;
-    setConfirming(null);
     setMode("asking");
     const { got } = await fencedAsk(held.here, () => held.lock.editHere(), (handoff) => (handoff.result === "granted" ? handoff.hold : null));
     if (!held.here.holds()) return;
@@ -834,7 +831,6 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const held = lockRef.current;
     const account = accountId();
     if (!held || account === null) return;
-    setConfirming(null);
     const { got } = await fencedAsk(held.here, () => held.lock.steal(), (acquisition) => acquisition);
     if (got === null) return;
     // Nothing unsaved of this page in this tab goes either: no deletion, and no save whose answer was lost.
@@ -864,28 +860,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       <Line actions={<Button onClick={() => void editHere()} aria-busy={mode === "asking" || undefined} disabled={mode === "asking"}>{EDITOR_WORDS.editHere}</Button>}>{words}</Line>
     );
   } else if (mode === "refused") {
-    notice =
-      confirming === "discard" ? (
-        <AskLine
-          question={EDITOR_WORDS.discardStep}
-          act={EDITOR_WORDS.editHereAnyway}
-          onAct={() => void discardAndEditHere()}
-          onCancel={() => {
-            discardAsker.back();
-            setConfirming(null);
-          }}
-        />
-      ) : (
-        <Line
-          far={
-            <Button ref={discardAsker.ref} kind="remove" sign="trash-2" onClick={() => setConfirming("discard")}>
-              {EDITOR_WORDS.discardAndEditHere}
-            </Button>
-          }
-        >
-          {EDITOR_WORDS.couldNotHandOver}
-        </Line>
-      );
+    notice = (
+      <Line key="refused" removes={{ word: EDITOR_WORDS.discardAndEditHere, question: EDITOR_WORDS.discardStep, act: EDITOR_WORDS.editHereAnyway, onAct: () => void discardAndEditHere() }}>
+        {EDITOR_WORDS.couldNotHandOver}
+      </Line>
+    );
   }
 
   // What a page shown read only shows. Words typed here that nobody stored come first: while the editor is stopped over
@@ -930,10 +909,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       stoppedKept={stoppedKept}
       discardMine={(stopped?.kind === "refused" && stopped.code === "read_only") || readOnly === "read_only" ? () => void discardMine() : null}
       trashRestore={trashRestore}
-      confirming={confirming === "use_newer"}
-      setConfirming={(on) => setConfirming(on ? "use_newer" : null)}
       useNewer={() => {
-        setConfirming(null);
         // The person deleted their changes: the copy forgets them on the device at once, before the newer page loads,
         // while this tab still holds the page (M3D-ASTRA-17).
         void copyRef.current?.forgetBody();
@@ -1041,68 +1017,81 @@ const MOVED_ON = ["campaign_archived", "read_only", "not_found", "page_in_trash"
 const noSubscribe = () => () => undefined;
 const noView = (): SessionView | null => null;
 
-/** A line above the body, with what can be done about it. */
-function Line({ children, actions, far, tone = "warning" }: { children: ReactNode; actions?: ReactNode; far?: ReactNode; tone?: "warning" | "quiet" }) {
+/** What a line's red button takes away for good: its words, what it asks first, and the words and the act of the button that does it. */
+type Removes = { word: string; question: string; act: string; onAct: () => void };
+
+/**
+ * A line above the body, with what can be done about it. The step its red
+ * button opens stands under them and moves none of them, so **Copy my
+ * text** stays in reach while it asks, and no second tap lands on the
+ * button that acts.
+ */
+function Line({ children, actions, removes = null, tone = "warning" }: { children: ReactNode; actions?: ReactNode; removes?: Removes | null; tone?: "warning" | "quiet" }) {
+  const [asking, setAsking] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setAsking(false);
+    opener.current?.focus({ preventScroll: true });
+  };
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
-      <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{children}</p>
-      {(actions || far) && (
-        // What takes something away needs the whole width to stand away from the rest.
-        <div style={{ flex: far ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
-          <Foot far={far}>{actions}</Foot>
-        </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
+      <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between }}>
+        <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{children}</p>
+        {(actions || removes) && (
+          // What takes something away needs the whole width to stand away from the rest.
+          <div style={{ flex: removes ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
+            <Foot
+              far={
+                removes && (
+                  <Button ref={opener} kind="remove" sign="trash-2" aria-expanded={asking} onClick={() => setAsking(!asking)}>
+                    {removes.word}
+                  </Button>
+                )
+              }
+            >
+              {actions}
+            </Foot>
+          </div>
+        )}
+      </div>
+      {asking && removes !== null && (
+        <AskStep
+          question={removes.question}
+          act={removes.act}
+          onAct={() => {
+            close();
+            removes.onAct();
+          }}
+          onCancel={close}
+        />
       )}
     </div>
   );
 }
 
-/**
- * The step before something goes for good, in the line's place: a question,
- * the red button that acts, and **Cancel**. The question takes the focus,
- * which the button that asked had, so a keyboard and a screen reader go on
- * from it. `also` keeps the line's harmless button in reach, as **Copy my
- * text**, where the button that asked stood, and `said` is what it did.
- */
-function AskLine({ question, act, onAct, onCancel, also, said = null }: { question: string; act: string; onAct: () => void; onCancel: () => void; also?: ReactNode; said?: string | null }) {
+/** The step before something goes for good. Its question takes the focus, which the button that asked had, so a keyboard and a screen reader go on from it. */
+function AskStep({ question, act, onAct, onCancel }: { question: string; act: string; onAct: () => void; onCancel: () => void }) {
   const id = useId();
   const words = useRef<HTMLParagraphElement>(null);
   useEffect(() => words.current?.focus({ preventScroll: true }), []);
   return (
-    <div role="group" aria-labelledby={id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
-      <p ref={words} tabIndex={-1} style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere", outline: "none" }}>
-        <span id={id}>{question}</span> <span role="status">{said}</span>
+    <div role="group" aria-labelledby={id} style={{ display: "flex", flexDirection: "column", gap: gap.between, paddingTop: gap.between, borderTop: `1px solid ${color.border}` }}>
+      <p ref={words} id={id} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere", outline: "none" }}>
+        {question}
       </p>
-      <div style={{ flex: also ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
-        <Foot
-          far={also}
-          leave={
-            <Button kind="leave" onClick={onCancel}>
-              Cancel
-            </Button>
-          }
-        >
-          <Button kind="remove" armed sign="trash-2" onClick={onAct}>
-            {act}
+      <Foot
+        leave={
+          <Button kind="leave" onClick={onCancel}>
+            Cancel
           </Button>
-        </Foot>
-      </div>
+        }
+      >
+        <Button kind="remove" armed sign="trash-2" onClick={onAct}>
+          {act}
+        </Button>
+      </Foot>
     </div>
   );
-}
-
-/** The focus back on the button that asked, once **Cancel** took its step away: `ref` for that button, and `back` as **Cancel** is pressed. */
-function useAsker(): { ref: (el: HTMLButtonElement | null) => void; back: () => void } {
-  const due = useRef(false);
-  return {
-    ref: (el) => {
-      if (el === null || !due.current) return;
-      due.current = false;
-      el.focus({ preventScroll: true });
-    },
-    back: () => {
-      due.current = true;
-    },
-  };
 }
 
 /** Opens a page in the app from one of its links, at the top as the app's own links do. */
@@ -1149,8 +1138,6 @@ function EditorSurface({
   stoppedKept,
   discardMine,
   trashRestore,
-  confirming,
-  setConfirming,
   useNewer,
   onEditor,
   pageId,
@@ -1184,8 +1171,6 @@ function EditorSurface({
   discardMine: (() => void) | null;
   /** **Restore page** and who moved the page to the trash, for a page moved there while it was written, or null. */
   trashRestore: { run: () => void; busy: boolean; by: string | null } | null;
-  confirming: boolean;
-  setConfirming: (on: boolean) => void;
   useNewer: () => void;
   /** Tells the page which editor shows the body, once it exists, and when it goes. */
   onEditor: (editor: Editor | null) => void;
@@ -1193,13 +1178,6 @@ function EditorSurface({
   pageId: string;
 }) {
   const slash = useMemo(() => new SlashStore(), []);
-  // **Discard my changes** opened its step, and which buttons get the focus back from a step's **Cancel**.
-  const [discarding, setDiscarding] = useState(false);
-  const mineAsker = useAsker();
-  const newerAsker = useAsker();
-  useEffect(() => {
-    if (discardMine === null) setDiscarding(false);
-  }, [discardMine === null]);
   const mentionMenu = useMemo(() => new MentionMenuStore(), []);
   const linksRef = useRef(links);
   linksRef.current = links;
@@ -1498,12 +1476,7 @@ function EditorSurface({
   const onDevice = view !== null ? view.copy !== "unkept" : stoppedKept;
   const note = view?.bytes != null && halt?.kind !== "too_big" ? sizeNote(view.bytes) : null;
   const copyMine = <Button onClick={() => void copyText(editor).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
-  const discard =
-    discardMine === null ? null : (
-      <Button ref={mineAsker.ref} kind="remove" sign="trash-2" onClick={() => setDiscarding(true)}>
-        {EDITOR_WORDS.discardMine}
-      </Button>
-    );
+  const discard: Removes | null = discardMine === null ? null : { word: EDITOR_WORDS.discardMine, question: EDITOR_WORDS.discardMineStep, act: EDITOR_WORDS.discardMine, onAct: discardMine };
   const restorePage =
     trashRestore === null ? null : (
       <Button kind="main" aria-busy={trashRestore.busy || undefined} onClick={trashRestore.run}>
@@ -1512,46 +1485,16 @@ function EditorSurface({
     );
 
   let haltLine: ReactNode = null;
-  if (discarding && discardMine !== null) {
+  if (halt?.kind === "conflict") {
     haltLine = (
-      <AskLine
-        question={EDITOR_WORDS.discardMineStep}
-        said={copied ? EDITOR_WORDS.copied : null}
-        also={copyMine}
-        act={EDITOR_WORDS.discardMine}
-        onAct={() => {
-          setDiscarding(false);
-          discardMine();
-        }}
-        onCancel={() => {
-          mineAsker.back();
-          setDiscarding(false);
-        }}
-      />
-    );
-  } else if (halt?.kind === "conflict") {
-    haltLine = confirming ? (
-      <AskLine
-        question={EDITOR_WORDS.useNewerStep}
-        act={EDITOR_WORDS.deleteMine}
-        onAct={useNewer}
-        onCancel={() => {
-          newerAsker.back();
-          setConfirming(false);
-        }}
-      />
-    ) : (
       <Line
+        key="conflict"
         actions={
           <Button kind="main" onClick={() => session?.keepMine()}>
             {EDITOR_WORDS.keepMine}
           </Button>
         }
-        far={
-          <Button ref={newerAsker.ref} kind="remove" sign="trash-2" onClick={() => setConfirming(true)}>
-            {EDITOR_WORDS.useNewer}
-          </Button>
-        }
+        removes={{ word: EDITOR_WORDS.useNewer, question: EDITOR_WORDS.useNewerStep, act: EDITOR_WORDS.deleteMine, onAct: useNewer }}
       >
         {haltWords(halt, onDevice)}
       </Line>
@@ -1568,7 +1511,7 @@ function EditorSurface({
             {copyMine}
           </>
         }
-        far={halt.kind === "refused" && halt.code === "read_only" && onDevice ? discard : undefined}
+        removes={halt.kind === "refused" && halt.code === "read_only" && onDevice ? discard : null}
       >
         {copied ? `${words} ${EDITOR_WORDS.copied}` : words}
       </Line>
@@ -1592,7 +1535,7 @@ function EditorSurface({
             {copyMine}
           </>
         }
-        far={discard}
+        removes={discard}
       >
         {copied ? `${copyLine} ${EDITOR_WORDS.copied}` : copyLine}
       </Line>
@@ -1659,8 +1602,6 @@ function EditorSurface({
 /** A field value the page's type no longer has, kept on this device, with **Copy my text** and **Discard** (Appendix G). */
 function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; drop: ((key: string) => void) | null }) {
   const [copied, setCopied] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const asker = useAsker();
   // A refused clear has no text to copy, only **Discard** (M3D-ASTRA-20).
   const cleared = field.value === null;
   // An Other name kept apart to add again (`keptNames()`), said by its name.
@@ -1670,32 +1611,8 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
       ? keptTitleWords(field.value, field.why)
       : keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled);
   const copy = !cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
-  if (asking && drop !== null) {
-    return (
-      <AskLine
-        question={EDITOR_WORDS.discardKeptStep(field.label)}
-        said={copied ? EDITOR_WORDS.copied : null}
-        also={copy}
-        act={EDITOR_WORDS.discard}
-        onAct={() => drop(field.key)}
-        onCancel={() => {
-          asker.back();
-          setAsking(false);
-        }}
-      />
-    );
-  }
   return (
-    <Line
-      actions={copy}
-      far={
-        drop !== null && (
-          <Button ref={asker.ref} kind="remove" sign="trash-2" onClick={() => setAsking(true)}>
-            {EDITOR_WORDS.discard}
-          </Button>
-        )
-      }
-    >
+    <Line actions={copy} removes={drop === null ? null : { word: EDITOR_WORDS.discard, question: EDITOR_WORDS.discardKeptStep(field.label), act: EDITOR_WORDS.discard, onAct: () => drop(field.key) }}>
       {copied ? `${words} ${EDITOR_WORDS.copied}` : words}
     </Line>
   );
