@@ -103,8 +103,14 @@ const MIB = 1024 * 1024;
  * 14.125 MiB one account can reach, its own floor included, so a stalled reader
  * meets its own share before the server's cap reaches anyone else
  * (D-261223-116).
+ *
+ * `perMessage` is counted with each queued message's own bytes, added and
+ * taken off alike: what a message holds beyond them while it waits for a
+ * peer that stopped reading, its frame's header, its write request and its
+ * callback. Without it a stream of small messages held about 40 times what
+ * was counted (M5A1-OPUS-17, D-261223-121).
  */
-export const SEND_BUFFER = { socket: 8 * MIB, session: 10 * MIB, address: 12 * MIB, server: 64 * MIB, floor: 128 * 1024 } as const;
+export const SEND_BUFFER = { socket: 8 * MIB, session: 10 * MIB, address: 12 * MIB, server: 64 * MIB, floor: 128 * 1024, perMessage: 512 } as const;
 
 /** How long a closing socket may take to answer before it is cut off, so a stalled peer never holds its queued bytes. */
 export const CLOSE_GRACE_MS = 2_000;

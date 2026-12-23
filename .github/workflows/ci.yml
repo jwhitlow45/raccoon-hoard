@@ -354,10 +354,12 @@ jobs:
   # swap, as a server runs. scripts/liveMemory/server.ts boots the real app
   # there, and scripts/liveMemory/drive.ts, in a second container of the
   # same image, opens 400 sockets, stops reading on them, holds the HTTP
-  # cap open and fills the heap's rows with the dense and the text shapes.
-  # It fails unless peak heap stays at or under 85 percent of the old
-  # space's 704 MiB and the container's memory the kernel cannot reclaim
-  # within 995.5 MiB, and the run's page shows every number. Never run it on
+  # cap open and fills the heap's rows with the dense and the text shapes,
+  # and the queued bytes once more with the smallest message. It fails
+  # unless peak heap stays at or under 85 percent of the old space's 704
+  # MiB, the container's memory the kernel cannot reclaim within 1,023.6
+  # MiB and the small messages within what they were counted, and the
+  # run's page shows every number. Never run it on
   # a laptop whose Docker shares a small VM with other containers.
   memory:
     runs-on: ubuntu-24.04

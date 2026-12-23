@@ -18,7 +18,7 @@ import { loadConfig } from "#server/config.ts";
 import { getPool, startDatabase } from "#server/db.ts";
 import { Decoder } from "#server/images/decode.ts";
 import { CGROUP_DIR, residentGate, unreclaimable } from "#server/images/gate.ts";
-import { queue, type Outlet } from "#server/live/deliver.ts";
+import { deliver, queue, type Outlet } from "#server/live/deliver.ts";
 import { liveOf } from "#server/live/socket.ts";
 import { body, build, decode, denseAtBound, densestDmPage, type Built } from "./shapes.ts";
 
@@ -267,13 +267,15 @@ async function seed(count: number): Promise<Array<{ session: string; token: stri
  * its account's floor, 128 KiB still waiting in the process once the
  * kernel's buffers for it are full, then three sockets filling all that
  * is kept above the floors, 64 MiB counted in all. Each relay is 16 KiB,
- * sent as a frame with a 4-byte header.
+ * sent as a frame with a 4-byte header, and counted with the fixed cost
+ * of a queued message.
  */
 async function queueOutbound(): Promise<Record<string, unknown>> {
   const live = liveOf(app);
   const sockets = [...live.sockets];
   const relay = Buffer.alloc(16 * KIB, 0x61);
   const frame = relay.length + 4;
+  const counted = relay.length + SEND_BUFFER.perMessage;
   const log = { warn: (f: Record<string, unknown>, m: string) => console.log(JSON.stringify({ ...f, msg: m })) };
   const sent = new Map<Outlet, number>();
   const send = (s: Outlet) => {
@@ -283,7 +285,7 @@ async function queueOutbound(): Promise<Record<string, unknown>> {
   for (let round = 0; round < 50; round++) {
     let added = 0;
     for (const s of sockets) {
-      while (s.queued + relay.length <= SEND_BUFFER.floor) {
+      while (s.queued + counted <= SEND_BUFFER.floor) {
         send(s);
         added++;
       }
@@ -292,7 +294,7 @@ async function queueOutbound(): Promise<Record<string, unknown>> {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const deep = sockets.slice(0, 3);
-  for (let i = 0; live.buffers.aboveFloors + relay.length <= live.buffers.aboveFloorCap && i < 10_000; i++) send(deep[i % deep.length]!);
+  for (let i = 0; live.buffers.aboveFloors + counted <= live.buffers.aboveFloorCap && i < 10_000; i++) send(deep[i % deep.length]!);
   await new Promise((resolve) => setTimeout(resolve, 2_000));
   // What left the process for each socket and is not in ws's buffer waits in the kernel, at either end of the connection.
   const inKernel = sockets.map((s) => (sent.get(s) ?? 0) - s.ws.bufferedAmount);
@@ -307,6 +309,59 @@ async function queueOutbound(): Promise<Record<string, unknown>> {
     kernel: deep.map((s) => ({ sent: sent.get(s) ?? 0, waiting: s.ws.bufferedAmount, inKernel: (sent.get(s) ?? 0) - s.ws.bufferedAmount })),
     tcp_wmem: wmem.trim(),
     tcp_rmem: rmem.trim(),
+  };
+}
+
+/**
+ * The same cap reached with the smallest message, a 12-byte `pong`, so
+ * the fixed cost counted with each queued message is checked against what
+ * it holds (M5A1-OPUS-17, D-261223-121). Every peer has stopped reading.
+ * Each socket's kernel buffers are filled first with 16 KiB relays, so
+ * what follows stays in the process, then pongs top each socket up to its
+ * account's floor, and three sockets fill what is kept above the floors.
+ * It answers what the pongs hold after a collection, heap and buffers
+ * outside it, beside what they were counted.
+ */
+async function queueSmall(): Promise<Record<string, unknown>> {
+  const live = liveOf(app);
+  const sockets = [...live.sockets];
+  const relay = Buffer.alloc(16 * KIB, 0x61);
+  const log = { warn: (f: Record<string, unknown>, m: string) => console.log(JSON.stringify({ ...f, msg: m })) };
+  // A relay that stays counted is one the kernel could not take whole: that socket's buffers are full.
+  for (let round = 0; round < 50; round++) {
+    const open = sockets.filter((s) => s.queued === 0 && !s.settled);
+    if (open.length === 0) break;
+    for (const s of open) queue(s, Buffer.from(relay), live.buffers, log);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const usage = () => {
+    gc();
+    gc();
+    const m = process.memoryUsage();
+    return m.heapUsed + m.external;
+  };
+  const before = usage();
+  const countedBefore = live.buffers.total;
+  const each = Buffer.byteLength(JSON.stringify({ t: "pong" })) + SEND_BUFFER.perMessage;
+  let messages = 0;
+  const send = (s: Outlet) => {
+    if (deliver(s, { t: "pong" }, live.buffers, log)) messages++;
+  };
+  for (const s of sockets) while (!s.closing && s.queued + each <= SEND_BUFFER.floor) send(s);
+  const deep = sockets.slice(0, 3);
+  for (let i = 0; live.buffers.aboveFloors + each <= live.buffers.aboveFloorCap && i < 1_000_000; i++) send(deep[i % deep.length]!);
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const held = usage() - before;
+  const counted = live.buffers.total - countedBefore;
+  return {
+    messages,
+    countedBytes: counted,
+    heldBytes: held,
+    countedPerMessage: each,
+    heldPerMessage: messages === 0 ? 0 : Math.round(held / messages),
+    total: live.buffers.total,
+    closedForOverload: sockets.filter((s) => s.settled).length,
   };
 }
 
@@ -442,6 +497,7 @@ const handlers: Record<string, (body: Record<string, unknown>) => Promise<unknow
   "/prepare": async (b) => prepare(b.variant === "text" ? "text" : "dense"),
   "/seed": async (b) => seed(Number(b.count ?? 0)),
   "/queue": async () => queueOutbound(),
+  "/queue-small": async () => queueSmall(),
   "/fill": async (b) => fill(b.variant === "text" ? "text" : "dense"),
   "/release": async () => {
     ballast = [];

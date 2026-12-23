@@ -13,7 +13,8 @@ import { CLOSE, LIVE_VERSION, livePath, MAX_FRAME_BYTES, RECEIVED_BYTES, SOCKET_
  * refused, stops reading on every socket while the server queues bytes to
  * them, holds the HTTP cap's 64 connections open with 9 of them slow
  * readers, and fills the heap's rows with the dense shapes, then with the
- * text shapes. Last, every socket holds the most received bytes it can
+ * text shapes. It fills the same queued bytes with the smallest message
+ * and checks they hold no more than they were counted. Last, every socket holds the most received bytes it can
  * short of its bound, a network read of whole messages that ends in a
  * message's first fragment, then pongs. It prints its numbers as JSON,
  * writes a summary for the CI run's page, and exits 1 when a gate fails.
@@ -318,6 +319,24 @@ try {
     }
     gate(drained.queued === 0, `${variant}: ${mib(drained.queued)} MiB still queued after the peers read again`);
   }
+  // The same cap in pongs, each 12 bytes and the fixed cost of a queued message (D-261223-121): what they hold after a
+  // collection stays within what they were counted, or the shares would let a stream of small messages fill the memory.
+  {
+    for (const s of sockets) s.ws.pause();
+    const small = await control<{ messages: number; countedBytes: number; heldBytes: number; countedPerMessage: number; heldPerMessage: number; total: number; closedForOverload: number }>("/queue-small");
+    for (const s of sockets) s.ws.resume();
+    let drained = await stats();
+    for (let i = 0; i < 100 && drained.queued > 0; i++) {
+      await wait(200);
+      drained = await stats();
+    }
+    rounds.small = { messages: small.messages, countedPerMessage: small.countedPerMessage, heldPerMessage: small.heldPerMessage, countedMiB: mib(small.countedBytes), heldMiB: mib(small.heldBytes), queuedMiB: mib(small.total), closedForOverload: small.closedForOverload, drainedQueuedMiB: mib(drained.queued) };
+    if (FULL) {
+      gate(small.total >= 63 * MIB && small.closedForOverload === 0, `small: ${mib(small.total)} MiB queued with ${small.closedForOverload} sockets closed for it, not the cap's 64 MiB with none`);
+      gate(small.heldBytes <= small.countedBytes, `small: a queued pong held ${small.heldPerMessage} bytes, past the ${small.countedPerMessage} counted`);
+    }
+    gate(drained.queued === 0, `small: ${mib(drained.queued)} MiB still queued after the peers read again`);
+  }
   report.rounds = rounds;
   report.kernel = kernelChecked;
 
@@ -382,6 +401,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `| A socket | ${JSON.stringify(report.aSocket)} | |`,
     `| Upgrade | ${JSON.stringify(report.upgrade)} | |`,
     `| Received bytes held, every socket at its bound | ${JSON.stringify(report.received)} | ${mib(RECEIVED_GATE)} MiB |`,
+    `| A queued pong, held and counted | ${JSON.stringify((report.rounds as { small?: unknown } | undefined)?.small)} | held within counted |`,
     `| Two large decodes in a row | ${JSON.stringify((report.files as { large?: unknown } | undefined)?.large)} | neither refused |`,
     "",
     "<details><summary>Every number</summary>",

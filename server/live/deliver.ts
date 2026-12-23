@@ -23,10 +23,11 @@ import type { ServerMessage } from "#shared/live/messages.ts";
  *
  * Each message is encoded from its socket's own view to a buffer outside
  * the heap, and counted against the send buffer's shares before it is
- * queued (section 7, The send buffer, D-261222-43, D-261222-182): 8 MiB a
- * socket, 10 MiB a session, 12 MiB an address and 64 MiB across the
- * server, of which every account holding floors keeps 128 KiB free up
- * front. Past a socket's, session's or address's share, the socket holding
+ * queued, its bytes and the fixed cost each queued message holds beside
+ * them (section 7, The send buffer, D-261222-43, D-261222-182,
+ * D-261223-121): 8 MiB a socket, 10 MiB a session, 12 MiB an address and
+ * 64 MiB across the server, of which every account holding floors keeps
+ * 128 KiB free up front. Past a socket's, session's or address's share, the socket holding
  * the most inside that share closes `1013`, never one whose account is
  * inside its floor, and the one being sent to only when no other can
  * (D-261223-116). At the server's cap the socket of the account furthest
@@ -64,7 +65,7 @@ export type Outlet = {
 /** Which share a message would pass. */
 export type Share = "socket" | "session" | "address";
 
-export type SendLimits = { socket: number; session: number; address: number; server: number; floor: number; floorAccounts: number };
+export type SendLimits = { socket: number; session: number; address: number; server: number; floor: number; perMessage: number; floorAccounts: number };
 
 export type OverloadLog = { warn(fields: Record<string, unknown>, msg: string): void };
 
@@ -214,7 +215,7 @@ export function deliver(o: Outlet, msg: SocketMessage, buffers: SendBuffers, log
 
 /** Queues one encoded message, after the shares and the server's cap. Exported for the tests of the counts alone. */
 export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: OverloadLog, written?: () => void): boolean {
-  const size = bytes.length;
+  const size = bytes.length + buffers.limits.perMessage;
   for (let share = buffers.pastShare(o, size); share !== null; share = buffers.pastShare(o, size)) {
     // A share's largest holder above its floor pays, so one stalled reader loses its own socket and not the one being
     // sent to. A message past a share alone, or with nothing in it to free, closes its own socket.

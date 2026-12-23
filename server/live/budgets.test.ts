@@ -215,7 +215,7 @@ describe("the send buffer", () => {
   });
 
   test("a message past the socket's share ends that socket at once, logged 1013, its bytes out of the counts", () => {
-    const buffers = new SendBuffers({ server: 1024 * MIB });
+    const buffers = new SendBuffers({ server: 1024 * MIB, perMessage: 0 });
     const o = outlet("a");
     for (let i = 0; i < 8; i++) assert.ok(queue(o, Buffer.alloc(MIB), buffers, quiet), `MiB ${i}`);
     assert.equal(queue(o, Buffer.alloc(1), buffers, quiet), false);
@@ -226,7 +226,7 @@ describe("the send buffer", () => {
   });
 
   test("past the session's or the address's share the largest holder inside it closes, not the socket being sent to", () => {
-    const session = new SendBuffers({ server: 1024 * MIB });
+    const session = new SendBuffers({ server: 1024 * MIB, perMessage: 0 });
     const big = outlet("a", "s", "x1");
     const sender = outlet("a", "s", "x2");
     assert.ok(queue(big, Buffer.alloc(6 * MIB), session, quiet));
@@ -235,7 +235,7 @@ describe("the send buffer", () => {
     assert.ok(overloaded(big) && !sender.closing);
     assert.equal(sender.queued, 5 * MIB);
 
-    const address = new SendBuffers({ server: 1024 * MIB });
+    const address = new SendBuffers({ server: 1024 * MIB, perMessage: 0 });
     const [first, second, third] = [outlet("a", "s1", "x"), outlet("b", "s2", "x"), outlet("c", "s3", "x")];
     assert.ok(queue(first, Buffer.alloc(5 * MIB), address, quiet));
     assert.ok(queue(second, Buffer.alloc(4 * MIB), address, quiet));
@@ -245,7 +245,7 @@ describe("the send buffer", () => {
   });
 
   test("past a share, a socket whose account is inside its floor never closes, even holding the most", () => {
-    const buffers = new SendBuffers({ address: MIB, server: 1024 * MIB });
+    const buffers = new SendBuffers({ address: MIB, server: 1024 * MIB, perMessage: 0 });
     const inside = outlet("p", "ps", "x");
     const many = Array.from({ length: 8 }, (_, i) => outlet("q", `qs${i}`, "x"));
     assert.ok(queue(inside, Buffer.alloc(120 * KIB), buffers, quiet));
@@ -256,7 +256,7 @@ describe("the send buffer", () => {
   });
 
   test("a message past a share alone, with nothing inside it to free, closes its own socket", () => {
-    const buffers = new SendBuffers({ server: 1024 * MIB });
+    const buffers = new SendBuffers({ server: 1024 * MIB, perMessage: 0 });
     const o = outlet("a");
     assert.equal(queue(o, Buffer.alloc(9 * MIB), buffers, quiet), false);
     assert.ok(overloaded(o));
@@ -264,7 +264,7 @@ describe("the send buffer", () => {
 
   test("at the server's cap the socket of the account furthest above its floor closes 1013, whoever is sent to, and the overload is logged", () => {
     const lines: Array<Record<string, unknown>> = [];
-    const buffers = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4 });
+    const buffers = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4, perMessage: 0 });
     assert.equal(buffers.aboveFloorCap, 2 * MIB);
     const big = outlet("big");
     const middle = outlet("middle");
@@ -282,7 +282,7 @@ describe("the send buffer", () => {
   });
 
   test("of the account furthest above its floor, the socket holding the most closes", () => {
-    const buffers = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4 });
+    const buffers = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4, perMessage: 0 });
     const less = outlet("big", "s1");
     const most = outlet("big", "s2");
     const other = outlet("other");
@@ -294,7 +294,7 @@ describe("the send buffer", () => {
   });
 
   test("a message that alone passes the room above the floors closes its own socket, never one inside its floor", () => {
-    const buffers = new SendBuffers({ server: 2 * 128 * KIB + 256 * KIB, floorAccounts: 2 });
+    const buffers = new SendBuffers({ server: 2 * 128 * KIB + 256 * KIB, floorAccounts: 2, perMessage: 0 });
     const inside = outlet("inside");
     const sender = outlet("sender");
     assert.ok(queue(inside, Buffer.alloc(100 * KIB), buffers, quiet));
@@ -305,7 +305,7 @@ describe("the send buffer", () => {
   });
 
   test("an account inside its floor is always admitted, whatever the others hold", () => {
-    const buffers = new SendBuffers({ server: MIB + 2 * 128 * KIB, floorAccounts: 2 });
+    const buffers = new SendBuffers({ server: MIB + 2 * 128 * KIB, floorAccounts: 2, perMessage: 0 });
     const hog = outlet("hog");
     assert.ok(queue(hog, Buffer.alloc(MIB + 128 * KIB), buffers, quiet));
     const small = outlet("small");
@@ -314,7 +314,7 @@ describe("the send buffer", () => {
   });
 
   test("bytes written to the kernel leave the counts, a closed socket's all at once, and a late write callback changes nothing", () => {
-    const buffers = new SendBuffers();
+    const buffers = new SendBuffers({ perMessage: 0 });
     const o = outlet("a");
     queue(o, Buffer.alloc(1000), buffers, quiet);
     queue(o, Buffer.alloc(500), buffers, quiet);
@@ -327,6 +327,27 @@ describe("the send buffer", () => {
     ws.flush();
     assert.equal(buffers.total, 0);
     assert.equal(o.queued, 0);
+  });
+
+  test("each queued message counts its bytes and the fixed cost it holds beside them, added and taken off alike", () => {
+    assert.equal(SEND_BUFFER.perMessage, 512);
+    const buffers = new SendBuffers();
+    const o = outlet("a");
+    assert.ok(deliver(o, { t: "pong" }, buffers, quiet));
+    assert.equal(buffers.total, 12 + SEND_BUFFER.perMessage, "a pong's 12 bytes and the cost");
+    queue(o, Buffer.alloc(1000), buffers, quiet);
+    assert.equal(o.queued, 12 + 1000 + 2 * SEND_BUFFER.perMessage);
+    (o.ws as unknown as FakeWs).pending.shift()!();
+    assert.equal(buffers.total, 1000 + SEND_BUFFER.perMessage);
+    (o.ws as unknown as FakeWs).flush();
+    assert.equal(buffers.total, 0);
+    assert.equal(o.queued, 0);
+    // A stalled reader of small messages meets its share at the memory they hold, not at their bytes alone.
+    const small = outlet("b");
+    let sent = 0;
+    while (deliver(small, { t: "pong" }, buffers, quiet)) sent++;
+    assert.equal(sent, Math.floor(SEND_BUFFER.socket / (12 + SEND_BUFFER.perMessage)));
+    assert.ok(overloaded(small));
   });
 
   test("deliver encodes JSON from the socket's own message and skips a closing socket", () => {
@@ -347,7 +368,7 @@ describe("the send buffer", () => {
   test("at random, the counts stay exact, the shares and the cap hold, and no socket inside its floor pays for another's send", () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(fc.nat(6), fc.integer({ min: 1, max: 600 }), fc.boolean()), { maxLength: 200 }), (steps) => {
-        const limits = { socket: 2_000, session: 3_000, address: 4_000, server: 2_000 + 8 * 100, floor: 100, floorAccounts: 8 };
+        const limits = { socket: 2_000, session: 3_000, address: 4_000, server: 2_000 + 8 * 100, floor: 100, perMessage: 20, floorAccounts: 8 };
         const buffers = new SendBuffers(limits);
         const outlets = Array.from({ length: 7 }, (_, i) => outlet(`acc${i % 4}`, `s${i % 5}`, `x${i % 3}`));
         const live = () => outlets.filter((x) => !x.settled);
