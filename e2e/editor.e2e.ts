@@ -2006,7 +2006,9 @@ function sameDrawing(actual: { width: number; height: number; tree: Drawn[] }, e
 /**
  * The rhythm of a page's text (docs/design/ux-pass.md, section 5): no space
  * before its first block or after its last, a heading closer to what it
- * heads than to what it follows, and a list's items closer than paragraphs.
+ * heads than to what it follows, twice as close or more over ordinary text
+ * or a list, and a list's items closer than paragraphs. What keeps a larger
+ * space of its own, such as a table or a quote, keeps it under a heading.
  */
 function assertRhythm(body: { height: number; tree: Drawn[] }): void {
   const gaps = (blocks: Drawn[]) => blocks.slice(1).map((block, i) => block.box![1]! - (blocks[i]!.box![1]! + blocks[i]!.box![3]!));
@@ -2016,7 +2018,13 @@ function assertRhythm(body: { height: number; tree: Drawn[] }): void {
   const between = gaps(body.tree);
   const headings = body.tree.flatMap((block, i) => (/^h[1-3]$/.test(block.tag!) && i > 0 && i < body.tree.length - 1 ? [i] : []));
   assert.ok(headings.length > 0, "the text has a heading inside it");
-  for (const i of headings) assert.ok(between[i - 1]! > between[i]!, `a heading ${between[i - 1]} px after what it follows and ${between[i]} px before what it heads`);
+  for (const i of headings) {
+    const [above, below, next] = [between[i - 1]!, between[i]!, body.tree[i + 1]!.tag!];
+    const words = `a heading ${above} px after what it follows and ${below} px before the ${next} it heads`;
+    assert.ok(above > below, words);
+    if (["p", "ul", "ol"].includes(next)) assert.ok(above >= 2 * below - 1, words);
+    else assert.ok(Math.abs(below - (next === "hr" ? 24 : 16)) <= 1, words);
+  }
   for (const [i, gap] of between.entries()) assert.ok(gap >= 8, `the ${body.tree[i]!.tag} and the ${body.tree[i + 1]!.tag} after it stand ${gap} px apart`);
   const lists = body.tree.filter((block) => block.tag === "ul" || block.tag === "ol").filter((block) => block.children!.length > 1);
   for (const list of lists) for (const gap of gaps(list.children!)) assert.ok(gap >= 2 && gap <= 6, `a list's items stand ${gap} px apart`);
