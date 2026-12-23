@@ -11,7 +11,7 @@ import { CLEAR_SITE_DATA } from "../http/account.ts";
 import { accountWithPassword, insertAccount, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { COOKIE_MAX_AGE_S, endSessions, PREVIOUS_TOKEN_SIGN_OUT_S, SESSION_CAP, SessionStore, type EndTarget, type SessionRequest, type SessionRow } from "./sessions.ts";
-import { withTx, type Queryable } from "./tx.ts";
+import { CommitOutcomeUnknown, withTx, type Queryable } from "./tx.ts";
 
 /**
  * Sessions on Postgres (docs/design/m1-accounts.md, sections 4.3, 4.4 and
@@ -186,6 +186,58 @@ describe("startSession()", () => {
       linesSince(from).filter((l) => l.msg === "sessions ended"),
       [{ level: 30, msg: "sessions ended", accountId: a, count: 1, reason: "over_cap" }],
     );
+  });
+
+  test("is the request's own once its transaction has committed and said so, and not before, after a rollback or when the answer was lost", async () => {
+    const id = await account();
+    const begin = (req: SessionRequest, end: (tx: Queryable) => Promise<void>) =>
+      withTx(pool, async (tx) => {
+        const row = await store.startSession(tx, req, id);
+        canaries.push(row!.token);
+        await end(tx);
+        return row!;
+      });
+    const kept = request();
+    const row = await begin(kept, async () => undefined);
+    assert.deepEqual(await store.session(kept), { sessionId: row.id, accountId: id });
+
+    const undone = request();
+    await assert.rejects(
+      begin(undone, async () => {
+        throw new Error("the caller changed its mind");
+      }),
+      /changed its mind/,
+    );
+    assert.equal(await store.session(undone), null);
+
+    // A deferred check fails at COMMIT itself, standing in for a connection that drops there.
+    const lost = request();
+    await assert.rejects(
+      begin(lost, async (tx) => {
+        await tx.query("create temp table lost_commit (n int unique deferrable initially deferred) on commit drop");
+        await tx.query("insert into lost_commit values (1), (1)");
+      }),
+      CommitOutcomeUnknown,
+    );
+    assert.equal(await store.session(lost), null);
+  });
+
+  test("a rotation that rolls back leaves the request without the new token, and one that commits gives it", async () => {
+    const id = await account();
+    const row = await signIn(id);
+    const rotate = async (req: SessionRequest, fail: boolean) => {
+      await withTx(pool, async (tx) => {
+        const next = await store.rotate(tx, req, { sessionId: row.id, accountId: id });
+        canaries.push(next.token);
+        if (fail) throw new Error("the caller changed its mind");
+      });
+    };
+    // Neither request has a cookie, so only what the store remembers can say whose it is.
+    const [undone, kept] = [request(), request()];
+    await assert.rejects(rotate(undone, true), /changed its mind/);
+    assert.equal(await store.session(undone), null);
+    await rotate(kept, false);
+    assert.deepEqual(await store.session(kept), { sessionId: row.id, accountId: id });
   });
 
   test("the new session is kept even when every other one was used later than its transaction began", async () => {

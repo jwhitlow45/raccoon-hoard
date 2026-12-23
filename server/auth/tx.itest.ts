@@ -37,7 +37,7 @@ describe("withTx", () => {
     const seen: string[] = [];
     const result = await withTx(pool, async (tx) => {
       await tx.query("insert into probe values (1)");
-      afterCommit(tx, () => seen.push("committed"));
+      afterCommit(tx, (known) => seen.push(known ? "committed" : "maybe committed"));
       assert.ok(inTx(tx));
       assert.deepEqual(seen, [], "not before the commit");
       return "done";
@@ -53,7 +53,7 @@ describe("withTx", () => {
     await assert.rejects(
       withTx(pool, async (tx) => {
         await tx.query("insert into probe values (2)");
-        afterCommit(tx, () => seen.push("committed"));
+        afterCommit(tx, (known) => seen.push(known ? "committed" : "maybe committed"));
         throw failure;
       }),
       (err) => err === failure,
@@ -62,7 +62,7 @@ describe("withTx", () => {
     assert.deepEqual(await probes(), [1]);
   });
 
-  test("a failed COMMIT is an unknown outcome: its connection is thrown away and the callbacks still run", async () => {
+  test("a failed COMMIT is an unknown outcome: its connection is thrown away and the callbacks still run, told so", async () => {
     const seen: string[] = [];
     const removed: unknown[] = [];
     const onRemove = (client: unknown) => removed.push(client);
@@ -75,7 +75,7 @@ describe("withTx", () => {
           // A deferred check fails at COMMIT itself, standing in for a connection that drops there.
           await tx.query("create temp table deferred_probe (n int unique deferrable initially deferred) on commit drop");
           await tx.query("insert into deferred_probe values (1), (1)");
-          afterCommit(tx, () => seen.push("maybe committed"));
+          afterCommit(tx, (known) => seen.push(known ? "committed" : "maybe committed"));
         }),
         CommitOutcomeUnknown,
       );

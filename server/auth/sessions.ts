@@ -284,7 +284,7 @@ export class SessionStore {
     for (const old of over) await endSessions(tx, accountId, { one: old.id }, "over_cap", req.log);
 
     const row: SessionRow = { id, accountId, token, slide: false, touch: false };
-    this.#memo.set(req, Promise.resolve(row));
+    this.#remember(tx, req, row);
     return row;
   }
 
@@ -308,8 +308,19 @@ export class SessionStore {
     );
     if (rowCount !== 1) throw new Error("the session vanished while its account was locked");
     const row: SessionRow = { id: session.sessionId, accountId: session.accountId, token, slide: false, touch: false };
-    this.#memo.set(req, Promise.resolve(row));
+    this.#remember(tx, req, row);
     return row;
+  }
+
+  /**
+   * Has the rest of the request act as this session, once its transaction
+   * has committed and said so. A caller may still roll back, and a session
+   * that may never have been is worth less than signing in again.
+   */
+  #remember(tx: Queryable, req: Pick<SessionRequest, "cookies">, row: SessionRow): void {
+    afterCommit(tx, (known) => {
+      if (known) this.#memo.set(req, Promise.resolve(row));
+    });
   }
 
   /** For a token just minted, and only then: a sign-in, either sign-up, or a rotation. */

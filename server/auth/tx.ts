@@ -39,16 +39,17 @@ export type TxOptions = {
 
 // The after-commit callbacks of each open transaction, by its client, so a
 // helper deep in a transaction can register one with only the client in hand.
-const callbacks = new WeakMap<object, Array<() => void>>();
+const callbacks = new WeakMap<object, Array<(known: boolean) => void>>();
 
 /**
  * Runs `fn` once the transaction on `tx` has committed, synchronously as the
  * COMMIT resolves, so it happens before anything the caller does next. It
  * also runs when the COMMIT's answer was lost (CommitOutcomeUnknown), since
  * the transaction may have committed: every callback must be idempotent and
- * harmless when it did not. Never run on a rollback.
+ * harmless when it did not, or do nothing when `known` is false, which says
+ * that the answer was lost. Never run on a rollback.
  */
-export function afterCommit(tx: Queryable, fn: () => void): void {
+export function afterCommit(tx: Queryable, fn: (known: boolean) => void): void {
   const list = callbacks.get(tx);
   if (!list) throw new Error("afterCommit needs a transaction from withTx");
   list.push(fn);
@@ -73,7 +74,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
   const client = await checkout(pool, opts.checkoutMs);
   let broken = false;
   let committing = false;
-  const after: Array<() => void> = [];
+  const after: Array<(known: boolean) => void> = [];
   callbacks.set(client, after);
   try {
     await client.query("begin");
@@ -81,14 +82,14 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
     committing = true;
     await client.query("commit");
     callbacks.delete(client);
-    runAll(after);
+    runAll(after, true);
     return result;
   } catch (err) {
     callbacks.delete(client);
     if (committing) {
       // The connection's transaction state is unknown, so the pool must not hand it to anyone else.
       broken = true;
-      runAll(after);
+      runAll(after, false);
       throw new CommitOutcomeUnknown(err);
     }
     await client.query("rollback").catch(() => {
@@ -101,10 +102,10 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
 }
 
 /** A callback that throws must not turn a committed transaction into a failure. */
-function runAll(list: ReadonlyArray<() => void>): void {
+function runAll(list: ReadonlyArray<(known: boolean) => void>, known: boolean): void {
   for (const run of list) {
     try {
-      run();
+      run(known);
     } catch {
       // The transaction stands either way. A callback whose failure matters reports it itself.
     }
