@@ -1049,9 +1049,13 @@ The app follows the classic principles of Saltzer and Schroeder:
   reads, so a Player made a Viewer still reads the party's pages and no
   page shared with chosen Players. One who rejoins, or becomes a Player
   again, starts in no list. A restore's deleting again of an account
-  deleted after its backup takes the same path
+  deleted after its backup takes the same path. A campaign holds at most
+  50,000 secrets, so at the most a campaign holds the transaction ends
+  well inside the database pool's 30 seconds, and one that fails anyway is
+  undone whole and answers an error, never a leave that half happened
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/history.itest.ts),
+  [the cap's tests](../server/http/secretCap.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts),
   [D-261206-3](design/m4-audiences.md#15-decisions)).
 - Every change of a page's audience goes through one module, which writes

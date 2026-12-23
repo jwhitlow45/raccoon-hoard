@@ -174,6 +174,17 @@ export function pageSpaceWords(err: ApiError, change: boolean): string {
   return `This campaign's DM pages hold ${bytesWords(maxOf(err, 268_435_456))}, the most this server allows${saved}. Delete pages for good from the trash to make room.`;
 }
 
+/**
+ * The campaign's secrets at their cap (`409 secret_limit`,
+ * docs/design/m4-audiences.md, section 7), as a save says it and as
+ * Duplicate says it without "so this change isn't saved". Only a DM adds a
+ * secret and every DM reads them all, so the count tells them nothing new.
+ */
+export function secretLimitWords(err: ApiError, change: boolean): string {
+  const saved = change ? ", so this change isn't saved" : "";
+  return `This campaign has ${maxOf(err, 50_000).toLocaleString("en-US")} secrets, the most this server allows${saved}. Delete secrets you no longer need. Secrets on pages in the trash count until you delete those pages for good.`;
+}
+
 /** What a page or a list says of a read that failed: another sign-in's words for `409 session_changed`, else the shared words. */
 export function pageReadWords(err: unknown): string {
   return err instanceof ApiError && err.code === "session_changed" ? PAGE_WORDS.sessionChanged : commonWords(err);
@@ -191,6 +202,7 @@ export function pageRefusal(err: unknown, opts: { change: boolean }): string {
   }
   if (err.code === "rate_limited" && err.detail.limit === "pages:new") return `You've made ${maxOf(err, 500).toLocaleString("en-US")} pages today, the most this server allows. Try again tomorrow.`;
   if (err.code === "page_space") return pageSpaceWords(err, opts.change);
+  if (err.code === "secret_limit") return secretLimitWords(err, opts.change);
   if (err.code === "storage_full") return opts.change ? "The server is short of space, so this change isn't saved. Try again later." : PAGE_WORDS.shortOfSpace;
   if (err.code === "invalid_body" && err.detail.field === "title") return titleProblemWords("characters");
   if (err.code === "names_changed") return PAGE_WORDS.namesChanged;

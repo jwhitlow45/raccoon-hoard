@@ -255,14 +255,18 @@ describe("in a preview the database writes no campaign row, through a policy, a 
       [{ table: "users", trigger: "account_gone" }],
       "the triggers on the account tables, which no policy binds",
     );
-    // A statement trigger runs even when the policies hide every row its statement names.
+    // A statement trigger runs even when the policies hide every row its statement names. The secrets' cap counts and
+    // raises and writes nothing, and runs only after an insert, which a preview refuses first.
     assert.deepEqual(
       await rows(
         `select c.relname as table, t.tgname as trigger from pg_trigger t join pg_class c on c.oid = t.tgrelid
           where not t.tgisinternal and c.relnamespace = 'public'::regnamespace and t.tgtype & 1 = 0 order by 1, 2`,
       ),
-      [{ table: "reveals", trigger: "reveals_gone" }],
-      "the statement triggers: one, after a delete the app's role may not run",
+      [
+        { table: "page_secrets", trigger: "secrets_capped" },
+        { table: "reveals", trigger: "reveals_gone" },
+      ],
+      "the statement triggers: one after a delete the app's role may not run, and the secrets' cap, which writes nothing",
     );
     assert.deepEqual(
       await rows(`select c.relname as table, r.rulename as rule from pg_rewrite r join pg_class c on c.oid = r.ev_class where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`),

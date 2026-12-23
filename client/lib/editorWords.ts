@@ -4,7 +4,7 @@ import { EDIT_FIXES, type Halt, type SaveStatus, type Temporary } from "./autosa
 import { pageTooBig } from "./pageSize.ts";
 import { documentTooBig, SECRET_WORDS, secretTooBig } from "./secretWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
-import { fieldGoneWords, PAGE_WORDS, pageSpaceWords } from "./pageWords.ts";
+import { fieldGoneWords, PAGE_WORDS, pageSpaceWords, secretLimitWords } from "./pageWords.ts";
 
 /*
  * The editor's words (docs/design/m3-pages.md, Appendix G). A line says the
@@ -113,6 +113,8 @@ export function haltWords(halt: Halt, kept = true): string {
           return kept ? EDITOR_WORDS.readOnlyKept : EDITOR_WORDS.readOnly;
         case "page_space":
           return pageSpaceWords(new ApiError(409, "page_space", null, halt.detail), true);
+        case "secret_limit":
+          return secretLimitWords(new ApiError(409, "secret_limit", null, halt.detail), true);
         case "image_refused":
           return EDITOR_WORDS.imageHeld;
         case "link_refused":

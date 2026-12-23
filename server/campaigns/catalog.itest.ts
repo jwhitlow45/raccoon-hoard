@@ -439,9 +439,11 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
       const attached = await owner.query<{ table: string; fn: string }>(
         "select t.tgrelid::regclass::text as table, p.proname as fn from pg_trigger t join pg_proc p on p.oid = t.tgfoid where not t.tgisinternal and t.tgrelid = any(array['page_secrets', 'page_true_values', 'secret_order_changes']::regclass[]) order by 1, 2",
       );
+      // The secrets' cap is a statement trigger with a transition table, so server/http/secretCap.itest.ts tests its guard.
       assert.deepEqual(attached.rows, [
         { table: "page_secrets", fn: "hoard_check_readers" },
         { table: "page_secrets", fn: "hoard_lock_history" },
+        { table: "page_secrets", fn: "hoard_secrets_capped" },
         { table: "page_true_values", fn: "hoard_check_readers" },
         { table: "page_true_values", fn: "hoard_lock_history" },
       ], "the triggers on the new tables, and no others");
@@ -720,6 +722,7 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_image_use_counted: "campaigns/catalog.itest.ts",
     hoard_lock_page_images: "campaigns/catalog.itest.ts",
     hoard_account_gone: "restore.itest.ts",
+    hoard_secrets_capped: "http/secretCap.itest.ts",
   };
   /**
    * Every definer the app's role may execute, with the test file that checks what it answers a caller outside its

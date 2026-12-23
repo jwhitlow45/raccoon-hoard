@@ -507,6 +507,10 @@ create table if not exists page_secrets (
 -- hoard_forget_reader() finds a departing Player's lists by campaign, and only a list with readers can hold one, so
 -- each member's removal or role change reads its campaign's few chosen rows rather than every campaign's.
 create index if not exists page_secrets_readers on page_secrets (campaign_id) where cardinality(readers) > 0;
+-- With the index above, every secret of a campaign by campaign, which hoard_secrets_capped() counts at each insert. Two
+-- partial indexes rather than one of every row, so a leave's rewrite of a list still writes one index entry beside
+-- the key's (LEAVE-AT-CAPS).
+create index if not exists page_secrets_unshared on page_secrets (campaign_id) where cardinality(readers) = 0;
 
 -- Bodies, Yjs states and secrets are compressed with lz4 where the server has it. A write that hides a name writes
 -- every page that links the page again in one transaction, and lz4 does it in about two thirds of pglz's time, which
@@ -524,6 +528,23 @@ begin
   end if;
 exception when feature_not_supported then
   null;
+end $$;
+
+-- A leave, a removal or an account's deletion writes again the row of every secret that names the member, and Postgres
+-- writes a row whole, a body kept in it included (LEAVE-AT-CAPS). Past about 2 KB a row is shrunk, by default only
+-- until it fits in 2 KB, so a long body stayed in the row compressed and each rewrite copied it. With a target of 512
+-- bytes such a body goes out of the row instead, and the rewrite copies a pointer to it: a leave at 50,000 secrets
+-- near 2 KB writes a sixth as much. The reader list and the anchor stay in the row, since a leave writes the list again
+-- and every read of a secret reads both. A row keeps its body where it is until it is written again. Each alter runs
+-- only when its setting is missing, since an alter locks the table.
+do $$
+begin
+  if not exists (select 1 from pg_class where oid = 'public.page_secrets'::regclass and 'toast_tuple_target=512' = any(reloptions)) then
+    alter table page_secrets set (toast_tuple_target = 512);
+  end if;
+  if exists (select 1 from pg_attribute where attrelid = 'public.page_secrets'::regclass and attname in ('readers', 'anchor') and attstorage <> 'm') then
+    alter table page_secrets alter column readers set storage main, alter column anchor set storage main;
+  end if;
 end $$;
 
 -- A page's real name, or a field's value, that some of its readers do not read (section 5.10).
@@ -1403,6 +1424,8 @@ begin
     return null;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(old.campaign_id));
+  -- Lets hoard_check_readers() pass each list below with no query, until the stamps' delete.
+  perform set_config('hoard.forgetting', old.account_id::text, true);
   update public.pages
      set readers = array_remove(readers, old.account_id),
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
@@ -1419,12 +1442,16 @@ begin
          audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
                          then 'dms' else audience end
    where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
+  perform set_config('hoard.forgetting', '', true);
+  -- Each page by its key alone: a stamp's foreign key already holds its page in the campaign. Postgres counts the
+  -- deleted stamps as one row, so with the campaign named here too and its pages not yet in the statistics, it read
+  -- every page once for each stamp, 2.4 of a 5-second leave at 5,000 pages (LEAVE-AT-CAPS).
   with gone as (
     delete from public.secret_stamps where campaign_id = old.campaign_id and reader = old.account_id returning page_id
   )
   update public.pages p set text_bytes = p.text_bytes - 64 * g.n
     from (select page_id, count(*)::int as n from gone group by page_id) g
-   where p.campaign_id = old.campaign_id and p.id = g.page_id;
+   where p.id = g.page_id;
   return null;
 end $$;
 drop trigger if exists campaign_member_forgotten on campaign_members;
@@ -1450,11 +1477,24 @@ create or replace function hoard_check_readers() returns trigger language plpgsq
 declare
   kept uuid[] := '{}';
   added uuid[];
+  forgetting text;
 begin
   if tg_relid is distinct from 'public.pages'::regclass and tg_relid is distinct from 'public.page_secrets'::regclass
      and tg_relid is distinct from 'public.page_true_values'::regclass then
     raise exception 'hoard_check_readers() runs only as the trigger on pages, page_secrets and page_true_values'
       using errcode = 'insufficient_privilege';
+  end if;
+  -- A list that is the stored one less the ID hoard_forget_reader() is taking out, in the same campaign, adds no one
+  -- and, since the stored list passed this check, holds each ID once still, so it passes with no query. A leave
+  -- rewrites up to 50,000 secrets' lists and every page's and true value's that names the member, and the queries
+  -- below cost over half its time (LEAVE-AT-CAPS). The setting only names which ID to try: a session that sets it
+  -- itself can pass this way only a removal, which the full check passes too, and one that is no ID takes the full
+  -- check rather than an error, the cast waiting in its own `if` for the test.
+  forgetting := current_setting('hoard.forgetting', true);
+  if tg_op = 'UPDATE' and new.campaign_id = old.campaign_id and pg_input_is_valid(forgetting, 'uuid') then
+    if new.readers = array_remove(old.readers, forgetting::uuid) then
+      return new;
+    end if;
   end if;
   if tg_op = 'UPDATE' and new.campaign_id is not distinct from old.campaign_id then
     kept := old.readers;
@@ -1486,6 +1526,42 @@ create trigger page_secrets_readers_players before insert or update of readers, 
 drop trigger if exists page_true_values_readers_players on page_true_values;
 create trigger page_true_values_readers_players before insert or update of readers, campaign_id on page_true_values
   for each row execute function hoard_check_readers();
+
+-- A campaign holds at most 50,000 secrets, those of its pages in the trash included (D-261223-22, LEAVE-AT-CAPS), so a
+-- member's leave, removal or deletion, which rewrites every reader list that names them in one transaction, ends well
+-- inside the pool's 30 seconds (docs/design/m4-audiences.md, section 7). After each insert into page_secrets it counts
+-- each campaign the statement added to, under that campaign's secrets lock held to the transaction's end, so two adds
+-- at once count one after the other, the second seeing the first's rows once it commits, as every transaction reads
+-- committed. Only an insert takes the lock and only an insert is refused, so a deletion never waits for it, and a
+-- campaign past the cap, which a database from before it may hold, can only shrink. The lock comes after the page's
+-- row and before images, history_bytes and page_bytes (section 6 of the same note): a save inserts its secrets before
+-- it locks an image or deletes a secret, Duplicate before it locks an image, and no path inserts a secret after taking
+-- any of those. It counts the secrets with readers and those without through their two partial indexes. Past the cap
+-- it raises check_violation under its own constraint name, which insertSecrets() answers as
+-- `409 secret_limit`. It runs as the owner, so it counts every secret whatever the policies show, refuses any table
+-- but page_secrets, and the app's role may not execute it.
+create or replace function hoard_secrets_capped() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  c uuid;
+begin
+  if tg_relid is distinct from 'public.page_secrets'::regclass then
+    raise exception 'hoard_secrets_capped() runs only as the trigger on page_secrets' using errcode = 'insufficient_privilege';
+  end if;
+  for c in select distinct a.campaign_id from added a order by 1 loop
+    perform pg_advisory_xact_lock(('x' || encode(substr(sha256(convert_to('raccoon-hoard secrets ' || c::text, 'UTF8')), 1, 8),
+                                                 'hex'))::bit(64)::bigint);
+    if (select count(*) from public.page_secrets s where s.campaign_id = c and cardinality(s.readers) > 0)
+       + (select count(*) from public.page_secrets s where s.campaign_id = c and cardinality(s.readers) = 0) > 50000 then
+      raise exception 'a campaign holds at most 50000 secrets'
+        using errcode = 'check_violation', constraint = 'page_secrets_per_campaign';
+    end if;
+  end loop;
+  return null;
+end $$;
+drop trigger if exists secrets_capped on page_secrets;
+create trigger secrets_capped after insert on page_secrets referencing new table as added
+  for each statement execute function hoard_secrets_capped();
 
 -- Secrets' and true values' row-level security (docs/design/m4-audiences.md, section 2 and Appendix B). A secret or
 -- a true value reads under its page's R and then its own audience, read as R reads a page's, so neither reaches past
@@ -2238,7 +2314,8 @@ begin
   foreach f in array array['hoard_keep_a_dm()', 'hoard_page_bytes_moved()', 'hoard_record_departure()', 'hoard_forget_reader()',
                            'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()',
                            'hoard_image_bytes_moved()', 'hoard_image_gone()', 'hoard_campaign_images_gone()',
-                           'hoard_image_use_counted()', 'hoard_lock_page_images()', 'hoard_account_gone()'] loop
+                           'hoard_image_use_counted()', 'hoard_lock_page_images()', 'hoard_account_gone()',
+                           'hoard_secrets_capped()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

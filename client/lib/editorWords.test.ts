@@ -7,6 +7,10 @@ test("a refusal an edit can fix says to undo the last change, and any other says
   // A refused page link becomes text, an edit, and a refused mention waits for the DM to remove it, which the words say
   // (docs/design/m4-audiences.md, section 5.11, D-261206-46).
   assert.equal(haltWords({ kind: "refused", code: "link_refused", detail: {} }), "A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.");
+  assert.equal(
+    haltWords({ kind: "refused", code: "secret_limit", detail: { max: 50_000 } }),
+    "This campaign has 50,000 secrets, the most this server allows, so this change isn't saved. Delete secrets you no longer need. Secrets on pages in the trash count until you delete those pages for good.",
+  );
   for (const code of ["cross_origin", "status_418"]) assert.equal(haltWords({ kind: "refused", code, detail: {} }), EDITOR_WORDS.reload, code);
   assert.equal(haltWords({ kind: "invalid" }), EDITOR_WORDS.invalid);
 });

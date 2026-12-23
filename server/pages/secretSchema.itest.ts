@@ -185,6 +185,7 @@ describe("milestone 4c's tables and checks", () => {
         for (const table of ["page_secrets", "page_true_values"]) {
           assert.ok(shape.indexes.includes(`${table} CREATE INDEX ${table}_readers ON public.${table} USING btree (campaign_id) WHERE (cardinality(readers) > 0)`), `${from}: ${table}'s lists with readers, by campaign`);
         }
+        assert.ok(shape.indexes.includes("page_secrets CREATE INDEX page_secrets_unshared ON public.page_secrets USING btree (campaign_id) WHERE (cardinality(readers) = 0)"), `${from}: a campaign's other secrets, which the cap counts with those with readers`);
         // Postgres takes a partial index only for a query that names its predicate, so without it both indexes go unused.
         const forget = (await pool.query<{ def: string }>("select pg_get_functiondef('hoard_forget_reader()'::regprocedure) as def")).rows[0]?.def ?? "";
         assert.equal(forget.split("and cardinality(readers) > 0 and").length - 1, 2, `${from}: hoard_forget_reader()'s two updates name the indexes' predicate`);
@@ -193,6 +194,7 @@ describe("milestone 4c's tables and checks", () => {
           "page_true_values CREATE TRIGGER value_deleting BEFORE DELETE ON public.page_true_values FOR EACH ROW EXECUTE FUNCTION hoard_lock_history()",
           "page_secrets CREATE TRIGGER page_secrets_readers_players BEFORE INSERT OR UPDATE OF readers, campaign_id ON public.page_secrets FOR EACH ROW EXECUTE FUNCTION hoard_check_readers()",
           "page_true_values CREATE TRIGGER page_true_values_readers_players BEFORE INSERT OR UPDATE OF readers, campaign_id ON public.page_true_values FOR EACH ROW EXECUTE FUNCTION hoard_check_readers()",
+          "page_secrets CREATE TRIGGER secrets_capped AFTER INSERT ON public.page_secrets REFERENCING NEW TABLE AS added FOR EACH STATEMENT EXECUTE FUNCTION hoard_secrets_capped()",
         ]) {
           assert.ok(shape.triggers.includes(trigger), `${from}: ${trigger}`);
         }

@@ -506,7 +506,7 @@ describe("autosave", () => {
   });
 
   test("a body the server's check refused, a request past the route's bound, or a link the server refused goes again once an edit makes a new body, and a refusal no edit can fix keeps autosave stopped (M3C-OPUS-5)", () => {
-    for (const code of ["invalid_body", "bad_request", "page_too_big", "page_space", "link_refused"]) {
+    for (const code of ["invalid_body", "bad_request", "page_too_big", "page_space", "secret_limit", "link_refused"]) {
       const save = newAutosave(0, "");
       save.edited("a", 0);
       assert.ok(save.take(SAVE_PAUSE_MS));

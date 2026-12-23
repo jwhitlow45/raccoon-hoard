@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
-import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
+import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, SECRETS_PER_CAMPAIGN_MAX, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
 import { bodyHandles, mixedHandles } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
@@ -320,20 +320,33 @@ function anchorFor(anchors: Map<string, Uint8Array>, id: string): Uint8Array {
   return anchor;
 }
 
+/** The constraint name `hoard_secrets_capped()` raises under past the campaign's cap. */
+const SECRETS_CAP = "page_secrets_per_campaign";
+
 /**
  * Inserts new secrets of a page, each only you with no readers, the
  * audience every secret starts at, a copied one included (D-261206-17),
  * each with the write's content time `at`, or the transaction's for a new
- * page's copies, which no one read before.
+ * page's copies, which no one read before. Every path that adds a secret
+ * comes here, so each meets the campaign's cap, which the insert's trigger
+ * counts under its own lock (`hoard_secrets_capped()`), as `409
+ * secret_limit`.
  */
 export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>, at: string | null = null): Promise<void> {
   if (secrets.length === 0) return;
-  const { rowCount } = await tx.query(
-    `insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place, updated_at)
-     select $1, $2, v.id, 'dms', v.b::jsonb, decode(v.a, 'hex'), v.at, v.place, coalesce($8::timestamptz, now())
-       from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[]) as v (id, b, a, at, place)`,
-    [campaignId, pageId, secrets.map((s) => s.id), secrets.map((s) => JSON.stringify(s.body)), secrets.map((s) => hex(anchorFor(anchors, s.id))), secrets.map((s) => s.at), secrets.map((s) => s.place), at],
-  );
+  let rowCount: number | null;
+  try {
+    ({ rowCount } = await tx.query(
+      `insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place, updated_at)
+       select $1, $2, v.id, 'dms', v.b::jsonb, decode(v.a, 'hex'), v.at, v.place, coalesce($8::timestamptz, now())
+         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[]) as v (id, b, a, at, place)`,
+      [campaignId, pageId, secrets.map((s) => s.id), secrets.map((s) => JSON.stringify(s.body)), secrets.map((s) => hex(anchorFor(anchors, s.id))), secrets.map((s) => s.at), secrets.map((s) => s.place), at],
+    ));
+  } catch (err) {
+    const { code, constraint } = err as { code?: unknown; constraint?: unknown };
+    if (code === "23514" && constraint === SECRETS_CAP) throw new HttpError(409, "secret_limit", { extra: { max: SECRETS_PER_CAMPAIGN_MAX } });
+    throw err;
+  }
   if (rowCount !== secrets.length) throw new Error("a page's new secrets were not all stored");
 }
 

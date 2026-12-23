@@ -34,6 +34,14 @@ import { splitDocument } from "./secrets.ts";
 export const BODY_MAX_BYTES = 256 * 1024;
 /** The most secrets a page holds (docs/design/m4-audiences.md, section 7). */
 export const SECRETS_MAX = 100;
+/**
+ * The most secrets a campaign holds, those of its pages in the trash
+ * included (section 7, D-261223-22), as `hoard_secrets_capped()` in
+ * db/schema.sql counts them, so a member's leave stays well inside the
+ * pool's 30 seconds. Past it a write that adds one answers `409
+ * secret_limit`.
+ */
+export const SECRETS_PER_CAMPAIGN_MAX = 50_000;
 /** A secret's own body's most bytes of JSON (section 7). */
 export const SECRET_MAX_BYTES = 64 * 1024;
 /** The most bytes of JSON a DM's whole document holds, its public body and every secret together (section 7). */
