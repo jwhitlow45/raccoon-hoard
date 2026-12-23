@@ -95,6 +95,15 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
     setOpen(null);
     setTyped("");
   };
+  // Its own write is out, or waits in the page's store for the write before it.
+  const [going, setGoing] = useState(false);
+  const send = (out: Promise<boolean>) => {
+    setGoing(true);
+    void out.then((done) => {
+      setGoing(false);
+      if (done) close();
+    });
+  };
   if (open === "set") {
     return (
       <div role="group" aria-label={valueWords.useAnAlias} style={column}>
@@ -125,10 +134,8 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
             kind="main"
             disabled={!valid}
             aria-describedby={valid ? undefined : "alias-missing"}
-            aria-busy={state.busy || undefined}
-            onClick={() => {
-              if (!state.busy) void values.setAlias(typed.trim()).then((done) => done && close());
-            }}
+            aria-busy={going || undefined}
+            onClick={() => send(values.setAlias(typed.trim()))}
           >
             {valueWords.useAlias}
           </Button>
@@ -196,10 +203,8 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
               kind="remove"
               armed
               sign="trash-2"
-              aria-busy={state.busy || undefined}
-              onClick={() => {
-                if (!state.busy) void values.removeAlias().then((done) => done && close());
-              }}
+              aria-busy={going || undefined}
+              onClick={() => send(values.removeAlias())}
             >
               {valueWords.removeAlias}
             </Button>
@@ -330,6 +335,8 @@ export function OnlyYouValue({
   // What opened the step: **Remove** or Enter in the emptied field, whose question then takes the focus, or the field left empty.
   const [removing, setRemoving] = useState<"asked" | "left" | null>(null);
   const remover = useRef<HTMLButtonElement>(null);
+  // Its own removal is out, or waits in the page's store for the write before it.
+  const [going, setGoing] = useState(false);
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
   const [draft] = useState(() => new FieldDraft(asText(stored)));
   const [text, setShown] = useState(draft.text);
@@ -357,7 +364,11 @@ export function OnlyYouValue({
   const write = (value: string | number | null) => {
     if (value === null) outcomeReplacesControl();
     const settle = draft.sent();
-    void values.setValue(field.key, value).then(settle);
+    setGoing(value === null);
+    void values
+      .setValue(field.key, value)
+      .then(settle)
+      .finally(() => value === null && setGoing(false));
   };
   const asks = part !== undefined && everShared(part, history);
   // Backing out keeps the value, and the field shows it again, emptied as it may have been.
@@ -392,11 +403,11 @@ export function OnlyYouValue({
   const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
   const label = `${valueWords.remove} ${field.label}, ${whom}`;
   const removes = asks ? (
-    <Button ref={remover} kind="remove" sign="trash-2" aria-expanded={removing !== null} aria-label={label} onClick={() => (removing === "asked" ? keep() : setRemoving("asked"))}>
+    <Button ref={remover} kind="remove" sign="trash-2" aria-expanded={removing !== null} aria-label={label} aria-busy={going || undefined} onClick={() => (removing === "asked" ? keep() : setRemoving("asked"))}>
       {valueWords.remove}
     </Button>
   ) : (
-    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} lost={valueWords.lost} aria-label={label} onAct={() => write(null)} />
+    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} lost={valueWords.lost} aria-label={label} aria-busy={going || undefined} onAct={() => write(null)} />
   );
   return (
     <div style={{ ...column, width: "100%" }}>
