@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { randomUUID } from "node:crypto";
+import { after, before, beforeEach, describe, mock, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { z } from "zod";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
+import * as bodies from "#shared/accounts.ts";
 import type { Account, SsoFinished } from "#shared/accounts.ts";
 import { mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
+import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
+import { FakeTransport } from "../fixtures/mailFakes.ts";
+import { keysOf, withRoutes } from "../fixtures/routes.ts";
 import { assertUnlogged, call, code, cookieSet, PASSWORD, startSsoBench, type Member, type SsoBench } from "../fixtures/ssoBench.ts";
 import { answerTrip, finishTrip, tripTo } from "../fixtures/ssoTrips.ts";
 import { lockedOutAccounts } from "../sso/identities.ts";
@@ -50,7 +56,64 @@ const reset = (token: string, opts: { session?: string; app?: FastifyInstance; p
   call(opts.app ?? off, "POST", "/api/password/reset", { session: opts.session, body: { token, password: opts.password ?? NEW_PASSWORD } });
 const unspent = (token: string) => bench.count("email_tokens where token_hash = $1 and used_at is null", [sha256(token)]);
 
+/**
+ * What a browser with no session may still ask for, each with why it is no
+ * way in with a password. The test below finds the routes themselves, so
+ * one added anywhere fails there until it is off or stands here.
+ */
+const STILL_OPEN = new Map([
+  ["POST /api/password/reset", "takes the owner's link alone, as the tests of reset links hold it to"],
+  ["POST /api/sso/start", "takes a password to link an account, from its own session"],
+  ["POST /api/sso/finish", "the provider's word"],
+  ["POST /api/sso/answer", "the person the provider named"],
+  ["POST /api/email-links/check", "says what a link is for"],
+  ["POST /api/email/confirm", "confirms an address, and signs nobody in"],
+  ["POST /api/sign-up-invites/check", "says whether an invite still works"],
+  ["POST /api/campaign-invites/check", "says what an invite is to"],
+  ["DELETE /api/session", "signs out"],
+]);
+/** The two of them that take one, each in its own way. */
+const WITH_A_PASSWORD = ["POST /api/password/reset", "POST /api/sso/start"];
+
+/** Whether a body's schema has a field for a password, in any of its shapes. */
+function hasPassword(schema: unknown): boolean {
+  if (schema instanceof z.ZodObject) return Object.keys(schema.shape).some((key) => /password/i.test(key));
+  if (schema instanceof z.ZodUnion) return schema.options.some(hasPassword);
+  return schema instanceof z.ZodPipe && hasPassword(schema.in);
+}
+
 describe("the ways in with a password", () => {
+  test("every route the app registers that takes one from a browser with no session, or mails a link to set one, is off", async () => {
+    const { app: mailing } = await bench.server({ email: true });
+    const { app, routes } = await withRoutes(() => buildApp({ config: bench.configOf({ email: true, passwordLogin: false }), pool: bench.pool, log: bench.log, dist: null, hasher: bench.hasher, transport: new FakeTransport() }));
+    // Which route reads a password is told by the schema it checks its body with, while passwords are on.
+    const schemas = (Object.values(bodies) as unknown[]).filter((value): value is z.ZodType => hasPassword(value));
+    const checks = schemas.map((schema) => mock.method(schema, "safeParse"));
+    const checked = () => checks.reduce((n, check) => n + check.mock.callCount(), 0);
+    const [offNow, open, taking]: [string[], string[], string[]] = [[], [], []];
+    try {
+      for (const key of keysOf(routes).filter((route) => !/^(GET|HEAD) /.test(route))) {
+        const [method, route] = key.split(" ") as ["POST" | "DELETE", string];
+        const url = route.replace(/:[A-Za-z]+/g, () => randomUUID());
+        const before = checked();
+        const on = code(await call(mailing, method, url, { body: {} }));
+        if (checked() > before) taking.push(key);
+        const answer = code(await call(app, method, url, { body: {} }));
+        if (answer === "403 password_login_off") offNow.push(key);
+        else {
+          assert.equal(answer, on, `${key} answers as it does with passwords on`);
+          if (on !== "401 no_session") open.push(key);
+        }
+      }
+    } finally {
+      for (const check of checks) check.mock.restore();
+      await app.close();
+    }
+    assert.deepEqual(open.sort(), [...STILL_OPEN.keys()].sort());
+    assert.deepEqual(taking.filter((key) => !offNow.includes(key)).sort(), WITH_A_PASSWORD);
+    assert.ok(schemas.length >= 8 && taking.length > WITH_A_PASSWORD.length && offNow.length > 0, "the test finds the schemas and the routes");
+  });
+
   test("each of the five routes answers 403 password_login_off, makes and mails nothing, and takes nothing of a budget", async () => {
     const mailing = await bench.server({ passwordLogin: false, email: true });
     const who = await bench.member();

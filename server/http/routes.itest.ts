@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import diagnostics from "node:diagnostics_channel";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { FastifyInstance, RouteOptions } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
+import { keysOf, withRoutes } from "../fixtures/routes.ts";
 import { TWIN_ROUTES } from "../fixtures/twins.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { deadPool, testConfig } from "../testing.ts";
@@ -29,10 +29,9 @@ import { PREVIEW_ROUTES } from "./preview.ts";
  * calls it under a preview, and every other route the app registers, a
  * route added anywhere included, answers it `400 previewing` before it runs.
  *
- * The routes come from an `onRoute` hook that Fastify's
- * `fastify.initialization` diagnostics channel lets a test add before
- * `buildApp()` registers anything, so the list is what the app holds and
- * not what a test expects it to.
+ * The routes come from the app as it registers them
+ * (server/fixtures/routes.ts), so the list is what the app holds and not
+ * what a test expects it to.
  */
 
 /** A GET route and the HEAD route Fastify adds beside it, for the same reason. */
@@ -113,23 +112,11 @@ type Registered = { key: string; staticFile: boolean };
  * new app before anything else, as a route added by any module would.
  */
 async function registeredRoutes(build: () => Promise<FastifyInstance>, extra?: (app: FastifyInstance) => void): Promise<Registered[]> {
-  const seen: RouteOptions[] = [];
-  const listen = (message: unknown) => {
-    const { fastify } = message as { fastify: FastifyInstance };
-    fastify.addHook("onRoute", (route) => void seen.push(route));
-    extra?.(fastify);
-  };
-  diagnostics.subscribe("fastify.initialization", listen);
-  let app: FastifyInstance;
-  try {
-    app = await build();
-  } finally {
-    diagnostics.unsubscribe("fastify.initialization", listen);
-  }
+  const { app, routes } = await withRoutes(build, extra);
   // The static files' mark is set by a later onRoute hook on the same options, so it is read once the app is ready.
   await app.ready();
   await app.close();
-  return seen.flatMap((r) => (Array.isArray(r.method) ? r.method : [r.method]).map((m) => ({ key: `${m} ${r.url}`, staticFile: r.config?.staticFile === true })));
+  return routes.flatMap((r) => (Array.isArray(r.method) ? r.method : [r.method]).map((m) => ({ key: `${m} ${r.url}`, staticFile: r.config?.staticFile === true })));
 }
 
 /** Routes in neither list, and not a file of the build. */
@@ -192,25 +179,15 @@ describe("the route catalog", () => {
 
   test("the preview's header reaches only the hook's routes, each in the twin catalog, and every other route, one added anywhere included, answers 400 previewing before it runs (OPUS-13)", async () => {
     for (const route of PREVIEW_ROUTES) assert.ok((TWIN_ROUTES as readonly string[]).includes(route), `${route} is in the twin catalog, which calls it under a preview`);
-    const seen: RouteOptions[] = [];
-    const listen = (message: unknown) => {
-      const { fastify } = message as { fastify: FastifyInstance };
-      fastify.addHook("onRoute", (route) => void seen.push(route));
+    const { app, routes } = await withRoutes(builds.plain, (fastify) => {
       void fastify.register(async (r) => {
         r.get("/api/campaigns/:id/pages/:pageId/new-view", async () => ({ leaked: true }));
         r.post("/api/account/new-thing", async () => ({ leaked: true }));
       });
-    };
-    diagnostics.subscribe("fastify.initialization", listen);
-    let app: FastifyInstance;
-    try {
-      app = await builds.plain();
-    } finally {
-      diagnostics.unsubscribe("fastify.initialization", listen);
-    }
+    });
     try {
       await app.ready();
-      const keys = [...new Set(seen.flatMap((r) => (Array.isArray(r.method) ? r.method : [r.method]).map((m) => `${m} ${r.url}`)))];
+      const keys = keysOf(routes);
       assert.ok(keys.includes("GET /api/campaigns/:id/pages/:pageId/new-view"), "the added route is among them");
       for (const key of keys) {
         const [method, route] = key.split(" ") as [string, string];

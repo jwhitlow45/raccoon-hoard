@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { sha256 } from "#core/server/tokens.ts";
-import type { AccountSso, SsoFinished } from "#shared/accounts.ts";
+import type { Account, AccountSso, SsoFinished } from "#shared/accounts.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { limitKey, SSO_START } from "../auth/budgets.ts";
 import { mintResetLink } from "../accounts/emailLinks.ts";
 import { withTx } from "../auth/tx.ts";
 import { assertUnlogged, call, code, cookieSet, PASSWORD, startSsoBench, type Member, type SsoBench } from "../fixtures/ssoBench.ts";
 import { answerTrip, finishTrip, linkIdentity, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
-import { freshIp } from "../itesting.ts";
+import { freshIp, linkToken } from "../itesting.ts";
 import { tripSecrets } from "../sso/trips.ts";
 
 /**
@@ -389,6 +389,40 @@ describe("the link and the password", () => {
       assert.equal((await signIn()).json<SsoFinished>().kind, "ask_new", "whoever linked it is out");
       const res = await call(app, "POST", "/api/sign-in", { body: { email: browser.who.email, password: NEW_PASSWORD } });
       assert.equal(res.json<{ account: { hasPassword: boolean } }>().account.hasPassword, true);
+    }
+  });
+
+  test("an account the provider made is the password's alone after a reset, by a mailed link or the owner's, and its person is a stranger again", async () => {
+    const mailing = await bench.server({ email: true });
+    for (const by of ["mail", "owner"] as const) {
+      const { email } = bench.someoneNew();
+      const trip = await tripTo(mailing.app, bench.provider);
+      assert.equal((await finishTrip(mailing.app, trip)).json<SsoFinished>().kind, "ask_new");
+      const { token: invite } = await mintInvite(bench.owner, { uses: 1, days: 7, note: null });
+      const made = await answerTrip(mailing.app, trip, { answer: "new", displayName: "Bree", invite });
+      const { account } = made.json<{ account: Account }>();
+      const [who, session] = [{ id: account.id, email: account.email }, cookieSet(made)!];
+      bench.canaries.push(session);
+      assert.deepEqual([account.email, account.hasPassword, (await bench.linksOf(who)).length], [email, false, 1]);
+      assert.equal((await signIn(mailing.app)).json<{ account: Account }>().account.id, who.id, "the person signs in to it");
+
+      let token: string;
+      if (by === "mail") {
+        assert.equal(code(await call(mailing.app, "POST", "/api/password/forgot", { body: { email } })), "204");
+        token = linkToken((await bench.mailTo(mailing, email!)).at(-1), "/reset");
+      } else {
+        token = (await withTx(bench.pool, (tx) => mintResetLink(tx, who.id, 60, { byOwner: true })))!.token;
+      }
+      bench.canaries.push(token);
+      const reset = await call(mailing.app, "POST", "/api/password/reset", { body: { token, password: NEW_PASSWORD } });
+      assert.deepEqual([code(reset), reset.cookies], ["204", []]);
+
+      const sessions = await bench.count("auth_sessions");
+      const again = await signIn(mailing.app);
+      assert.equal(again.json<SsoFinished>().kind, "ask_new", by);
+      assert.deepEqual([again.cookies, await bench.count("auth_sessions"), await bench.lives(session), await bench.linksOf(who)], [[], sessions, false, []], by);
+      const typed = await call(mailing.app, "POST", "/api/sign-in", { body: { email, password: NEW_PASSWORD } });
+      assert.equal(typed.json<{ account: Account }>().account.id, who.id, "and the password opens it");
     }
   });
 

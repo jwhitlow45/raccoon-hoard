@@ -96,8 +96,8 @@ function freePort(): Promise<number> {
 }
 
 /** The admin command as the owner runs it, with a piped stdin, so no terminal, and the test's own IMAGE_DIR. */
-function admin(args: string[], input = ""): Promise<Run> {
-  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN, IMAGE_DIR: dir };
+function admin(args: string[], input = "", settings: Record<string, string> = {}): Promise<Run> {
+  const env = { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE, PUBLIC_ORIGIN: ORIGIN, IMAGE_DIR: dir, ...settings };
   const child = spawn(process.execPath, ["server/admin.ts", ...args], { cwd: ROOT, env, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
@@ -443,6 +443,26 @@ describe("finish-restore (Appendix J)", () => {
     assert.equal(await recorded(byOwner.id), true, "the file's ID joined the table");
     assert.deepEqual((await owner.query("select account_id from campaign_members where campaign_id = $1", [campaign])).rows, [{ account_id: keeper }]);
     assert.equal(await exists(keeper), true);
+  });
+
+  test("keeps every link to the sign-in provider but those of accounts deleted since, and says that the links are the backup's where the server has a provider", async () => {
+    const provider = { OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "hoard", OIDC_PROVIDER_NAME: "Example ID" };
+    const links = async () => (await owner.query<{ user_id: string }>("select user_id from sso_identities where issuer = $1", [provider.OIDC_ISSUER])).rows.map((r) => r.user_id);
+    for (const settings of [provider, {}] as Record<string, string>[]) {
+      await clearRecords();
+      await owner.query("delete from sso_identities");
+      const [kept, gone] = [await insertAccount(owner), await insertAccount(owner)];
+      for (const id of [kept, gone]) await owner.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $2, 'bree')", [provider.OIDC_ISSUER, id]);
+      await owner.query("update users set password_hash = null where id = $1", [kept]);
+      await owner.query("insert into deleted_accounts (id) values ($1)", [gone]);
+      await markPending();
+      const out = await admin(["finish-restore"], "", settings);
+      assert.equal(out.code, 0, out.stderr);
+      assert.deepEqual(await links(), [kept]);
+      const said = "The accounts linked to Example ID are the backup's too, so one unlinked since is linked again. The accounts command lists them.";
+      assert.equal(out.stdout.split("\n").includes(said), settings === provider);
+      assert.equal(out.stdout.includes("linked"), settings === provider);
+    }
   });
 
   test("deletes, without asking, a campaign whose only DMs those accounts were and that has no other member, and moves its files once it commits", async () => {

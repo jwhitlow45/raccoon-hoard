@@ -968,6 +968,12 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     const dm = await account();
     const player = await account();
     const c = await campaign([[dm.id, "dm"], [player.id, "player"]]);
+    // The DM has the sign-in provider alone for a way in, which is worth no less for a restore than a password.
+    await withDb(async (db) => {
+      await db.query("update users set password_hash = null where id = $1", [dm.id]);
+      for (const { id } of [dm, player]) await db.query("insert into sso_identities (issuer, subject, user_id, label) values ('https://id.example.com', $1, $1, 'bree')", [id]);
+    });
+    const linked = () => withDb(async (db) => (await db.query<{ user_id: string }>("select i.user_id from sso_identities i join users u on u.id = i.user_id where i.user_id = any($1) and i.subject = i.user_id::text and i.label = 'bree' and (u.password_hash is null) = (u.id = $2)", [[dm.id, player.id], dm.id])).rows.map((r) => r.user_id).sort());
     const [stays, swept] = await addImages(c, 2);
     // A body large enough to be compressed, which the schema stores with lz4 (docs/design/m4-audiences.md, Appendix A).
     const long = randomUUID();
@@ -1013,6 +1019,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     // The database is the dump's, the player back as they were, and the restore marked unfinished in both places.
     assert.equal(await count("select 1 from users where id = $1", [player.id]), 1);
     assert.equal(await count("select 1 from assets where id = $1", [swept!.id]), 1);
+    assert.deepEqual(await linked(), [dm.id, player.id].sort(), "both linked, and the DM still with no password");
     assert.equal(await count("select 1 from deleted_accounts where id = $1", [player.id]), 1, "the record holds the deletion since the dump");
     assert.equal(await count("select 1 from restore_pending"), 1);
     assert.equal((await asApp(`[ -e ${IMAGES}/restore-pending ] && echo marked`)).trim(), "marked");
@@ -1028,6 +1035,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     assert.ok(done?.accounts.includes(player.id));
     assert.deepEqual(await compression(), { method: "lz4", column: "l" });
     assert.equal(await count("select 1 from users where id = $1", [player.id]), 0);
+    assert.deepEqual(await linked(), [dm.id]);
     assert.equal(await count("select 1 from restore_pending"), 0);
     assert.equal(await volumeFile("restore-pending"), null);
     await startDb();
