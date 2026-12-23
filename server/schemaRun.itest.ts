@@ -17,13 +17,13 @@ async function lastRun(pool: pg.Pool): Promise<RunRecord | undefined> {
   return (await pool.query<RunRecord>("select file_key, state, at from schema_last_run")).rows[0];
 }
 
-/** A database a boot set up, with its owner's pool, dropped after `fn`. */
-async function withDatabase(fn: (pool: pg.Pool) => Promise<void>): Promise<void> {
+/** A database a boot set up, with its owner's pool and its address, dropped after `fn`. */
+async function withDatabase(fn: (pool: pg.Pool, url: string) => Promise<void>): Promise<void> {
   const db = await scratchDatabase();
   const pool = ownerPool(db.url);
   try {
     await prepareTestDatabase(db.url);
-    await fn(pool);
+    await fn(pool, db.url);
   } finally {
     await pool.end();
     await db.drop();
@@ -227,6 +227,63 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
         refused = await start;
       }
       assert.match(refused instanceof Error ? refused.message : "no refusal", /set up by a newer Raccoon Hoard \(database format 2\)/);
+    });
+  });
+
+  test("a run that runs out of time while a table it needs is locked fails at once rather than wait for the lock, as a boot must fail rather than hang", { timeout: 60_000 }, async () => {
+    await withDatabase(async (pool, url) => {
+      await pool.query("drop policy campaigns_read on campaigns");
+      const runner = new pg.Client({ connectionString: url });
+      // The termination below reaches the client as an error event.
+      runner.on("error", () => undefined);
+      await runner.connect();
+      const hold = await pool.connect();
+      try {
+        const pid = (await runner.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]!.pid;
+        await hold.query("begin");
+        await hold.query("lock table campaigns in access exclusive mode");
+        // The run's own limit cut to one second, where pg reads it, from the run's query.
+        const limited = new Proxy(runner, {
+          get(target, name) {
+            const value: unknown = Reflect.get(target, name);
+            if (name !== "query") return typeof value === "function" ? value.bind(target) : value;
+            return (q: unknown, ...rest: unknown[]) =>
+              (target.query as (...args: unknown[]) => Promise<unknown>)(typeof q === "object" && q !== null && "query_timeout" in q ? { ...q, query_timeout: 1_000 } : q, ...rest);
+          },
+        });
+        const waited = new AbortController();
+        const ended = await Promise.race([
+          runSchema(limited, TEST_APP_ROLE).then(
+            () => "passed",
+            (err: unknown) => (err as Error).message,
+          ),
+          sleep(10_000, "still waiting", { signal: waited.signal }),
+        ]).finally(() => waited.abort());
+        assert.equal(ended, "Query read timeout");
+        // The run goes on in its backend, still waiting on the lock, until it ends.
+        await pool.query("select pg_terminate_backend($1)", [pid]);
+      } finally {
+        await hold.query("rollback");
+        hold.release();
+        await runner.end().catch(() => undefined);
+      }
+    });
+  });
+
+  test("a run leaves its connection holding no key, so the file run on it later by hand records nothing", { timeout: 60_000 }, async () => {
+    await withDatabase(async (pool, url) => {
+      await pool.query("drop policy campaigns_read on campaigns");
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+        await runSchema(client, TEST_APP_ROLE);
+        assert.ok(await current(pool), "the run was whole and recorded");
+        assert.equal((await client.query<{ key: string | null }>("select current_setting('hoard.schema_key', true) as key")).rows[0]?.key ?? "", "");
+        await client.query(await schemaFile());
+        assert.equal(await lastRun(pool), undefined, "the run by hand left no record");
+      } finally {
+        await client.end();
+      }
     });
   });
 

@@ -29,6 +29,17 @@ export function schemaKey(appRole: string, sql: string): string {
   return createHash("sha256").update(appRole).update("\0").update(sql).digest("hex");
 }
 
+/**
+ * The text a start sends: the key, set local to the run's own transaction, then the file. So the key goes with the
+ * run, and the file run later by hand on the same connection records nothing, with no query after the run to clear
+ * it, which would wait behind a run that ran out of time while its query still holds the connection.
+ */
+export function schemaRunText(key: string, sql: string): string {
+  // The key goes into the text as a literal, so it must be what schemaKey() makes.
+  if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("A schema run's key is 64 hex digits.");
+  return `select set_config('hoard.schema_key', '${key}', true);\n${sql}`;
+}
+
 /** The lock db/schema.sql's first statement takes, which a run holds until it commits. */
 const RUN_LOCK = "hashtext('raccoon-hoard schema')";
 

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { ownerConnection, type Config } from "./config.ts";
 import { RESTORE_UNFINISHED, restoreMarks } from "./restore.ts";
-import { schemaKey, schemaRunCurrent } from "./schemaRun.ts";
+import { schemaKey, schemaRunCurrent, schemaRunText } from "./schemaRun.ts";
 
 /**
  * The Postgres pools, the self-applying schema and the app's own database
@@ -398,15 +398,12 @@ export async function runSchema(owner: pg.ClientBase, appRole: string, onWarning
   };
   owner.on("notice", notice);
   try {
-    await owner.query("select set_config('hoard.app_role', $1, false), set_config('hoard.schema_key', $2, false)", [appRole, key]);
+    await owner.query("select set_config('hoard.app_role', $1, false)", [appRole]);
     // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.
-    const run: pg.QueryConfig & { query_timeout: number } = { text: sql, query_timeout: SCHEMA_QUERY_MS };
+    const run: pg.QueryConfig & { query_timeout: number } = { text: schemaRunText(key, sql), query_timeout: SCHEMA_QUERY_MS };
     await owner.query(run);
   } finally {
     owner.off("notice", notice);
-    // The key goes with the run, so the file run later by hand on this pooled connection records nothing. On a
-    // connection whose transaction failed this fails too, and the rollback takes the key with it.
-    await owner.query("select set_config('hoard.schema_key', '', false)").catch(() => undefined);
   }
   for (const message of warned) onWarning(message);
 }

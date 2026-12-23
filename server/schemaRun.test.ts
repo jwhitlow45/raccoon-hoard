@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import type pg from "pg";
 import { runSchema } from "./db.ts";
-import { schemaKey, schemaRunCurrent } from "./schemaRun.ts";
+import { schemaKey, schemaRunCurrent, schemaRunText } from "./schemaRun.ts";
 
 const FILE = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
 
@@ -31,6 +31,20 @@ describe("the key of a schema run", () => {
     assert.notEqual(schemaKey("hoard_app", `${FILE}\n`), key);
     // The two parts stand apart, so no name and file run together into another's.
     assert.notEqual(schemaKey("hoard_ap", `p${FILE}`), key);
+  });
+});
+
+describe("the text of a run", () => {
+  test("sets the key local to the run's transaction, then holds the whole file", () => {
+    const key = schemaKey("hoard_app", FILE);
+    assert.equal(schemaRunText(key, FILE), `select set_config('hoard.schema_key', '${key}', true);\n${FILE}`);
+  });
+
+  test("refuses a key that is not 64 hex digits, since it goes into the text as a literal", () => {
+    const key = schemaKey("hoard_app", FILE);
+    for (const bad of ["", key.slice(1), `${key}0`, key.toUpperCase(), `${key.slice(2)}'0`, `${key.slice(1)}\n`]) {
+      assert.throws(() => schemaRunText(bad, FILE), new Error("A schema run's key is 64 hex digits."), JSON.stringify(bad));
+    }
   });
 });
 

@@ -23,7 +23,7 @@ function ownerClient(version = { num: "170011", version: "17.11" }) {
 }
 
 describe("runSchema", () => {
-  test("checks the version, finds no record of a run, names the app's role and the run's key for the session, then runs the whole file under its own timeout, not the pool's 30 s", async () => {
+  test("checks the version, finds no record of a run, names the app's role for the session, then runs the whole file, its key set local to the run's transaction at its head, under its own timeout, not the pool's 30 s, and asks nothing after it", async () => {
     const { client, asked } = ownerClient();
     await runSchema(client as unknown as pg.ClientBase, "hoard_app");
     const file = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
@@ -31,11 +31,35 @@ describe("runSchema", () => {
       ["select pg_try_advisory_lock_shared(hashtext('raccoon-hoard schema')) as free"],
       ["select to_regclass('public.schema_last_run') is not null and to_regprocedure('public.hoard_schema_state(text)') is not null as present"],
       ["select pg_advisory_unlock_shared(hashtext('raccoon-hoard schema'))"],
-      ["select set_config('hoard.app_role', $1, false), set_config('hoard.schema_key', $2, false)", ["hoard_app", schemaKey("hoard_app", file)]],
-      [{ text: file, query_timeout: SCHEMA_QUERY_MS }],
-      ["select set_config('hoard.schema_key', '', false)"],
+      ["select set_config('hoard.app_role', $1, false)", ["hoard_app"]],
+      [{ text: `select set_config('hoard.schema_key', '${schemaKey("hoard_app", file)}', true);\n${file}`, query_timeout: SCHEMA_QUERY_MS }],
     ]);
     assert.ok(SCHEMA_QUERY_MS > 30_000);
+  });
+
+  test("a run that runs out of time fails at once, though pg holds every later query on its connection behind the run's, which goes on", async () => {
+    const { client, asked } = ownerClient();
+    const query = (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query;
+    let ran = false;
+    Object.assign(client, {
+      query: async (...args: unknown[]) => {
+        if (ran) return new Promise(() => undefined);
+        if (typeof args[0] === "object") {
+          ran = true;
+          throw new Error("Query read timeout");
+        }
+        return query(...args);
+      },
+    });
+    const ended = await Promise.race([
+      runSchema(client as unknown as pg.ClientBase, "hoard_app").then(
+        () => "passed",
+        (err: unknown) => (err as Error).message,
+      ),
+      new Promise((resolve) => setTimeout(resolve, 2_000, "still waiting")),
+    ]);
+    assert.equal(ended, "Query read timeout");
+    assert.equal(asked.length, 4, "nothing asked after the run");
   });
 
   test("stops before anything else on a Postgres older than 17, naming the version found and the one needed", async () => {
