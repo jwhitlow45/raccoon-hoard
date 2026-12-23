@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
@@ -185,6 +185,9 @@ async function signInHere(page: Page, account: TestAccount): Promise<void> {
 }
 
 describe("unsaved edits kept on the device", () => {
+  // The file signs up more accounts than one address may in an hour.
+  beforeEach(clearLoopbackLimits);
+
   test("an edit made offline reads Offline, saved on this device, outlives the tab, and goes when the app starts again online", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
