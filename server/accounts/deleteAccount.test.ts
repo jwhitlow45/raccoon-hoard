@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 
 /**
  * `hoard_forget_account()` takes an account's name off a campaign's history
- * and deletes its only-me pages and images there. Its guard asks for no
- * session and no membership, which a former member signed out everywhere
- * meets as well as a deletion does, so the database does not prove that
- * the account is going (docs/design/m4-audiences.md, CSL-SOL-06). This
- * scan holds the server to calling it only on the way to the account's own
- * delete: the function only in `leaveEachCampaign()`, which only
- * `deleteAccount()` calls, before `delete from users` in the same
- * transaction. The tests are left out, since they call it on purpose.
+ * and deletes its only-me pages and images there. Its guard asks for the
+ * deletion's mark, `users.deleting`, which commits only in a transaction
+ * that deleted the account, so the database holds that it acts only inside
+ * a deletion (docs/design/m4-audiences.md, D-261223-45, CSL-OPUS-13). This
+ * scan holds the server to that path: the function only in
+ * `leaveEachCampaign()`, which only `deleteAccount()` calls, after the mark
+ * and before `delete from users` in the same transaction. The tests are
+ * left out, since they call it on purpose.
  */
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -42,7 +42,7 @@ function body(text: string, declaration: string): string {
   return text.slice(start, text.indexOf("\n}\n", start));
 }
 
-test("hoard_forget_account() is called only by leaveEachCampaign(), and that only by deleteAccount(), before the account's own delete in the same transaction", () => {
+test("hoard_forget_account() is called only by leaveEachCampaign(), and that only by deleteAccount(), after the mark and before the account's own delete in the same transaction", () => {
   assert.deepEqual(holding(/hoard_forget_account\(/), [DELETE_ACCOUNT]);
   assert.deepEqual(holding(/(?<!function )\bleaveEachCampaign\(tx/), [DELETE_ACCOUNT]);
   const text = readFileSync(path.join(ROOT, DELETE_ACCOUNT), "utf8");
@@ -50,9 +50,11 @@ test("hoard_forget_account() is called only by leaveEachCampaign(), and that onl
   assert.ok(body(text, "async function leaveEachCampaign(").includes('"select hoard_forget_account()"'), "the call is leaveEachCampaign()'s");
   assert.equal([...text.matchAll(/(?<!function )\bleaveEachCampaign\(tx/g)].length, 1, "one call of leaveEachCampaign()");
   const deletion = body(text, "export async function deleteAccount(");
+  const mark = deletion.indexOf('await tx.query("update users set deleting = true where id = $1", [accountId]);');
   const leave = deletion.indexOf("await leaveEachCampaign(tx, accountId);");
   const own = deletion.indexOf('await tx.query("delete from users where id = $1", [accountId]);');
-  assert.ok(leave > 0 && own > leave, "deleteAccount() leaves each campaign before its own delete, on the same transaction");
+  assert.ok(mark > 0 && leave > mark, "deleteAccount() marks the account before it leaves each campaign");
+  assert.ok(own > leave, "deleteAccount() leaves each campaign before its own delete, on the same transaction");
 });
 
 test("the scan finds a call outside deleteAccount.ts", () => {

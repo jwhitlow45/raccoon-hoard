@@ -561,13 +561,14 @@ describe("an account's deletion, one campaign at a time", () => {
     for (const c of campaigns) assert.equal(await named(c.secret, player.id), true, c.id);
   });
 
-  test("hoard_forget_account() refuses an account not marked for its deletion, or with a session, a membership in the scope's campaign or no scope, and a mark on an account still there is refused at the commit, so nothing the forgetting did stays", async () => {
+  test("hoard_forget_account() refuses an account not marked for its deletion, or with a session, a membership in the scope's campaign or no scope, and a mark on an account still there, or taken back, is refused at the commit, so nothing the forgetting did stays", async () => {
     const { player, campaigns } = await playerOfEach(1);
     const campaign = campaigns[0]!.id;
-    const forget = (scope: { account: string; campaign?: string }, ...first: string[]) =>
+    const forget = (scope: { account: string; campaign?: string }, first: string[], then: string[] = []) =>
       withScope(pool, scope, async (tx) => {
         for (const sql of first) await tx.query(sql, [scope.account]);
         await tx.query("select hoard_forget_account()");
+        for (const sql of then) await tx.query(sql, [scope.account]);
       }).then(
         () => "done",
         // A refusal at the commit comes as CommitOutcomeUnknown, with the database's error as its cause.
@@ -575,20 +576,25 @@ describe("an account's deletion, one campaign at a time", () => {
       );
     const signOut = "delete from auth_sessions where user_id = $1";
     const mark = "update users set deleting = true where id = $1";
-    assert.equal(await forget({ account: player.id, campaign }, mark), "42501", "a member with a session");
-    assert.equal(await forget({ account: player.id, campaign }, signOut, mark), "42501", "a member with no session");
+    assert.equal(await forget({ account: player.id, campaign }, [mark]), "42501", "a member with a session");
+    assert.equal(await forget({ account: player.id, campaign }, [signOut, mark]), "42501", "a member with no session");
     const left = await campaignWith(await member(), 1);
     await names(left, player.id);
-    const naming = (await owner.query(NAMING, [player.id])).rows[0];
-    assert.equal(await forget({ account: player.id, campaign: left }, mark), "42501", "a former member with a session");
-    assert.equal(await forget({ account: player.id }, signOut, mark), "42501", "no campaign in scope");
-    assert.equal(await forget({ account: player.id, campaign: left }, signOut), "42501", "a former member with no session and no mark");
-    assert.equal(await forget({ account: player.id, campaign: left }, signOut, mark), "users_deleting_unkept", "the forgetting went through, and its commit is refused while the account stands");
-    assert.deepEqual((await owner.query(NAMING, [player.id])).rows[0], naming, "every transaction above rolled back whole");
+    const naming = (await owner.query<{ changes: number }>(NAMING, [player.id])).rows[0]!;
+    assert.ok(naming.changes > 0, "the campaign's history names the account");
+    assert.equal(await forget({ account: player.id, campaign: left }, [mark]), "42501", "a former member with a session");
+    assert.equal(await forget({ account: player.id }, [signOut, mark]), "42501", "no campaign in scope");
+    assert.equal(await forget({ account: player.id, campaign: left }, [signOut]), "42501", "a former member with no session and no mark");
+    assert.equal(await forget({ account: player.id, campaign: left }, [signOut, mark]), "users_deleting_unkept", "the forgetting went through, and its commit is refused while the account stands");
+    // A deletion's whole walk in the campaign with the mark taken back before the commit, which would keep the account
+    // with its name off the campaign's history (CSL-OPUS-12).
+    const unmark = "update users set deleting = false where id = $1";
+    assert.equal(await forget({ account: player.id, campaign: left }, [signOut, mark], [unmark]), "users_deleting_unkept", "the mark taken back is refused at the commit");
+    assert.deepEqual((await owner.query(NAMING, [player.id])).rows[0], naming, "every transaction above rolled back whole, so the campaign's history still names the account");
     assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [player.id])).rowCount, 1, "no mark was committed");
   });
 
-  test("hoard_deleting_unkept() attached to a copy of users is refused, and on users it lets a mark through to the commit only once the row is gone", async () => {
+  test("hoard_deleting_unkept() attached to a copy of users is refused, and on users it lets a mark through to the commit only once the transaction deleted the account, refusing one taken back, a row deleted and put back under its ID and a row whose ID changed", async () => {
     const client = await owner.connect();
     try {
       await client.query("begin");
@@ -609,17 +615,33 @@ describe("an account's deletion, one campaign at a time", () => {
       await tx.query("delete from users where id = $1", [gone]);
     });
     assert.equal((await owner.query("select 1 from users where id = $1", [gone])).rowCount, 0);
+    assert.equal((await owner.query("select 1 from deleted_accounts where id = $1", [gone])).rowCount, 1, "account_gone recorded the deletion");
     const kept = await insertAccount(owner);
-    await assert.rejects(
-      withTx(owner, (tx) => tx.query("update users set deleting = true where id = $1", [kept])),
-      (err: unknown) => err instanceof CommitOutcomeUnknown && (err.cause as { code?: string }).code === "23000" && (err.cause as { constraint?: string }).constraint === "users_deleting_unkept",
-    );
-    // Taken back before the commit, a mark is gone too, so nothing is left to refuse.
-    await withTx(owner, async (tx) => {
-      await tx.query("update users set deleting = true where id = $1", [kept]);
-      await tx.query("update users set deleting = false where id = $1", [kept]);
-    });
-    assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [kept])).rowCount, 1);
+    const { email } = (await owner.query<{ email: string }>("select email from users where id = $1", [kept])).rows[0]!;
+    const renamed = randomUUID();
+    const refused = (err: unknown) => err instanceof CommitOutcomeUnknown && (err.cause as { code?: string }).code === "23000" && (err.cause as { constraint?: string }).constraint === "users_deleting_unkept";
+    // As the app's role, which may write users, so none of these needs the owner.
+    const tries: Record<string, (tx: pg.PoolClient) => Promise<unknown>> = {
+      "a mark on a row that stays": (tx) => tx.query("update users set deleting = true where id = $1", [kept]),
+      "a mark taken back before the commit": async (tx) => {
+        await tx.query("update users set deleting = true where id = $1", [kept]);
+        await tx.query("update users set deleting = false where id = $1", [kept]);
+      },
+      "a row deleted and put back under its ID": async (tx) => {
+        await tx.query("update users set deleting = true where id = $1", [kept]);
+        await tx.query("delete from users where id = $1", [kept]);
+        await tx.query("insert into users (id, email, display_name, password_hash) values ($1, $2, 'Back', 'not-a-hash')", [kept, email]);
+      },
+      // The event keeps the ID the mark was set under, which then has no row and no record of a deletion.
+      "a row whose ID changed": async (tx) => {
+        await tx.query("update users set deleting = true where id = $1", [kept]);
+        await tx.query("update users set id = $2 where id = $1", [kept, renamed]);
+      },
+    };
+    for (const [what, attempt] of Object.entries(tries)) await assert.rejects(withTx(pool, attempt), refused, what);
+    assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [kept])).rowCount, 1, "each rolled back whole");
+    assert.equal((await owner.query("select 1 from users where id = $1", [renamed])).rowCount, 0);
+    assert.equal((await owner.query("select 1 from deleted_accounts where id = $1", [kept])).rowCount, 0, "no deletion recorded");
   });
 
   test("the admin command's deletion, as the owner with no scope, takes the same path and leaves no scope behind", async () => {

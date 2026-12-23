@@ -133,9 +133,9 @@ begin
   end if;
 end $$;
 -- An account whose deletion has begun, in that deletion's own transaction (CSL-SOL-06). deleteAccount() sets it once
--- it holds the row's lock, and users_deleting_unkept refuses the commit of a mark whose row is still there, so no mark
--- is ever committed, and one a query sees was set in its own transaction, which deletes the account or keeps nothing.
--- hoard_forget_account() asks for it.
+-- it holds the row's lock, and users_deleting_unkept refuses the commit of a mark unless the transaction deleted the
+-- account, so no mark is ever committed, and one a query sees was set in its own transaction, which deletes the
+-- account or keeps nothing. hoard_forget_account() asks for it.
 do $$
 begin
   if not exists (select 1 from pg_attribute where attrelid = 'public.users'::regclass and attname = 'deleting' and not attisdropped) then
@@ -2035,18 +2035,24 @@ begin
   end if;
 end $$;
 
--- Refuses at the commit a deletion's mark whose account is still there (users.deleting), so a transaction that set the
--- mark has deleted the account or keeps nothing. It reads the row again, since the trigger is deferred to the commit
--- and the row it fired for may be gone by then. It runs as the owner, so it refuses any table but users, and the
--- app's role may not execute it. Made once, as account_gone is: dropping it would lock users whole at every run.
+-- Refuses at the commit a deletion's mark (users.deleting) unless the transaction deleted the account: no row
+-- stands under the mark's ID, and deleted_accounts records that ID, which account_gone writes in the delete's own
+-- transaction and the app's role cannot write. So a transaction that set the mark has deleted the account or keeps
+-- nothing. Asking only whether the row is still marked would let through a mark taken back before the commit, a row
+-- deleted and put back under its ID, and a row whose ID changed, whose event keeps the old ID (CSL-OPUS-12,
+-- CSL-SOL-09, CSL-SOL-10), each an account that stays with its name taken off a campaign's history. It reads both
+-- tables at the commit, since the trigger is deferred there. It runs as the owner, so it refuses any table but users,
+-- and the app's role may not execute it. Made once, as account_gone is: dropping it would lock users whole at every
+-- run.
 create or replace function hoard_deleting_unkept() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid is distinct from 'public.users'::regclass then
     raise exception 'hoard_deleting_unkept() runs only as the trigger on users' using errcode = 'insufficient_privilege';
   end if;
-  if exists (select 1 from public.users u where u.id = new.id and u.deleting) then
-    raise exception 'an account marked for its deletion was still there at the commit'
+  if exists (select 1 from public.users u where u.id = new.id)
+     or not exists (select 1 from public.deleted_accounts d where d.id = new.id) then
+    raise exception 'an account marked for its deletion was not deleted by the commit'
       using errcode = 'integrity_constraint_violation', constraint = 'users_deleting_unkept';
   end if;
   return null;
@@ -2236,8 +2242,9 @@ create or replace function hoard_named_campaigns(account uuid) returns setof uui
 -- can name the account 131,072 times, so each campaign is a query of its own and the account's delete is left with
 -- what is its own. It acts only for an account marked for its deletion (users.deleting), with no session and no
 -- membership in the campaign, as deleteAccount() leaves it after endSessions() and the membership's delete in the
--- same transaction. No mark is ever committed, so the transaction that set it deletes the account or keeps nothing
--- this did, and nobody takes their name off history and stays (CSL-SOL-06). deleteAccount() is its only caller,
+-- same transaction. A mark commits only in a transaction that deleted the account (hoard_deleting_unkept()), so the
+-- transaction that set it deletes the account or keeps nothing this did, and nobody takes their name off history and
+-- stays (CSL-SOL-06, CSL-OPUS-12). deleteAccount() is its only caller,
 -- which a source test holds (server/accounts/deleteAccount.test.ts). It runs as the owner, since the app's role may
 -- not update history or an image, and refuses a preview and a missing scope. The deletion holds the campaign's lock
 -- already.

@@ -416,15 +416,15 @@ describe("in a preview the database writes no campaign row, through a policy, a 
     }
 
     // hoard_forget_account() refuses by raising, so it is read apart, for the departed member, who has no session and
-    // no membership in One, as an account's deletion leaves it there. With no preview the account is marked for its
-    // deletion too, inside the savepoint, so no commit meets the mark. A preview's transaction writes no mark.
+    // no membership in One, as an account's deletion leaves it there. The account is marked for its deletion for these
+    // calls alone, by the owner past the trigger that refuses a kept mark, so a preview is all that is left to refuse
+    // and a preview's transaction writes nothing at all (CSL-SOL-11).
     const departed: Scope = { account: w.departed, campaign: w.one };
     const forget = async (preview: string) =>
       as(departed, preview, async (tx) => {
         await tx.query("savepoint attempt");
         let code: string | undefined;
         try {
-          if (preview === "") await tx.query("update users set deleting = true where id = $1", [w.departed]);
           await tx.query("select hoard_forget_account()");
         } catch (err) {
           code = (err as { code?: string }).code;
@@ -434,8 +434,17 @@ describe("in a preview the database writes no campaign row, through a policy, a 
         const { xid } = (await tx.query<{ xid: string | null }>("select pg_current_xact_id_if_assigned()::text as xid")).rows[0]!;
         return { code, xid };
       });
-    assert.equal((await forget("")).code, undefined, "hoard_forget_account with no preview");
-    for (const preview of ["party", w.player]) assert.deepEqual(await forget(preview), { code: "42501", xid: null }, `hoard_forget_account in a preview of ${preview}`);
+    await withTx(owner, async (tx) => {
+      await tx.query("alter table users disable trigger users_deleting_unkept");
+      await tx.query("update users set deleting = true where id = $1", [w.departed]);
+      await tx.query("alter table users enable trigger users_deleting_unkept");
+    });
+    try {
+      assert.equal((await forget("")).code, undefined, "hoard_forget_account with no preview");
+      for (const preview of ["party", w.player]) assert.deepEqual(await forget(preview), { code: "42501", xid: null }, `hoard_forget_account in a preview of ${preview}`);
+    } finally {
+      await owner.query("update users set deleting = false where id = $1", [w.departed]);
+    }
 
     const names = WRITING_DEFINERS.map((signature) => signature.slice(0, signature.indexOf("(")));
     assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign", "hoard_forget_account"].sort(), names, "every definer that writes");
