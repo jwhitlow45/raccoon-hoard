@@ -584,6 +584,7 @@ Milestone 5's lines name a note's document as `note` with its ID. No line carrie
 | | `page_space`, an owner's 2 MiB of party text (`cap: "party"` with `owner`) | "What Bree lets the party edit is out of room. Your text is kept: copy it, then shorten some of Bree's shared pages or notes to make room." and to Bree "What you let the party edit is out of room. Your text is kept: copy it, then shorten or narrow some of your shared pages or notes to make room." with **Copy my text** |
 | | `page_space`, an item's own 2 MiB (`cap: "page"`) | "This page has no room for more party text. Your text is kept: copy it, then shorten this page to make room." and for a note "This note has no room for more party text." with the same |
 | | `dm_parts_full` | "The DM-only parts of this page are full. Your text is kept: copy it, then shorten or delete a secret to make room." with **Copy my text** |
+| | a deletion past the allowance, either code with `allowance` | the cap's words, then "Select a sentence or more and delete it in one go, or delete a whole page or note." (FABLE-87) |
 | | milestone 5's **Not saved** for a full budget | gone: "The DMs' space is full. Your changes wait on this device until there is room." is never shown, since no store refuses for room (section 7). Its words for a full disk and a page too big to save stay |
 | | a DM's card of a note with no author on a player's page | "If the page's owner makes it Only me or deletes it, this note is deleted." |
 | | an owner making a page Only me, moving it to the trash, or restoring it as Only me after a take-down, when it holds notes with no author they read | "Notes left here by people who have gone are deleted now. This can't be undone." |
@@ -612,12 +613,12 @@ Milestone 5's lines name a note's document as `note` with its ID. No line carrie
 | `pins_changed` | 409 | An order whose set is not the campaign's pins now |
 | `favorite_limit` | 409 | A 101st favorite of pages the member reads |
 | `not_in_trash` | 409 | **Delete now** of a note outside the trash |
-| `page_space` | 409 | gains `cap: "party"`, with `owner` when the item's owner's 2 MiB of party text is the row that is full (M6D-OPUS-68), and `cap: "page"`, a DM page's or a note with no author's own 2 MiB while the party edits it, and goes as `refused` on a socket for any growing edit, to the asker alone, never as `unstored`, an edit that adds no JSON and no link-row bytes only once such edits have added 64 KiB to its row since the row last stood within its limit (section 7) |
+| `page_space` | 409 | gains `cap: "party"`, with `owner` when the item's owner's 2 MiB of party text is the row that is full (M6D-OPUS-68), and `cap: "page"`, a DM page's or a note with no author's own 2 MiB while the party edits it, and goes as `refused` on a socket for any growing edit, to the asker alone, never as `unstored`, an edit that adds no JSON and no link-row bytes only once such edits have added 64 KiB to its row since the row last stood within its limit, then with `allowance: true` (section 7) |
 | `party_edit_limit` | 409 | Turning party editing on, or **New party page**, past 20 pages or 50 notes of the owner's with it set, or 200 of the DMs' that they read, with `max` |
 | `page_too_big` | 400 | gains `part: "secrets"`, the secrets' 256 KiB on a page a writer without S can write |
 | `campaign_storage` | 409 | A join or an invite's redemption while the DMs' text or image budget, or the party's text, stands past twice its limit, or more than 200 items with no owner or author have party editing set |
 | `link_refused` | 409 | gains every widening's links to a page its writer cannot read, hidden or deleted alike, with `handles` |
-| `dm_parts_full` | 409 | new: a DM's write that grows an owned page's DMs' parts past 128 KiB as counted, or an edit that adds no JSON and no link-row bytes once such edits have added 16 KiB to them since they last stood within it, to the DM alone, as `refused` on a socket |
+| `dm_parts_full` | 409 | new: a DM's write that grows an owned page's DMs' parts past 128 KiB as counted, or an edit that adds no JSON and no link-row bytes once such edits have added 16 KiB to them since they last stood within it, then with `allowance: true`, to the DM alone, as `refused` on a socket |
 | `not_owned` | 409 | **Take it down** of a page with no owner or a note with no author, which the DMs trash as milestone 3 has it |
 
 ## Appendix E. The schema's security SQL
