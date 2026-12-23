@@ -128,7 +128,9 @@ export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; 
           color: color.text,
           fontSize: font.small,
           lineHeight: leading.tight,
-          whiteSpace: "nowrap",
+          // On one line while it fits, wherever the button stands, and on more once it is as wide as a tip may be.
+          width: "max-content",
+          boxSizing: "border-box",
           pointerEvents: "none",
         }}
       >

@@ -274,10 +274,11 @@ describe("Duplicate, end to end", () => {
       await page.keyboard.type(" revised");
       const group = await pageActions(page, LAPTOP);
       await group.getByRole("button", { name: "Duplicate", exact: true }).click();
-      // While it copies, the button says so and the menu's other buttons do nothing.
-      const busy = group.getByRole("button", { name: "Duplicating…", exact: true });
+      // While it copies, the button keeps its word and turns, a screen reader hears it, and the menu's other buttons do nothing.
+      const busy = group.getByRole("button", { name: "Duplicate", exact: true }).and(page.locator('[aria-busy="true"]'));
       await busy.waitFor();
-      assert.equal(await busy.getAttribute("aria-disabled"), "true");
+      assert.equal(await busy.getAttribute("aria-disabled"), null, "busy is not off");
+      await page.locator("[data-hoard-working]").filter({ hasText: "Duplicating" }).waitFor({ state: "attached" });
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
       assert.equal(await group.getByRole("button", { name: "Change type", exact: true }).isDisabled(), true);
       assert.equal(await group.getByRole("button", { name: "Preview as…", exact: true }).isDisabled(), true, "no preview starts under a copy");
@@ -286,7 +287,6 @@ describe("Duplicate, end to end", () => {
       await group.waitFor({ state: "detached" });
       await page.getByRole("button", { name: "Page actions" }).click();
       await busy.waitFor();
-      assert.equal(await busy.getAttribute("aria-disabled"), "true");
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
       await busy.click({ force: true });
 

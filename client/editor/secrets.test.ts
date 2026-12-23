@@ -12,7 +12,7 @@ import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { addSecret, afterCursor, canMakeSecret, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, showKept, touchedBlocks, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, makeSecretOff, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, showKept, touchedBlocks, type Returned } from "./secrets.ts";
 import type { Transaction } from "@tiptap/pm/state";
 
 /*
@@ -169,7 +169,7 @@ test("Make secret moves the top-level blocks the selection touches whole, a list
   const to = inside(start.doc, 2) + 2;
   const selected = start.apply(start.tr.setSelection(TextSelection.create(start.doc, from, to)));
   assert.deepEqual(touchedBlocks(selected), { first: 1, last: 2 });
-  assert.equal(canMakeSecret(selected), true);
+  assert.equal(makeSecretOff(selected), null);
   const tr = makeSecret(selected, NEW)!;
   assert.equal(tr.getMeta("addToHistory"), false);
   const made = selected.apply(tr);
@@ -180,15 +180,16 @@ test("Make secret moves the top-level blocks the selection touches whole, a list
   assert.equal(checkDocument(made.doc.toJSON()).ok, true);
   // A selection inside the new secret, or one that touches it, makes none.
   const within = made.apply(made.tr.setSelection(TextSelection.create(made.doc, made.selection.from, made.selection.from + 2)));
-  assert.equal(canMakeSecret(within), false);
+  assert.equal(makeSecretOff(within), "inside");
+  assert.equal(makeSecretOff(made.apply(made.tr.setSelection(TextSelection.create(made.doc, made.selection.from)))), "inside", "also with nothing selected there");
   assert.equal(makeSecret(within, S2), null);
   // An empty selection is no text selected.
-  assert.equal(canMakeSecret(start), false);
+  assert.equal(makeSecretOff(start), "unselected");
   // A selection that ends just before a block, between two top-level nodes, does not touch it, as a block selected by its node.
   const upTo = start.apply(start.tr.setSelection(NodeSelection.create(start.doc, 0)));
   assert.equal(upTo.selection.to, start.doc.child(0).nodeSize);
   assert.deepEqual(touchedBlocks(upTo), { first: 0, last: 0 });
-  assert.equal(canMakeSecret(upTo), false, "a node selected alone, as an image with its own bar, is no text selected");
+  assert.equal(makeSecretOff(upTo), "unselected", "a node selected alone, as an image with its own bar, is no text selected");
 });
 
 test("a table selected by its node moves whole into a secret", () => {
@@ -205,6 +206,7 @@ test("a page holds 100 secrets at most, and no step adds a 101st", () => {
   assert.equal(addSecret(full, 0, NEW), null);
   const selected = full.apply(full.tr.setSelection(TextSelection.create(full.doc, full.doc.content.size - 2, full.doc.content.size - 1)));
   assert.equal(makeSecret(selected, NEW), null);
+  assert.equal(makeSecretOff(selected), "full");
   assert.equal(restoreSecret(full, { index: 0, content: [p("x")] }, NEW), null);
   assert.equal(roomForSecret(doc(...Array.from({ length: 99 }, (_, i) => secret(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, p("s"))), p("a"))), true);
 });

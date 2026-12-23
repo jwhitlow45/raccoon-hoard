@@ -412,15 +412,16 @@ export function makeSecret(state: EditorState, id: string): Transaction | null {
 }
 
 /**
- * Whether **Make secret** has something to move: text selected, outside
- * every secret, on a page with room for one. A node selected alone, as an
- * image is while its own bar shows, is no text selected.
+ * Why **Make secret** has nothing to move, or null when it has: text
+ * selected, outside every secret, on a page with room for one. A node
+ * selected alone, as an image is while its own bar shows, is no text
+ * selected.
  */
-export function canMakeSecret(state: EditorState): boolean {
-  if (state.selection.empty || state.selection instanceof NodeSelection || !roomForSecret(state.doc)) return false;
+export function makeSecretOff(state: EditorState): "full" | "unselected" | "inside" | null {
+  if (!roomForSecret(state.doc)) return "full";
   const { first, last } = touchedBlocks(state);
-  for (let i = first; i <= last; i++) if (state.doc.child(i).type.name === "secret") return false;
-  return true;
+  for (let i = first; i <= last; i++) if (state.doc.child(i).type.name === "secret") return "inside";
+  return state.selection.empty || state.selection instanceof NodeSelection ? "unselected" : null;
 }
 
 /** A secret **Delete secret** took away: where it stood among the top-level nodes, and its blocks as JSON, for its **Undo**. */

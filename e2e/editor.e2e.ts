@@ -2610,6 +2610,12 @@ describe("the bar's icons and their names", () => {
       // Playwright waits for a button to be enabled before it clicks, and aria-disabled counts, so this click is forced.
       await undo.click({ force: true });
       assert.equal(await editorOf(page).getByText("The end.").count(), 1);
+      // Make secret says what it is missing, after its name and as its description.
+      const make = page.getByRole("button", { name: "Make secret", exact: true });
+      assert.equal(await make.getAttribute("aria-disabled"), "true");
+      await make.hover();
+      await tip.filter({ hasText: "Make secret. Select some text first." }).waitFor();
+      assert.equal(await page.locator(`[id="${await make.getAttribute("aria-describedby")}"]`).textContent(), "Select some text first.");
       // Enter and Space on a focused Undo or Redo with nothing to take back do nothing, so the focus stays on the button.
       const before = await editorOf(page).innerHTML();
       for (const name of ["Undo", "Redo"]) {

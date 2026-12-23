@@ -12,10 +12,14 @@ import type { Audience as Look } from "./theme.ts";
  * Every audience shows in words, never in color alone (ux-pass.md, rule 1).
  */
 
+const tooMany = `This page holds ${SECRETS_MAX} secrets, the most a page may hold.`;
+
 export const SECRET_WORDS = {
   secret: "Secret",
   addSecret: "Add a secret",
   makeSecret: "Make secret",
+  /** What **Make secret** is missing while it is off, after its name in its tooltip. */
+  makeSecretOff: { unselected: "Select some text first.", inside: "This text is in a secret already.", full: tooMany },
   menu: "Secret's menu",
   deleteSecret: "Delete secret",
   deleteStep: "Delete this secret? Its reveal history goes with it.",
@@ -25,7 +29,7 @@ export const SECRET_WORDS = {
   onlyYou: "Only you",
   partySees: "The party sees this",
   sharedWithYou: "Shared with you",
-  tooMany: `This page holds ${SECRETS_MAX} secrets, the most a page may hold.`,
+  tooMany,
   formerDm: "You're not a DM here any more, so your unsaved changes to this page were deleted from this device.",
   reveal: "Reveal…",
   /** A save kept stored secrets the editor did not show, which it shows again (M4C2-SEC-06). */

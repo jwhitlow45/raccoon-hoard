@@ -31,9 +31,6 @@ export function addedWords(title: string): string {
   return `${title} is added.`;
 }
 
-/** **Duplicate**'s label while it sends the page's last writes and copies the page. */
-export const DUPLICATING = "Duplicating…";
-
 /** What **Duplicate** says when the page's last writes are not all stored, so the copy would hold older text than the screen (D-261207-11). */
 export const NOT_COPIED_YET = "Your last changes to this page aren't saved, so it isn't copied yet.";
 

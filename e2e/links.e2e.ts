@@ -582,7 +582,7 @@ describe("links, mentions and stubs", () => {
       const row = page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /Create Person "Harbor Light"/ });
       await row.click();
       await waitFor("the page is asked for", async () => creates === 2);
-      assert.equal(await page.getByRole("button", { name: "Save link" }).isDisabled(), true, "Save link waits for the page");
+      assert.equal(await page.getByRole("button", { name: "Save link" }).getAttribute("aria-busy"), "true", "Save link waits for the page");
       await field.press("Enter");
       await row.click();
       await sleep(300);

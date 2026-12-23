@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
@@ -25,9 +25,10 @@ import { inLayout, safeArea, useScale } from "../lib/scale.ts";
 import { besideLetters, color, font, gap, leading, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
+import { DOING } from "../lib/working.ts";
 import { AddImage } from "./AddImage.tsx";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
-import { canMakeSecret } from "./secrets.ts";
+import { makeSecretOff } from "./secrets.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
 import type { LinkView } from "./linkView.ts";
 import { useTooltip } from "./useTooltip.tsx";
@@ -131,7 +132,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
       table: e.isActive("table"),
       style: (TEXT_STYLES.find((b) => b.active(e))?.key ?? "text") as BlockKey,
       active: Object.fromEntries(BLOCKS.map((b) => [b.key, b.active(e)])) as Record<BlockKey, boolean>,
-      makesSecret: canMakeSecret(e.state),
+      secretOff: makeSecretOff(e.state),
     }),
   });
   const shown = !narrow || focused;
@@ -213,7 +214,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
           <BarButton key={b.key} kind="turnOn" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} on={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
         ))}
       <BarButton kind="open" icon="link" label="Link" beside={narrow} guard={linkGuard} on={showLink} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-      {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={!state.makesSecret} onMouseDown={keep} onClick={secret.make} />}
+      {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={state.secretOff !== null} why={state.secretOff === null ? undefined : SECRET_WORDS.makeSecretOff[state.secretOff]} onMouseDown={keep} onClick={secret.make} />}
       {BLOCKS.filter(hasIcon)
         .filter((b) => b.key === "table")
         .map((b) => (
@@ -344,11 +345,15 @@ function hasIcon(block: BlockItem): block is IconBlock {
  * nothing it can move, stay focusable and named, `aria-disabled` rather
  * than `disabled`, so their names still show on hover, focus and a long
  * press, and a click does nothing, or `whenOff`, as Image offline says why.
+ * `why` is what is missing, for one that can say it in a few words: the
+ * tooltip has it after the name, and a screen reader hears it as the
+ * button's description.
  * A long press is for the name, so it neither selects nor calls up the
  * system's menu. `guard` is for a button that opens one of the bar's rows.
  */
-function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whenOff, onClick, onMouseDown }: { kind: "act" | "turnOn" | "open"; icon: BarIconName; label: string; beside: boolean; guard?: Guard; on?: boolean; disabled?: boolean; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
-  const tooltip = useTooltip(label, beside);
+function BarButton({ kind, icon, label, beside, guard, on, disabled = false, why, whenOff, onClick, onMouseDown }: { kind: "act" | "turnOn" | "open"; icon: BarIconName; label: string; beside: boolean; guard?: Guard; on?: boolean; disabled?: boolean; why?: string | undefined; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
+  const tooltip = useTooltip(why === undefined ? label : `${label}. ${why}`, beside);
+  const reason = useId();
   const state = stateOf({ off: disabled, chosen: on === true });
   return (
     <>
@@ -358,6 +363,7 @@ function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whe
         aria-pressed={kind === "turnOn" ? on : undefined}
         aria-expanded={kind === "open" ? on : undefined}
         aria-disabled={disabled || undefined}
+        aria-describedby={why === undefined ? undefined : reason}
         {...tooltip.anchor}
         onClickCapture={(e) => {
           tooltip.anchor.onClickCapture(e);
@@ -374,6 +380,12 @@ function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whe
       >
         <Icon name={icon} size={20} />
       </button>
+      {/* Hidden, so it is read once, as the button's description. */}
+      {why !== undefined && (
+        <span id={reason} hidden>
+          {why}
+        </span>
+      )}
       {tooltip.tip}
     </>
   );
@@ -634,7 +646,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
           style={fieldStyle}
         />
       </label>
-      <Button kind="main" type="submit" disabled={waiting}>
+      <Button kind="main" type="submit" aria-busy={waiting || undefined} doing={DOING.create}>
         Save link
       </Button>
       <p id="link-hint" role={error ? "status" : undefined} style={{ flexBasis: "100%", margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>

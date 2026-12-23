@@ -45,7 +45,7 @@ import { everShared } from "../lib/revealWords.ts";
 import { removalHistory } from "../lib/sharing.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
-import { duplicate, DUPLICATING, useAdded, useCopying } from "../lib/duplicating.ts";
+import { duplicate, useAdded, useCopying } from "../lib/duplicating.ts";
 import { deletePage } from "../lib/trashing.ts";
 import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
@@ -683,9 +683,8 @@ function PageActions({
         </div>
       )}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.within, borderBottom: `1px solid ${color.border}`, paddingBottom: gap.between }}>
-        {/* Not `disabled`, so the button keeps the focus while it copies and the refusal is read beside it. */}
-        <Button aria-busy={copying || undefined} aria-disabled={copying || undefined} onClick={copy} style={{ alignSelf: "flex-start" }}>
-          {copying ? DUPLICATING : "Duplicate"}
+        <Button aria-busy={copying || undefined} doing={DOING.duplicate} onClick={copy} style={{ alignSelf: "flex-start" }}>
+          Duplicate
         </Button>
         {copyError !== null && (
           <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
@@ -725,6 +724,8 @@ function PageActions({
       </Button>
       <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: gap.between }}>
         <Button
+          kind="remove"
+          sign="trash-2"
           disabled={copying}
           onClick={() => {
             // A title typed and not yet answered goes before the page moves, so the list names the page by it.
