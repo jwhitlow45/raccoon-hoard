@@ -19,25 +19,29 @@ Round 5 took eight rules out:
 
 Round 7 took one out: a `log` taken at once outdating one kept while something waited. Every reader of the kept `log` compares its revision with the one held, and no order failed without it in 300,000.
 
-"A share never moves up on a conflict" became "a share is never sent again". Twenty-five rules came in:
+"A share never moves up on a conflict" became "a share is never sent again". Twenty-eight rules came in:
 
 - sixteen with the round's rulings,
 - two with orders the model's runs found: words sent with no answer may be stored, a change back lost on its way included, and of two forms read at one revision the device keeps the narrower readers,
 - four with round 6's findings: the tap writes a share's mark before the request goes, other changes of the entry wait behind a share on its way, **Make DM only** goes past a share on its way, and a change with no words leaves no sent words,
-- three in round 7: the store keeps the guard of waiting words over a reload, a refused deletion of an entry a `log` or read showed deleted leaves it gone, which the model's runs found, and a change back ended by an answer that shows nothing is kept while other words sent had no answer.
+- three in round 7: the store keeps the guard of waiting words over a reload, a refused deletion of an entry a `log` or read showed deleted leaves it gone, which the model's runs found, and a change back ended by an answer that shows nothing is kept while other words sent had no answer,
+- three in round 8: words sent with no answer stay maybe stored until an answer or a read shows the entry above the revision they named, which the model's runs found, words an answer ended never go again by themselves, and the device reads the log again after an answer ends its words while other words had no answer.
 
-No check can fail without two rules, only an assertion in a fixed order:
+No check can fail without four rules, only an assertion in a fixed order:
 
 - **Make DM only** going past a share on its way: taken out, a hide that waits for the share's answer ends DM only all the same, only later. Three fixed orders assert that the hide goes at once.
 - a change with no words leaving no sent words: taken out, words already stored read as waiting, which shows two DMs "Your change isn't sent yet." on them. No check reads words, so the fixed order "empty settling change lost" asserts them.
+- words an answer ended never going again by themselves: taken out, a `400` or a refusing state is sent again without end. The model's refusals do not repeat, so fixed orders assert that nothing goes.
+- the read after an answer ends the words: taken out, the screen shows words the server no longer holds until a `log` comes, and once one comes check 13 sees nothing. The fixed order "astra 49, read again with no log" drops the `log` and asserts the screen.
 
-The rows with no random order failed are the rules that fixed orders alone hold. So 54 rules became 70.
+The rows with no random order failed are the rules that fixed orders alone hold. So 54 rules became 73.
 
 | Rule taken out | `MUTATE` | Orders failed | Fixed orders failed | Checks failed |
 | --- | --- | --- | --- | --- |
 | an add answered above revision 1 with changes waiting holds revision 1 | `add-takes-later-rev` | pending | pending | pending |
 | words an add carried that its answer does not show still wait | `add-words-unstored-dropped` | pending | pending | pending |
 | only an answer to a request that carries it ends a tapped **Make DM only** | `any-answer-clears-narrow` | pending | pending | pending |
+| words sent with no answer stay maybe stored until an answer or a read shows the entry above the revision they named | `any-answer-ends-unanswered` | pending | pending | pending |
 | an add without `withdraw` never changes a stored entry | `any-dms-add-withdraws` | pending | pending | pending |
 | a change back to the words held goes when a `log` showed others | `change-back-stays` | pending | pending | pending |
 | a waiting change names the revision held, never the newest form's | `change-names-newest` | pending | pending | pending |
@@ -52,6 +56,8 @@ The rows with no random order failed are the rules that fixed orders alone hold.
 | a read at the revision a share named settles nothing | `doubt-ends-at-same-rev` | pending | pending | pending |
 | a change with no words leaves no sent words | `empty-change-leaves-words` | pending | pending | pending |
 | a change back ended by an answer that shows nothing is kept while other words sent had no answer | `ended-change-back-unkept` | pending | pending | pending |
+| after an answer ends the words while other words had no answer, the device reads the log again | `ended-change-back-unread` | pending | pending | pending |
+| words an answer ended never go again by themselves, only after their person saves | `ended-words-sent-again` | pending | pending | pending |
 | the audience text would land in counts a hide still waiting | `guard-ignores-queued-hide` | pending | pending | pending |
 | the guard is the narrower of the readers the panel showed and those every tab shows at **Save** | `guard-is-panel` | pending | pending | pending |
 | while words wait, their guard only narrows, whatever is saved | `guard-widens-while-waiting` | pending | pending | pending |
