@@ -147,7 +147,16 @@ function standIn(content: (window: number) => number, opts: { closes?: boolean }
   Object.defineProperty(g, "scrollX", { configurable: true, get: () => scroll[0] });
   Object.defineProperty(g, "scrollY", { configurable: true, get: () => scroll[1] });
   g.scrollTo = (x: number, y: number) => void (scroll = [x, y]);
-  g.requestAnimationFrame = (run: () => void) => setImmediate(run);
+  g.IntersectionObserver = class {
+    readonly #run: () => void;
+    constructor(run: () => void) {
+      this.#run = run;
+    }
+    observe() {
+      setImmediate(this.#run);
+    }
+    disconnect() {}
+  };
   const error = console.error;
   console.error = (words: string) => void said.push(words);
   const page = {
@@ -167,7 +176,7 @@ function standIn(content: (window: number) => number, opts: { closes?: boolean }
     },
   };
   const end = () => {
-    for (const key of ["document", "scrollX", "scrollY", "scrollTo", "requestAnimationFrame"]) delete g[key];
+    for (const key of ["document", "scrollX", "scrollY", "scrollTo", "IntersectionObserver"]) delete g[key];
     console.error = error;
   };
   return { page: page as unknown as Page, sizes, shots, said, end, window: () => window, scroll: () => scroll };

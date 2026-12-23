@@ -461,10 +461,23 @@ async function inTallWindow(page: Page, size: { width: number; height: number },
 /**
  * Two frames, by which a window of a new size is drawn at it. An emulated
  * window draws its new size a frame late, and a picture taken before shows
- * the old window tiled.
+ * the old window tiled. An observer calls back once a frame has drawn,
+ * also while a test holds the page's clock still, which stops
+ * `requestAnimationFrame` and would leave the picture waiting for good.
  */
 function drawn(page: Page): Promise<void> {
-  return page.evaluate(() => new Promise<void>((resolve) => (globalThis as unknown as Win).requestAnimationFrame(() => (globalThis as unknown as Win).requestAnimationFrame(() => resolve()))));
+  return page.evaluate(async () => {
+    const w = globalThis as unknown as Win;
+    for (let frames = 0; frames < 2; frames++) {
+      await new Promise<void>((resolve) => {
+        const seen = new w.IntersectionObserver(() => {
+          seen.disconnect();
+          resolve();
+        });
+        seen.observe(w.document.documentElement);
+      });
+    }
+  });
 }
 
 function pageHeight(page: Page): Promise<number> {
@@ -474,7 +487,7 @@ function pageHeight(page: Page): Promise<number> {
 /** The tallest window, in CSS pixels, that `wholePage()` draws a page in. */
 export const TALLEST_WINDOW = 12_288;
 
-type Win = { scrollX: number; scrollY: number; scrollTo(x: number, y: number): void; requestAnimationFrame(run: () => void): number; document: { documentElement: { scrollHeight: number } } };
+type Win = { scrollX: number; scrollY: number; scrollTo(x: number, y: number): void; IntersectionObserver: new (run: () => void) => { observe(target: unknown): void; disconnect(): void }; document: { documentElement: { scrollHeight: number } } };
 
 /**
  * Console errors, warnings and uncaught exceptions. A Content Security
