@@ -162,7 +162,8 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
         ref={bar}
         role="toolbar"
         aria-label="Formatting"
-        {...barGuard}
+        // Without its place, as the bar sticks to the window while the page scrolls.
+        onClickCapture={barGuard.onClickCapture}
         // Above the keyboard, a tap between the buttons or on a link's address leaves the focus in the text too, or the
         // keyboard would close and the bar go down with it.
         onMouseDown={(e) => {
@@ -218,7 +219,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
               <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
             ))}
         </div>
-        <div {...rowsGuard}>
+        <div onClickCapture={rowsGuard.onClickCapture}>
           {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} line={line} />}
           {image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />}
           {state.table && <TableRow editor={editor} line={line} />}

@@ -187,7 +187,10 @@ something that can't be taken back. So:
 - A guard refuses no press that nothing moved under, or a first tap would
   do nothing. So a list names a row's state to it only where that state
   moves the rows under it, and a button that turns into another in place is
-  guarded alone.
+  guarded alone. Nor does a list judge a press in a dialog or a menu drawn
+  over the page from one of its rows. What stands above a list and pushes
+  all of it down, such as a line in the form over the invites, is a move
+  like any other, and the guard sees it by the list's own place.
 - A sheet comes up under the finger that opened it and goes from under the
   one that closed it. So nothing in it, nor its backdrop, counts for its
   first half second, and what stood behind it, or the page that a link in

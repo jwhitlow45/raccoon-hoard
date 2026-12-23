@@ -307,6 +307,33 @@ describe("invites", () => {
       }
     });
 
+    test(`a line that comes in over the whole list as the finger goes for Revoke ends no invite, at ${size.width} px`, async () => {
+      const w = await table();
+      for (let i = 0; i < 3; i++) await newInvite(server, w.dm, w.id);
+      // Tall enough that nothing scrolls, since the browser scrolls a page further down to keep its rows still.
+      const { context, page, asked } = await open({ ...size, height: 1000 }, `/c/${w.id}/members`, w.dm);
+      try {
+        const list = live(page).getByRole("list");
+        const revoke = live(page).getByRole("button", { name: "Revoke", exact: true }).first();
+        await page.getByLabel("How many people", { exact: true }).fill("0");
+        await spotOf(revoke);
+        const before = (await list.boundingBox())!;
+        await holdClock(page);
+        // The refusal of the form above, pressed by its own click so nothing scrolls.
+        await page.getByRole("button", { name: "Make invite", exact: true }).evaluate((button: { click(): void }) => button.click());
+        await waitFor("the list pushed down", async () => (await list.boundingBox())!.y > before.y + 1 || null);
+        assert.equal((await list.boundingBox())!.height, before.height);
+        await pressSpot(page, size, await spotOf(revoke));
+        await sleep(300);
+        assert.deepEqual(asked, []);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(revoke));
+        await waitFor("a press that counts", async () => asked.length === 1 || null);
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`a double tap on Make invite makes one invite, at ${size.width} px`, async () => {
       const w = await table();
       const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);

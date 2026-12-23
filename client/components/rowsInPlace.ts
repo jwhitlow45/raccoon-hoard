@@ -1,10 +1,27 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefCallback, type RefObject } from "react";
 import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
 
 const LIST = "list";
 
+/** What the browser draws over the page, clear of the element it stands in. */
+const OVER_THE_PAGE = "dialog, [popover]";
+
 /** The props that put a guard on an element. */
 export type Guard = { onClickCapture(e: MouseEvent): void };
+
+/** A guard's props with a `ref`, which hears when something above the element moves it. An element that sticks as the page scrolls takes `onClickCapture` alone. */
+export type PlacedGuard = Guard & { ref: RefCallback<HTMLElement> };
+
+/**
+ * Whether a press landed on the list itself. React also hands the list the
+ * presses in whatever its rows open: a dialog or a card drawn elsewhere on
+ * the page, and a menu that stands in its row but is drawn over the page.
+ * Those hold still while the rows move, so the list has no say over them.
+ */
+export function pressedOn(list: Pick<Element, "contains" | "closest">, target: EventTarget): boolean {
+  const pressed = target as Element;
+  return list.contains(pressed) && pressed.closest(OVER_THE_PAGE) === list.closest(OVER_THE_PAGE);
+}
 
 /** The presses of a list or a stack, told what keys go down on the page (lib/pressAgain.ts `SteeredPresses`). */
 export function useSteeredPresses(): SteeredPresses {
@@ -25,9 +42,9 @@ function useMoves(): { guard: Guard; moved: () => void; presses: SteeredPresses 
   const moved = useCallback(() => moves.moved(LIST, performance.now()), [moves]);
   const onClickCapture = useCallback(
     (e: MouseEvent) => {
-      if (presses.press(e.detail) || !moves.refuses(LIST, e.timeStamp)) return;
-      // React also hands up the presses of a card or a menu that a row draws in a portal, which stands still as the rows move.
-      if (!e.currentTarget.contains(e.target as Node)) return;
+      // Asked of every press, since Enter in a row's menu may hand the focus back to the list, where Enter again is its twin.
+      const steered = presses.press(e.detail);
+      if (steered || !pressedOn(e.currentTarget, e.target) || !moves.refuses(LIST, e.timeStamp)) return;
       // A checkbox would turn by itself.
       e.preventDefault();
       e.stopPropagation();
@@ -35,6 +52,47 @@ function useMoves(): { guard: Guard; moved: () => void; presses: SteeredPresses 
     [moves, presses],
   );
   return { guard: { onClickCapture }, moved, presses };
+}
+
+/**
+ * Hears when an element has been moved by what stands above it on the page,
+ * as by a line that comes in there, which its own rows say nothing of. What
+ * grows or shrinks above it is a box before it or around it, and what comes
+ * or goes is a child of one around it. Its place counts both on screen and
+ * on the page: scrolling changes the first alone, and where the browser
+ * scrolls to keep the text in view still, only the second changes.
+ */
+function watchPlace(el: Element, moved: () => void): () => void {
+  const read = () => {
+    const screen = el.getBoundingClientRect().top;
+    let page = screen;
+    for (let box = el.parentElement; box; box = box.parentElement) page += box.scrollTop;
+    return { screen, page };
+  };
+  let was = read();
+  const look = () => {
+    const now = read();
+    if (Math.abs(now.screen - was.screen) > 0.5 && Math.abs(now.page - was.page) > 0.5) moved();
+    was = now;
+  };
+  const sizes = new ResizeObserver(look);
+  const watchSizes = () => {
+    sizes.disconnect();
+    for (let box: Element | null = el; box; box = box.parentElement) {
+      if (box !== el) sizes.observe(box);
+      for (let above = box.previousElementSibling; above; above = above.previousElementSibling) sizes.observe(above);
+    }
+  };
+  watchSizes();
+  const children = new MutationObserver(() => {
+    watchSizes();
+    look();
+  });
+  for (let box = el.parentElement; box; box = box.parentElement) children.observe(box, { childList: true });
+  return () => {
+    sizes.disconnect();
+    children.disconnect();
+  };
 }
 
 function useRowMoves(rows: readonly string[], hangs: boolean, moved: () => void): void {
@@ -48,24 +106,29 @@ function useRowMoves(rows: readonly string[], hangs: boolean, moved: () => void)
 
 /**
  * The guard for a list whose rows move (lib/pressAgain.ts), as the props of
- * an element around it. `rows` names the rows drawn, in order, and what
- * stands in each: once one of them moves or holds another control, a press
- * in the list does nothing for a moment. A row that joins at the end starts
- * none, so a card that has just come up can be pressed at once. The guard
+ * an element around it. `rows` names the rows drawn and what stands in
+ * each, in the order they are drawn, after any sorting and filtering: by
+ * their ids, a row that comes in at the top may look like one that joined at
+ * the end. Once one of them moves or holds another control, a press in the
+ * list does nothing for a moment. A row that joins at the end starts none,
+ * so a card that has just come up can be pressed at once. The guard
  * takes the click itself, which a tap, a mouse, Enter, Space and a screen
  * reader all end in, before any control in the list hears it. A press by
  * keys on a control the person went to by keys always counts. `hangs` says
  * the list hangs from its top, so its last row's leaving moves no other.
+ * What stands above the list and moves all of it counts as well
+ * (`watchPlace()`), so nothing of that belongs in `rows`.
  *
  * What a row says of itself belongs in `rows` only where it moves the rows
  * under it: every other row refuses its press too. A control that turns
  * into another in place has a guard of its own, around it alone. So has
- * what a row draws in a portal, whose presses this one never judges.
+ * what a row draws over the page, whose presses this one never judges.
  */
-export function usePressGuard(rows: readonly string[], hangs = false): Guard {
+export function usePressGuard(rows: readonly string[], hangs = false): PlacedGuard {
   const { guard, moved } = useMoves();
   useRowMoves(rows, hangs, moved);
-  return guard;
+  const ref = useCallback((el: HTMLElement | null) => (el ? watchPlace(el, moved) : undefined), [moved]);
+  return { ...guard, ref };
 }
 
 /**

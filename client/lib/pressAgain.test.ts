@@ -100,6 +100,16 @@ describe("whether a list's rows moved", () => {
     assert.equal(rowsMoved([], ["a", "b"]), false);
     assert.equal(rowsMoved(["a", "b"], ["a", "b", "c"]), false);
   });
+
+  test("a row that comes in over the others moves them, as only the order they are drawn in shows", () => {
+    // The newest first, as the invites are drawn, where the newest one's id sorts last.
+    const was = [{ id: "a", made: 2 }, { id: "b", made: 1 }];
+    const now = [...was, { id: "c", made: 3 }];
+    const drawn = (rows: typeof was) => [...rows].sort((a, b) => b.made - a.made).map((row) => row.id);
+    const stored = (rows: typeof was) => rows.map((row) => row.id);
+    assert.equal(rowsMoved(drawn(was), drawn(now)), true);
+    assert.equal(rowsMoved(stored(was), stored(now)), false);
+  });
 });
 
 describe("whether the rows of a list that hangs from its top moved", () => {
