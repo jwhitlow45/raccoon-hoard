@@ -594,7 +594,7 @@ describe("an account's deletion, one campaign at a time", () => {
     assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [player.id])).rowCount, 1, "no mark was committed");
   });
 
-  test("hoard_deleting_unkept() attached to a copy of users is refused, and on users it lets a mark through to the commit only once the transaction deleted the account, refusing one taken back, a row deleted and put back under its ID and a row whose ID changed", async () => {
+  test("hoard_deleting_unkept() attached to a copy of users is refused, and on users it lets a mark through to the commit only once the transaction deleted the account, refusing one taken back, a row deleted and put back under its ID and a row whose ID the owner changed, which the app's role may not change", async () => {
     const client = await owner.connect();
     try {
       await client.query("begin");
@@ -632,13 +632,24 @@ describe("an account's deletion, one campaign at a time", () => {
         await tx.query("delete from users where id = $1", [kept]);
         await tx.query("insert into users (id, email, display_name, password_hash) values ($1, $2, 'Back', 'not-a-hash')", [kept, email]);
       },
-      // The event keeps the ID the mark was set under, which then has no row and no record of a deletion.
-      "a row whose ID changed": async (tx) => {
-        await tx.query("update users set deleting = true where id = $1", [kept]);
-        await tx.query("update users set id = $2 where id = $1", [kept, renamed]);
-      },
     };
     for (const [what, attempt] of Object.entries(tries)) await assert.rejects(withTx(pool, attempt), refused, what);
+    // The app's role may not change an account's ID at all, so it cannot free the ID for a decoy (CSL-SOL-12).
+    await assert.rejects(
+      withTx(pool, (tx) => tx.query("update users set id = $2 where id = $1", [kept, renamed])),
+      (err: { code?: string }) => err.code === "42501",
+      "the app's role renames no account",
+    );
+    // As the owner, who may, the event keeps the ID the mark was set under, which then has no row and no record of a
+    // deletion.
+    await assert.rejects(
+      withTx(owner, async (tx) => {
+        await tx.query("update users set deleting = true where id = $1", [kept]);
+        await tx.query("update users set id = $2 where id = $1", [kept, renamed]);
+      }),
+      refused,
+      "a row whose ID changed",
+    );
     assert.equal((await owner.query("select 1 from users where id = $1 and not deleting", [kept])).rowCount, 1, "each rolled back whole");
     assert.equal((await owner.query("select 1 from users where id = $1", [renamed])).rowCount, 0);
     assert.equal((await owner.query("select 1 from deleted_accounts where id = $1", [kept])).rowCount, 0, "no deletion recorded");

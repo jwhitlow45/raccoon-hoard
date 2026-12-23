@@ -10,7 +10,8 @@ import { HttpError } from "../auth/http.ts";
 import { limitKey } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
-import { accountWithPassword, freshIp, latch, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { runSchemaOn } from "../db.ts";
+import { accountWithPassword, freshIp, latch, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { CLEAR_SITE_DATA } from "./account.ts";
 
@@ -401,6 +402,26 @@ describe("Delete account", () => {
       [{ accountId: who.id, by: "self" }],
     );
     assert.equal((await call("POST", "/api/sign-in", undefined, { email: who.email, password: PASSWORD })).statusCode, 401);
+  });
+
+  test("on a database whose grants on users a run made again from the whole-table one, a sign-in, a name change, a password change and Delete account go through, and the app's role renames no account", async () => {
+    const owner = ownerPool(db.url);
+    try {
+      // As every database from before the secrets limit's review had it, then the next boot's run (CSL-SOL-12).
+      await owner.query(`grant update on users to ${TEST_APP_ROLE}`);
+      await runSchemaOn(owner, TEST_APP_ROLE);
+    } finally {
+      await owner.end();
+    }
+    const who = await account();
+    const here = await device(who);
+    assert.equal((await call("POST", "/api/account/name", here, { displayName: "Bree of the Vale" })).statusCode, 200);
+    const changed = await call("POST", "/api/account/password", here, { password: PASSWORD, newPassword: NEW_PASSWORD });
+    assert.equal(changed.statusCode, 200, changed.body);
+    await assert.rejects(pool.query("update users set id = $2 where id = $1", [who.id, randomUUID()]), (err: { code?: string }) => err.code === "42501");
+    const res = await call("DELETE", "/api/account", cookieOf(changed), { password: NEW_PASSWORD });
+    assert.equal(res.statusCode, 204, res.body);
+    assert.equal((await pool.query("select 1 from users where id = $1", [who.id])).rowCount, 0);
   });
 
   test("a wrong current password deletes nothing", async () => {

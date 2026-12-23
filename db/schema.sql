@@ -2040,8 +2040,11 @@ end $$;
 -- transaction and the app's role cannot write. So a transaction that set the mark has deleted the account or keeps
 -- nothing. Asking only whether the row is still marked would let through a mark taken back before the commit, a row
 -- deleted and put back under its ID, and a row whose ID changed, whose event keeps the old ID (CSL-OPUS-12,
--- CSL-SOL-09, CSL-SOL-10), each an account that stays with its name taken off a campaign's history. It reads both
--- tables at the commit, since the trigger is deferred there. It runs as the owner, so it refuses any table but users,
+-- CSL-SOL-09, CSL-SOL-10), each an account that stays with its name taken off a campaign's history. The app's role
+-- may not change an account's ID, so no decoy can take a renamed row's ID and its record (CSL-SOL-12). A transaction
+-- that makes its constraints immediate passes the check once the account is deleted, its cascade and its record with
+-- it, and a row it puts back under that ID afterwards brings back none of what the deletion took, as two transactions
+-- could do anyway (CSL-SOL-13). It reads both tables at the commit, since the trigger is deferred there. It runs as the owner, so it refuses any table but users,
 -- and the app's role may not execute it. Made once, as account_gone is: dropping it would lock users whole at every
 -- run.
 create or replace function hoard_deleting_unkept() returns trigger language plpgsql security definer
@@ -2348,7 +2351,15 @@ declare
 begin
   execute format('grant usage on schema public to %I', app);
   execute format('grant select on server_facts to %I', app);
-  execute format('grant select, insert, update, delete on server_settings, users, auth_sessions, signup_invites, email_tokens, rate_events, sso_identities, sso_flows, sso_proofs to %I', app);
+  execute format('grant select, insert, update, delete on server_settings, auth_sessions, signup_invites, email_tokens, rate_events, sso_identities, sso_flows, sso_proofs to %I', app);
+  -- An account keeps its ID. A deletion's mark is checked at the commit by the ID it was set under
+  -- (hoard_deleting_unkept()), and a row renamed in the same transaction would leave that ID free for a decoy to be
+  -- inserted and deleted under, which the check would take for the deletion (CSL-SOL-12, CSL-OPUS-14). So the app's
+  -- role updates only the columns the server changes, which server/db.itest.ts names. The revoke takes back the right
+  -- to every column that runs before this one granted.
+  execute format('revoke update on users from %I', app);
+  execute format('grant select, insert, delete on users to %I', app);
+  execute format('grant update (email, email_confirmed_at, display_name, password_hash, auth_epoch, deleting) on users to %I', app);
   execute format('revoke all on campaigns, campaign_members, campaign_invites from %I', app);
   execute format('grant select, delete on campaigns, campaign_members, campaign_invites to %I', app);
   execute format('grant insert (id, name, created_by), update (name, archived_at) on campaigns to %I', app);

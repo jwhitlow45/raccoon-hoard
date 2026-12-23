@@ -124,6 +124,25 @@ async function columnsOf(pool: pg.Pool, table: string): Promise<Record<string, "
   return Object.fromEntries(rows.map((r) => [r.column_name, r.is_nullable === "YES" ? "null" : "not null"]));
 }
 
+/**
+ * The columns of `users` the app's role may update, each by the server code
+ * that changes it, and those it may not, with why, so a new column fails
+ * here until it is placed, and not in the running app (CSL-SOL-12,
+ * CSL-OPUS-14).
+ */
+const USERS_UPDATED: Record<string, string> = {
+  email: "an email change (server/accounts/account.ts)",
+  email_confirmed_at: "an email change and the confirm link (server/accounts/account.ts, server/http/emailLinks.ts)",
+  display_name: "a name change (server/accounts/account.ts)",
+  password_hash: "a password change and a reset (server/http/account.ts, server/http/emailLinks.ts)",
+  auth_epoch: "every password change, reset and email change, beside the column it changes",
+  deleting: "the deletion's mark (server/accounts/deleteAccount.ts)",
+};
+const USERS_KEPT: Record<string, string> = {
+  id: "an account keeps its ID: a deletion's mark is checked at the commit by the ID it was set under, which a renamed row would leave free for a decoy",
+  created_at: "set once, as the account is made",
+};
+
 async function assertAccountTables(pool: pg.Pool): Promise<void> {
   for (const [table, columns] of Object.entries({ ...ACCOUNT_COLUMNS, ...CAMPAIGN_COLUMNS })) {
     assert.deepEqual(await columnsOf(pool, table), columns, table);
@@ -157,6 +176,26 @@ describe("db/schema.sql on a fresh database", () => {
     assert.deepEqual(facts.rows, [{ database_format: 1 }]);
     await assertAccountTables(pool);
     assert.deepEqual(await signupMode(pool), [{ signup_mode: "invite" }], "one settings row, invite only by default");
+  });
+
+  test("the app's role updates only the columns of users the server changes, never an account's ID, also once a run takes back the right to every column", async () => {
+    await runSchema(pool);
+    const granted = async () =>
+      (
+        await pool.query<{ column: string; update: boolean }>(
+          "select a.attname::text as column, has_column_privilege($1, a.attrelid, a.attnum, 'UPDATE') as update from pg_attribute a where a.attrelid = 'users'::regclass and a.attnum > 0 and not a.attisdropped order by 1",
+          [TEST_APP_ROLE],
+        )
+      ).rows;
+    const expected = Object.keys({ ...USERS_UPDATED, ...USERS_KEPT })
+      .sort()
+      .map((column) => ({ column, update: Object.hasOwn(USERS_UPDATED, column) }));
+    assert.deepEqual(await granted(), expected, "each column of users on one list, and the role's right to it");
+    // As every database from before the secrets limit's review had it.
+    await pool.query(`grant update on users to ${TEST_APP_ROLE}`);
+    assert.ok((await granted()).every((c) => c.update));
+    await runSchema(pool);
+    assert.deepEqual(await granted(), expected, "the run takes the whole-table right back");
   });
 
   test("refuses a database a newer build set up, and never lowers its format", async () => {

@@ -279,8 +279,9 @@ describe("in a preview the database writes no campaign row, through a policy, a 
       [],
       "no rule on a table",
     );
-    // hoard_account_gone() refuses a deletion in a preview, but nothing refuses a change to a key, and the app's role
-    // may update every column of users, its ID included. So only a deletion may act on a campaign's rows.
+    // hoard_account_gone() refuses a deletion in a preview, but nothing refuses a change to a key of the other account
+    // tables, and a database from before the secrets limit's review let the app's role update users' ID too. So only a
+    // deletion may act on a campaign's rows.
     const actions = (action: "confdeltype" | "confupdtype") =>
       rows(
         `select distinct f.relname as table from pg_constraint k join pg_class r on r.oid = k.conrelid join pg_class f on f.oid = k.confrelid
