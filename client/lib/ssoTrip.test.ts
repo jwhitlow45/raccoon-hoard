@@ -5,7 +5,7 @@ import type { Account, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInpu
 import type { InvitePreview } from "#shared/campaigns.ts";
 import { heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
 import { captureLinkFragment, forgetLinkSecret, linkSecret } from "./linkFragment.ts";
-import { loadSession, sessionState, signedOut } from "./session.ts";
+import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
 import type * as Trips from "./ssoTrip.ts";
 
 /**
@@ -168,7 +168,6 @@ test("a sign-in goes on to the path it began for, and leaves nothing in the tab 
   await trips.signInAtProvider("/signin?next=%2Fc%2F1", "/c/1");
   assert.equal(trips.leftForProvider(), true);
   assert.equal(page.origin, "https://id.example.com");
-  assert.ok(!store.get(KEY)!.includes(row!.state), "the state comes back by itself, so the tab stores none before a question");
   trips = await back(row!.state);
   assert.equal(page.href, `${ORIGIN}/sso`, "the answer left the address before the first render");
   assert.equal(trips.ssoView().status, "returned");
@@ -404,6 +403,94 @@ test("a link's yes that no answer came to stays on the question, and a refused o
   const notice = trip.accountNotice();
   assert.ok(notice?.card === "sso" && typeof notice.outcome === "object");
   assert.equal(at(), "/account");
+});
+
+test("a failed trip and a waiting question end with the sign-in they came before, so the next person on this browser meets neither", async () => {
+  // Bree's address turns out to have an account. She goes to Sign in, which loads no page, and signs in and out there.
+  await (await load("/signup")).signInAtProvider("/signup", "/");
+  let trip = await back(row!.state);
+  await trip.finishTrip();
+  refusal = "sso_email_taken";
+  await trip.makeAccount("Bree", undefined);
+  const taken = trip.ssoView();
+  assert.ok(taken.status === "failed" && taken.email === "bree@example.com");
+  page = new URL("/signin", ORIGIN);
+  signedIn(BREE);
+  assert.deepEqual(trip.ssoView(), { status: "none" });
+  signedOut();
+
+  // The same without a sign-in: the page is left, and Back opens it again.
+  refusal = null;
+  await (await load("/signup")).signInAtProvider("/signup", "/");
+  trip = await back(row!.state, "access_denied");
+  await trip.finishTrip();
+  assert.equal(trip.ssoView().status, "failed");
+  trip.pageLeft();
+  assert.deepEqual(trip.ssoView(), { status: "none" });
+
+  // A question waits in the tab while the person opens another page there and signs in with a password, or signs out.
+  for (const ends of [() => signedIn(BREE), () => signedOut()]) {
+    await (await load("/signup")).signInAtProvider("/signup", "/");
+    trip = await back(row!.state);
+    await trip.finishTrip();
+    trip.pageLeft();
+    assert.equal(trip.ssoView().status, "asking", "leaving the page alone keeps the question");
+    trip = await load("/signin");
+    assert.ok(store.has(KEY));
+    ends();
+    assert.equal(store.size, 0);
+  }
+});
+
+test("a sign-out while a request of the trip is on its way ends the trip in this tab, whatever the answer", async () => {
+  for (const [asked, how] of [["finish", null], ["finish", "access_denied"], ["make", "invite_gone"], ["make", "sso_email_taken"], ["link", null], ["link", "sso_taken"]] as const) {
+    signedInHere = asked === "link";
+    [row, refusal] = [null, null];
+    signedOut();
+    let trip = await load("/account");
+    await (asked === "link" ? trip.linkAtProvider("password") : trip.signInAtProvider("/signin", "/"));
+    trip = await back(row!.state, asked === "finish" && how !== null ? how : undefined);
+    if (asked !== "finish") {
+      await trip.finishTrip();
+      refusal = how;
+    }
+    const answered = asked === "finish" ? trip.finishTrip() : asked === "make" ? trip.makeAccount("Bree", undefined) : trip.linkPerson();
+    signedOut();
+    await answered;
+    assert.deepEqual([trip.ssoView(), store.size, trip.accountNotice()], [{ status: "none" }, 0, null], `${asked} ${how}`);
+  }
+});
+
+test("an outcome for the Account page is for the account that was there", async () => {
+  signedInHere = true;
+  const trip = await load("/account");
+  trip.leaveAccountNotice({ card: "sso", outcome: "linked" });
+  signedOut();
+  assert.equal(trip.accountNotice(), null);
+});
+
+test("a return whose state is another trip's takes nothing the tab kept: not its invite, its path or its page", async () => {
+  who.linked = true;
+  await (await joining("link")).signInAtProvider("/signup", "/join");
+  const theirs = { state: "state-elsewhere", kind: "sign_in" as const, asked: null };
+  row = theirs;
+  const trip = await back(theirs.state);
+  const view = trip.ssoView();
+  assert.ok(view.status === "returned");
+  assert.deepEqual([view.trip.what, view.trip.next, view.trip.from, view.trip.invite], [{ kind: "sign_in" }, "/", "/signin", null]);
+  assert.deepEqual([linkSecret(), heldInvite(), store.size], [null, null, 0]);
+  await trip.finishTrip();
+  assert.equal(at(), "/");
+});
+
+test("what the provider sent leaves the address of a page already open too, and finishes nothing there", async () => {
+  const trip = await load("/sso");
+  for (const [url, stays] of [["/sso#code=c&state=s", "/sso"], ["/sso/#error=access_denied", "/sso/"], ["/sso?x=1#iss=i", "/sso?x=1"], ["/campaigns#code=c", "/campaigns#code=c"], ["/sso#other", "/sso#other"]] as const) {
+    page = new URL(url, ORIGIN);
+    trip.takeReturn(page as unknown as Location, (to) => void (page = new URL(to, page)));
+    assert.equal(page.href, ORIGIN + stays, url);
+    assert.equal(trip.ssoView().status, "none");
+  }
 });
 
 /**

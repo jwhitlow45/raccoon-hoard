@@ -4,7 +4,7 @@ import { App } from "./App.tsx";
 import { copyStored, dragStored } from "./components/bodyElements.ts";
 import { pressEnterOnce } from "./lib/heldKey.ts";
 import { captureLinkFragment } from "./lib/linkFragment.ts";
-import { leftForProvider, openTrip } from "./lib/ssoTrip.ts";
+import { leftForProvider, openTrip, takeReturn } from "./lib/ssoTrip.ts";
 import "./globals.css";
 
 // A link's secret leaves the address bar before the app renders
@@ -18,9 +18,11 @@ window.addEventListener("hashchange", capture);
 
 pressEnterOnce();
 
-// So does what the sign-in provider sent back (docs/design/sso.md, section 3). A page the browser shows again as it
-// was, on Back from the provider, still waits to leave, or asks a question whose answer would expire, so it loads afresh.
+// So does what the sign-in provider sent back (docs/design/sso.md, section 3), pasted into an open page too. A page the
+// browser shows again as it was, on Back from the provider, still waits to leave, or asks a question whose answer would
+// expire, so it loads afresh.
 openTrip(location, replace);
+window.addEventListener("hashchange", () => void takeReturn(location, replace));
 window.addEventListener("pageshow", (event) => {
   if (event.persisted && leftForProvider()) location.reload();
 });

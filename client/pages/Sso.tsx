@@ -3,17 +3,18 @@ import { DisplayName, type Account, type ServerConfig } from "#shared/accounts.t
 import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, formFields, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
-import { Notice, NoticeActions } from "../components/Notice.tsx";
+import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, fullAtSignUpWords, signUpSlowedWords, signUpToJoinWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
 import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
-import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { navigate } from "../lib/navigation.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
-import { closeQuestion, finishTrip, linkPerson, makeAccount, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
+import { closeQuestion, finishTrip, linkPerson, makeAccount, pageLeft, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
 import { againWords, finishingWords, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, orSignOutAt, signInToLink, signInWith, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
 import { color, gap, leading } from "../lib/theme.ts";
 
@@ -33,10 +34,25 @@ export function Sso({ config, account }: { config: ServerConfig; account: Accoun
   useEffect(() => {
     if (view.status === "returned") void finishTrip();
   }, [view.status]);
+  useEffect(() => pageLeft, []);
   const name = config.sso?.name ?? "the sign-in provider";
   if (view.status === "returned" || view.status === "finishing") return <Notice title={signInWith(name)} text={finishingWords(view.trip.what, name)} waiting />;
   if (view.status === "asking") {
-    if (view.asks.kind === "ask_new") return <NewPerson key={view.asks.state} config={config} name={name} view={view} />;
+    if (view.asks.kind === "ask_new") {
+      if (account === null) return <NewPerson key={view.asks.state} config={config} name={name} view={view} />;
+      // Somebody signed in here in another tab since, who may not be the person it asks about. Signing out ends the question too, so its page is over and the one the trip began on follows.
+      const { from } = view.trip;
+      return (
+        <SignedInAlready
+          title={signInWith(name)}
+          account={account}
+          afterSignOut={() => {
+            outcomeReplacesControl();
+            navigate(from, { replace: true });
+          }}
+        />
+      );
+    }
     // Another account signed in here since is not the one the question is about, and the server would refuse its answer.
     if (account !== null && account.id === view.trip.question?.account) return <LinkPerson key={view.asks.state} name={name} account={account} view={view} />;
   }

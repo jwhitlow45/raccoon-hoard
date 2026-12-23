@@ -124,7 +124,7 @@ const wordsLow = (at: Locator) =>
     const [words, box] = [range.getBoundingClientRect(), el.getBoundingClientRect()];
     return words.top + words.height / 2 - (box.top + box.height / 2);
   });
-const button = (at: Page | Locator, name: string) => at.getByRole("button", { name, exact: true });
+const button = (at: Page | Locator, name: string | RegExp) => at.getByRole("button", { name, exact: true });
 const said = (at: Page | Locator, text: string) => at.getByText(text, { exact: true }).first().waitFor();
 const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 /** At the provider's own page, the person agrees or cancels there. */
@@ -475,11 +475,64 @@ served("with passwords on", {}, () => {
     });
   });
 
+  test("Back after a sign-out shows the next person at this browser neither the last one's address nor their question", async () => {
+    const taken = await signedUpAccount(server);
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const addresses = (page: Page) => page.getByText(/@/).count();
+    const signedOut = async (page: Page) => {
+      await button(page, /^Account: /).tap();
+      await button(page, "Sign out").tap();
+      await page.waitForURL(`${server.origin}/signin`);
+    };
+    // A failure that names an address, then a sign-in with the password and a sign-out, with no page load between them.
+    await on(PHONE, invite, undefined, async (page) => {
+      person({ email: taken.email });
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await button(page, "Make a new account").tap();
+      await said(page, `An account here already uses ${taken.email}. Sign in with your password, then link Example ID in your account.`);
+      await page.getByRole("link", { name: "Back to Sign in" }).tap();
+      await page.getByLabel("Password").fill(taken.password);
+      await button(page, "Sign in").tap();
+      await button(page, /^Account: /).waitFor();
+      await signedOut(page);
+      for (let steps = 0; steps < 3; steps++) {
+        await page.evaluate(() => (globalThis as unknown as { history: { back(): void } }).history.back());
+        await page.waitForTimeout(150);
+        assert.equal(await addresses(page), 0, `no address ${steps + 1} back, at ${new URL(page.url()).pathname}`);
+      }
+    });
+    // A question another tab's sign-in overtook shows who is signed in, and the sign-out there ends it.
+    const [account, who] = [await signedUpAccount(server), person()];
+    const { rows } = await db.query<{ n: number }>("select count(*)::int as n from users");
+    await on(PHONE, (await makeInvite(server)).slice(server.origin.length), undefined, async (page, context) => {
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await said(page, `No account here is linked to ${who.label}.`);
+      await useSession(context, server, account);
+      await page.reload();
+      await said(page, `You're signed in as ${account.displayName} (${account.email}). To make another account, sign out first.`);
+      await layoutOk(page, PHONE, "question-signed-in");
+      await button(page, "Sign out").tap();
+      await page.waitForURL(`${server.origin}/signup`);
+      await page.getByRole("heading", { name: "Sign up" }).waitFor();
+      assert.notEqual(await focused(page), undefined);
+      await page.goto(`${server.origin}/sso`);
+      await said(page, EXPIRED);
+      assert.equal(await addresses(page), 0);
+    });
+    assert.deepEqual((await db.query("select count(*)::int as n from users")).rows, rows);
+  });
+
   test("/sso opened with nothing to finish, or with somebody else's return, says so and never waits", async () => {
     for (const hash of ["", `#code=${randomUUID()}&state=${randomUUID()}`]) {
       await on(PHONE, `/sso${hash}`, undefined, async (page) => {
         await said(page, EXPIRED);
         assert.equal(page.url(), `${server.origin}/sso`);
+        // A return pasted into the open page leaves the address too, and is nobody's trip.
+        await page.evaluate(() => void ((globalThis as unknown as { location: { hash: string } }).location.hash = "code=pasted&state=pasted"));
+        await page.waitForURL(`${server.origin}/sso`);
+        await said(page, EXPIRED);
         await page.getByRole("link", { name: "Back to Sign in" }).tap();
         await page.waitForURL(`${server.origin}/signin`);
       });
