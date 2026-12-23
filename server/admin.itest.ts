@@ -94,6 +94,14 @@ function records(stderr: string): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+const request = (): SessionRequest => ({ cookies: {}, headers: { "user-agent": "curl/8.7.1" }, log: { info: () => undefined } });
+async function signIn(accountId: string): Promise<void> {
+  const store = new SessionStore(pool, { name: "hoard", secure: false });
+  const row = await withTx(pool, (tx) => store.startSession(tx, request(), accountId));
+  assert.ok(row);
+  canaries.push(row.token);
+}
+
 async function count(sql: string, values: unknown[] = []): Promise<number> {
   const { rows } = await pool.query<{ n: number }>(`select count(*)::int as n from (${sql}) as q`, values);
   return rows[0]?.n ?? 0;
@@ -105,7 +113,7 @@ describe("usage", () => {
       const out = await admin(args);
       assert.equal(out.code, 0);
       assert.match(out.stdout, /^Usage: node server\/admin\.ts \[--no-schema\] <command>/);
-      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out ", "test-email "]) assert.ok(out.stdout.includes(`  ${command}`), command);
+      for (const command of ["invite ", "invites ", "revoke-invite ", "signup-mode ", "accounts ", "sign-out ", "unlink ", "test-email "]) assert.ok(out.stdout.includes(`  ${command}`), command);
     }
   });
 
@@ -364,14 +372,6 @@ describe("signup-mode", () => {
 });
 
 describe("accounts and sign-out", () => {
-  const request = (): SessionRequest => ({ cookies: {}, headers: { "user-agent": "curl/8.7.1" }, log: { info: () => undefined } });
-  async function signIn(accountId: string): Promise<void> {
-    const store = new SessionStore(pool, { name: "hoard", secure: false });
-    const row = await withTx(pool, (tx) => store.startSession(tx, request(), accountId));
-    assert.ok(row);
-    canaries.push(row.token);
-  }
-
   test("accounts lists every account with its devices and last use, a name with control characters printed safely", async () => {
     const empty = await scratchDatabase();
     try {
@@ -1096,15 +1096,67 @@ describe("reset-link", () => {
 
     const on = await admin(["reset-link", email], db.url, provider);
     assert.match(on.stdout, /Every device is signed out when it is used:\n/);
-    assert.match(on.stdout, /It also unlinks Example ID, if the account is linked there\./);
+    assert.match(on.stdout, /It also unlinks Example ID, if the account is linked there\.\nIf somebody else gets into the account that way, .* Run `unlink` for the account first/);
     const off = await admin(["reset-link", email], db.url, { ...provider, OIDC_PASSWORD_LOGIN: "false" });
     assert.match(off.stdout, /Whoever uses it is signed in to the account, and every other device is signed out:\n/);
     assert.equal(await count("select 1 from email_tokens where user_id = $1 and purpose = 'reset' and by_owner and used_at is null", [id]), 1);
-    assert.ok(!(await admin(["reset-link", email])).stdout.includes("unlinks"));
+    assert.doesNotMatch((await admin(["reset-link", email])).stdout, /unlink/);
   });
 
   test("help lists it", async () => {
     assert.ok((await admin(["help"])).stdout.includes("  reset-link <email>  "));
+  });
+});
+
+describe("unlink", () => {
+  const provider = { OIDC_ISSUER: "https://id.example.com", OIDC_CLIENT_ID: "hoard", OIDC_PROVIDER_NAME: "Example ID" };
+
+  async function linkedAccount(devices: number): Promise<{ id: string; email: string }> {
+    const email = `linked-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(email);
+    const id = await insertAccount(pool, { email });
+    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2::text, $2::text::uuid, 'linked')", [provider.OIDC_ISSUER, id]);
+    for (let i = 0; i < devices; i++) await signIn(id);
+    return { id, email };
+  }
+  const left = async (id: string) => [await count("select 1 from sso_identities where user_id = $1", [id]), await count("select 1 from auth_sessions where user_id = $1", [id])];
+
+  test("removes the account's link and ends every session, of that account alone, and leaves the owner's reset link working", async () => {
+    const [a, b] = [await linkedAccount(2), await linkedAccount(1)];
+    assert.equal((await admin(["reset-link", a.email], db.url, provider)).code, 0);
+    const out = await admin(["unlink", ` ${a.email.toUpperCase()} `], db.url, provider);
+    assert.equal(out.code, 0, out.stderr);
+    assert.equal(out.stdout, `Unlinked ${a.email}, and signed out 2 devices.\n`);
+    assert.deepEqual(
+      records(out.stderr).map(({ msg, accountId, reason, count: n, by }) => ({ msg, accountId, reason, n, by })),
+      [
+        { msg: "sessions ended", accountId: a.id, reason: "unlinked", n: 2, by: undefined },
+        { msg: "sso unlinked", accountId: a.id, reason: undefined, n: undefined, by: "owner" },
+      ],
+    );
+    assert.deepEqual([await left(a.id), await left(b.id)], [[0, 0], [1, 1]]);
+    assert.equal(await count("select 1 from email_tokens where user_id = $1 and purpose = 'reset' and used_at is null and expires_at > now()", [a.id]), 1);
+  });
+
+  test("says so when nobody can sign in to the account after it, which takes a password that counts", async () => {
+    const without = await linkedAccount(0);
+    await pool.query("update users set password_hash = null where id = $1", [without.id]);
+    const words = /^Unlinked .*, and signed out 0 devices\.\nNobody can sign in to the account now\. .*`reset-link`\.\n$/;
+    assert.match((await admin(["unlink", without.email], db.url, provider)).stdout, words);
+    assert.match((await admin(["unlink", (await linkedAccount(0)).email], db.url, { ...provider, OIDC_PASSWORD_LOGIN: "false" })).stdout, words);
+  });
+
+  test("changes nothing for an account with no link, and works after single sign-on was turned off", async () => {
+    const a = await linkedAccount(1);
+    assert.equal((await admin(["unlink", a.email])).stdout, `Unlinked ${a.email}, and signed out 1 device.\n`);
+    await signIn(a.id);
+    const again = await admin(["unlink", a.email], db.url, provider);
+    assert.deepEqual([again.code, again.stdout, records(again.stderr)], [0, `${a.email} is not linked to a sign-in provider. Nothing was changed.\n`, []]);
+    assert.deepEqual(await left(a.id), [0, 1]);
+    const nobody = `nobody-${randomUUID().slice(0, 8)}@example.com`;
+    canaries.push(nobody);
+    const none = await admin(["unlink", nobody], db.url, provider);
+    assert.deepEqual([none.code, none.stderr], [2, "No account uses that address.\n"]);
   });
 });
 
@@ -1171,6 +1223,14 @@ describe("an account that moves while a command waits for its lock", () => {
     assert.equal(out.code, 2);
     assert.equal(out.stderr, "No account uses that address.\n");
     assert.equal(await count("select 1 from auth_sessions where user_id = $1", [a.id]), 1);
+  });
+
+  test("unlink keeps the link and the session", async () => {
+    const a = await signedInAccount();
+    await pool.query("insert into sso_identities (issuer, subject, user_id, label) values ('https://id.example.com', $1::text, $1::text::uuid, 'mover')", [a.id]);
+    const out = await movedUnderLock(a.id, () => admin(["unlink", a.email]));
+    assert.deepEqual([out.code, out.stderr], [2, "No account uses that address.\n"]);
+    assert.deepEqual([await count("select 1 from sso_identities where user_id = $1", [a.id]), await count("select 1 from auth_sessions where user_id = $1", [a.id])], [1, 1]);
   });
 
   test("delete-account deletes nothing", async () => {

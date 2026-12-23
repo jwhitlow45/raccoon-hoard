@@ -2180,7 +2180,8 @@ network that the two stacks share.
   sign-up mode, lists accounts, prints a reset link for one, which works
   for 24 hours and spends no mail budget
   ([D-261129-15](design/m1-accounts.md#14-decisions)), signs out every
-  device of one and deletes one, and lists campaigns and deletes one
+  device of one, unlinks one from the sign-in provider, which signs it out
+  too, and deletes one, and lists campaigns and deletes one
   ([admin.ts](../server/admin.ts), [tests](../server/admin.itest.ts),
   [operations.md](operations.md#the-admin-command)). It runs in the app's
   container with the server's own settings, takes an account's row lock
@@ -2450,8 +2451,8 @@ network that the two stacks share.
   ([signUp.ts](../server/http/signUp.ts),
   [emailLinks.ts](../server/http/emailLinks.ts)). A sign-in through the
   provider writes `signed in` with `method: "sso"`, a link made or removed
-  `sso linked` or `sso unlinked`, a fresh sign-in `sso confirmed`, each with
-  the account's ID, and a trip that failed `sso failed` with a reason from a
+  `sso linked` or `sso unlinked`, with `by: "owner"` where the owner's command
+  did it, a fresh sign-in `sso confirmed`, each with the account's ID, and a trip that failed `sso failed` with a reason from a
   fixed list
   ([sso.ts](../server/http/sso.ts),
   [ssoLinks.ts](../server/http/ssoLinks.ts)). A sign-up from a

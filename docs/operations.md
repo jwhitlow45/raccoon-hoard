@@ -27,6 +27,7 @@ docker compose -f docker-compose.server.yml exec hoard node server/admin.ts help
 | `accounts` | every account, one per line: its ID, email address, display name, when it was made, when its address was confirmed, its signed-in devices, its last use, whether it has a password, and whether it is linked to the provider of [Single sign-on](#single-sign-on) |
 | `reset-link <email>` | prints a link that sets a new password for the account that uses that address, `https://hoard.example.com/reset#token=...`. It works once, for 24 hours, and voids the account's older reset links. Using it signs out every device and unlinks the sign-in provider. With passwords off it also signs the person in (see [Turning passwords off](#turning-passwords-off)). It is printed, not mailed, so it works on a server without SMTP settings too. Send it to the person only at their own address or in person, since anyone who has it can set the password |
 | `sign-out <email>` | signs out every device of the account that uses that address. Page edits a device kept unsaved stay on it, and save once the same person signs in there again |
+| `unlink <email>` | unlinks the account that uses that address from the provider of [Single sign-on](#single-sign-on), and signs out every device of it. Its person can link again once they are signed in. When nobody can sign in to the account after it, the command says so, and a `reset-link` opens it |
 | `delete-account <email>` | deletes the account that uses that address, with its signed-in devices, once you type the address again. It can't be undone, and it needs no password, so it is how you remove a spam or abandoned account. While the account is the only DM of a campaign it deletes nothing, prints each such campaign's ID and name, and exits with 2, since another member must become a DM of it, or it must be deleted, first (see [Removing a spam account](#removing-a-spam-account)) |
 | `campaigns` | every campaign, one per line: its ID, name, number of members, when it was archived or `no`, and when it was made |
 | `delete-campaign <id>` | deletes the campaign with that ID, with its members' access, its invites and everything in it, for everyone, once you type its name again, exactly as `campaigns` shows it, though spaces around it don't count. It can't be undone. Any other name deletes nothing and exits with 2 |
@@ -1567,6 +1568,16 @@ of them in 10 seconds, beside the 30 sign-ins an hour under
 
   ```bash
   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts sign-out bree@example.com
+  ```
+
+- **Somebody else gets into an account through its link**, such as one
+  they made under another person's address: remove the link first, then
+  print the link for its person. In the other order, whoever holds the
+  account can change it and so end your `reset-link` before it is used.
+
+  ```bash
+  docker compose -f docker-compose.server.yml exec hoard node server/admin.ts unlink bree@example.com
+  docker compose -f docker-compose.server.yml exec hoard node server/admin.ts reset-link bree@example.com
   ```
 
 - **Turning single sign-on off** keeps the links for later. An account
