@@ -220,7 +220,7 @@ create index if not exists reveals_page_own on reveals (page_id, seq) where pin_
 create index if not exists reveals_page_marks on reveals (page_id, seq) where pin_id is not null or path_id is not null;
 ```
 
-- **The map is a use (D-261222-502).** A page's map is a row of `asset_uses` with part `map`, as the covers note planned ([m4b-covers.md section 11](m4b-covers.md#11-hooks-for-later-milestones)), with a description of at most 300 code points that is the map's text for screen readers. Its image's files are read under 4b's I and its tiles only by readers of a map use of it and its budget's writers (D-261222-554), it counts in its budget, and the sweep takes it 48 hours after its last use goes. `assets.width` and `height` stay the full file's, at most 2,048, so every reader of them, `srcset`, covers and lists, stays right. `map_width` and `map_height` are the pack's base level, set only when the upright image is larger than 2,048 px on a side and added as a DMs' map, and fix the pack's levels, their sizes and their tile counts. `pack_state` is the pack's job, `pending` while its original waits, `made`, or `failed` with `pack_error`, and the pending rows are the jobs' queue, with no second table. `pack_since` is the upload's time, which the 24 hours run from, `pack_unused_since` the time a pending image last lost its use as a DMs' map, which `hoard_map_use_moved()` keeps, and `pack_by` the account that asked, whose allowance pays (section 5.2). `pack_name` is the pack file's random part, and `pack_bytes` its size, counted in `assets.bytes` rounded to 4 KiB like every file once it is made. An image smaller than that is a map with no pack, its full file its deepest level.
+- **The map is a use (D-261222-502).** A page's map is a row of `asset_uses` with part `map`, as the covers note planned ([m4b-covers.md section 11](m4b-covers.md#11-hooks-for-later-milestones)), with a description of at most 300 code points that is the map's text for screen readers. Its image's files are read under 4b's I and its tiles only by readers of a map use of it and its budget's writers (D-261222-554), it counts in its budget, and the sweep takes it 48 hours after its last use goes. `assets.width` and `height` stay the full file's, at most 2,048, so every reader of them, `srcset`, covers and lists, stays right. `map_width` and `map_height` are the pack's base level, set only when the upright image is larger than 2,048 px on a side and added as a DMs' map, and fix the pack's levels, their sizes and their tile counts. `pack_state` is the pack's job, `pending` while its original waits, `made`, or `failed` with `pack_error`, and the pending rows are the jobs' queue, with no second table. `pack_since` is the job's start, the upload's time, which the 24 hours run from and which names the job to every later step, so a late step of an earlier job changes nothing. `pack_unused_since` is the time since which no DMs' page has used a pending image as its map, set by the upload unless one does already and kept by `hoard_map_use_moved()`, and `pack_by` the account that asked, whose allowance pays (section 5.2). `pack_name` is the pack file's random part, and `pack_bytes` its size, counted in `assets.bytes` rounded to 4 KiB like every file once it is made, so the DMs' `image_bytes` grows by it in the same transaction (D-261222-571). An image smaller than that is a map with no pack, its full file its deepest level.
 - **Coordinates** are millionths of the map's width and height from its top left, so pins, paths and the scale keep their places when the map is replaced by another size of the same picture, and say nothing about the pixels of the map behind them.
 - **Pins (D-261222-508, D-261222-509, D-261222-531).** A pin with no owner is a DM pin: it sits on a DM page, every DM writes it, and its audience is `dms` (**Only you**), `party`, `chosen` or `linked` (**Whoever can open The Docks**). A pin with an owner is that member's own, on any map they read, with a note's four audiences, `author` (**Only me**), `dms` (**Me and the DM**), `party` and `chosen`, as milestone 6 gives a note. `label` is the writer's own text, and a pin with none shows its target's title as each viewer reads it, from the server's link map, so an alias reader sees the alias. `part`, the ID's last four bits, splits a map's marks into the 16 parts the 60-second check reads one at a time (section 5.8). `passed_at` marks a DM pin that passed to the DMs at its owner's seat's end, which the join's count reads (section 5.10). `target_id` names a page of the campaign the writer read when they set it, and `had_target` records that a link was set. The route that sets or clears a link writes `had_target`, never a trigger, so a page deleted for good, whose foreign key sets `target_id` to null, leaves `had_target` true and the pin read by its writers alone, as while that page was only hidden from everyone else (D-261222-510). Its checks name `had_target`, so a campaign's deletion passes whichever of a pin's map and target goes first.
 - **Take-down (D-261222-539).** `taken_down_at` marks a member's shared pin that a DM took down to its owner's **Only me**, and `down_audience` and `down_readers` keep what it had for the DM's **Undo** in the toast's few seconds. Only the take-down steps set them, and the owner's sharing clears them (section 5.6).
@@ -250,11 +250,12 @@ Each table follows m2-campaigns.md section 2's template, with milestone 4's view
 - `hoard_take_down_pin()` and `hoard_undo_take_down_pin()`, the DMs' steps of section 5.6, each under the map's lock.
 - `hoard_member_reads_page()` answers R for a named member, for the lock, the take-down and the property test, and `hoard_dm_reads_pin()` answers P's DM branch, both read with no policy and run only by the definer steps. Each keeps milestone 6's clause for a page a DM took down, as P's owner clause does (OPUS-36).
 - `hoard_map_owners()` lists the owners of a map's shared own pins who read it, as the caller's transaction sees it, for a hold that changes the map's audience, readers or trash (section 5.8).
-- `hoard_forget_map_reader()`, a trigger on `campaign_members` alone beside milestone 6's `hoard_forget_reader()`, takes a member who leaves or stops being a Player off `map_pins.readers`, `down_readers` and `map_paths.readers`, an emptied `chosen` falling back to `dms` as everywhere: **Only you** on a DM pin and a path, **Me and the DM** on an own pin. `hoard_check_readers()` covers both tables' lists.
+- `hoard_forget_map_reader()`, a trigger on `campaign_members` alone beside milestone 6's `hoard_forget_reader()`, takes a member who leaves or stops being a Player off `map_pins.readers`, `down_readers` and `map_paths.readers`, an emptied `chosen` falling back to `dms` as everywhere: **Only you** on a DM pin and a path, **Me and the DM** on an own pin. Milestone 4's `hoard_check_readers()`, written whole in Appendix E with milestone 6's tables and these two added, checks every list a pin or path is given: current Players of the campaign, each once, under the campaign's lock in shared mode, so a removal cannot commit between the check and the write.
 - `hoard_pass_map_pins()`, which milestone 6's `hoard_pass_to_dms()` calls after the leaver's pages pass, in the transaction that ends the seat, and which marks each pin it passes with `passed_at` (section 5.10, D-261222-536). `hoard_map_passed_full()` is the join's term for passed pins.
 - `hoard_trim_history()` trims a page's own changes and its map's pin and path changes apart (section 5.9).
 - `hoard_count_page()` counts a DM map's pins, paths and scale among its DMs' parts, and an owned map's scale among its own.
-- `hoard_finish_pack()`, the pack job's end, refuses any call with an account, as the purge does. In the transaction that deletes the original before it commits, it takes the image's row lock and then its budget's, and only while the image is `pending` sets `made` with the pack's name and bytes, adding them to the image and so to `image_bytes`, or `failed` with `space` past the budget the server passes, or `failed` with the reason the job gives. Its answer names the state it leaves: `made`, `failed`, `already_made` or `already_failed` when another end came first, or `gone`.
+- The pack's steps, each a definer the app's role runs, each under the image's row lock and each refusing an image outside `hoard_campaign_id()` (D-261222-572). `hoard_start_pack()` is the upload's, by a DM who writes: it starts the job, or starts it again for an image whose job failed in a way the same bytes can get past, and answers whether the upload's original becomes the waiting one. The rest are the job's, in the image's campaign's scope with no account, as the purge runs, each naming its job by `pack_since`: `hoard_pending_packs()` reads the queue, `hoard_pack_try()` counts a try and fails the second with `tries`, `hoard_fail_unused_pack()` fails a job with no map use for the time it is given, `hoard_finish_pack()` records the end, and `hoard_fail_packs_restored()` fails every pending job at a restore. `hoard_finish_pack()` takes the image's row lock and then its budget's, in the transaction that deletes the original before it commits, and sets `made` with the pack's name and bytes or `failed` with `space` past the budget the server passes, or with the reason the job gives. Each answers the state it leaves, `stale` for a job that is no longer the image's, or `gone`.
+- 4b's `hoard_image_bytes_moved()`, written whole in Appendix E, moves the difference into `image_bytes` on an update of `assets.bytes` too, so a made pack is charged in the transaction that records it and a deletion takes off what was added (D-261222-571).
 - `hoard_map_use_moved()`, a trigger on `asset_uses`, starts a pending image's 10 minutes when its last use as a DMs' map goes and stops them when one comes (section 5.2).
 - `hoard_note_outside_write()`, after each write to what P or a mark's form reads, raises the campaign's count in `mark_outside_writes` unless the transaction is a hold's (section 5.8).
 - `hoard_files_gone()`, the mover and `image_files_gone` carry `pack_name`, so the sweep, the trash and the backup move or delete an image's pack with its three files.
@@ -299,17 +300,17 @@ Every row also needs the map readable, and for an own pin its owner still readin
 
 A writer of the page adds the map from **Add the map** in a Map page's header: a file, a paste of an image file or of Hoard's own copied image, an image's address while `IMAGE_FETCH` is on (within 4b's 10 MiB and 10 seconds), or **Use the cover as the map** when the page has a cover and no map (D-261222-518). The client sends the original file when it is a JPEG, PNG, WebP or GIF within the map limits and 32 MiB, since a phone cannot draw an 8,192 px canvas, and redraws only what the server would refuse, an AVIF, a lossless WebP or a file past a limit, as RaccoonVTT's map picker does. It redraws to the largest size the device's canvas allows up to 8,192 px: iOS stops at 16,777,216 pixels, so a square map comes out 4,096 px and a 3:2 map 5,016 by 3,344, and the sheet says so before it sends: "Your device can send this map at 4,096 pixels across. Add it from a computer for full detail." **Use the cover as the map** sends `{cover: true}` and the route takes the page's ordinary cover use, chosen under the page's lock, never its true cover, so an alias's real cover never becomes a map, even when an alias is set between the tap and the write (D-261222-518, OPUS-37). Milestone 4c's alias panel on a page with a map adds "The map stays visible to everyone who reads this page under its alias."
 
-**The upload (D-261222-503, D-261222-550).** A map on a DMs' page runs 4b's path, its slots, its queue, its first-byte check, its loaders and its header limits by encoding, with two differences: a body of at most 32 MiB within 110 seconds, about 2.4 Mbit/s, inside the server's 120-second limit on receiving any request, which stays, and room for its original. Before it reads the body the upload reserves a place for its original, at most 2 waiting an account and 8 on the server, 256 MiB together. When the server's 8 are full, it takes the place of the oldest waiting image that has had no use as a DMs' map for 60 seconds, which fails `unused`, so parked uploads cannot keep everyone else's out (FABLE-51), and with no such image it answers `503 busy`. Then it makes 4b's three files in 4b's own job, in a fresh decoder child as every pack step is, and answers, as every image does. A timer runs from the body's end to that job's start, the pack step ahead of it and milestone 5's memory gate included: past 60 seconds the job never starts and the upload answers `503 busy`, which the sheet retries. So its answer comes within about 95 seconds of the body's end, inside the 125 seconds a proxy such as Cloudflare waits for an answer, which a test holds with a pack step running and the gate full. When the upright image is larger than 2,048 px on a side, the same commit sets `pack_state` `pending`, `pack_since` and `pack_by`, and renames the original to its waiting name under the image's row lock. A map on an owned page takes 4b's limits unchanged and makes no pack, since its owner's 2 MiB budget cannot hold one. docs/operations.md gains the body size and the read time a proxy in front needs.
+**The upload (D-261222-503, D-261222-550).** A map on a DMs' page runs 4b's path, its slots, its queue, its first-byte check, its loaders and its header limits by encoding, with two differences: a body of at most 32 MiB within 110 seconds, about 2.4 Mbit/s, inside the server's 120-second limit on receiving any request, which stays, and room for its original. Before it reads the body the upload reserves a place for its original, at most 2 waiting an account and 8 on the server, 256 MiB together. When the server's 8 are full, it takes the place of the oldest waiting image that has had no use as a DMs' map for 60 seconds, which fails `unused`, so parked uploads cannot keep everyone else's out (FABLE-51), and with no such image it answers `503 busy`. Then it makes 4b's three files in 4b's own job, in a fresh decoder child as every pack step is, and answers, as every image does. A timer runs from the body's end to that job's start, the pack step ahead of it and milestone 5's memory gate included: past 60 seconds the job never starts and the upload answers `503 busy`, which the sheet retries. So its answer comes within about 95 seconds of the body's end, inside the 125 seconds a proxy such as Cloudflare waits for an answer, which a test holds with a pack step running and the gate full. When the upright image is larger than 2,048 px on a side, the same commit calls `hoard_start_pack()`, which sets `pack_state` `pending`, `pack_since` and `pack_by` under the image's row lock and starts the 10 minutes of `pack_unused_since` unless a DMs' page uses the image as its map already, so an upload nobody attaches fails `unused` and frees its place like any other. When it answers `started` the upload renames its original to the waiting name, and otherwise deletes it. A map on an owned page takes 4b's limits unchanged and makes no pack, since its owner's 2 MiB budget cannot hold one. docs/operations.md gains the body size and the read time a proxy in front needs.
 
-**The pack, in the background (D-261222-550, D-261222-551, D-261222-565).** The map shows at once at its 2,048 px full file with "Making the full-size map…", and gains its tiles when the pack is made, with no navigation: while its pack is pending and the tab is visible, an open map asks for its facts, at once when the tab becomes visible and then every 20 seconds slowing to a minute, through `GET .../maps/:pageId/map`, a small read under the page's own rule whose `404` is the page's. It stops once the state is not `pending`, and drops an answer for an image that is no longer the map. One pack job runs at a time on the server, the oldest pending first, and only for a pending image that a DMs' page uses as its map now, so setting the map wakes the queue. A pending image with no such use for 10 minutes, timed by `pack_unused_since`, fails with `unused`, which frees its place and its original. A use lost during a job stops it at the next step with no try counted and starts the same 10 minutes. Each step waits while a live upload waits, so a pack never holds the decoder from an upload for more than one step. A job is a list of steps, each in a fresh decoder child under 4b's 30-second limit and milestone 5's gate:
+**The pack, in the background (D-261222-550, D-261222-551, D-261222-565).** The map shows at once at its 2,048 px full file with "Making the full-size map…", and gains its tiles when the pack is made, with no navigation: while its pack is pending and the tab is visible, an open map asks for its facts, at once when the tab becomes visible and then every 20 seconds slowing to a minute, through `GET .../maps/:pageId/map`, a small read under the page's own rule whose `404` is the page's. It stops once the state is not `pending`, and drops an answer for an image that is no longer the map. One pack job runs at a time on the server, the oldest pending first, and only for a pending image that a DMs' page uses as its map now, so setting the map wakes the queue. A job starts only while both its allowances below have room, and the queue passes over one that has none to the next. A pending image with no such use for 10 minutes, timed by `pack_unused_since`, fails with `unused`, which frees its place and its original. A use lost during a job stops it at the next step with no try counted and starts the same 10 minutes. Each step waits while a live upload waits, so a pack never holds the decoder from an upload for more than one step. A job is a list of steps, each in a fresh decoder child under 4b's 30-second limit and milestone 5's gate:
 1. **The copy.** The child decodes the original with 4b's four loaders and its header limits into an unturned 8-bit sRGB copy fit inside 8,192 px, with no metadata, written as a libvips `.v` file on the images volume, never in `/tmp`, at most 256 MiB, and reads the original's EXIF orientation. So the decoded progressive file and a turn never share a process. Before a level maps the copy, the server checks its size and header against the row's `map_width` and `map_height` (FABLE-46).
 2. **A level.** For each level whose longer side is past 2,048 px, at most two, a child whose only unblocked loader is libvips's own `VipsForeignLoadVipsFile` maps the copy, turns it by the orientation step 1 read, resizes it to the level and writes that level's 512 px WebP tiles at quality 82, `depth: "one"`, into the job's folder on the images volume.
 
-The server then joins the tiles into one pack file and ends the job in one transaction: `hoard_finish_pack()` takes the image's row lock and records the end, the server deletes the original, and only then commits, so a job never deletes an original after its end commits, when an upload of the same bytes may already wait under the same name (FABLE-50). Between steps the decoder is free, and the copy and the tiles are deleted when the job ends or fails. At every server start the sweep deletes an original only under its image's row lock, after it reads a state that is not `pending`, and fails with `tries` a pending image whose original is missing. A step killed, past its time, or cut short by a restart counts as a try on the row, and after 2 the pack has failed with `tries`. A pack past 64 MiB fails with `detail`, and one the DMs' image budget cannot hold with `space`. A failed pack leaves the map at its full file, and only its writers see why, in words for each reason (Appendix C). Every pack on a DMs' page spends the campaign's hourly new images and, while it exists, those of `pack_by`, the account that asked, one for each started 10 seconds, as an upload spends both, so a few accounts cannot keep the decoder busy. A step waits, with no try counted, while either allowance is used up.
+The server then joins the tiles into one pack file and ends the job in one transaction: `hoard_finish_pack()` takes the image's row lock and records the end, the server deletes the original, and only then commits, so a job never deletes an original after its end commits, when an upload of the same bytes may already wait under the same name (FABLE-50). Between steps the decoder is free, and the copy and the tiles are deleted when the job ends or fails. At every server start the sweep deletes an original only under its image's row lock, after it reads a state that is not `pending`. A job that finds its original missing, at a start or later, fails with `tries` then. A step killed, past its time, or cut short by a restart counts as a try on the row through `hoard_pack_try()`, and after 2 the pack has failed with `tries`. A pack past 64 MiB fails with `detail`, and one the DMs' image budget cannot hold with `space`. A failed pack leaves the map at its full file, and only its writers see why, in words for each reason (Appendix C). Every pack on a DMs' page spends the campaign's hourly new images and, while it exists, those of `pack_by`, the account that asked, one for each started 10 seconds, as an upload spends both, so a few accounts cannot keep the decoder busy. A started job runs to its end and spends as it goes, as an upload does, so one account that spent its hour holds up no other campaign's packs (FABLE-56).
 
-**The original (D-261222-552).** It waits on the images volume, outside `tmp/`, as `waiting/<image>.orig`, a name `paths.ts` knows, since an image has one pending job at most. It is renamed into place and deleted only under the image's row lock. It is never served and never backed up. It still holds what the camera wrote, its location data among it, so the privacy text says so and that it is gone within 24 hours at the latest. It is deleted when its job ends or fails, `unused` included, when its image or campaign is deleted, and 24 hours after the upload whatever happened since, which fails the job with `tries`. Waiting originals and the running job's copy and tiles count in the free-disk check. A restore marks every pending job `failed` with `restore`, since the backup holds no original, and its writers see the same words.
+**The original (D-261222-552).** It waits on the images volume, outside `tmp/`, as `waiting/<image>.orig`, a name `paths.ts` knows, since an image has one pending job at most. It is renamed into place and deleted only under the image's row lock. It is never served and never backed up. It still holds what the camera wrote, its location data among it, so the privacy text says so and that it is gone within 24 hours at the latest. It is deleted when its job ends or fails, `unused` included, when its image or campaign is deleted, and 24 hours after the upload whatever happened since, which fails the job with `tries`. Waiting originals and the running job's copy and tiles count in the free-disk check. A restore marks every pending job `failed` with `restore` through `hoard_fail_packs_restored()`, since the backup holds no original, and its writers see the same words.
 
-**The pack file (D-261222-553).** `<id>-pack-<pack name>-v<pipeline>.bin`, beside the three files, starts with a RIFF-style header, `HMAP`, its length and a format byte, so the backup's whole-file check, which today knows only WebP, reads its length as it reads a WebP's. Its index gives each tile's offset and length ([Appendix F](#appendix-f-measured-numbers) has its layout). The image row's `map_width` and `map_height` fix the levels, their sizes and their tile counts, at most 320 tiles. `readPackIndex()` checks the index whole when the pack is joined and again before the first tile is served: every count as the row's sizes give it, every length positive, the offsets in order with no gap, and the end equal to `pack_bytes` and to the file's size, since the children that wrote the tiles decoded a hostile file. The file is written, synced and named before `hoard_finish_pack()` commits, so a crash leaves at most a pack no row names, which is an orphan the sweep deletes. `recognize.ts`, `image_files_gone`, `hoard_files_gone()`, the mover, the sweeps, the backup and its restore all learn the pack, and the tests inject a failure at each step. 4b's reuse holds: the same bytes in the same budget answer the stored image, and an image that has no pack, added again as a DMs' map, starts a pending job in place, so one picture never has two rows.
+**The pack file (D-261222-553).** `<id>-pack-<pack name>-v<pipeline>.bin`, beside the three files, starts with a RIFF-style header, `HMAP`, its length and a format byte, so the backup's whole-file check, which today knows only WebP, reads its length as it reads a WebP's. Its index gives each tile's offset and length ([Appendix F](#appendix-f-measured-numbers) has its layout). The image row's `map_width` and `map_height` fix the levels, their sizes and their tile counts, at most 320 tiles. `readPackIndex()` checks the index whole when the pack is joined and again before the first tile is served: every count as the row's sizes give it, every length positive, the offsets in order with no gap, and the end equal to `pack_bytes` and to the file's size, since the children that wrote the tiles decoded a hostile file. The file is written, synced and named before `hoard_finish_pack()` commits, so a crash leaves at most a pack no row names, which is an orphan the sweep deletes. `recognize.ts`, `image_files_gone`, `hoard_files_gone()`, the mover, the sweeps, the backup and its restore all learn the pack, and the tests inject a failure at each step. 4b's reuse holds: the same bytes in the same budget answer the stored image, and an image that has no pack, or whose job failed for any reason but `detail`, added again as a DMs' map, starts a pending job in place through `hoard_start_pack()`, so one picture never has two rows.
 
 **The decoder's memory (D-261222-504).** Each step runs in a fresh child, so the gate's 450 MiB holds for every step, and CI runs the largest turned level in a 450 MiB cgroup within 30 seconds (FABLE-46): in two passes over 4b's whole limit matrix in the app's 1,024 MiB container, the memory the gate counts peaked at 383 MiB in 4b's three files, 300 MiB in a copy and 310 MiB in a level, and the slowest step took 11.8 seconds ([Appendix F](#appendix-f-measured-numbers)). A level maps its copy, so its resident peak reached 548 MiB, up to 300 MiB of it the copy's clean file pages, which the kernel reclaims and the gate leaves out as milestone 5 counts it. 4b's next job starts a fresh child too, since the child ends after each pack step, as one kept across eight maps held 327 MiB at rest and peaked at 630 MiB.
 
@@ -495,8 +496,8 @@ A map's processing is one info line with the image's ID, its sizes, the pack's t
 
 | Requirement | Test | Suite |
 | --- | --- | --- |
-| Schema | Applies twice to a fresh database and once to milestone 7's, the format stays 1, the three tables' grants and policies and no others, each check (a pin's label or `had_target`, `linked` only on a DM pin with a link, `author` only with an owner, its owner never among its readers, the take-down columns together, `passed_at` only on a DM pin and only from the pass, a path's points), the keys with their campaign refusing another campaign's pin in history, checklist and shares, two pins' shares to one recipient, the column trigger, the reader-list trigger, the history trim by group, a campaign's deletion with a pin's map deleted first and with its target deleted first, the SQL this note gives extracted from it and applied whole, and the catalog, no-scope and policy-text tests | integration |
-| Map pipeline | Each format at 8,192 px and past it, turned, progressive, interlaced and transparent, answers after the three files and then makes a pack of the right levels and tiles in its steps, 2,048 px and under makes no pack, the header limits refuse as 4b's do, 32 MiB plus one byte answers `413`, a slow body `408`, the waiting originals' bounds `503 busy`, a live upload going before the next step, a crash, a restart and a backup at each step, 2 tries then `failed`, 24 hours then `failed`, `hoard_finish_pack()` with the image gone, with another end first, past the budget and with an account, a job only for an image a DMs' page uses as its map, the 10 minutes after its use goes failing `unused`, a use lost during a job stopping it with no try, the 24 hours from the upload, a full server's new upload taking an unused place, a step waiting with no try while an allowance is spent, the original deleted before the end commits and an upload of the same bytes right after a failure keeping its own original, the start-up sweep under the row lock, the upload's answer within 95 seconds against a 125-second proxy with a pack step running and the gate full, the largest turned level in a 450 MiB cgroup, an open map gaining its tiles with no navigation for a reader and for a writer, each failure's words for its writers alone, `map_readd`, reuse starting a job in place, an owned page's map making no pack, a cover's use and never a true cover for **Use the cover as the map**, and every output WebP without metadata | integration |
+| Schema | Applies twice to a fresh database and once to milestone 7's, the format stays 1, the three tables' grants and policies and no others, each check (a pin's label or `had_target`, `linked` only on a DM pin with a link, `author` only with an owner, its owner never among its readers, the take-down columns together, `passed_at` only on a DM pin and only from the pass, a path's points), the keys with their campaign refusing another campaign's pin in history, checklist and shares, two pins' shares to one recipient, the column trigger, the reader-list trigger on pins and paths refusing a duplicate, a null, another campaign's member and a member who is not a Player, and `lock_not_available` while a membership change holds the campaign's lock, the history trim by group, a campaign's deletion with a pin's map deleted first and with its target deleted first, the SQL this note gives extracted from it and applied whole, and the catalog, no-scope and policy-text tests | integration |
+| Map pipeline | Each format at 8,192 px and past it, turned, progressive, interlaced and transparent, answers after the three files and then makes a pack of the right levels and tiles in its steps, 2,048 px and under makes no pack, the header limits refuse as 4b's do, 32 MiB plus one byte answers `413`, a slow body `408`, the waiting originals' bounds `503 busy`, a live upload going before the next step, a crash, a restart and a backup at each step, 2 tries then `failed`, 24 hours then `failed`, `hoard_finish_pack()` with the image gone, with another end first, past the budget and with an account, a job only for an image a DMs' page uses as its map, the 10 minutes after its use goes failing `unused`, a use lost during a job stopping it with no try, the 24 hours from the upload, a full server's new upload taking an unused place, a job passed over while either allowance is spent and a started job running to its end, every step as the app's role through its definer and each refusing an image of another campaign and a stale job, `image_bytes` equal to a recount of the budget's images after a pack made, refused for space, rolled back and deleted, an upload never attached failing `unused` after 10 minutes and giving up its place after 60 seconds, the original deleted before the end commits and an upload of the same bytes right after a failure keeping its own original, the start-up sweep under the row lock, the upload's answer within 95 seconds against a 125-second proxy with a pack step running and the gate full, the largest turned level in a 450 MiB cgroup, an open map gaining its tiles with no navigation for a reader and for a writer, each failure's words for its writers alone, `map_readd`, reuse starting a job in place, an owned page's map making no pack, a cover's use and never a true cover for **Use the cover as the map**, and every output WebP without metadata | integration |
 | The pack's index | `readPackIndex()` refuses every count, offset and length past the file, fast-check over corrupted packs, and serves each tile's exact bytes | unit |
 | Serving tiles | A reader of the map use gets each tile, a reader of only a cover or body use of the image, a non-reader, a missing image, an old pack name, a pack not yet made, a tile outside the pack and another campaign's image get one `404` with `no-store`, the headers, a preview's `no-store` and its query refused elsewhere, and `images:read` | integration |
 | Every route every role | Each new route and the audience route's new items under every role, as a member of another campaign, in an archived campaign and previewed | integration |
@@ -601,7 +602,9 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-562. A DM map's pins, paths and scale count among its DMs' parts, `dm_bytes`, in every count, recount and pass, and an owned map's scale among its own.** Rejected: the map's own parts, which moved a DM map's marks into the party's row while the party edits it (ASTRA-23). Why: the marks are the DMs' parts as secrets are, and milestone 6 keeps the DMs' parts in their row whatever the party edits. A pass never refuses, so passed pins may put the DMs' budget past its limit, as milestone 6's passed parts do.
 - **D-261222-563. Every pin that qualifies passes, and a campaign holding more than 5,000 passed pins takes no new member and no freed seat's rejoin, with milestone 6's `campaign_storage` answer, the pass run before the count.** Rejected: a cap of 1,000 at the pass, which let hidden pins decide whether a visible one survives (ASTRA-35). No bound, which let leaves and rejoins grow a map past 500 DM pins without end (ASTRA-18). Why: milestone 6 bounds passed storage at the door, and leaving is never refused.
 - **D-261222-564. A member holds at most 3,000 own pins in a campaign, counting maps hidden from them, beside the 1,000 over the maps they read.** Rejected: no ceiling, which let two members store 100 pins on each of 300 maps and hide them (FABLE-49). Why: every collection needs a bound. The cost, named in Appendix K: a member at the ceiling with over 2,000 pins on hidden maps can tell a hidden map from a deleted one.
-- **D-261222-565. A pack job runs only for a pending image that a DMs' page uses as its map now, and one with no such use for 10 minutes fails `unused`. The original is `waiting/<image>.orig`, renamed and deleted only under the image's row lock, before the job's end commits. Every pack spends the campaign's allowance and its requester's.** Rejected: a job for an image no page uses, which spent the decoder and a place for nothing (OPUS-30). Keeping it the full 24 hours, which let parked uploads hold the server's 8 places (FABLE-51). Deleting the original after the end commits, which could delete a new upload's original of the same bytes (FABLE-50). Why: 10 minutes covers a slow answer to the sheet, and every pack has a payer while its requester exists.
+- **D-261222-565. A pack job runs only for a pending image that a DMs' page uses as its map now, and one with no such use for 10 minutes, counted from the upload when nothing uses it yet, fails `unused`. The original is `waiting/<image>.orig`, renamed and deleted only under the image's row lock, before the job's end commits. Every pack spends the campaign's allowance and its requester's, a job starts only while both have room, and a started job runs to its end.** Rejected: a job for an image no page uses, which spent the decoder and a place for nothing (OPUS-30). Keeping it the full 24 hours, which let parked uploads hold the server's 8 places (FABLE-51). Deleting the original after the end commits, which could delete a new upload's original of the same bytes (FABLE-50). A step that waits while an allowance is spent, which let one account stall every campaign's packs for an hour (FABLE-56). Why: 10 minutes covers a slow answer to the sheet, and every pack has a payer while its requester exists.
+- **D-261222-571. A made pack's bytes reach the DMs' `image_bytes` through 4b's trigger, which moves the difference on an update of `assets.bytes` as well as an insert or a delete.** Rejected: moving the budget by hand in `hoard_finish_pack()`, a second writer of one row's arithmetic that the next change to an image's bytes could miss. Why: the budget stays equal to a recount whatever writes the bytes, and a deletion takes off what was added (ASTRA-36, M7B-R3-01).
+- **D-261222-572. Every step of a pack's life is a definer the app's role runs, under the image's row lock, refusing an image outside `hoard_campaign_id()`, and naming its job by `pack_since`.** Rejected: grants on the pack columns, which let any route write any state. Steps that trust the image's ID alone, which let a late step of an earlier job end a newer one and delete its original. Why: the app's role holds no update on `assets` (ASTRA-37), and a job's start time tells one job of an image from the next.
 - **D-261222-566. Every reader's length and times come from one calculation: the segments times `perWidth` at 6 significant digits, rounded to 5 significant digits first, with the days, hours and minutes worked in integers.** Rejected: the writers' own exact distance, which could show a DM and a Player different times. Rounding to hundredths of a unit, which kept no digit of a short length in miles. Why: the ratio's error stays under half a step of the fifth digit, so a calibrated length of up to 5 digits comes back as typed at every scale, a rest of zero is exactly zero, and everyone sees the same answer (ASTRA-29, OPUS-45).
 - **D-261222-567. A write that names a target is refused with `target_refused` unless its writer reads that page now, the present link included, before any comparison.** Rejected: testing only a new target, which let a writer tell a hidden page from a deleted one by setting the link it already had (FABLE-40). Why: what a writer may name follows what they read now, and an edit with no target keeps working.
 - **D-261222-568. Map reads take 4 of the pool's 10 connections on the whole server: holds first, then the 60-second check, then the marks route's pages, each kind taking turns between campaigns and giving its connection back after each view or page, and a page that waited 5 seconds answers `503 busy`, which the tab retries after a random delay.** Rejected: 8 connections, which left 2 for every other request while a hold ran. No cap, where one campaign's reads could take the whole pool. Why: on 4 connections every hold measured at every cap stayed under 5 seconds, and 6 connections stay free for routes and milestone 5's stores.
@@ -628,7 +631,7 @@ Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whol
 | `POST .../maps/:pageId/scale` | a writer of the map | `{scale: {a: {x, y}, b: {x, y}, distance, unit}}` or `{scale: null}`, then `200 {scale}` | `page:writes` |
 | `POST .../pages/:pageId/audience` (milestone 4's) | a pin's or path's writers | `item` gains `{kind: "pin", id, target?}` and `{kind: "path", id}`, `target` a page ID or null to change or clear a pin's link (section 5.4), and `audience` gains `linked` for a DM pin with a link | `page:writes` |
 | `POST .../sessions/clues` (milestone 7's) | a DM | the item gains `pin` and `path` | as milestone 7's |
-| `GET .../pages/:pageId` (milestone 3's) | reader | gains `map: {image, width, height, phone, pack, description}` or null, `pack` `{name, width, height}` once made, `{state: "pending"}` while it is made, `{state: "failed"}` for its writers, or null | |
+| `GET .../pages/:pageId` (milestone 3's) | reader | gains `map: {image, width, height, phone, pack, description}` or null, `pack` `{name, width, height}` once made, `{state: "pending"}` while it is made, `{state: "failed", reason}` for its writers, the reason one of Appendix C's, or null | |
 | `GET .../maps/:pageId/marks` | a reader of the map, previewable | `?read=<id>`, the read's ID from `opened`, and `?after=pin:<id>` or `?after=path:<id>`, then `200 {pins, paths, next}`, at most 500 marks and 256 KiB, pins by ID then paths by ID, `next` the cursor or null. `503 busy` when no map read connection came within 5 seconds | the request limiter's 600 a minute a session |
 | `GET .../maps/:pageId/pins/:pinId/readers` and `.../paths/:pathId/readers` | a pin's writers and, for an own pin, the DMs, under P, previewable as the DM alone | `200 {readers: [{id, name}]}`, the chosen readers named for the card, or `404 not_found` for anyone else | the request limiter's |
 | `GET .../pages/:pageId/linked-from` (milestone 3's) | reader | gains `pins: [{map: {id, title}, pin}]` and `pinCount`, the first 50 pins it reads that link the page, and `?pins_after=<id>` for the rest in pages of 50 | |
@@ -1028,6 +1031,48 @@ drop trigger if exists campaign_member_forgotten_on_maps on campaign_members;
 create trigger campaign_member_forgotten_on_maps after delete or update of role on campaign_members
   for each row execute function hoard_forget_map_reader();
 
+-- Milestone 4's reader-list check whole, on milestone 6's two tables and these two too: a list holds only current
+-- Players of its campaign, each once, the added IDs checked under the campaign's lock in shared mode, only tried, so
+-- a membership change cannot commit between the check and the write. It names its tables, since one of them may not
+-- exist yet when it is replaced, and refuses any other.
+create or replace function hoard_check_readers() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  kept uuid[] := '{}';
+  added uuid[];
+begin
+  if tg_table_schema <> 'public' or tg_table_name not in ('pages', 'page_secrets', 'page_true_values', 'page_notes',
+                                                           'note_choices', 'map_pins', 'map_paths') then
+    raise exception 'hoard_check_readers() runs only as the trigger on the tables with reader lists'
+      using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'UPDATE' and new.campaign_id is not distinct from old.campaign_id then
+    kept := old.readers;
+  end if;
+  -- count(distinct) skips a null ID, so a null is refused here with the duplicates. Past that check the added IDs
+  -- are distinct and not null, so they are all Players exactly when as many member rows match them.
+  added := array(select unnest(new.readers) except select unnest(kept));
+  if cardinality(added) > 0 then
+    if not pg_try_advisory_xact_lock_shared(public.hoard_campaign_lock(new.campaign_id)) then
+      raise exception 'another change in the campaign holds its lock, so the reader list was not checked'
+        using errcode = 'lock_not_available';
+    end if;
+  end if;
+  if cardinality(new.readers) <> (select count(distinct r) from unnest(new.readers) r)
+     or cardinality(added) <> (select count(*) from public.campaign_members m
+                                where m.campaign_id = new.campaign_id and m.role = 'player' and m.account_id = any(added)) then
+    raise exception 'a reader list holds only current Players of its campaign, each once'
+      using errcode = 'check_violation', constraint = tg_table_name || '_readers_players';
+  end if;
+  return new;
+end $$;
+drop trigger if exists map_pins_readers_players on map_pins;
+create trigger map_pins_readers_players before insert or update of readers, campaign_id on map_pins
+  for each row execute function hoard_check_readers();
+drop trigger if exists map_paths_readers_players on map_paths;
+create trigger map_paths_readers_players before insert or update of readers, campaign_id on map_paths
+  for each row execute function hoard_check_readers();
+
 -- hoard_trim_history() with its trim by group: the rest of milestone 4's function is unchanged.
 create or replace function hoard_trim_history() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
@@ -1193,6 +1238,92 @@ begin
   end loop;
 end $$;
 
+-- 4b's trigger that moves an image's counted bytes into its budget's row, whole, moving the difference on an update
+-- of bytes too, which a pack's end makes. The rest is 4b's: the writer's transaction, nothing in the cascade of an
+-- account's or a campaign's deletion, any table but assets refused. No update changes an image's campaign or owner.
+create or replace function hoard_image_bytes_moved() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a public.assets;
+  delta bigint;
+begin
+  if tg_relid is distinct from 'public.assets'::regclass then
+    raise exception 'hoard_image_bytes_moved() runs only as the trigger on assets' using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'DELETE' then
+    a := old;
+    delta := -old.bytes;
+  elsif tg_op = 'INSERT' then
+    a := new;
+    delta := new.bytes;
+  else
+    if new.campaign_id is distinct from old.campaign_id or new.owner_id is distinct from old.owner_id then
+      raise exception 'an image keeps its campaign and budget' using errcode = 'insufficient_privilege';
+    end if;
+    a := new;
+    delta := new.bytes - old.bytes;
+    if delta = 0 then
+      return null;
+    end if;
+  end if;
+  if exists (select 1 from public.campaigns where id = a.campaign_id)
+     and (a.owner_id is null or exists (select 1 from public.users where id = a.owner_id)) then
+    insert into public.image_bytes as b (campaign_id, owner_id, bytes) values (a.campaign_id, a.owner_id, delta)
+      on conflict (campaign_id, owner_id) do update set bytes = b.bytes + excluded.bytes;
+  end if;
+  return null;
+end $$;
+drop trigger if exists assets_bytes_moved on assets;
+create trigger assets_bytes_moved after insert or delete or update of bytes, campaign_id, owner_id on assets
+  for each row execute function hoard_image_bytes_moved();
+
+-- Whether a DMs' page uses an image as its map now, for the pack's steps below.
+create or replace function hoard_image_is_dms_map(image uuid) returns boolean language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select exists (select 1 from public.asset_uses u join public.pages g on g.campaign_id = u.campaign_id and g.id = u.page_id
+                        where u.asset_id = image and u.part = 'map' and g.owner_id is null) $$;
+
+-- The upload's step for a map past 2,048 px on a DMs' page, by a DM who writes, in the upload's transaction: under
+-- the image's row lock it starts the pack's job, or starts it again for an image whose job failed in a way the same
+-- bytes can get past, and answers what the upload does with its original: 'started' keeps it as the waiting one,
+-- and 'pending', 'made' or 'failed' (a pack past 64 MiB, which the same bytes would make again) delete it. A job's
+-- start time names it, so a late step of an earlier job changes nothing, and is kept to the millisecond, which a
+-- JavaScript Date holds. Its 10 minutes start at once unless a DMs' page uses the image as its map already (section
+-- 5.2).
+create or replace function hoard_start_pack(image uuid, base_width int, base_height int) returns text language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a record;
+  at timestamptz := date_trunc('milliseconds', clock_timestamp());
+begin
+  if not coalesce(public.hoard_can_write() and public.hoard_preview() = ''
+                  and public.hoard_role(public.hoard_campaign_id()) = 'dm', false)
+     or least(base_width, base_height) < 1 or greatest(base_width, base_height) <= 2048
+     or greatest(base_width, base_height) > 8192 then
+    raise exception 'hoard_start_pack() takes a map past 2,048 px from a DM who writes' using errcode = 'insufficient_privilege';
+  end if;
+  select pack_state, pack_error, map_width, map_height into a from public.assets
+   where campaign_id = public.hoard_campaign_id() and id = image and owner_id is null for update;
+  if not found then
+    raise exception 'hoard_start_pack() takes an image of the DMs'' budget in the campaign' using errcode = 'insufficient_privilege';
+  end if;
+  if a.map_width is not null and (a.map_width <> base_width or a.map_height <> base_height) then
+    raise exception 'an image''s map size is its own' using errcode = 'invalid_parameter_value';
+  end if;
+  if a.pack_state in ('pending', 'made') then
+    return a.pack_state;
+  end if;
+  if a.pack_state = 'failed' and a.pack_error = 'detail' then
+    return 'failed';
+  end if;
+  update public.assets
+     set map_width = base_width, map_height = base_height, pack_state = 'pending', pack_error = null, pack_tries = 0,
+         pack_since = at, pack_by = public.hoard_account_id(),
+         pack_unused_since = case when public.hoard_image_is_dms_map(image) then null else at end
+   where id = image;
+  return 'started';
+end $$;
+
 -- A pending pack waits for a DMs' page that uses its image as the map. The last such use gone starts its 10 minutes,
 -- and a new one stops them (section 5.2).
 create or replace function hoard_map_use_moved() returns trigger language plpgsql security definer
@@ -1207,34 +1338,99 @@ begin
     return null;
   end if;
   update public.assets a
-     set pack_unused_since = case
-           when exists (select 1 from public.asset_uses u join public.pages g on g.campaign_id = u.campaign_id and g.id = u.page_id
-                         where u.asset_id = a.id and u.part = 'map' and g.owner_id is null) then null
-           else coalesce(a.pack_unused_since, clock_timestamp()) end
+     set pack_unused_since = case when public.hoard_image_is_dms_map(a.id) then null
+                                  else coalesce(a.pack_unused_since, clock_timestamp()) end
    where a.id = image and a.pack_state = 'pending';
   return null;
 end $$;
 drop trigger if exists asset_use_map_moved on asset_uses;
 create trigger asset_use_map_moved after insert or delete on asset_uses for each row execute function hoard_map_use_moved();
 
--- The pack job's end, run by the server with no account, in the transaction that deletes the original before it
--- commits. Under the image's row lock it records a made pack within the DMs' image budget, or else a failure, only
--- while the image is pending, and answers the state it leaves: 'made', 'failed', 'already_made', 'already_failed'
--- or 'gone'. A failure names its reason, 'space' when the pack did not fit.
-create or replace function hoard_finish_pack(image uuid, pack text, size int, budget bigint, failure text)
+-- The pack queue, read by the server's job with no account: each pending image on the server, oldest first, with its
+-- job's start time, its campaign and who asked, whose allowances the job spends, its size, its tries, and since when
+-- no DMs' page has used it as its map (null while one does). A caller with an account reads nothing.
+create or replace function hoard_pending_packs()
+  returns table (image uuid, campaign uuid, pack_by uuid, since timestamptz, unused_since timestamptz,
+                 map_width int, map_height int, tries smallint)
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp
+  as $$ select a.id, a.campaign_id, a.pack_by, a.pack_since, a.pack_unused_since, a.map_width, a.map_height, a.pack_tries
+          from public.assets a
+         where a.pack_state = 'pending' and public.hoard_account_id() is null
+         order by a.pack_since, a.id $$;
+
+-- The job's steps below run in the image's campaign's scope with no account, and an image outside it reads as gone.
+-- A step killed, past its time or cut short by a restart counts a try, for the job its start time names. The second
+-- fails the job with 'tries', in the transaction that deletes the original before it commits. Answers 'pending' or
+-- 'failed', 'stale' for another job or one that ended, or 'gone'.
+create or replace function hoard_pack_try(image uuid, since timestamptz) returns text language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a record;
+begin
+  if public.hoard_account_id() is not null or public.hoard_campaign_id() is null or image is null or since is null then
+    raise exception 'hoard_pack_try() takes a job in its campaign''s scope, with no account' using errcode = 'insufficient_privilege';
+  end if;
+  select pack_state, pack_since, pack_tries into a from public.assets
+   where campaign_id = public.hoard_campaign_id() and id = image for update;
+  if not found then return 'gone'; end if;
+  if a.pack_state is distinct from 'pending' or a.pack_since <> since then return 'stale'; end if;
+  if a.pack_tries + 1 < 2 then
+    update public.assets set pack_tries = pack_tries + 1 where id = image;
+    return 'pending';
+  end if;
+  update public.assets
+     set pack_state = 'failed', pack_error = 'tries', pack_tries = 2, pack_since = null, pack_unused_since = null
+   where id = image;
+  return 'failed';
+end $$;
+
+-- A pending job with no DMs' page using its image as the map for `idle` fails with 'unused': after 10 minutes, or
+-- after 60 seconds when a new upload needs its place. Under the row lock, so a use set meanwhile keeps the job.
+-- Answers 'failed', 'in_use', 'stale' or 'gone'.
+create or replace function hoard_fail_unused_pack(image uuid, since timestamptz, idle interval) returns text
+  language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a record;
+begin
+  if public.hoard_account_id() is not null or public.hoard_campaign_id() is null or image is null or since is null
+     or idle is null then
+    raise exception 'hoard_fail_unused_pack() takes a job in its campaign''s scope, with no account'
+      using errcode = 'insufficient_privilege';
+  end if;
+  select pack_state, pack_since, pack_unused_since into a from public.assets
+   where campaign_id = public.hoard_campaign_id() and id = image for update;
+  if not found then return 'gone'; end if;
+  if a.pack_state is distinct from 'pending' or a.pack_since <> since then return 'stale'; end if;
+  if a.pack_unused_since is null or a.pack_unused_since > clock_timestamp() - idle then return 'in_use'; end if;
+  update public.assets
+     set pack_state = 'failed', pack_error = 'unused', pack_since = null, pack_unused_since = null
+   where id = image;
+  return 'failed';
+end $$;
+
+-- The pack job's end, in the transaction that deletes the original before it commits. Under the image's row lock,
+-- then its budget's, it records a made pack within the DMs' image budget, or else a failure, only for the pending job
+-- its start time names, and answers the state it leaves: 'made', 'failed', 'already_made', 'already_failed', 'stale'
+-- for another job, or 'gone'. A failure names its reason, 'space' when the pack did not fit, and 'unused' is the step
+-- above's alone. A made pack's bytes reach image_bytes through the trigger above.
+create or replace function hoard_finish_pack(image uuid, since timestamptz, pack text, size int, budget bigint, failure text)
   returns text language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   a record;
   counted bigint;
 begin
-  if public.hoard_account_id() is not null or image is null or (pack is null) = (failure is null)
-     or (pack is not null and (size is null or size <= 0 or budget is null)) then
-    raise exception 'hoard_finish_pack() takes a made pack or a failure, with no account' using errcode = 'insufficient_privilege';
+  if public.hoard_account_id() is not null or public.hoard_campaign_id() is null or image is null or since is null
+     or (pack is null) = (failure is null) or (pack is not null and (size is null or size <= 0 or budget is null))
+     or failure not in ('space', 'detail', 'tries', 'restore') then
+    raise exception 'hoard_finish_pack() takes a made pack or a failure in its campaign''s scope, with no account'
+      using errcode = 'insufficient_privilege';
   end if;
-  select campaign_id, owner_id, pack_state into a from public.assets where id = image for update;
+  select campaign_id, owner_id, pack_state, pack_since into a from public.assets
+   where campaign_id = public.hoard_campaign_id() and id = image for update;
   if not found then return 'gone'; end if;
   if a.pack_state = 'made' then return 'already_made'; end if;
   if a.pack_state is distinct from 'pending' then return 'already_failed'; end if;
+  if a.pack_since <> since then return 'stale'; end if;
   if pack is not null then
     counted := ((size + 4095) / 4096) * 4096;
     if coalesce((select bytes from public.image_bytes where campaign_id = a.campaign_id and owner_id is null for update), 0)
@@ -1253,6 +1449,25 @@ begin
   return 'failed';
 end $$;
 
+-- A restore fails every pending job with 'restore', since the backup holds no original: by the restore with no
+-- account and no campaign, as one statement that changes no image's bytes.
+create or replace function hoard_fail_packs_restored() returns int language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  n int;
+begin
+  if public.hoard_account_id() is not null or public.hoard_campaign_id() is not null then
+    raise exception 'hoard_fail_packs_restored() runs with no account and no campaign' using errcode = 'insufficient_privilege';
+  end if;
+  update public.assets
+     set pack_state = 'failed', pack_error = 'restore', pack_since = null, pack_unused_since = null
+   where pack_state = 'pending';
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+drop function if exists hoard_finish_pack(uuid, text, int, bigint, text);
+
 -- The app's grants, by the role's name as db/schema.sql gives them. Trigger functions take none.
 do $$
 declare
@@ -1269,13 +1484,16 @@ begin
   foreach f in array array['hoard_lock_page(uuid, uuid)', 'hoard_take_down_pin(uuid)', 'hoard_undo_take_down_pin(uuid)',
                            'hoard_map_dms()', 'hoard_map_party()', 'hoard_map_owners(uuid)',
                            'hoard_marks_affected(uuid[], uuid[], uuid[], uuid[])',
-                           'hoard_finish_pack(uuid, text, int, bigint, text)'] loop
+                           'hoard_start_pack(uuid, int, int)', 'hoard_pending_packs()', 'hoard_pack_try(uuid, timestamptz)',
+                           'hoard_fail_unused_pack(uuid, timestamptz, interval)',
+                           'hoard_finish_pack(uuid, timestamptz, text, int, bigint, text)', 'hoard_fail_packs_restored()'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
   foreach f in array array['hoard_member_reads_page(uuid, uuid)', 'hoard_dm_reads_pin(uuid)', 'hoard_map_passed_full(uuid)',
                            'hoard_pass_map_pins(uuid, uuid, uuid[], text)', 'hoard_map_pin_columns()', 'hoard_forget_map_reader()',
-                           'hoard_note_outside_write()', 'hoard_map_use_moved()'] loop
+                           'hoard_note_outside_write()', 'hoard_map_use_moved()', 'hoard_image_is_dms_map(uuid)',
+                           'hoard_image_bytes_moved()', 'hoard_check_readers()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
 end $$;
@@ -1437,6 +1655,7 @@ end $$;
 
 **What the notes beside this one should change**, for the coordinator to reconcile:
 
+- **Milestone 4b's images** (the schema on main): `hoard_image_bytes_moved()`, written whole in Appendix E, moves `image_bytes` by the difference on an update of `assets.bytes` and refuses one that moves an image to another campaign or budget, and its trigger fires on an update of `bytes`, `campaign_id` or `owner_id` as well as an insert or a delete (D-261222-571).
 - **Milestone 5** ([m5-coediting.md](m5-coediting.md)):
   - Every hold's transaction sets `hoard.hold` before its first write, `set_config('hoard.hold', '1', true)`, so Appendix E's triggers leave the count of writes no hold made alone. Nothing else sets it (D-261222-561).
   - The memory table gains the live maps row: a hold's buffers of 24 bytes a mark and at most 501 marks a view, about 18 MiB at 1,600 views, 400 sockets with 4 pages each, and 512 bytes of sums a view, about 2 MiB with their keys and objects.
