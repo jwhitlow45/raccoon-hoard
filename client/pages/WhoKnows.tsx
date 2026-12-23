@@ -206,10 +206,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
     endSharing();
     setMessage(null);
     const fence = fenceNow();
-    // The audience this screen last read of the entry, which each change sends as the one it was built on, so a change
-    // another DM made since is refused rather than undone (D-261207-7). Undo builds on what the share answered.
-    let answered: PageAudience | null = null;
-    const read = () => answered ?? (entryNow(entry) ?? entry).audience;
+    const read = () => (entryNow(entry) ?? entry).audience;
     /** The member opened is no Player now: back to the members, read again, as a refused read of their list does. */
     const left = () => {
       close();
@@ -218,12 +215,13 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
     };
     const made: Sharing = new Sharing({
       transport: {
-        change: async (body) => {
+        change: async (body, shown) => {
+          // Each change sends the audience it was built on, so a change another DM made since is refused rather than undone
+          // (D-261207-7): a share the one its picker showed, and Undo the one the share answered.
+          const from = idsOf(shown ?? read());
           try {
             // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
-            const audience = await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item, from: { kind: read().kind, readers: [...idsOf(read()).readers] } }));
-            answered = audience;
-            return audience;
+            return await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item, from: { kind: from.kind, readers: [...from.readers] } }));
           } catch (err) {
             if (stopsOn(err) || !stands(fence) || !(err instanceof ApiError)) throw err;
             // A refusal that lands after the screen moved on, to the members or another member's list, belongs to a list

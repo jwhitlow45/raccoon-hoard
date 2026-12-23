@@ -1,4 +1,4 @@
-import type { PageAudience, RevealItem } from "#shared/pages.ts";
+import type { AudienceInput, PageAudience, RevealItem } from "#shared/pages.ts";
 import type { PageStore } from "./pageStore.ts";
 import { Sharing, type SharingDeps, type SharingTransport } from "./sharing.ts";
 import type { TrueValues } from "./trueValues.ts";
@@ -14,6 +14,8 @@ import type { TrueValues } from "./trueValues.ts";
  * an item further than the DM saw, and reads the page again after.
  */
 
+type Change = (body: AudienceInput) => Promise<PageAudience>;
+
 /**
  * A page screen's reveals through its page's store: each change in the
  * store's queue, as the alias and the values go (`storeWrites()`), and the
@@ -23,7 +25,7 @@ import type { TrueValues } from "./trueValues.ts";
  * `from`, shows the one it had once the change is stored (M4C3-ASTRA-12's
  * rule).
  */
-export function storeReveals(store: Pick<PageStore, "sendReveal" | "dispatch">, change: SharingTransport["change"]): { change: SharingTransport["change"]; read: () => void } {
+export function storeReveals(store: Pick<PageStore, "sendReveal" | "dispatch">, change: Change): { change: Change; read: () => void } {
   return { change: (body) => store.sendReveal(() => change(body)), read: () => store.dispatch({ type: "read" }) };
 }
 

@@ -41,7 +41,8 @@ export type SharingState = {
 
 /** How sharing reaches the server, each call under the page screen's session (client/lib/api.ts). */
 export type SharingTransport = {
-  change: (body: AudienceInput) => Promise<PageAudience>;
+  /** `shown` is the audience the change was made on, for a screen that sends it of a page too. */
+  change: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>;
   history: () => Promise<HistoryAnswer>;
   members: () => Promise<readonly CampaignMember[]>;
 };
@@ -260,10 +261,11 @@ export class Sharing {
   /**
    * Changes the page's audience to `to`. True when the change was stored
    * or the page already had it, so the picker closes. The line it leaves
-   * says what changed, with **Undo** back to the audience before.
+   * says what changed, with **Undo** back to the audience before. `before`
+   * is the audience the choice was made on, from the same drawing of the
+   * picker, since a read that lands after that may bring a newer one.
    */
-  async share(to: AudienceIds): Promise<boolean> {
-    const before = this.#deps.audience();
+  async share(to: AudienceIds, before: PageAudience | null = this.#deps.audience()): Promise<boolean> {
     // A page's own screen shows the page, so with none it sends nothing. An item's goes on to `#send()`, which refuses it.
     if (this.#state.busy || (before === null && !this.#ofItem())) return false;
     const from = before === null ? null : idsOf(before);
@@ -309,7 +311,7 @@ export class Sharing {
       const item = this.#deps.item;
       // An item's change says which audience its screen showed, so the server refuses one built on a stale screen.
       const body: AudienceInput = item === undefined || item.kind === "page" || shown === null ? bodyOf(to) : { ...bodyOf(to), item, from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
-      const audience = await this.#deps.transport.change(body);
+      const audience = await this.#deps.transport.change(body, shown);
       if (!this.#stands()) return false;
       this.#answered = audience;
       const words = notice();

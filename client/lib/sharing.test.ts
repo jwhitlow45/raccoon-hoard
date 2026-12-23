@@ -20,15 +20,15 @@ const member = (accountId: string, displayName: string, role: CampaignMember["ro
 
 type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number; memberReads: number };
 
-function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
+function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
   const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0, memberReads: 0 };
   let audience: PageAudience = opts.audience ?? { kind: "dms", readers: [] };
   const players = [member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")];
   const deps: SharingDeps = {
     transport: {
-      change: (body) => {
+      change: (body, shown) => {
         calls.sent.push(body);
-        return (opts.change ?? defaultChange)(body);
+        return (opts.change ?? defaultChange)(body, shown);
       },
       history: () => {
         calls.histories += 1;
@@ -58,6 +58,19 @@ const names: Record<string, string> = { b: "Bree", c: "Corin" };
 function defaultChange(body: AudienceInput): Promise<PageAudience> {
   return Promise.resolve({ kind: body.audience, readers: (body.readers ?? []).map((id) => ({ id, displayName: names[id] ?? id })) });
 }
+
+test("a share made on an audience a read has replaced since is sent, said and undone as made on that one", async () => {
+  const bree = { id: "b", displayName: "Bree" };
+  const corin = { id: "c", displayName: "Corin" };
+  const picked: PageAudience = { kind: "chosen", readers: [bree] };
+  const sentOn: Array<PageAudience | null> = [];
+  const { sharing, read } = harness({ audience: picked, change: (body, shown) => (sentOn.push(shown), defaultChange(body)) });
+  await sharing.readPlayers();
+  read({ kind: "chosen", readers: [bree, corin] });
+  assert.equal(await sharing.share({ kind: "party", readers: [] }, picked), true);
+  assert.deepEqual(sentOn, [picked]);
+  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with the party.", undo: { kind: "chosen", readers: ["b"] } });
+});
 
 test("a share sends the audience picked, shows the answer, says what changed, and Undo sends the audience before", async () => {
   const { sharing, calls } = harness();

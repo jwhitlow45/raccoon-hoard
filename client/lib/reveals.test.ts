@@ -50,6 +50,14 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
 
 const secret: RevealItem = { kind: "secret", id: "s1" };
 
+test("a reveal made on an audience a read has replaced since names that one, so the server refuses it", async () => {
+  const { reveals, sent, shown } = harness();
+  const sharing = reveals.open(secret);
+  shown.set(itemKey(secret), { kind: "chosen", readers: [{ id: "c", displayName: "Corin" }] });
+  await sharing.share({ kind: "chosen", readers: ["b"] }, { kind: "dms", readers: [] });
+  assert.deepEqual(sent[0], { audience: "chosen", readers: ["b"], item: secret, from: { kind: "dms", readers: [] } });
+});
+
 test("a reveal names its item and the audience its screen showed, reads the page again, and Undo builds on what it answered", async () => {
   const { reveals, sent, reads } = harness();
   const sharing = reveals.open(secret);

@@ -288,16 +288,15 @@ export function AudiencePicker({
     else if (ready) dialog.querySelector("input")?.focus({ preventScroll: true });
   }, [opens, ready]);
 
-  // Another DM's change, read while the picker is open, joins the choice, so a share drops no one they added unsaid.
-  const builtOn = useRef(from);
-  useEffect(() => {
-    const was = builtOn.current;
-    if (sameAudience(was, from)) return;
-    builtOn.current = from;
-    const next = choiceOn(from, was, { kind, readers: kind === "chosen" ? picked : [] });
+  // Another DM's change, read while the picker is open, joins the choice, so a share drops no one they added unsaid. As
+  // it renders and not once it is drawn, or a press between the two would send the old choice as made on the new audience.
+  const [builtOn, setBuiltOn] = useState(from);
+  if (!sameAudience(builtOn, from)) {
+    const next = choiceOn(from, builtOn, { kind, readers: kind === "chosen" ? picked : [] });
+    setBuiltOn(from);
     setKind(next.kind);
     setPicked(next.readers);
-  });
+  }
 
   // From 1,024 px the picker hangs under the chip, kept inside the window, moving up over the chip as far as its
   // content needs, and follows the chip when the window moves or its content grows.
@@ -358,7 +357,7 @@ export function AudiencePicker({
 
   const share = async () => {
     if (what === null) return;
-    if (await sharing.share(to)) onClose();
+    if (await sharing.share(to, shown)) onClose();
   };
 
   // From 1,024 px with nothing to hang under, as an item's menu that closed as it opened the picker, the picker stands

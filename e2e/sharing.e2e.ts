@@ -502,6 +502,14 @@ describe("what comes in while the audience picker is open", () => {
       const picker = await openPicker(page, PHONE, "Shared with Bree", "Ledger");
       await press(PHONE, picker.getByRole("checkbox", { name: "Dana", exact: true }));
       const corin = (await picker.getByRole("checkbox", { name: "Corin", exact: true }).boundingBox())!;
+      // What the button that shares says from here on, whenever it is drawn anew.
+      const primary = picker.getByRole("button", { name: /^(Share|Hide again)/ });
+      await primary.evaluate((el: { textContent: string }) => {
+        type Win = { said: string[]; MutationObserver: new (run: () => void) => { observe(el: object, what: object): void } };
+        const win = globalThis as unknown as Win;
+        win.said = [el.textContent];
+        new win.MutationObserver(() => void win.said.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+      });
       await holdClock(page);
       await share(other, "Bree", "Corin");
       await page.evaluate(() => {
@@ -511,6 +519,8 @@ describe("what comes in while the audience picker is open", () => {
       await waitFor("the change in the history", async () => (await picker.getByRole("list", { name: "History" }).getByRole("listitem").count()) === 2 || null);
       // Corin, whom the other DM added, joins the tick this one made.
       await waitFor("Corin ticked too", async () => (await names(picker, ":checked")).join() === "Bree,Corin,Dana" || null);
+      // Never the old choice on the new audience, which would hide the page from Corin.
+      assert.deepEqual([...new Set(await page.evaluate(() => (globalThis as unknown as { said: string[] }).said))], ["Share"]);
       await picksNobody(page, picker, { x: corin.x + corin.width / 2, y: corin.y + corin.height - 3 }, "Dana");
     } finally {
       await done(context);

@@ -191,7 +191,7 @@ export function ValueReveal({ item, page, reveals, open }: { item: Exclude<Revea
               aria-busy={busy || undefined}
               onClick={() => {
                 const sharing = reveals.open(item);
-                void sharing.share(only).then(() => setAsking(false));
+                void sharing.share(only, shown).then(() => setAsking(false));
               }}
             >
               {REVEAL_WORDS.hideAgain}
