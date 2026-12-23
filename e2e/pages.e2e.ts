@@ -1171,7 +1171,8 @@ describe("the bin beside another name", () => {
         const asked = bin.filter({ hasText: "Remove?" });
         const row = panel.getByRole("listitem").filter({ hasText: "Ash" });
         const said = panel.getByRole("status").filter({ hasText: "Remove? Tap again to remove Ash." });
-        await bin.waitFor();
+        // Playwright scrolls what it taps into view, so the line stands there before it is measured.
+        await bin.scrollIntoViewIfNeeded();
         const before = await row.boundingBox();
         // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
         await page.clock.install();

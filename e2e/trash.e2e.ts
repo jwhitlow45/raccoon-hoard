@@ -240,6 +240,7 @@ describe("the trash, end to end", () => {
       await page.getByRole("heading", { level: 1, name: "Trash" }).waitFor();
       await page.getByText("Deleted pages stay here for 30 days, then they're deleted for good.").waitFor();
       const row = page.getByRole("listitem").filter({ hasText: "Saltmere Ruins" });
+      await row.getByText(/^Deleted for good /).waitFor();
       const [when, purged] = await row.getByText(/^Deleted /).allTextContents();
       assert.match(when ?? "", ROW);
       assert.match(purged ?? "", PURGED);
@@ -387,7 +388,7 @@ describe("the trash, end to end", () => {
       const { context, page } = await open(TABLET, `/c/${campaign.id}/trash`, bree);
       try {
         const row = page.getByRole("listitem").filter({ hasText: "Saltmere" });
-        await row.getByText(/^Deleted /).waitFor();
+        await row.getByText(/^Deleted for good /).waitFor();
         assert.equal(await row.getByRole("button").count(), 0, "no Restore and no Delete now in an archived campaign");
         await row.getByRole("link", { name: /Saltmere/ }).click();
         const line = page.getByRole("status").filter({ hasText: "This page is in the trash." });

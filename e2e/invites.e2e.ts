@@ -249,6 +249,8 @@ describe("inviting and joining, end to end", () => {
       const revoke = live.getByRole("button", { name: /^Revoke\??$/ });
       const [asked, resting] = [live.getByRole("button", { name: "Revoke?", exact: true }), live.getByRole("button", { name: "Revoke", exact: true })];
       const said = live.getByRole("status").filter({ hasText: "Revoke? Tap again to revoke." });
+      // Playwright scrolls what it taps into view, so the button stands there before it is measured.
+      await revoke.scrollIntoViewIfNeeded();
       const before = await revoke.boundingBox();
       // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
       await page.clock.install();
