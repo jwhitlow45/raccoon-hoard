@@ -1494,9 +1494,12 @@ describe("narrow screens", () => {
         // The sheet gives the focus to its main step, since the address field would open a phone's keyboard over it.
         if (size.width < 1024) assert.ok(await choose.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), `the focus on Choose a picture at ${size.width} px`);
         await add.getByLabel("Paste a picture's address").waitFor();
-        // Over the page the steps end at the right: Cancel, then the main step on the content's edge.
+        // Over the page the steps end at the right, Cancel and then the main step on the content's edge. In the page they end at the left, the main step first.
         const [main, out, field] = await Promise.all([choose.boundingBox(), add.getByRole("button", { name: "Cancel" }).boundingBox(), add.getByRole("button", { name: "Add", exact: true }).boundingBox()]);
-        assert.ok(main !== null && out !== null && field !== null && out.x < main.x && Math.abs(main.x + main.width - field.x - field.width) <= 1, `Cancel, then Choose a picture at the right end at ${size.width} px`);
+        const typed = await add.getByLabel("Paste a picture's address").boundingBox();
+        assert.ok(main !== null && out !== null && field !== null && typed !== null);
+        if (size.width < 1024) assert.ok(out.x < main.x && Math.abs(main.x + main.width - field.x - field.width) <= 1, `Cancel, then Choose a picture at the right end at ${size.width} px`);
+        else assert.ok(main.x < out.x && Math.abs(main.x - typed.x) <= 1, `Choose a picture at the left edge, then Cancel, at ${size.width} px: ${main.x}, ${typed.x}`);
         assert.ok(await oneLine(add.getByText("Paste a picture's address", { exact: true })), `the field's label on one line at ${size.width} px`);
         await layoutOk(page, size, "add-image");
         // A refusal before sending fits under the field too.

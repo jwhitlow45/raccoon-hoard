@@ -53,7 +53,7 @@ export function AddImage({ close, choose, address = null }: { close: () => void;
         {error ?? IMAGE_WORDS.kinds}
       </p>
       <Foot
-        over
+        over={!popover}
         leave={
           <Button kind="leave" onClick={close}>
             {IMAGE_WORDS.cancel}
