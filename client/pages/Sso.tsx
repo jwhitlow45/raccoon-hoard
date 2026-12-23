@@ -15,7 +15,7 @@ import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts"
 import { signInPath } from "../lib/router.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
 import { closeQuestion, finishTrip, linkPerson, makeAccount, pageLeft, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
-import { againWords, finishingWords, hasPasswordInstead, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, orSignOutAt, signInToLink, signInWith, signsUpByAddress, signUpToLink, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
+import { againWords, finishingWords, hasPasswordInstead, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, onTheWay, orSignOutAt, signInToLink, signInWith, signsUpByAddress, signUpToLink, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
 import { color, gap, leading } from "../lib/theme.ts";
 
 type Asking = Extract<SsoView, { status: "asking" }>;
@@ -39,26 +39,43 @@ export function Sso({ config, account }: { config: ServerConfig; account: Accoun
   // Somebody who opens this page on a server with no provider has none to name.
   const title = config.sso === null ? "Sign in" : signInWith(name);
   if (view.status === "returned" || view.status === "finishing") return <Notice title={title} text={finishingWords(view.trip.what, name)} waiting />;
+  if (account !== null && (view.status === "leaving" || (view.status === "asking" && view.asks.kind === "ask_new"))) {
+    // Somebody signed in here in another tab since, who may not be the person it asks about. Signing out ends the question too, so its page is over and the one the trip began on follows.
+    const { from } = view.trip;
+    return (
+      <SignedInAlready
+        title={title}
+        account={account}
+        afterSignOut={() => {
+          outcomeReplacesControl();
+          navigate(from, { replace: true });
+        }}
+      />
+    );
+  }
+  if (view.status === "leaving") return <Leaving config={config} title={title} name={name} from={view.trip.from} />;
   if (view.status === "asking") {
-    if (view.asks.kind === "ask_new") {
-      if (account === null) return <NewPerson key={view.asks.state} config={config} name={name} view={view} />;
-      // Somebody signed in here in another tab since, who may not be the person it asks about. Signing out ends the question too, so its page is over and the one the trip began on follows.
-      const { from } = view.trip;
-      return (
-        <SignedInAlready
-          title={title}
-          account={account}
-          afterSignOut={() => {
-            outcomeReplacesControl();
-            navigate(from, { replace: true });
-          }}
-        />
-      );
-    }
+    if (view.asks.kind === "ask_new") return <NewPerson key={view.asks.state} config={config} name={name} view={view} />;
     // Another account signed in here since is not the one the question is about, and the server would refuse its answer.
     if (account !== null && account.id === view.trip.question?.account) return <LinkPerson key={view.asks.state} name={name} account={account} view={view} />;
   }
   return <Over config={config} title={title} name={name} view={view} account={account} />;
+}
+
+/** On the way to the provider for **Use another account**. Nothing tells the page that its person stopped the load, so it offers the ways on from there too. */
+function Leaving({ config, title, name, from }: { config: ServerConfig; title: string; name: string; from: string }) {
+  const trip = useTrip({ kind: "sign_in" }, name, { password: hasPasswordInstead(config, from), forgot: false });
+  return (
+    <Notice title={title} text={onTheWay(name)} tone="info">
+      {trip.status}
+      <NoticeActions>
+        <Button kind="primary" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
+          Try again
+        </Button>
+        <Button onClick={() => closeQuestion()}>Cancel</Button>
+      </NoticeActions>
+    </Notice>
+  );
 }
 
 /** A trip that is over with nothing to show for it: why, and the way to begin another. */

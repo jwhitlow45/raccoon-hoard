@@ -55,6 +55,8 @@ export type SsoView =
   | { status: "returned"; returned: SsoFinishInput; trip: Trip }
   | { status: "finishing"; trip: Trip }
   | { status: "asking"; asks: Question; trip: Trip }
+  /** **Use another account** began a new trip, which ended the question. The browser is on its way, unless its person stopped it, which nothing tells the page. */
+  | { status: "leaving"; trip: Trip }
   /** `resend` is what the finish sent, when the trip may still be there, so **Try again** sends it once more. */
   | { status: "failed"; error: unknown; email: string | null; resend: SsoFinishInput | null; trip: Trip };
 
@@ -306,10 +308,19 @@ onSignedOutElsewhere(() => {
   dropTripInvite();
 });
 
-/** The person left `/sso`. A trip that failed is over then, so Back never shows its words again, which can name an address. */
+/**
+ * The person left `/sso`. A trip that failed is over then, so Back never
+ * shows its words again, which can name an address. One on its way to the
+ * provider is given up, so it does not take them from where they went.
+ */
 export function pageLeft(): void {
   // Still at `/sso`, the page only takes its place again, as in React's rehearsal of each effect in development.
-  if (view.status === "failed" && !isHere(location)) show({ status: "none" });
+  if (isHere(location)) return;
+  if (view.status === "leaving") {
+    stay();
+    forget();
+  } else if (view.status !== "failed") return;
+  show({ status: "none" });
 }
 
 /** On to `path`, in place of `/sso`, unless the tab has moved on by itself. */
@@ -379,6 +390,7 @@ export async function tryAgain(): Promise<void> {
     show({ status: "returned", returned: view.resend, trip: view.trip });
     return finishTrip();
   }
+  if (view.status === "leaving") return leave({ kind: "sign_in", another: true }, { ...view.trip, invite: inviteNow() });
   return view.status === "failed" ? signInAtProvider(view.trip.from, view.trip.next) : signInAtProvider("/signin", "/");
 }
 
@@ -402,8 +414,6 @@ function ended(error: unknown, asks: Question, trip: Trip): void {
 export async function makeAccount(displayName: string, turnstileToken: string | undefined): Promise<void> {
   const now = asking();
   if (now === null) return;
-  // A way to the provider that **Use another {name} account** began, and the person stopped.
-  if (left) stay();
   const { asks, trip } = now;
   const invite = inviteNow();
   const joining = heldInvite();
@@ -459,22 +469,30 @@ export async function linkPerson(): Promise<void> {
  * began, so nobody is stuck here with one that never answers.
  */
 export function closeQuestion(path?: string): void {
-  const now = asking();
-  if (now === null) return;
+  if (view.status !== "asking" && view.status !== "leaving") return;
+  const { trip } = view;
+  const asks = view.status === "asking" ? view.asks : null;
   stay();
-  void answerSso({ state: now.asks.state, answer: "cancel" }).catch(() => undefined);
-  if (now.asks.kind === "ask_link") toAccount({ card: "sso", outcome: "back" });
-  else goOn(path ?? now.trip.from);
+  // A new trip ended the question itself.
+  if (asks !== null) void answerSso({ state: asks.state, answer: "cancel" }).catch(() => undefined);
+  if (asks?.kind === "ask_link") toAccount({ card: "sso", outcome: "back" });
+  else goOn(path ?? trip.from);
 }
 
 /**
  * **Use another {name} account**, whose new trip ends the question. Its
  * words and `state` go with it, since the old answer would only expire,
  * and the person it named stays, to tell whether the next one is the same.
+ * The page offers **Try again** and **Cancel** from then on, for whoever
+ * stops the browser on its way.
  */
 export async function useAnotherPerson(): Promise<void> {
   const now = asking();
   if (now === null) return;
   const { asks, trip } = now;
-  await leave({ kind: "sign_in", another: true }, { ...trip, invite: inviteNow(), not: { label: asks.label, email: asks.email } });
+  const next = { ...trip, question: null, not: { label: asks.label, email: asks.email } };
+  await leave({ kind: "sign_in", another: true }, { ...next, invite: inviteNow() });
+  if (!left) return;
+  outcomeReplacesControl();
+  show({ status: "leaving", trip: next });
 }

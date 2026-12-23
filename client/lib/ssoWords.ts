@@ -43,6 +43,9 @@ export function finishingWords(what: TripFor, name: string): string {
   return what.kind === "confirm" ? `Confirming with ${name}…` : `Signing in with ${name}…`;
 }
 
+/** What `/sso` says once **Use another account** has begun a trip, which its person may have stopped on the way. */
+export const onTheWay = (name: string) => `Going to ${name}… If its page doesn't open, try again.`;
+
 /** What still works beside the provider for whoever reads a failure: their password, **Forgot password**, or neither. */
 export type Ways = { password: boolean; forgot: boolean };
 

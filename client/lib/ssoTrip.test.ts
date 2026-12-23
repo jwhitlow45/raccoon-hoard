@@ -307,16 +307,46 @@ test("a press after its load was stopped begins a new trip, once the old load is
   assert.deepEqual([stopped, trips.leftForProvider(), trips.departuresEnded()], [1, false, before + 1], "before the server hears of the new one");
   await again;
   assert.deepEqual([page.searchParams.get("state") === row!.state, row!.state === first, trips.leftForProvider()], [true, false, true]);
+});
 
-  // The same for an account asked for after Use another account was stopped, whose question the new trip ended.
-  const asked = await back(row!.state);
-  await asked.finishTrip();
-  await asked.useAnotherPerson();
+test("once Use another account has begun its trip the question is over, and Try again begins one more for the same person and way", async () => {
+  await (await joining("link")).signInAtProvider("/signup", "/join");
+  let trips = await back(row!.state);
+  await trips.finishTrip();
+  // Refused, the start leaves the question as it was.
+  line = "down";
+  await assert.rejects(trips.useAnotherPerson());
+  assert.equal(trips.ssoView().status, "asking");
+  line = "up";
+  await trips.useAnotherPerson();
+  assert.equal(trips.ssoView().status, "leaving");
+  // Its person stopped the browser on the way. The question's own answers have nothing to answer any more.
+  sent = [];
+  await trips.makeAccount("Bree", undefined);
+  await trips.linkPerson();
+  assert.deepEqual([sent, trips.ssoView().status], [[], "leaving"]);
   stopped = 0;
-  await asked.makeAccount("Bree", undefined);
-  const view = asked.ssoView();
-  assert.ok(view.status === "failed" && (view.error as ApiError).code === "sso_expired");
-  assert.deepEqual([stopped, asked.leftForProvider()], [1, false]);
+  await trips.tryAgain();
+  assert.deepEqual([stopped, sent.map((s) => s.body), page.searchParams.get("state") === row!.state], [1, [{ kind: "sign_in", another: true }], true]);
+  trips = await back(row!.state);
+  await trips.finishTrip();
+  const view = trips.ssoView();
+  assert.ok(view.status === "asking" && view.asks.again);
+  assert.deepEqual([view.trip.from, view.trip.next, heldInvite()?.preview.campaign.name], ["/signup", "/join", "Lanterns of Vel"]);
+});
+
+test("a page that takes the place of a trip on its way keeps the browser from the provider", async () => {
+  await (await load("/signup")).signInAtProvider("/signup", "/");
+  const trips = await back(row!.state);
+  await trips.finishTrip();
+  await trips.useAnotherPerson();
+  stopped = 0;
+  page = new URL("/sso", ORIGIN);
+  trips.pageLeft();
+  assert.deepEqual([trips.ssoView().status, trips.leftForProvider(), stopped, store.size], ["leaving", true, 0, 1], "still there, as in React's rehearsal in development");
+  page = new URL("/forgot", ORIGIN);
+  trips.pageLeft();
+  assert.deepEqual([trips.ssoView(), trips.leftForProvider(), stopped, store.size], [{ status: "none" }, false, 1, 0]);
 });
 
 /** Runs `work` on a device whose sign-ins other tabs make and end. */

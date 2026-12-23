@@ -456,28 +456,45 @@ served("with passwords on", {}, () => {
     });
   });
 
-  test("Cancel and I already have an account work while the browser waits for a provider that never answers", async () => {
-    for (const name of ["Cancel", "I already have an account"]) {
-      person();
-      await on(PHONE, "/signin?next=%2Faccount", undefined, async (page) => {
-        await button(page, "Sign in with Example ID").tap();
-        await atProvider(page);
-        const another = button(page, "Use another Example ID account");
-        await another.waitFor();
-        let asked = 0;
-        await page.route(`${provider.issuer}/**`, () => void asked++);
-        // Playwright waits for a load that is under way before it touches the page, so the page presses the button itself, half a second into it.
-        await page.evaluate((words) => {
-          type Pressed = { textContent: string | null; ariaBusy: string | null; click(): void };
-          const page = globalThis as unknown as { document: { querySelectorAll(of: string): Iterable<Pressed> }; setTimeout(run: () => void, ms: number): void };
-          const buttons = () => [...page.document.querySelectorAll("button")];
-          const watch = () => (buttons().some((b) => b.ariaBusy === "true") ? page.setTimeout(() => buttons().find((b) => b.textContent === words)?.click(), 500) : page.setTimeout(watch, 20));
-          watch();
-        }, name);
-        await another.tap({ noWaitAfter: true });
-        await button(page, "Sign in with Example ID").waitFor();
-        assert.deepEqual([page.url(), asked], [`${server.origin}/signin?next=%2Faccount`, 1], "the load had begun, and was stopped");
-      });
+  test("a stopped Use another account offers Try again and Cancel, and no answer to the question it ended", async () => {
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const going = "Going to Example ID… If its page doesn't open, try again.";
+    for (const how of ["Cancel", "stop"]) {
+      for (const size of how === "Cancel" ? [PHONE] : [PHONE, DESK]) {
+        const who = person();
+        await on(size, invite, undefined, async (page) => {
+          await button(page, "Sign in with Example ID").click();
+          await atProvider(page);
+          const another = button(page, "Use another Example ID account");
+          await another.waitFor();
+          let asked = 0;
+          await page.route(`${provider.issuer}/**`, () => void asked++);
+          // Playwright waits for a load that is under way before it touches the page, so the page acts itself, half a second into it.
+          await page.evaluate(([words, how]) => {
+            type Pressed = { textContent: string | null; click(): void };
+            const page = globalThis as unknown as { document: { body: { textContent: string }; querySelectorAll(of: string): Iterable<Pressed> }; setTimeout(run: () => void, ms: number): void; stop(): void };
+            const act = () => (how === "stop" ? page.stop() : [...page.document.querySelectorAll("button")].find((b) => b.textContent === how)?.click());
+            const watch = () => (page.document.body.textContent.includes(words!) ? page.setTimeout(act, 500) : page.setTimeout(watch, 20));
+            watch();
+          }, [going, how]);
+          await another.click({ noWaitAfter: true });
+          if (how === "Cancel") {
+            await button(page, "Sign in with Example ID").waitFor();
+            assert.deepEqual([page.url(), asked], [`${server.origin}/signup`, 1], "the load had begun, and was stopped");
+            return;
+          }
+          await page.waitForTimeout(900);
+          await said(page, going);
+          assert.equal(await focused(page), going);
+          assert.deepEqual([page.url(), asked, await button(page, /account$/).count(), await page.getByText(who.label).count()], [`${server.origin}/sso`, 1, 0, 0]);
+          await layoutOk(page, size, "on-the-way");
+          await page.unroute(`${provider.issuer}/**`);
+          await button(page, "Try again").click();
+          await atProvider(page);
+          await said(page, `Still ${who.label}. Sign out of Example ID in this browser, or wait a minute, then try again.`);
+          await button(page, "Make a new account").waitFor();
+        });
+      }
     }
   });
 
