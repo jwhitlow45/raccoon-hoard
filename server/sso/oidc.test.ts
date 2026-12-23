@@ -353,11 +353,62 @@ describe("what is kept", () => {
     assert.equal(await refusal(trip(r)), "no_key");
     assert.equal(count(r, "/jwks"), 1);
     r.clock.now += 1;
-    assert.equal(await refusal(trip(r)), "nothing");
+    assert.deepEqual(await Promise.all([refusal(trip(r)), refusal(trip(r))]), ["nothing", "nothing"], "the second waits for the fetch the first began");
     assert.equal(count(r, "/jwks"), 2);
     r.provider.lies = { header: { kid: "made-up" } };
     for (let i = 0; i < 5; i++) assert.equal(await refusal(trip(r)), "no_key");
     assert.equal(count(r, "/jwks"), 2);
+  });
+
+  const failing = { instead: { "/jwks": () => ({ status: 503, text: "" }) } };
+
+  test("a fetch of the keys that failed counts for the 30 seconds too, and the ones held work meanwhile", async () => {
+    const r = rig();
+    await trip(r);
+    const rolled = { header: { kid: "new" }, key: "stranger" } as const;
+    r.provider.lies = { ...rolled, ...failing };
+    r.clock.now += 30_000;
+    assert.equal(await refusal(trip(r)), "bad_keys");
+    for (let i = 0; i < 3; i++) {
+      r.clock.now += 1_000;
+      assert.equal(await refusal(trip(r)), "no_key");
+    }
+    assert.equal(count(r, "/jwks"), 2);
+    r.provider.lies = {};
+    assert.equal(await refusal(trip(r)), "nothing", "a token under a key held");
+    r.provider.lies = { ...rolled, jwks: { keys: [{ ...KEYS.stranger.publicKey.export({ format: "jwk" }), kid: "new" }] } };
+    r.clock.now += 26_999;
+    assert.equal(await refusal(trip(r)), "no_key");
+    r.clock.now += 1;
+    assert.equal(await refusal(trip(r)), "nothing");
+    assert.equal(count(r, "/jwks"), 3);
+  });
+
+  test("with no keys held, or none an hour young, a fetch that failed is the answer for 30 seconds, and then they are asked for again", async () => {
+    const r = rig((p) => (p.lies = failing));
+    for (const asked of [1, 3]) {
+      assert.equal(await refusal(trip(r)), "bad_keys");
+      r.provider.lies = {};
+      r.clock.now += 29_999;
+      assert.equal(await refusal(trip(r)), "bad_keys");
+      assert.equal(count(r, "/jwks"), asked);
+      r.clock.now += 1;
+      assert.equal(await refusal(trip(r)), "nothing");
+      assert.equal(count(r, "/jwks"), asked + 1);
+      r.clock.now += 3_600_000;
+      r.provider.lies = failing;
+    }
+  });
+
+  test("a discovery that failed is asked for again at the next start, and holds nobody off", async () => {
+    const r = rig((p) => (p.lies = { instead: { [discovery]: () => ({ status: 502, text: "" }) } }));
+    for (const asked of [1, 2]) {
+      await assert.rejects(r.client.authorizationUrl(SECRETS), { reason: "bad_discovery" });
+      assert.equal(count(r, discovery), asked);
+    }
+    r.provider.lies = {};
+    assert.equal(await refusal(trip(r)), "nothing");
+    assert.equal(count(r, discovery), 3);
   });
 });
 

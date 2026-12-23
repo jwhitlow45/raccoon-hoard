@@ -116,7 +116,7 @@ const FRESH_SECONDS = 60;
 const SKEW_SECONDS = 60;
 /** How long discovery and the keys are kept. */
 const CACHE_MS = 3_600_000;
-/** How soon a token with a key ID not seen yet may have the keys fetched again, so made-up IDs cannot turn into a stream of requests. */
+/** How soon the keys may be fetched again after the last time, whether that worked or not, so neither made-up key IDs nor a provider whose keys fail turns sign-ins into a stream of requests. */
 const KEYS_AGAIN_MS = 30_000;
 /** The longest `sub` OpenID Connect allows. */
 const SUBJECT_MAX = 255;
@@ -313,7 +313,7 @@ export class OidcClient {
       );
       return fit.length === 1 || kid !== undefined ? fit[0] : undefined;
     };
-    const found = pick(await this.#keys.get(CACHE_MS)) ?? pick(await this.#keys.get(KEYS_AGAIN_MS));
+    const found = pick(await this.#keys.get(CACHE_MS, KEYS_AGAIN_MS)) ?? pick(await this.#keys.again(KEYS_AGAIN_MS));
     if (found === undefined) throw new OidcRefused("no_key");
     let key: KeyObject;
     try {
@@ -369,11 +369,15 @@ export class OidcClient {
   }
 }
 
-/** A value fetched when asked for and kept, with one fetch under way at a time however many ask. A failed fetch keeps what was there. */
+type LastFetch = { at: number; refused: { by: unknown } | null };
+
+/** A value fetched when asked for and kept, with one fetch under way at a time however many ask. */
 class Kept<T> {
   readonly #now: () => number;
   readonly #fetch: () => Promise<T>;
   #held: { at: number; value: T } | null = null;
+  /** The last fetch: when it began, whether it worked or not, and what it was refused with. */
+  #last: LastFetch = { at: -Infinity, refused: null };
   #underway: Promise<T> | null = null;
 
   constructor(now: () => number, fetch: () => Promise<T>) {
@@ -381,14 +385,39 @@ class Kept<T> {
     this.#fetch = fetch;
   }
 
-  /** The value, fetched again when the one held is `maxAgeMs` old or older. */
-  get(maxAgeMs: number): Promise<T> {
-    if (this.#held !== null && this.#now() - this.#held.at < maxAgeMs) return Promise.resolve(this.#held.value);
-    this.#underway ??= this.#fetch()
-      .then((value) => {
-        this.#held = { at: this.#now(), value };
-        return value;
-      })
+  /**
+   * The value, fetched again when the one held is `maxAgeMs` old or older.
+   * With `gapMs`, a fetch that failed less than that ago stands for this one
+   * too, and its refusal is the answer.
+   */
+  get(maxAgeMs: number, gapMs = 0): Promise<T> {
+    const now = this.#now();
+    if (this.#held !== null && now - this.#held.at < maxAgeMs) return Promise.resolve(this.#held.value);
+    if (this.#last.refused !== null && now - this.#last.at < gapMs) return Promise.reject(this.#last.refused.by);
+    return this.#again();
+  }
+
+  /** For whoever misses something in the value held: that one still, when the last fetch began less than `gapMs` ago, else a new one. */
+  again(gapMs: number): Promise<T> {
+    if (this.#held !== null && this.#underway === null && this.#now() - this.#last.at < gapMs) return Promise.resolve(this.#held.value);
+    return this.#again();
+  }
+
+  #again(): Promise<T> {
+    if (this.#underway !== null) return this.#underway;
+    const last: LastFetch = { at: this.#now(), refused: null };
+    this.#last = last;
+    this.#underway = this.#fetch()
+      .then(
+        (value) => {
+          this.#held = { at: this.#now(), value };
+          return value;
+        },
+        (err: unknown) => {
+          last.refused = { by: err };
+          throw err;
+        },
+      )
       .finally(() => {
         this.#underway = null;
       });

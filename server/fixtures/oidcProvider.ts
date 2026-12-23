@@ -57,6 +57,8 @@ export type Lies = {
   userinfo?: Record<string, unknown>;
   /** In place of what the token endpoint answers. */
   tokenAnswer?: ProviderAnswer;
+  /** In place of any answer, by path. One that throws is a request that failed on its way. */
+  instead?: Record<string, () => ProviderAnswer>;
   /** Over what goes back through the browser. An undefined value takes one out. */
   returned?: Record<string, string | undefined>;
 };
@@ -186,6 +188,8 @@ export class OidcProvider {
   async fetch(url: string, request: ProviderRequest): Promise<ProviderAnswer> {
     const path = url.startsWith(`${this.at}/`) ? url.slice(this.at.length) : url;
     this.requests.push(path);
+    const instead = this.lies.instead?.[path];
+    if (instead) return instead();
     switch (`${request.method} ${path}`) {
       case "GET /.well-known/openid-configuration":
         return json(200, this.discovery());
