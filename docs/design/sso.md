@@ -1,6 +1,6 @@
 # Single sign-on
 
-Status: design, 2026-12-23, with the four rounds of its review settled. It builds on milestone 1 ([m1-accounts.md](m1-accounts.md)) at `main` `dbc17fc0`.
+Status: designed and built, 2026-12-23, with the four rounds of the design's review settled. [As built](#as-built) says where the code departs from this note. It builds on milestone 1 ([m1-accounts.md](m1-accounts.md)) at `main` `dbc17fc0`.
 
 A server's owner can add one OpenID Connect provider, such as Authelia, Pocket ID, authentik, Keycloak or Google, and people then sign in with it. Passwords stay the default and keep working beside it. The model is Zuke, another app of the same author: the same `OIDC_` settings, the same redirect path and the same protocol rules. This note says where Hoard differs, and section 12 gives the reasons. Nothing changes on a server that sets no `OIDC_ISSUER`.
 
@@ -198,7 +198,7 @@ Words that send a person to a password, or to **Forgot password**, show only whe
 | The same person after **Use another {name} account** | "Still {label}. Sign out of {name} in this browser, or wait a minute, then try again." above the question |
 | `sso_email_taken` | "An account here already uses {email}. Sign in with your password, then link {name} in your account." |
 | `sso_no_email` | "{name} didn't say that your email address is verified, so it can't be used for a new account. Whoever runs {name} can change that.", in place of **Make a new account** |
-| `sso_cancelled`, `sso_expired` (but **Cancel** closes quietly on it), `rate_limited` | "Signing in with {name} was cancelled.", "Linking was cancelled." or "Nothing was confirmed." "That took too long, or was started somewhere else. Try again." "Too many tries from here. Try again in {time}." |
+| `sso_cancelled`, `sso_expired` (but **Cancel** closes quietly on it), `rate_limited` | "Signing in with {name} was cancelled.", "Linking was cancelled." or "Nothing was confirmed." "That took too long, or was started somewhere else. Try again." "Too many tries from your network. Try again in {time}." |
 | `sso_failed`, `sso_unavailable` | "Signing in with {name} didn't work. Try again, or use your password." "{name} isn't answering. Try again soon, or use your password." |
 | Account, **Single sign-on**, not linked | "Sign in with {name} instead of a password. Your password keeps working too." **Current password**, **Link {name}** |
 | Linked | "Linked to {label} on {name}." **Current password**, **Unlink**, "Unlinking signs out your other devices." With no password: "It's the only way into this account. Set a password to unlink it." With passwords off: "To link another, ask whoever runs this server for a reset link." |
@@ -244,3 +244,22 @@ operations.md says what each common provider sends and does: whether it sends `a
 - **D-261223-512. A reset removes the link, unlinking ends every other session, and linking ends none.** Rejected: a reset that asks whether to keep the link, since a person taking an account back may not know who made it, and an unlink that leaves devices signed in, since one of them may be the reason for it.
 - **D-261223-513. A link and a confirm ask for a sign-in at most a minute old, with `max_age=60`.** Rejected: 0, which Authelia answers with a new sign-in every time, even right after one, and which authentik before 2026.11 takes for not sent, and `prompt=login`, which Google does not document. Why 60: the finish takes an `auth_time` up to 60 seconds before the trip, so the request asks for what the finish accepts. A slow second factor or consent page starts nothing over. By their public source, Authelia 4.39 counts the age up to the request, and authentik, Keycloak 26 and Pocket ID 3 look at it only before a consent page.
 - **D-261223-514. Use another account sends `prompt=select_account` beside `max_age=60`.** Google and Pocket ID show a choice of accounts for the first. The others ignore it and may show a sign-in page for the second. Authelia before 4.38.16 and Pocket ID 2.6 refuse the first, so there that button alone fails. Rejected: offering it on a link's question, since a new link's trip needs the password again.
+
+## As built
+
+Where the build departs from the sections above, and why.
+
+- **`authorizeChange()`** in [reauth.ts](../../server/accounts/reauth.ts) decides between the password and a proof, and `checkCurrentPassword()` still checks a password alone, since linking and unlinking take nothing else (section 3.3).
+- **Unlinking an account that has no link** answers `204` and changes nothing, so a repeat of a request whose answer was lost says that it worked.
+- **`sso failed`** has one reason beside the protocol's list, `wrong_person`, with the account's ID: somebody else than the one linked confirmed a change.
+- **A finish the limits refused** keeps its trip on the server, so **Try again** sends the same finish once more, as it does after one no answer came to. After any other failure it begins a new trip.
+- **A failed link or confirm** shows its words on the card of Account that began it, and only a failed sign-in stays on `/sso`, which has no other page to go back to.
+- **I already have an account** goes on to the path the tab kept, where there is one, so an invite's page opens again after the password.
+- **Cancel** goes back at once and does not wait for the server, whose question ends by itself within 10 minutes.
+- **The form of a sensitive change** appears only after the fresh sign-in, so nobody types a new address or password that the trip then loses.
+- **An account with no password** has **Set password** on its card in place of **Change password**, and then "Password set. Every other device is signed out."
+- **The provider's buttons** are the only ones that may wrap, since a name can have 40 characters.
+- **The integration tests** run in two shards on GitHub, since the suite with these tests no longer fits in one job's 45 minutes.
+- **axe** is no dependency of this app, so the browser tests find every control by its role and name and check the layout, the sizes to tap and the focus instead.
+
+Not checked yet: the trips on an iPhone, in Safari and from the Home Screen, and any provider but the tests' own. [operations.md](../operations.md#changes-that-ask-for-a-fresh-sign-in) marks what it says of the common ones as read, not tried.

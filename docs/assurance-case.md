@@ -118,7 +118,12 @@ sections below say how the design meets each one.
 - **An email address is only as safe as its mailbox.** Whoever can read an
   account's email can reset its password. A self-hosted server with no SMTP
   settings sends no email, so its owner resets passwords with an admin
-  command and no address is ever confirmed.
+  command and no address is ever confirmed but one a sign-in provider
+  verified.
+- **A linked account is only as safe as the sign-in provider.** Whoever
+  runs it, or gets into a person's account there, can enter the accounts
+  linked to it. The operator picks the provider, and
+  [operations.md](operations.md#single-sign-on) says what to check first.
 - **HTTPS is the front end's job.** The app speaks plain HTTP on a private
   Docker network and relies on the reverse proxy or tunnel in front of it
   for TLS. A production server will refuse to start with an origin that is
@@ -216,7 +221,8 @@ backups and exports.
 | The internet to the front end | Every request and WebSocket message | TLS at the front end, then every check below |
 | The front end to the app | Requests and the client's address | The app believes a forwarded client address only when `TRUST_CF_CONNECTING_IP=1` says the front end overwrites it, as in RaccoonVTT ([clientIp.ts](../server/auth/clientIp.ts)). At `0`, the first request that carries `CF-Connecting-IP` writes one warn line naming the setting, since every visitor then shares the front end's limits ([ratelimit.ts](../server/auth/ratelimit.ts)) |
 | The app to Postgres | Queries | An internal network with nothing else on it, and parameterized SQL, the defense against injected SQL. The app's runtime connections log in as a role of their own (`DATABASE_APP_ROLE`) that owns nothing, belongs to no role and cannot become the owner, under row-level security, which bounds a check the app's own code misses. Only the schema run at boot and the admin command use the owner's login, a superuser in the compose files, and the app refuses to start on a pool that is the owner, a superuser, bypasses row-level security, can create in `public` or owns any object, large objects, default privileges and temporary objects aside ([db.ts](../server/db.ts), [app.ts](../server/app.ts), [tests](../server/appRole.itest.ts), [m2-campaigns.md](design/m2-campaigns.md#2-row-level-security)) |
-| The app to the internet | Email, Turnstile checks, images by address, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that takes only an address the app looked up and checked and refuses private ones, and every response treated as hostile |
+| The app to the internet | Email, Turnstile checks, images by address, requests to the sign-in provider, D&D Beyond characters | An egress proxy with a strict port for named hosts and a public-image port that takes only an address the app looked up and checked and refuses private ones, and every response treated as hostile |
+| The sign-in provider to the app, through the person's browser | A code and a `state` in the address | A page that sends both in a same-origin request, a `state` made from a cookie of the browser that began the trip, so no other browser can end it, and a code redeemed with PKCE ([sso.ts](../server/http/sso.ts)) |
 | One campaign to another, one role to another, one audience to another | HTTP actions, WebSocket messages and co-editing updates | The caller's membership row read on every request, one permission module for every action, and one projection per viewer for every read |
 | A share link to its campaign | Reads of the public view | A projection of its own, read only, with no session |
 | An API token to its campaign | Reads of stat blocks and portraits | Routes of its own that take only a bearer token, and that every other route refuses |
@@ -481,16 +487,17 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([ConfirmBanner.tsx](../client/components/ConfirmBanner.tsx),
   [emailLinks.ts](../server/http/emailLinks.ts),
   [tests](../server/http/emailLinks.itest.ts)).
-- **Sensitive changes need the current password** in the same request:
-  changing the password or email address, deleting the account, and creating
-  an API token. The change, like a sign-in, is written only if the account's
+- **Sensitive changes need the current password**, or the fresh sign-in at
+  the provider that stands in for it, in the same request: changing the
+  password or email address, deleting the account, and creating an API
+  token. The change, like a sign-in, is written only if the account's
   auth epoch, which every password change, reset and email change advances,
   has not moved since the check, under a lock on the account, so a check
   made before a change cannot finish after it. Each account may make 30 such
   password checks an hour, whatever their result, and wrong ones slow the
   account as failed sign-ins slow an address. The password change, the
   email change and **Delete account** do all of this through
-  [`checkCurrentPassword()`](../server/accounts/reauth.ts) and
+  [`authorizeChange()`](../server/accounts/reauth.ts) and
   `lockForChange()` ([account.ts](../server/http/account.ts),
   [tests](../server/http/accountChanges.itest.ts),
   [email change tests](../server/http/emailChange.itest.ts)). With SMTP the
@@ -504,17 +511,42 @@ The app follows the classic principles of Saltzer and Schroeder:
   another site ([shared/safeNext.ts](../shared/safeNext.ts), with a
   [property test](../shared/safeNext.prop.test.ts) that any text gives a
   path resolving to the app's own origin).
-- **Single sign-on** ([design](design/sso.md)) will use OpenID Connect's
+- **Single sign-on** ([design](design/sso.md)) uses OpenID Connect's
   authorization code flow with PKCE, a `state` and a `nonce` that work once
-  in the browser that began the trip. A person is known by the provider's
-  issuer and subject, never by an email address or a name. An identity will
-  link to an existing account only after its current password and a question
-  that names whom the provider sent back, and a password reset will remove
-  the link. An account with no password must confirm each sensitive change
-  with a sign-in at the provider at most a minute older than the request,
-  which one browser can use once, within 5 minutes. The return from the provider
+  in the browser that began the trip
+  ([trips.ts](../server/sso/trips.ts),
+  [sso.ts](../server/http/sso.ts),
+  [tests](../server/http/sso.itest.ts)). The server checks the ID token's
+  signature by the provider's published keys, its issuer, audience, times
+  and `nonce`, and refuses `none` and every algorithm keyed by a shared
+  secret ([oidc.ts](../server/sso/oidc.ts),
+  [tests](../server/sso/oidc.test.ts),
+  [property tests](../server/sso/oidc.prop.test.ts)). A person is known by
+  the provider's issuer and subject, never by an email address or a name
+  ([identities.ts](../server/sso/identities.ts)). A sign-in as somebody
+  with no account ends in a question, and makes one only for an address
+  the provider verified and no account here has, within the limits of
+  sign-up by an invite or of open sign-up
+  ([ssoAccounts.ts](../server/http/ssoAccounts.ts),
+  [tests](../server/http/ssoAccounts.itest.ts)). An identity links to an
+  existing account only after its current password and a question that
+  names whom the provider sent back, and a password reset removes the link
+  ([ssoLinks.ts](../server/http/ssoLinks.ts),
+  [tests](../server/http/ssoLinks.itest.ts)). An account with no password
+  confirms each sensitive change with a sign-in at the provider at most a
+  minute older than the request, which one browser can use once, within 5
+  minutes ([proofs.ts](../server/sso/proofs.ts),
+  [tests](../server/http/ssoProofs.itest.ts)). The return from the provider
   does nothing by itself: the page it opens finishes with a same-origin
-  request, so every cookie stays `SameSite=Strict`.
+  request, so every cookie stays `SameSite=Strict`. Sign-ins, links,
+  confirmed changes, resets and sign-outs of several browsers and people,
+  drawn at random and sent at once, are tested together
+  ([race tests](../server/http/ssoRaces.prop.itest.ts)).
+- **With passwords off**, every route that takes a password from a browser
+  with no session, or mails a link to set one, answers `403`, and the
+  owner's `reset-link` is the one way around the provider. A test walks the
+  routes the app registers, so a new one that takes a password fails it
+  until it is off too, or stands there with its reason ([tests](../server/http/passwordsOff.itest.ts)).
 - **Sign in with Discord** (v1) will use OAuth 2 with the authorization
   code flow, PKCE and a single-use `state`. Its 10-minute state cookie is
   the only `SameSite=Lax` cookie, since the return from Discord is a
@@ -546,8 +578,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   cookie named, whichever account it belonged to, so a session planted
   before sign-in is useless. One function,
   [`startSession()`](../server/auth/sessions.ts), makes every session, for
-  sign-in and sign-up alike ([signIn.ts](../server/http/signIn.ts),
-  [signUp.ts](../server/http/signUp.ts)). A sign-in whose password check
+  sign-in, sign-up and the provider's way in alike
+  ([signIn.ts](../server/http/signIn.ts),
+  [signUp.ts](../server/http/signUp.ts),
+  [sso.ts](../server/http/sso.ts)). A sign-in whose password check
   was under way when the password changed makes no session
   ([tests](../server/http/signIn.itest.ts)).
 - A password change's rotation keeps the token it replaced for 2 minutes,
@@ -1922,10 +1956,11 @@ network that the two stacks share.
   [tests](../server/egress.test.ts), and one email, Cloudflare's hosts
   and the range API's through the pinned squid image in
   [egress.itest.ts](../server/egress.itest.ts)).
-  With single sign-on it will allow the provider's hosts, which the owner
-  names, on port 443, and let one private address past that refusal, the one
+  With single sign-on it allows the provider's hosts, which the owner
+  names, on port 443, and lets one private address past that refusal, the one
   the owner gives for the issuer's host
-  ([design](design/sso.md#6-reaching-the-provider)). An app container that
+  ([design](design/sso.md#6-reaching-the-provider), and the same two test
+  files). An app container that
   was taken over could then ask whatever answers at that address, usually a
   reverse proxy, for any site it serves.
 - The public-image port takes a `CONNECT` to an IPv4 address on port 443
@@ -2186,10 +2221,11 @@ network that the two stacks share.
   for the check, and the operator docs say that Cloudflare sees those
   visitors ([operations.md](operations.md#turnstile),
   [browser tests](../e2e/turnstile.e2e.ts)).
-- An account linked to a sign-in provider will also hold the provider's
+- An account linked to a sign-in provider also holds the provider's
   issuer, its identifier for the person and the name or address it calls
   them by, which only that account and the server's operator see
-  ([design](design/sso.md#2-data-model)).
+  ([design](design/sso.md#2-data-model),
+  [tests](../server/http/ssoLinks.itest.ts)).
 - An email address is shown only to its account and to the server's
   operator. Other members, DMs included, see display names.
 - A display name that other members see has a character they can see. It
@@ -2204,7 +2240,8 @@ network that the two stacks share.
   [name change](../server/http/accountChanges.itest.ts)).
 - A person can download their account data, and from each of their
   campaigns everything they can read plus all of their own notes, as a zip.
-- Deleting an account needs the current password, except by the owner's
+- Deleting an account needs the current password or a fresh sign-in at the
+  provider ([Accounts and sign-in](#accounts-and-sign-in)), except by the owner's
   admin command ([The owner's access](#the-owners-access)). It deletes the
   account, its sessions, tokens and unused invites, and its "only me" notes
   and journal at once. Today that is the account, its sessions, every
@@ -2411,7 +2448,13 @@ network that the two stacks share.
   email writes `account created` with the invite's ID or `open: true`, a
   reset `password reset` and a confirmation `email confirmed`
   ([signUp.ts](../server/http/signUp.ts),
-  [emailLinks.ts](../server/http/emailLinks.ts)). A sign-up from a
+  [emailLinks.ts](../server/http/emailLinks.ts)). A sign-in through the
+  provider writes `signed in` with `method: "sso"`, a link made or removed
+  `sso linked` or `sso unlinked`, a fresh sign-in `sso confirmed`, each with
+  the account's ID, and a trip that failed `sso failed` with a reason from a
+  fixed list
+  ([sso.ts](../server/http/sso.ts),
+  [ssoLinks.ts](../server/http/ssoLinks.ts)). A sign-up from a
   campaign invite, with or without email, writes `account created` with
   `campaignInviteId`, then `member joined`
   ([tests](../server/http/signUpInvites.itest.ts)). A new campaign writes
@@ -2501,7 +2544,10 @@ network that the two stacks share.
   The Turnstile tests plant check tokens, passwords, addresses and their
   HMACs, and a check Cloudflare cannot answer writes `turnstile
   unavailable` with nothing else
-  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). The page
+  ([turnstile.itest.ts](../server/http/turnstile.itest.ts)). The single
+  sign-on tests look for every code, token, `state`, `sub`, name and address
+  of their trips and for the client's secret
+  ([sso.itest.ts](../server/http/sso.itest.ts)). The page
   tests plant titles, Other names, field text, addresses and display names
   through every page route, and the page lines hold IDs and a type only
   ([pages.itest.ts](../server/http/pages.itest.ts)). The
