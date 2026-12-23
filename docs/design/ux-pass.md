@@ -286,6 +286,7 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   on the column's edge, and the target reaches past it. `data-hangs` marks
   them for the layout checks (`e2e/layout.ts`).
 - **A row's arrow comes last,** with the value or the count right before it.
+  Other buttons of the row stand on a line of their own under it.
 - **44 px to tap, and 4 px between two targets.** Three places keep a size of
   their own: the icons of the formatting bar touch, as one set, the index's
   rows on a wide window are 36 px, and a checklist's box is as tall as its

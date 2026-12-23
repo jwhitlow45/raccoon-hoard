@@ -179,22 +179,23 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
         <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
           {listed.rows.map((row) => (
             <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
-                <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers} style={{ flex: "999 1 200px" }}>
-                  {row.title}
-                </PageEntry>
-                {acts && (
-                  // Beside the title on a wide window, and on a line of their own on a phone, one at each end.
-                  <div style={{ display: "flex", flexWrap: "wrap", columnGap: gap.section, rowGap: gap.within, justifyContent: "space-between", flex: "1 1 auto", maxWidth: "100%" }}>
-                    <Button aria-busy={busy.get(row.id) === "restore" || undefined} onClick={() => void act(row, "restore")}>
-                      {TRASH_WORDS.restore}
-                    </Button>
+              <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers}>
+                {row.title}
+              </PageEntry>
+              {acts && (
+                // On a line of their own, since the arrow ends the title's, and one at each end.
+                <Foot
+                  far={
                     <Button kind="remove" sign="trash-2" aria-expanded={step === row.id} onClick={() => setStep(step === row.id ? null : row.id)}>
                       {TRASH_WORDS.deleteNow}
                     </Button>
-                  </div>
-                )}
-              </div>
+                  }
+                >
+                  <Button aria-busy={busy.get(row.id) === "restore" || undefined} onClick={() => void act(row, "restore")}>
+                    {TRASH_WORDS.restore}
+                  </Button>
+                </Foot>
+              )}
               {acts && step === row.id && (
                 <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
                   <p ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", overflowWrap: "anywhere" }}>

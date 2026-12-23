@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { createElement } from "react";
+import type { ListCover } from "#shared/pages.ts";
 import { WORDS } from "#shared/words.ts";
 import { color } from "../lib/theme.ts";
 import { html, loadTsx, tags } from "./componentTesting.ts";
@@ -324,6 +325,12 @@ describe("a page in a list", () => {
     const mark = (lines: string | null) => tags(html(PageEntry, { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, go: "row", covers: false, lines, children: "Mira Vell" }), "span")[0]!.style;
     assert.equal(mark(null)["align-self"], "center");
     assert.deepEqual([mark("Location: Saltmere")["align-self"], mark("Location: Saltmere")["margin-top"]], ["flex-start", "6px"], "level with the name's own line of 20 px");
+  });
+
+  test("a mark in a cover's slot is level with the name alone, and a cover with the name and the line under it", () => {
+    const top = (cover: ListCover | null) => tags(html(PageEntry, { ...entry, cover }), "span")[0]!.style["margin-top"];
+    assert.equal(top(null), "-4px", "the middle of its 28 px stands 10 px down, in the middle of the name's 20");
+    assert.equal(top({ id: "i", width: 100, height: 100, x: 0.5, y: 0.5 }), "6px", "20 px down, between the two lines");
   });
 
   test("keeps a cover's room for its mark only where another row has a cover", () => {

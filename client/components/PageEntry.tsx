@@ -43,9 +43,9 @@ export function PageEntry({ campaignId, pageId, type, cover, size, children, lin
         : { style: { display: "flex", alignItems: "flex-start", boxSizing: "border-box", minHeight: touch, padding: `${(touch - TWO_LINES) / 2}px 0`, color: color.text, textDecoration: "none", ...own } satisfies CSSProperties };
   return (
     <Link href={pagePath(campaignId, pageId)} aria-labelledby={`${id}-name`} aria-describedby={lines === null ? undefined : `${id}-lines`} {...look}>
-      {/* A cover stands level with the name and the first line, wherever the lines after them end, and a mark alone with the
-          name, which stands in the row's middle where no line follows it. */}
-      <span style={{ flex: "0 0 auto", display: "flex", ...(covers || lines !== null ? { alignSelf: "flex-start", marginTop: ((covers ? TWO_LINES : lineHeight) - slot) / 2 } : { alignSelf: "center" }) }}>
+      {/* A cover stands level with the name and the first line, wherever the lines after them end, and a mark with the name
+          alone, also in a cover's slot. Where no line follows the name, both stand in the row's middle, as it does. */}
+      <span style={{ flex: "0 0 auto", display: "flex", ...(lines === null ? { alignSelf: "center" } : { alignSelf: "flex-start", marginTop: ((cover === null ? lineHeight : TWO_LINES) - slot) / 2 }) }}>
         <CoverAvatar campaignId={campaignId} type={type} cover={cover} size={slot} />
       </span>
       <span style={{ flex: "1 1 0", minWidth: 0, minHeight: covers ? TWO_LINES : undefined, display: "flex", flexDirection: "column", justifyContent: "center" }}>

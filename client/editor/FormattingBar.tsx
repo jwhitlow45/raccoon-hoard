@@ -245,8 +245,9 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
   );
 }
 
-/** The bar's buttons and the table's menu, which wrap rather than scroll sideways, so every button is in sight. */
+/** The bar's buttons and each line of the table's menu wrap rather than scroll sideways, so every button is in sight. */
 const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1), padding: space(1) };
+const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1) };
 
 /**
  * The bar's own row of icons, with no gap between their 44 px targets,
@@ -630,10 +631,12 @@ function TableRow({ editor, line }: { editor: Editor; line: CSSProperties }) {
     ["Delete column", () => editor.chain().focus().deleteColumn().run(), true, "remove"],
     ["Delete table", () => editor.chain().focus().deleteTable().run(), true, "remove"],
   ];
-  const children: ReactNode[] = items.map(([label, run, allowed, kind]) => <TableButton key={label} label={label} kind={kind} disabled={!allowed} onClick={() => allowed && run()} />);
+  const those = (which: keyof typeof TABLE_SIGNS): ReactNode[] => items.filter(([, , , kind]) => kind === which).map(([label, run, allowed, kind]) => <TableButton key={label} label={label} kind={kind} disabled={!allowed} onClick={() => allowed && run()} />);
   return (
-    <div role="group" aria-label="Table" style={{ ...buttonRow, ...line }}>
-      {children}
+    // What deletes starts a line of its own at every width, so no red button stands beside one that adds.
+    <div role="group" aria-label="Table" style={{ display: "flex", flexDirection: "column", gap: space(1), padding: space(1), ...line }}>
+      <div style={tableLine}>{those("add")}</div>
+      <div style={tableLine}>{those("remove")}</div>
     </div>
   );
 }
