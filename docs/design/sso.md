@@ -1,6 +1,6 @@
 # Single sign-on
 
-Status: design, 2026-12-23, with round 1 of its review settled. It builds on milestone 1 ([m1-accounts.md](m1-accounts.md)) at `main` `dbc17fc0`.
+Status: design, 2026-12-23, with rounds 1 and 2 of its review settled. It builds on milestone 1 ([m1-accounts.md](m1-accounts.md)) at `main` `dbc17fc0`.
 
 A server's owner can add one OpenID Connect provider, such as Authelia, Pocket ID, authentik, Keycloak or Google, and people then sign in with it. Passwords stay the default and keep working beside it. The model is Zuke, another app of the same author: the same `OIDC_` settings, the same redirect path and the same protocol rules. This note says where Hoard differs, and section 12 gives the reasons. Nothing changes on a server that sets no `OIDC_ISSUER`.
 
@@ -58,9 +58,11 @@ create table if not exists sso_proofs (  -- a fresh sign-in, in place of the cur
   auth_epoch int not null,
   created_at timestamptz not null default now()
 );
+
+alter table email_tokens add column if not exists by_owner boolean not null default false;  -- section 3.4
 ```
 
-Named checks keep a trip's columns in step: a sign-in names no session, a link and a confirm name a session, an account and an epoch, only a confirm names a change, and only a sign-in or a link waits on a question. A trip lasts 10 minutes, its question included, and a proof 5, by the database's clock. The hourly cleanup deletes older rows, and backups leave out both tables' rows, as they do sessions.
+Named checks keep a trip's columns in step: a sign-in names no session, a link and a confirm name a session, an account and an epoch, only a confirm names a change, and only a sign-in or a link waits on a question. A row is a trip under way until it has a subject, and a question after. Another check allows `by_owner` on a reset link alone. A trip lasts 10 minutes, its question included, and a proof 5, by the database's clock. The hourly cleanup deletes older rows, and backups leave out the rows of `sso_flows` and `sso_proofs`, as they do sessions.
 
 An account has one link (D-261223-507). A link at an earlier issuer counts for nothing and goes when a new one is saved. The label is the provider's `preferred_username`, else its `email`, `name` or `sub`, without control characters and cut at 200.
 
@@ -70,11 +72,16 @@ Every trip has the same three steps, whatever it is for.
 
 1. **Start.** The page asks `POST /api/sso/start`. The server makes 32 random bytes, stores their SHA-256 in `sso_flows`, sets them in the flow cookie, and answers the provider's address. The trip's `state`, `nonce` and PKCE verifier are each an HMAC-SHA256 of a fixed word under those bytes, so the database holds none of them, and the verifier never reaches the page (D-261223-502). The page then notes in `sessionStorage` where to return to, goes to the address, and the person signs in there.
 2. **Return.** The provider sends the browser to `GET /api/sso/callback`. This route reads no cookie and no row and asks the provider nothing. It answers `303` to `/sso`, with `code`, `state`, `iss` and `error` in the fragment. The code in its query buys nothing without the verifier.
-3. **Finish.** The page at `/sso` takes the fragment out of the address before it draws, as it does an invite's, and sends it in `POST /api/sso/finish`. That is a same-origin request, so it carries the session cookie, which the return itself did not, passes the cross-site check, and carries the flow cookie. The server compares `state`, deletes the row as it reads it, and only then exchanges the code.
+3. **Finish.** The page at `/sso` takes the fragment out of the address before it draws, as it does an invite's, and sends it in `POST /api/sso/finish`. That is a same-origin request, so it carries the session cookie, which the return itself did not, passes the cross-site check, and carries the flow cookie. The server compares `state`, deletes the row as it reads it, and only then exchanges the code. It takes only a trip under way, so a second finish leaves a waiting question alone.
 
-So a link to the callback made by somebody else reaches a page whose browser has no matching flow cookie, and nothing happens. The flow cookie is `__Host-hoard-sso` (`hoard-sso` in development), `Secure`, `HttpOnly` and `SameSite=Strict`, and lives 10 minutes. No cookie of Hoard's needs to be `Lax`, since none is read on the return (D-261223-501).
+So a link to the callback made by somebody else reaches a page whose browser has no matching flow cookie, and nothing happens. The flow cookie is `__Host-hoard-sso` (`hoard-sso` in development), `Secure`, `HttpOnly` and `SameSite=Strict`, and lives 10 minutes. No cookie of Hoard's needs to be `Lax`, since none is read on the return (D-261223-501). No answer clears it: without its row the token is worth nothing, a new trip replaces it, and a late answer to an old tab could otherwise take a newer tab's.
 
-**The question.** The finish of a link, or of a sign-in by an identity nobody has linked, binds nothing (D-261223-508). It puts the trip's row back with whom the provider named, for the rest of its 10 minutes, and `/sso` asks. `POST /api/sso/answer` needs the flow cookie and deletes the row in the transaction that acts on it, so a refusal such as a spent budget or an ended invite leaves the question for another try. **Cancel** uses it up, and so does an address that an account here already has.
+**The question.** The finish of a link, or of a sign-in by an identity nobody has linked, binds nothing (D-261223-508). It puts the trip's row back with whom the provider named, for the rest of its 10 minutes, and `/sso` asks. `POST /api/sso/answer` acts on the question the page showed, and on no other:
+
+- Every answer, **Cancel** included, carries the trip's `state`, compared as in the finish. A newer trip in another tab has another cookie, so an older tab's answer is refused and the newer question stays.
+- The row says what may be answered, never the body: `link` only to a link's question, in the session that began it, and `new` only to a sign-in's. Without that rule a stolen session could link its thief's identity with no password asked.
+- The row's issuer must still be the setting's.
+- The row is deleted in the transaction that acts on it, after the account's lock where there is one. So a refusal that can pass, such as a spent budget or an ended invite, leaves the question for another try. **Cancel** uses it up, and so does an address that an account here already has.
 
 **Where the person ends up.** `sessionStorage` holds the path to return to, and a campaign invite or a sign-up invite the tab held, since the full-page trip drops the app's memory (D-261223-509). The app takes it out as it loads, drops it when it is over 10 minutes old, and passes the path through `safeNext()`. With nothing there, a sign-in goes to Campaigns, and a link or a confirm to Account.
 
@@ -82,7 +89,7 @@ So a link to the callback made by somebody else reaches a page whose browser has
 
 The server looks up the identity by issuer and `sub` alone, never by an address or a name. A linked one signs in: `startSession()` as after a password, which locks the account's row, and the link is read again under that lock, so an unlink that committed meanwhile wins. A campaign invite the tab held is still there, with its **Join campaign**.
 
-An identity nobody has linked gets the question, since **Sign in with {name}** never makes an account by itself. **I already have an account** goes to Sign in and then to the link card. **Make a new account** is offered to whoever could make one without the provider (D-261223-504):
+An identity nobody has linked gets the question, since **Sign in with {name}** never makes an account by itself. **I already have an account** ends the question and goes to Sign in, then to the link card. With passwords off that would lead back to the same question, so the page names the owner's reset link in its place. **Use another {name} account** begins a new sign-in that asks the provider to let the person choose (D-261223-514), and keeps the tab's invite and return path for it. **Make a new account** is offered to whoever could make one without the provider (D-261223-504):
 
 | The tab holds | The account is made |
 | --- | --- |
@@ -90,13 +97,13 @@ An identity nobody has linked gets the question, since **Sign in with {name}** n
 | A campaign invite | In `invite` and `open`, and joins the campaign |
 | No invite | With `OIDC_AUTO_CREATE=true`, unless the mode is `closed` |
 
-The answer carries the invite and the display name, for which the page suggests the provider's. It runs through sign-up's own code: the limited check that shows an invite's preview, then `redeem:ip` and the join budgets, or `signup:ip` and `signup:site` with no invite, then `lockSignupAddress()`, the trip's row and the campaign's lock. The invite is spent only when the account is made, and an ended one makes none. No Turnstile check is asked for without an invite, since the person has just signed in at the provider, and an invite code keeps its own.
+The answer carries the invite and the display name, for which the page suggests the provider's. It runs through sign-up's own code: the limited check that shows an invite's preview, then `redeem:ip` and the join budgets, or `signup:ip` and `signup:site` with no invite, then `lockSignupAddress()`, the trip's row and the campaign's lock. The invite is spent only when the account is made, and an ended one makes none. No Turnstile check is asked for without an invite, since the person has just signed in at the provider and the daily budgets still count. An invite code keeps its own.
 
-The account has no password. Its address must be one the provider calls verified, else `403 sso_no_email`, passes `normalizeEmail()` and is saved as confirmed, with mail set or not. An address an account here already has answers `409 sso_email_taken`, binds nothing, uses the question up and counts in `signin:ip`, as sign-up's `email_taken` does. When another tab made this identity's account first, the second signs in to it.
+The account has no password. Its address must be one the provider calls verified, passes `normalizeEmail()` and is saved as confirmed, with mail set or not. Without one the page says so at once and offers no **Make a new account**, and the route answers `403 sso_no_email`. An address an account here already has answers `409 sso_email_taken`, binds nothing and counts in `signin:ip`, as sign-up's `email_taken` does. That failure and the end of the question commit together, so each address tried costs a trip. When another tab made this identity's account first, the second signs in to it.
 
 ### 3.2 Linking and unlinking
 
-**Link** takes the current password through `checkCurrentPassword()` before the trip, which asks for a new sign-in with `max_age=0`, as a request alone. The finish and the answer both need the session that began it, with the account's `auth_epoch` unmoved, under `lockForChange()`. An identity linked to another account answers `409 sso_taken`, and an account linked at this issuer `409 sso_linked`.
+**Link** takes the current password through `checkCurrentPassword()` before the trip, which asks for a sign-in at most a minute old with `max_age=60`, as a request alone (D-261223-513). The finish and the answer both need the session that began it, with the account's `auth_epoch` unmoved, under `lockForChange()`. An identity linked to another account answers `409 sso_taken`, also when two accounts link it at once, and an account linked at this issuer `409 sso_linked`.
 
 **Unlink** takes the current password, deletes the link and ends every other session, with the reason `unlinked`. It answers `409 sso_only_way_in` when the account has no password or passwords are off. Linking ends no session. Each sends a notice to the account's address when the server sends mail.
 
@@ -104,31 +111,33 @@ A finished password reset deletes the account's link in every mode, so whoever h
 
 ### 3.3 Confirming with the provider
 
-An account with no password confirms a password change, an email change or **Delete account** with a fresh sign-in, and so may any linked account while passwords are off (D-261223-506). The page starts a `confirm` trip that names the change. Its request carries `max_age=0` and asks for `auth_time` in `claims` as essential. The finish needs an `auth_time` no earlier than the trip's start, less 60 seconds of clock difference, for the identity linked to this account, in the session that began the trip. A missing one and an old one both answer `403 sso_not_fresh`, another identity `403 sso_wrong_person`.
+An account with no password confirms a password change, an email change or **Delete account** with a fresh sign-in, and so may any linked account while passwords are off (D-261223-506). For any other account the start and `checkCurrentPassword()` take the password alone. The page starts a `confirm` trip that names the change. Its request carries `max_age=60` and asks for `auth_time` in `claims` as essential. The finish needs an `auth_time` no earlier than 60 seconds before the trip's start and no later than 60 seconds ahead of the clock, for the identity linked to this account, in the session that began the trip. A missing `auth_time` and one out of those bounds both answer `403 sso_not_fresh`, and the log tells them apart. Another identity answers `403 sso_wrong_person`.
 
 The finish then writes a proof under the account's lock, with the link read again, in place of the session's last one. Its new token goes into a cookie of its own, `__Host-hoard-sso-proof`, with the flow cookie's flags and 5 minutes. `checkCurrentPassword()` takes a live proof for that cookie, session, change and epoch, and `lockForChange()` deletes exactly one row in the transaction that makes the change, so a proof works once and a refused new password does not spend it. An email change on a server with mail spends it before the mail is queued. Without a live proof the change answers `403 sso_confirm_needed` before it takes a `reauth:try` slot, since nothing was guessed.
 
 ### 3.4 With passwords off
 
-`OIDC_PASSWORD_LOGIN=false` turns off password sign-in, **Forgot password** and every sign-up that sets a password, each with `403 password_login_off`. Invites go through the provider, so an account made in this mode is linked from its start (D-261223-505). A sensitive change takes a live proof, or the password where the account has one.
+`OIDC_PASSWORD_LOGIN=false` turns off the five routes that take or set a password to get in, each with `403 password_login_off`: `/api/sign-in`, `/api/password/forgot`, `/api/sign-up`, `/api/sign-up/finish` and `/api/sign-up/invite`. Invites go through the provider, so an account made in this mode is linked from its start (D-261223-505). A sensitive change takes a live proof, or the password where the account has one.
 
-The owner's `reset-link` is then the only source of a reset, and the way in for an account that has no link. That reset sets a password, removes any link and ends every session as always, then signs this browser in and opens the link card, with `startSession()` first in its transaction for the lock order. The page and the link card name the account's address, a browser signed in to another account is asked to sign out first, and the command says that whoever opens the link is signed in. The `accounts` command shows who has a password and who is linked, and the start logs how many accounts could not sign in.
+The owner's `reset-link` is then the only source of a reset, and the way in for an account that has no link. The command alone sets `by_owner`, and in this mode a reset link's check and its use take no other, so one mailed before the change, or by a route somebody forgot to turn off, answers `410 link_gone`. That reset sets a password, removes any link, signs this browser in and ends every other session, in one transaction with `startSession()` first for the lock order. The cookie is set after the commit, and the link card opens. The page and the link card name the account's address, a browser signed in to another account is asked to sign out first, and the command says that whoever opens the link is signed in. The `accounts` command shows who has a password and who is linked, and in every password mode the start logs how many accounts cannot sign in.
+
+With a provider that sends no `auth_time`, an account with no password needs one such reset before it can change its address or be deleted. That is accepted. Without `auth_time`, somebody at an open browser that is signed in to Hoard and to the provider could confirm any change with one tap. operations.md says so beside the setting, with what the common providers send.
 
 ## 4. Routes
 
 | Route | Needs | Answers |
 | --- | --- | --- |
 | `GET /api/config` | nothing | gains `sso: {name, newAccounts} \| null` and `passwordLogin` |
-| `POST /api/sso/start` `{kind: "sign_in"}` | nothing | `200 {url}`, `503 sso_unavailable` |
+| `POST /api/sso/start` `{kind: "sign_in", another}`, where `another` asks for a choice of account | nothing | `200 {url}`, `503 sso_unavailable` |
 | the same, `{kind: "link", password}` | session, password | also `403 wrong_password`, `409 sso_linked` |
-| the same, `{kind: "confirm", change}` | session, a link | also `409 sso_not_linked` |
+| the same, `{kind: "confirm", change}` | session, a link | also `409 sso_not_linked`, and `409 sso_use_password` where only the password counts |
 | `GET /api/sso/callback` | nothing | `303` to `/sso` |
-| `POST /api/sso/finish` `{code, state, iss, error}` | flow cookie, and for a link or a confirm its session | `200` with `{kind: "sign_in", account}`, `{kind: "confirm", change}`, `{kind: "ask_link", label}` or `{kind: "ask_new", label, name, email}` |
-| `POST /api/sso/answer` `{answer: "link"}`, `{answer: "new", displayName}` with an invite as sign-up takes one, or `{answer: "cancel"}` | flow cookie, and for a link its session | `200 {kind: "link"}`, `200 {kind: "sign_in", account, campaignId}` or `204` |
+| `POST /api/sso/finish` `{code, state, iss, error}` | flow cookie, and for a link or a confirm its session | `200` with `{kind: "sign_in", account}`, `{kind: "confirm", change}`, `{kind: "ask_link", label, email}` or `{kind: "ask_new", label, name, email}` |
+| `POST /api/sso/answer` with `state` and `{answer: "link"}`, `{answer: "new", displayName}` with an invite and `turnstileToken` as sign-up takes them, or `{answer: "cancel"}` | flow cookie, and for a link its session | `200 {kind: "link"}`, `200 {kind: "sign_in", account, campaignId}` or `204` |
 | `GET /api/account/sso` | session | `{link: {label, linkedAt} \| null, confirmed}`, the change this browser holds a proof for, or null |
 | `DELETE /api/account/sso` `{password}` | session, password | `204`, `409 sso_only_way_in` |
 
-Every `/api/sso` route answers `404 not_found` when no provider is set. A finish or an answer with no flow cookie, a wrong `state`, a used, unknown or old row, another session or a moved epoch answers one code, `400 sso_expired`. `access_denied` answers `400 sso_cancelled`, and everything else that goes wrong with the provider `400 sso_failed`. The finish clears the flow cookie unless a question waits or `state` is wrong, so a stray link to the callback does not end a trip under way.
+Every `/api/sso` route answers `404 not_found` when no provider is set. A finish or an answer with no flow cookie, a wrong `state`, a row that is used, unknown, old or of another kind, another session or a moved epoch answers one code, `400 sso_expired`. `access_denied` answers `400 sso_cancelled`, and everything else that goes wrong with the provider `400 sso_failed`.
 
 A null password hash is refused by rule, whatever was typed, after the one hash an unknown address costs. The account's own shape gains `hasPassword`, and a reset link's check says whether the account has a link.
 
@@ -156,10 +165,10 @@ A provider on this host or the local network also needs an accept rule ahead of 
 | Threat | What stops it |
 | --- | --- |
 | Somebody sends a person a link that ends a sign-in or a link the sender began | The finish needs the flow cookie of the browser that began the trip, and `state` is derived from it. `__Host-` keeps a sibling subdomain from setting it |
-| A shared browser's open provider session gets linked, or an account, for the wrong person | The question names whom the provider sent back before anything is bound |
-| A stolen session cookie links the thief's identity | Linking takes the current password first, the address gets a notice, and a reset removes the link |
-| A stolen session of an account with no password | A sensitive change needs a new `auth_time` for the same `sub` and the proof cookie of the browser that got it, once, for the one change. Somebody who copies both cookies within 5 minutes can spend the proof |
-| A provider account with somebody's address | No lookup by address. A new account is made only for a verified address no account here has. A provider that calls a typed address verified lets a person make an account under somebody's, or learn that one has an account at `signin:ip`'s pace. operations.md warns of it beside `OIDC_ISSUER`, and the mailbox's owner takes such an account with a reset |
+| A shared browser's open provider session gets linked, or an account, for the wrong person | The question names whom the provider sent back before anything is bound, a link's with the address the provider gives too |
+| A stolen session cookie links the thief's identity | Linking takes the current password first, only a link's own trip can end in one, the address gets a notice, and a reset removes the link. Somebody who copies the flow cookie as well can finish that trip as themselves within its 10 minutes |
+| A stolen session of an account with no password | A sensitive change needs a sign-in as the same `sub` at most a minute older than the request, and the proof cookie of the browser that got it, once, for the one change. What remains is that minute at an open browser, and somebody who copies both cookies within 5 minutes |
+| A provider account with somebody's address | No lookup by address. A new account is made only for a verified address no account here has. A provider that calls a typed address verified lets a person make an account under somebody's, or learn that one has an account at `signin:ip`'s pace. operations.md warns of it beside `OIDC_ISSUER`, and the mailbox's owner takes such an account with a reset, or with the server owner's `reset-link` where no mail goes out or passwords are off |
 | A forged, replayed or swapped token, another client's token, another issuer's answer, a code from another trip | Section 5's checks, PKCE, `nonce`, and a row that works once |
 | The provider's settings, or a taken-over app container, used to reach the local network | The names the owner set, on 443, from the strict port, and a private address only as `OIDC_ADDRESS`. A taken-over container can ask whatever answers there, usually a reverse proxy, for any site it serves |
 | The provider's operator | Can enter every linked account and confirm its changes, as operations.md says |
@@ -175,41 +184,44 @@ A provider on this host or the local network also needs an accept rule ahead of 
 
 ## 9. Screens
 
-Words that send a person to a password, or to **Forgot password**, show only where that works, and otherwise say "Ask whoever runs this server for a reset link."
+Words that send a person to a password, or to **Forgot password**, show only where that works, in emails too, and otherwise say "Ask whoever runs this server for a reset link." Where the provider fails, the half about a password is left out instead, since a reset link is no cure for that.
 
 | Where | Words |
 | --- | --- |
 | Sign in | **Sign in with {name}**, "or with a password" as the line between, then the form, whose button stays the primary one. The provider's button alone, as the primary one, when passwords are off |
 | Sign up and an invite's page | The same, when the tab holds an invite or anyone may make an account |
 | `/sso` | "Signing in with {name}...", "Linking {name}..." or "Confirming with {name}..." |
-| A link's question | "Link {label} to this account?" with the account's address. **Link**, **Cancel** |
-| A new person's question | "No account here is linked to {label}." **I already have an account**, and **Make a new account** with **Display name** and "It will use {email}." When none can be made: "To make a new one, ask whoever runs this server for an invite." |
+| A link's question | "Link {label} to this account?" with the account's address, and the one the provider gives. "Someone else? Sign out at {name} first." **Link**, and **Cancel**, which goes back to the card |
+| A new person's question | "No account here is linked to {label}." **I already have an account**, and **Make a new account** with **Display name** and "It will use {email}." Then **Use another {name} account**, "Or sign out at {name} first.", and **Cancel**. When no account can be made: "To make a new one, ask whoever runs this server for an invite.", or in `closed` "This server isn't taking new accounts." With passwords off, in place of the first button: "Already have an account here? Ask whoever runs this server for a reset link." |
 | `sso_email_taken` | "An account here already uses {email}. Sign in with your password, then link {name} in your account." |
-| `sso_no_email` | "{name} didn't say that your email address is verified, so no account was made. Whoever runs {name} can change that." |
-| `sso_cancelled`, `sso_expired`, `rate_limited` | "Signing in with {name} was cancelled.", "Linking was cancelled." or "Nothing was confirmed." "That took too long, or was started somewhere else. Try again." "Too many tries from here. Try again in {time}." |
+| `sso_no_email` | "{name} didn't say that your email address is verified, so it can't be used for a new account. Whoever runs {name} can change that.", in place of **Make a new account** |
+| `sso_cancelled`, `sso_expired` (but **Cancel** closes quietly on it), `rate_limited` | "Signing in with {name} was cancelled.", "Linking was cancelled." or "Nothing was confirmed." "That took too long, or was started somewhere else. Try again." "Too many tries from here. Try again in {time}." |
 | `sso_failed`, `sso_unavailable` | "Signing in with {name} didn't work. Try again, or use your password." "{name} isn't answering. Try again soon, or use your password." |
 | Account, **Single sign-on**, not linked | "Sign in with {name} instead of a password. Your password keeps working too." **Current password**, **Link {name}** |
 | Linked | "Linked to {label} on {name}." **Current password**, **Unlink**, "Unlinking signs out your other devices." With no password: "It's the only way into this account. Set a password to unlink it." With passwords off: "To link another, ask whoever runs this server for a reset link." |
+| Neither a password nor a link at this provider | On the card, and in place of a confirm: "This account has no password. Set one with **Forgot password** first." |
 | Notices there | "Linked. You can now sign in with {name}." "Unlinked. Sign in with your password from now on." `sso_taken`: "{label} is already linked to another account here. Sign in with {name} to use that one." `sso_linked`: "This account is already linked. Unlink it first." |
 | Email, Password and Delete account, with a fresh sign-in | "Confirm it's you by signing in to {name} again." **Confirm with {name}**, beside **Current password** where either works. After it: "Confirmed. Make this change within 5 minutes." and the form without **Current password** |
-| `sso_confirm_needed`, `sso_wrong_person`, `sso_not_linked` | "That confirmation ran out. Confirm again." "That isn't the {name} account linked here." "Link {name} first." |
-| `sso_not_fresh` | "{name} didn't show a new sign-in. Set a password with Forgot password, then use that.", or "Use your current password." where there is one |
+| `sso_confirm_needed`, `sso_wrong_person`, `sso_not_linked` | "That confirmation ran out. Confirm again." "That isn't the {name} account linked here." "Link {name} first." `sso_use_password`: "Use your current password." |
+| `sso_not_fresh` | "{name} didn't show a new sign-in. Try once more. If that fails too, set a password with **Forgot password** and use that.", or "use your current password." where there is one |
+| `password_login_off`, on a page from before the change | "Signing in with a password is turned off on this server." |
 | Reset, on a linked account | "This also unlinks {name}. If you didn't link it, whoever did loses the account." |
-| After **Sign out**, on a server with a provider | "You may still be signed in to {name}." |
+| After a reset with passwords off | "You're signed in. Link {name} now, since this browser is the only way into your account until you do." |
+| After **Sign out** of a linked account | "You may still be signed in to {name}." |
 
 ## 10. Tests
 
-The tests bring their own provider, which signs real tokens and can lie in each way below. It runs on another site than the app, `127.0.0.1` beside `localhost`, since another port alone would pass a design that reads `Strict` cookies on the return.
+The tests bring their own provider, which signs real tokens and can lie in each way below. It can also treat `max_age` as each common provider does: ask without end on 0, ignore 0, and count the age from the request or from the present. It runs on another site than the app, `127.0.0.1` beside `localhost`, since another port alone would pass a design that reads `Strict` cookies on the return.
 
 - **Protocol, unit:** each check of section 5 against a wrong value, each algorithm, a key of another type or curve, key rotation and its 30 seconds, both proofs of the client, a hanging, huge, redirecting and malformed answer, and a randomized test that changes one part of a good answer at a time and expects a refusal.
-- **Routes, integration:** the three trips and each question, with a second finish or answer, two at once, an old trip, another browser's cookie, another or an ended session, and a password change meanwhile. A stale and a missing `auth_time`. A proof with the session alone, in another session, for another change, twice, by two changes at once and after 5 minutes, and a trip's own token as one. Section 3.1's table in every mode, an ended invite, a full campaign, two first sign-ins at once. A reset, an unlink and a password change on a linked account, and section 3.4. Password sign-in to an account with no password beside an unknown address, with an empty password and the decoy's own text too: the same answer, statements and one hash. Budgets, logs searched for every secret the provider gave, and every route in the cross-site test.
-- **Races, randomized:** starts, finishes, answers, unlinks, resets, password changes and sign-outs in random order for two accounts. An identity belongs to one account, an account has one link, none loses its only way in, and a proof changes one thing once.
+- **Routes, integration:** the three trips and each question, with a second finish or answer, a finish after the question, an answer before the finish, two at once with a question that can still be answered, an old trip, another browser's cookie, another or an ended session, and a password change meanwhile. Two tabs with two identities, the older one answered. A `link` answer to a sign-in's question with a session there, a `new` answer to a link's, and a question from before a change of issuer. An `auth_time` that is old, missing or ahead of the clock. A proof with the session alone, in another session, for another change, twice, by two changes at once and after 5 minutes, and a trip's own token as one. Section 3.1's table in every mode, an ended invite, a full campaign, two first sign-ins at once. A reset, an unlink and a password change on a linked account, and section 3.4, with a mailed and an owner's link each made before and after the change, and no email that holds a reset link. Password sign-in to an account with no password beside an unknown address, with an empty password and the decoy's own text too: the same answer, statements and one hash. Budgets, logs searched for every secret the provider gave, and every route in the cross-site test.
+- **Races, randomized:** starts, finishes, answers, unlinks, resets, password changes and sign-outs in random order for two accounts. An identity belongs to one account, an account has one link, none loses its only way in but by the reset that signs its browser in, and a proof changes one thing once.
 - **Settings and egress:** each refusal in section 1 in the app and the entrypoint from one table of cases. In the pinned Squid image: the issuer's host allowed at `OIDC_ADDRESS` on 443 from the strict port, and refused at another private address, on another port and from the public port, as is a name of `OIDC_HOSTS` with a private address.
 - **Browser:** the three trips by mouse and by keyboard, each question and failure, an invite and a page's address kept, and axe, at 320, 360, 390, 768 and 1,280 px, with a 40-character name and a long label at 320. The trips on an iPhone, in Safari and from the Home Screen, which As built records.
 
 ## 11. Commits
 
-1. The protocol and the test provider. 2. The tables. 3. The settings and egress. 4. Signing in and the question. 5. Accounts made with the provider. 6. Linking, confirming, unlinking, resets and the notices. 7. Passwords off, and the owner's commands. 8. The screens. 9. operations.md, FEATURES.md and the assurance case, with As built.
+1. The protocol and the test provider. 2. The tables. 3. The settings and egress. 4. Signing in, the question and accounts made with the provider. 5. Linking, unlinking, resets and the notices. 6. Confirming with the provider. 7. Passwords off, and the owner's commands. 8. The screens. 9. operations.md, FEATURES.md and the assurance case, with As built.
 
 ## 12. Decisions
 
@@ -225,3 +237,5 @@ The tests bring their own provider, which signs real tokens and can lie in each 
 - **D-261223-510. Only `https:` on port 443, with a certificate from a public authority.** Rejected: other ports and a private authority's certificate, each of which needs its own setting in two containers. A reverse proxy in front of the provider gives both.
 - **D-261223-511. Userinfo is read only when the finish will ask a question.** Rejected: on every sign-in, which adds a request to refresh a label.
 - **D-261223-512. A reset removes the link, unlinking ends every other session, and linking ends none.** Rejected: a reset that asks whether to keep the link, since a person taking an account back may not know who made it, and an unlink that leaves devices signed in, since one of them may be the reason for it.
+- **D-261223-513. A link and a confirm ask for a sign-in at most a minute old, with `max_age=60`.** Rejected: 0, which Authelia answers with a new sign-in every time, even right after one, and which authentik before 2026.11 takes for not sent, and `prompt=login`, which Google does not document. Why 60: the finish takes an `auth_time` up to 60 seconds before the trip, so the request asks for what the finish accepts. A slow second factor or consent page starts nothing over. By their public source, Authelia 4.39 counts the age up to the request, and authentik, Keycloak 26 and Pocket ID 3 look at it only before a consent page.
+- **D-261223-514. Use another account sends `prompt=select_account` beside `max_age=60`.** Google and Pocket ID show a choice of accounts for the first. The others ignore it and may show a sign-in page for the second. Authelia before 4.38.16 and Pocket ID 2.6 refuse the first, so there that button alone fails. Rejected: offering it on a link's question, since a new link's trip needs the password again.

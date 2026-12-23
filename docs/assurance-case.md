@@ -511,8 +511,8 @@ The app follows the classic principles of Saltzer and Schroeder:
   link to an existing account only after its current password and a question
   that names whom the provider sent back, and a password reset will remove
   the link. An account with no password must confirm each sensitive change
-  with a sign-in at the provider made after the change was asked for, which
-  one browser can use once, within 5 minutes. The return from the provider
+  with a sign-in at the provider at most a minute older than the request,
+  which one browser can use once, within 5 minutes. The return from the provider
   does nothing by itself: the page it opens finishes with a same-origin
   request, so every cookie stays `SameSite=Strict`.
 - **Sign in with Discord** (v1) will use OAuth 2 with the authorization
