@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 import pg from "pg";
 import { withScope, type Scope } from "../campaigns/scope.ts";
 import { provisionLogin, runSchemaOn } from "../db.ts";
+import { forgetSchemaRun } from "../schemaRun.ts";
 import { insertAccount, insertPage, insertPlayers, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
 
 /**
@@ -70,6 +71,8 @@ describe("milestone 4's tables and checks", () => {
           const checkIds = async () => (await pool.query<{ id: string }>("select oid::text as id from pg_constraint where conrelid = 'pages'::regclass and conname in ('pages_audience_check', 'pages_readers_check') order by conname")).rows.map((r) => r.id);
           const first = await checkIds();
           assert.equal(first.length, 2);
+          // The record of the first run would skip the second, which this test means to make whole (server/schemaRun.ts).
+          await forgetSchemaRun(pool);
           await runSchemaOn(pool, TEST_APP_ROLE);
           assert.deepEqual(await checkIds(), first, "the second run rebuilds neither check");
         }

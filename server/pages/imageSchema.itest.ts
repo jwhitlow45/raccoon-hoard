@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 import pg from "pg";
 import { withScope, type Scope } from "../campaigns/scope.ts";
 import { provisionLogin, runSchemaOn } from "../db.ts";
+import { forgetSchemaRun } from "../schemaRun.ts";
 import { insertAccount, insertImage, insertPage, insertUse, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
 
 /**
@@ -90,6 +91,8 @@ describe("milestone 4b's tables and checks", () => {
         await runSchemaOn(pool, TEST_APP_ROLE);
         const shape = await shapeOf(pool);
         if (from === "fresh") {
+          // The record of the first run would skip the second, which this test means to make whole (server/schemaRun.ts).
+          await forgetSchemaRun(pool);
           await runSchemaOn(pool, TEST_APP_ROLE);
           assert.deepEqual((await shapeOf(pool)).oids, shape.oids, "the second run rebuilds no index or constraint");
           fresh = shape;

@@ -5,6 +5,7 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 import { runSchema as runSchemaWith, runSchemaOn } from "./db.ts";
+import { forgetSchemaRun } from "./schemaRun.ts";
 import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE } from "./itesting.ts";
 
 /** Milestone 0's db/schema.sql, word for word: the file a database of format 1 was first set up with. */
@@ -169,8 +170,10 @@ describe("db/schema.sql on a fresh database", () => {
     await db?.drop();
   });
 
-  test("applies, then applies again cleanly, as every boot after the first does", async () => {
+  test("applies, then applies again cleanly, as every boot after the first does that finds anything changed", async () => {
     await runSchema(pool);
+    // The record of the first run would skip the second, which this test means to make whole (server/schemaRun.ts).
+    await forgetSchemaRun(pool);
     await runSchema(pool);
     const facts = await pool.query<{ database_format: number }>("select database_format from server_facts");
     assert.deepEqual(facts.rows, [{ database_format: 1 }]);
@@ -233,6 +236,8 @@ describe("db/schema.sql on milestone 0's database", () => {
     await pool.query("update server_settings set signup_mode = 'closed'");
     // Going back: the older build runs its own file on this database, which it can read.
     await pool.query(await milestone0Schema());
+    // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+    await forgetSchemaRun(pool);
     await runSchema(pool);
     assert.deepEqual(await signupMode(pool), [{ signup_mode: "closed" }]);
   });
@@ -513,6 +518,8 @@ describe("db/schema.sql on milestone 1's database", () => {
     const client = await pool.connect();
     try {
       await client.query("begin");
+      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+      await forgetSchemaRun(client);
       await runSchemaWith(client, TEST_APP_ROLE);
       const { rows } = await client.query<{ table: string }>("select relation::regclass::text as table from pg_locks where pid = pg_backend_pid() and mode = 'AccessExclusiveLock' and relation is not null and granted");
       const whole = rows.map((row) => row.table);
@@ -531,6 +538,8 @@ describe("db/schema.sql on milestone 1's database", () => {
     try {
       await hold.query("begin");
       await hold.query("update users set display_name = display_name");
+      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+      await forgetSchemaRun(pool);
       const run = runSchema(pool);
       const waited = new AbortController();
       const ended = await Promise.race([run.then(() => true), sleep(15_000, false, { signal: waited.signal })]);
@@ -545,6 +554,8 @@ describe("db/schema.sql on milestone 1's database", () => {
 
   test("milestone 1's file still applies to it, going back", async () => {
     await pool.query(await milestone1Schema());
+    // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+    await forgetSchemaRun(pool);
     await runSchema(pool);
     await assertAccountTables(pool);
   });

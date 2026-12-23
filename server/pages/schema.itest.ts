@@ -7,6 +7,7 @@ import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { deleteCampaign } from "../campaigns/campaigns.ts";
 import { lockCampaign, withScope } from "../campaigns/scope.ts";
 import { runSchemaOn } from "../db.ts";
+import { forgetSchemaRun } from "../schemaRun.ts";
 import { insertAccount, insertPage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 
 /**
@@ -54,6 +55,8 @@ describe("db/schema.sql's page tables", () => {
     const pool = ownerPool(db.url);
     try {
       await runSchemaOn(pool, TEST_APP_ROLE);
+      // The record of the first run would skip the second, which this test means to make whole (server/schemaRun.ts).
+      await forgetSchemaRun(pool);
       await runSchemaOn(pool, TEST_APP_ROLE);
       assert.deepEqual(await pageTables(pool), PAGE_TABLES);
       assert.equal(await format(pool), 1);

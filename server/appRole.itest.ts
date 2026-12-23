@@ -8,6 +8,7 @@ import { withTx } from "./auth/tx.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "./config.ts";
 import { appPoolConfig, appRolePassword, closePool, getPool, HARMLESS_SETTINGS, PINNED_SETTINGS, prepareDatabase, provisionLogin, runSchemaOn, scramVerifier, type DatabaseSettings } from "./db.ts";
 import { asOwner, DATABASE_URL, ownerPool, prepareTestDatabase, quoteIdent, scratchDatabase, TEST_APP_ROLE, testPool, testSettings, Throwaways } from "./itesting.ts";
+import { forgetSchemaRun } from "./schemaRun.ts";
 import { LogCapture } from "./testing.ts";
 
 /**
@@ -624,6 +625,9 @@ describe("what the app's login cannot do", () => {
       );
       assert.deepEqual(owned.rows.map((r) => r.row), ["elsewhere pg_class", "here pg_class", "here pg_default_acl", "here pg_largeobject", "here pg_proc"], "each kind of owner row is there");
 
+      // None of them is in the catalog's state the record holds, so the start would skip the run this test means to
+      // make (server/schemaRun.ts).
+      await asOwner(db.url, (c) => forgetSchemaRun(c));
       await prepareDatabase(settings, { warn: () => undefined });
       const pool = new pg.Pool(appPoolConfig(settings));
       pools.push(pool);

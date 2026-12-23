@@ -3,20 +3,22 @@ import type pg from "pg";
 
 /**
  * Whether a start may skip the schema run (docs/design/m2-campaigns.md,
- * section 2). The run drops and makes again every policy and trigger, which
- * locks their tables whole until it ends, so a run while the site serves,
- * as an owner's command makes, holds every request behind the longest one
- * open. db/schema.sql's last statements record each whole run: the key of
- * the file and the app role it ran with, and hoard_schema_state(), what the
- * run left in the catalog. A start whose key and catalog match that record
- * skips the run, and every other start runs the file.
+ * section 2). The run locks no account table whole once its changes are in,
+ * but it drops and makes again every policy and trigger of the campaign
+ * tables, which locks each of them whole until it ends, so a run while the
+ * site serves, as an owner's command makes, holds every request behind
+ * the longest one open. db/schema.sql's last statements record each whole
+ * run: the key of the file and the app role it ran with, and
+ * hoard_schema_state(), what the run left in the catalog. A start whose key
+ * and catalog match that record skips the run, and every other start runs
+ * the file.
  *
  * The record is written in the run's own transaction, so a run cut off
  * leaves the record of the last whole run, whose catalog its rollback put
  * back. A newer or older file, another app role, a database restored from
  * an older backup and anything changed by hand since, a policy, a grant, a
- * setting stored on the app's role or a flag in server_facts, each run the
- * file again. Two starts at once may both find no match and both run it,
+ * column's compression, a setting stored on the app's role or a flag in
+ * server_facts, each run the file again. Two starts at once may both find no match and both run it,
  * one after the other behind the run's lock, as before.
  */
 
