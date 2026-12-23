@@ -20,6 +20,17 @@ describe("labelOf()", () => {
   test("passes over one that draws nothing", () => {
     for (const blank of ["", " ", "\u200b\u202e", "\ud800"]) assert.equal(labelOf({ ...all, preferredUsername: blank }, "sub-1"), "bree@example.com", JSON.stringify(blank));
   });
+
+  test("cuts a name at 200 characters, and passes over an address longer than that, whichever claim holds it", () => {
+    const longest = `bree@${"c".repeat(63)}.${"d".repeat(63)}.${"e".repeat(63)}.com`;
+    assert.equal(longest.length, 200);
+    for (const claim of ["preferredUsername", "email"] as const) {
+      const only = { ...all, preferredUsername: null, email: null };
+      assert.equal(labelOf({ ...only, [claim]: longest }, "sub-1"), longest, claim);
+      assert.equal(labelOf({ ...only, [claim]: `b${longest}` }, "sub-1"), "Bree Tealeaf", claim);
+    }
+    assert.equal(labelOf({ ...all, preferredUsername: "x".repeat(201) }, "sub-1"), "x".repeat(200));
+  });
 });
 
 describe("suggestedName()", () => {

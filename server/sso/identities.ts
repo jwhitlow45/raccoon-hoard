@@ -66,7 +66,10 @@ const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
  */
 export function labelOf(profile: Profile, subject: string): string {
   for (const text of [profile.preferredUsername, profile.email, profile.name, subject]) {
-    const label = [...(text ?? "").replace(UNSEEN, "").trim()].slice(0, LABEL_MAX).join("");
+    const whole = [...(text ?? "").replace(UNSEEN, "").trim()];
+    // Some providers send an address as the username too, and a cut one names another domain.
+    if (whole.length > LABEL_MAX && whole.includes("@")) continue;
+    const label = whole.slice(0, LABEL_MAX).join("");
     if (hasVisibleCharacter(label)) return label;
   }
   return "?";
