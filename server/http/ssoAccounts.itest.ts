@@ -485,6 +485,8 @@ describe("two at once", () => {
     assert.deepEqual([await count("users"), await accountsAt(person.email), await linksOf(person.sub)], [users, 0, 1]);
     assert.deepEqual([await usesOf("campaign_invites", invite.id), await count("campaign_members where campaign_id = $1", [campaign]), await waits(q)], [0, 1, false]);
     assert.equal(await slots(limitKey.redeemIp(ip)), 0);
+    // The rollback put the question back, so the sign-in used it up itself.
+    assert.equal(code(await answerTrip(app, q, yes({ campaignInvite: invite.token, campaignId: campaign }))), "400 sso_expired");
   });
 
   test("a yes for a person linked meanwhile signs in to that account and spends no invite", async () => {
@@ -495,5 +497,6 @@ describe("two at once", () => {
     const res = await answerTrip(app, q, yes({ invite: invite.token }));
     assert.equal(madeBy(res).account.id, linked);
     assert.deepEqual([await usesOf("signup_invites", invite.id), await waits(q)], [0, false]);
+    assert.equal(code(await answerTrip(app, q, yes({ invite: invite.token }))), "400 sso_expired");
   });
 });
