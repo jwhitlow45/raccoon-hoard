@@ -1,12 +1,13 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
 import { OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
+import { Add, AddLine } from "../components/Add.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
@@ -36,7 +37,7 @@ import { sizeNote } from "../lib/pageSize.ts";
 import { TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius } from "../lib/theme.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
@@ -1440,6 +1441,7 @@ function EditorSurface({
     },
     [],
   );
+  const empty = useEditorState({ editor, selector: ({ editor: e }) => e.isEmpty });
 
   useEffect(() => {
     if (editor.isEditable !== editable) editor.setEditable(editable);
@@ -1625,18 +1627,21 @@ function EditorSurface({
         </div>
       </div>
       {editable && (
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, color: color.textMuted, fontSize: font.small }}>
-          <span style={{ flex: "1 1 200px" }}>{EDITOR_WORDS.hint(touchScreen)}</span>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: `${gap.within}px ${gap.between}px`, color: color.textMuted, fontSize: font.small }}>
           {/* Each keeps the editor's focus as it is pressed. On a phone the editor losing it moves the bar from above the
               keyboard into the page, and this row with it, so the press's click would land where the button no longer is. */}
-          <Button onMouseDown={keepFocus} onClick={() => addTextAtEnd(editor)} style={{ minHeight: touch }}>
-            {EDITOR_WORDS.addText}
-          </Button>
-          {secrets.writes && (
-            <Button onMouseDown={keepFocus} onClick={secretSteps.atEnd} style={{ minHeight: touch }}>
-              {SECRET_WORDS.addSecret}
-            </Button>
-          )}
+          <AddLine under="words">
+            <Add onMouseDown={keepFocus} onClick={() => addTextAtEnd(editor)}>
+              {EDITOR_WORDS.addText}
+            </Add>
+            {secrets.writes && (
+              <Add onMouseDown={keepFocus} onClick={secretSteps.atEnd}>
+                {SECRET_WORDS.addSecret}
+              </Add>
+            )}
+          </AddLine>
+          {/* A phone has no room beside them, and someone who has written knows. */}
+          {(!narrow || empty) && <span>{EDITOR_WORDS.hint(touchScreen)}</span>}
         </div>
       )}
       {editable && <SlashMenuView store={slash} />}

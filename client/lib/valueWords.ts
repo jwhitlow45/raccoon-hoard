@@ -4,6 +4,10 @@
  * never called a true title, and a value only you see never a true value
  * or a DM-only field.
  */
+
+/** What a field holds, for the fields whose label is no thing by itself: "Held by only you see" would say who holds it. */
+const HOLDS: Readonly<Record<string, string>> = { held_by: "Holder", from: "Sender", found_in: "Place", part_of: "Place", based_in: "Place", shows: "Place", played_by: "Player's name" };
+
 export const valueWords = {
   useAnAlias: "Use an alias",
   useAlias: "Use alias",
@@ -16,7 +20,8 @@ export const valueWords = {
   /** The words **Change alias** wears beside the alias, which say the rest. */
   change: "Change",
   cancel: "Cancel",
-  addValue: "Add a value only you see",
+  /** The Add of a value only the DMs see, named by what the field holds: "Location only you see". */
+  addValue: (field: { key: string; label: string }) => `${HOLDS[field.key] ?? field.label} only you see`,
   onlyYou: "Only you",
   remove: "Remove",
   /** The step before a value that was ever shared is removed, as a secret's deletion says it (B4-FABLE-4). */

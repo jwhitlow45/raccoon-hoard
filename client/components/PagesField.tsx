@@ -5,12 +5,14 @@ import { ApiError } from "../lib/api.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { PAGE_REFUSED } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { pagesEntries, type PagesEntry } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
 import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { MentionCover } from "./coverAvatar.ts";
@@ -26,8 +28,10 @@ import { usePressGuard } from "./rowsInPlace.ts";
  * A pages field in the properties panel (docs/design/m3-pages.md, sections
  * 5.3 and 5.7, Appendix B): each page it names, as a link to it with its
  * Status mark when the reader may read it, else its stored text, and for
- * a writer **Remove** beside each and a field that picks from the page
- * menu, limited to the field's types, its create row included. A change
+ * a writer a bin beside each and a field that picks from the page menu,
+ * limited to the field's types, its create row included. **Change** opens
+ * it on the line of the one page a field holds, and **Add** under the
+ * pages of a field that holds several. A change
  * sends the whole list again through the page's store: `{link}` for each
  * entry it keeps, readable or not, and `{pageId}` for a page newly named,
  * so no change drops a link its writer cannot see (D-261202-38). With
@@ -105,7 +109,15 @@ export function PagesField({
   // `busy` holds back the second tap only until the write is answered, when the next page's **Remove** comes up in its place.
   const guard = usePressGuard(named.map((n) => n.link));
   const { list, removes } = useRowFocus(named.length, undefined, guard.ref);
-
+  const single = field.max === 1;
+  const opener = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(opener, !adding && named.length > 0);
+  // The field goes with the focus in it, which goes to what opens it again.
+  const close = () => {
+    outcomeReplacesControl();
+    setAdding(false);
+    setText("");
+  };
   const kept = (n: PagesEntry): PagesFieldEntry => ({ link: n.link });
 
   const send = (entries: PagesFieldEntry[]) => {
@@ -114,17 +126,14 @@ export function PagesField({
     if (write !== undefined) {
       void write(entries.length === 0 ? null : entries).then((stored) => {
         setBusy(false);
-        if (!stored) return;
-        setAdding(false);
-        setText("");
+        if (stored) close();
       });
       return;
     }
     store.sendProperties({ fields: { [field.key]: entries.length === 0 ? null : entries } }).then(
       () => {
         setBusy(false);
-        setAdding(false);
-        setText("");
+        close();
       },
       (err: unknown) => {
         setBusy(false);
@@ -136,13 +145,9 @@ export function PagesField({
     if (busy) return;
     // The name a mention of it stores, a page-wide one, for the text a copy holding the change keeps (B5-OPUS-16).
     store.nameTarget(row.id, row.text);
-    if (field.max === 1) return send([{ pageId: row.id }]);
+    if (single) return send([{ pageId: row.id }]);
     // A page the field already names stays where it is.
-    if (named.some((n) => n.target?.pageId === row.id)) {
-      setAdding(false);
-      setText("");
-      return;
-    }
+    if (named.some((n) => n.target?.pageId === row.id)) return close();
     send([...named.map(kept), { pageId: row.id }]);
   };
   // One page made at a time, however fast Enter or the row is pressed again, since `busy` shows only from the next draw.
@@ -176,7 +181,7 @@ export function PagesField({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: adding ? gap.within : gap.line, width: "100%", minWidth: 0 }}>
       {named.length > 0 && (
         // With no button beside them the names are lines of text, which stand as far from their label as any value does.
         <ul {...guard} ref={list} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
@@ -198,6 +203,11 @@ export function PagesField({
                     <span style={{ overflowWrap: "anywhere" }}>{n.text}</span>
                   )}
                 </span>
+                {canEdit && single && !adding && (
+                  <Button ref={opener} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
+                    Change
+                  </Button>
+                )}
                 {canEdit && (
                   <RemoveEntry
                     label={`Remove ${shown} from ${field.label}`}
@@ -205,7 +215,9 @@ export function PagesField({
                     asksLater={lastAsks && named.length === 1}
                     busy={busy}
                     act={() => {
-                      removes(i);
+                      // The last one takes the whole list with it, and what adds one comes in its place.
+                      if (named.length === 1 && !lastAsks) outcomeReplacesControl();
+                      else removes(i);
                       send(named.filter((other) => other.link !== n.link).map(kept));
                     }}
                   />
@@ -242,8 +254,7 @@ export function PagesField({
                     else if (current?.kind === "create") make(current.type, current.title, turn);
                   });
                 } else if (e.key === "Escape") {
-                  setAdding(false);
-                  setText("");
+                  close();
                 }
               }}
               style={fieldStyle}
@@ -253,11 +264,14 @@ export function PagesField({
             </div>
           </>
         ) : (
+          !single &&
           named.length > 0 &&
-          (named.length < field.max || field.max === 1) && (
-            <Button onClick={() => setAdding(true)} aria-label={`${field.max === 1 ? "Change" : "Add"} ${field.label}`} style={{ alignSelf: "flex-start" }}>
-              {field.max === 1 ? "Change" : "Add"}
-            </Button>
+          named.length < field.max && (
+            <AddLine under="control">
+              <Add ref={opener} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
+                Add
+              </Add>
+            </AddLine>
           )
         ))}
       {error !== null && (

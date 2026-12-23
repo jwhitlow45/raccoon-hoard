@@ -158,7 +158,7 @@ function editorOf(page: Page): Locator {
 
 /** Waits for the editor's chunk and the page's lock, as a writer sees the page once it has loaded. */
 async function editorReady(page: Page): Promise<void> {
-  await page.getByText(/any text to edit it\. Type \/ for blocks, @ to link a page/).waitFor();
+  await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
 }
 
 async function deleteFromMenu(page: Page, size: Size): Promise<void> {

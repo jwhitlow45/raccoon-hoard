@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
-import { pageWideFields, type FieldValue, type RevealItem } from "#shared/pages.ts";
+import { pageWideFields, type FieldValue, type Page, type RevealItem } from "#shared/pages.ts";
 import { OTHER_NAMES, PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
@@ -12,9 +12,11 @@ import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS } from "../lib/pageWords.ts";
 import { itemName, partWords } from "../lib/revealWords.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
+import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
@@ -32,7 +34,8 @@ import type { ItemReveals } from "../lib/reveals.ts";
  * sees this**. Every value it shows and every change it makes go through
  * the page's store (client/lib/pageStore.ts), which keeps the drafts and
  * sends the writes one at a time, the title's included. An empty field
- * shows only to a writer, as **Add** beside its label. A pages field links
+ * shows only to a writer, as **Add** under its label, where its value will
+ * stand. A pages field links
  * the pages it names (PagesField.tsx), and **Linked from** lists the pages
  * that link here (LinkedFrom.tsx). The store's
  * `notice` is a refusal that outlives the field it was about, such as one
@@ -73,8 +76,6 @@ export function PropertiesPanel({
   const links = { calls, canCreate: canEdit, audience: role === "dm" ? ("dms" as const) : ("author" as const) };
   const details = PAGE_TYPES[page.type].fields.filter((f) => f.kind !== "names");
   const shown = details.filter((f) => canEdit || page.fields[f.key] !== undefined);
-  // A DM reads a field's value only they see beside its page-wide one (docs/design/m4-audiences.md, section 5.10).
-  const onlyYou = page.values !== undefined;
   const names = namesOf(state);
   // A list of Other names only some read, which a DM reads in `fields` beside the page-wide one (section 5.10).
   const truePart = page.values?.parts.find((p) => p.part === OTHER_NAMES) ?? null;
@@ -97,26 +98,23 @@ export function PropertiesPanel({
           {shown.length === 0 ? (
             <p style={muted}>{PAGE_WORDS.noFields}</p>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: gap.between, width: "100%", minWidth: 0 }}>
+            // For a writer a field can hold a second value and what adds one, 16 px apart, so the fields stand further apart than that.
+            <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.section : gap.between, width: "100%", minWidth: 0 }}>
               {shown.map((f) => (
-                <div key={`${page.type}-${f.key}`} style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
-                  <FieldRow field={f} store={store} state={state} canEdit={canEdit} links={links} />
-                  {onlyYou &&
-                    takesOnlyYou(f) &&
-                    (f.kind === "pages" ? (
-                      <OnlyYouPages field={f} page={page} values={canEdit ? values : null} state={canEdit ? valuesState : null} store={store} links={links} history={removalHistory(page, sharing)} />
-                    ) : (
-                      <OnlyYouValue
-                        field={f}
-                        page={page}
-                        values={canEdit ? values : null}
-                        state={canEdit ? valuesState : null}
-                        history={removalHistory(page, sharing)}
-                        reveal={reveals === null ? null : (remove) => <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} far={remove} />}
-                      />
-                    ))}
-                  {onlyYou && f.kind === "pages" && canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: f.key }} page={page} reveals={reveals} open={openReveal} />}
-                </div>
+                <FieldBlock
+                  key={`${page.type}-${f.key}`}
+                  field={f}
+                  page={page}
+                  store={store}
+                  state={state}
+                  canEdit={canEdit}
+                  links={links}
+                  values={canEdit ? values : null}
+                  valuesState={canEdit ? valuesState : null}
+                  reveals={canEdit ? reveals : null}
+                  openReveal={openReveal}
+                  history={removalHistory(page, sharing)}
+                />
               ))}
             </div>
           )}
@@ -168,31 +166,97 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** One field: its label, then its value, or for a writer its control, or **Add** while it is empty. */
-function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean; links: { calls: LinkCalls; canCreate: boolean; audience: "dms" | "author" } }) {
+type Links = { calls: LinkCalls; canCreate: boolean; audience: "dms" | "author" };
+
+/**
+ * One field, and for a DM the value only they see under it (section 5.10):
+ * its own control, or until there is one its Add, on the line of the
+ * field's **Add** while the field is empty too, else under its value.
+ */
+function FieldBlock({
+  field,
+  page,
+  store,
+  state,
+  canEdit,
+  links,
+  values,
+  valuesState,
+  reveals,
+  openReveal,
+  history,
+}: {
+  field: TypeField;
+  page: Page;
+  store: PageStore;
+  state: PageState;
+  canEdit: boolean;
+  links: Links;
+  values: TrueValues | null;
+  valuesState: TrueValuesState | null;
+  reveals: ItemReveals | null;
+  openReveal: (item: RevealItem) => void;
+  history: ReturnType<typeof removalHistory>;
+}) {
+  const [adding, setAdding] = useState(false);
+  const takes = page.values !== undefined && takesOnlyYou(field);
+  const held = page.values?.parts.some((p) => p.part === field.key) === true;
+  const offered = takes && !held && !adding && values !== null && valuesState !== null;
+  const opener = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(opener, offered);
+  const words = valueWords.addValue(field);
+  const onlyYou = offered && (
+    <Add
+      ref={opener}
+      // A plus says "add" to the eye alone.
+      aria-label={`Add ${words}`}
+      onClick={() => {
+        values.dismiss();
+        setAdding(true);
+      }}
+    >
+      {words}
+    </Add>
+  );
+  const reveal = (far?: ReactNode) => reveals !== null && <ValueReveal item={{ kind: "field", key: field.key }} page={page} reveals={reveals} open={openReveal} far={far} />;
+  const own = { page, values, state: valuesState, adding, setAdding, history };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.between : gap.within, width: "100%", minWidth: 0 }}>
+      <FieldRow field={field} store={store} state={state} canEdit={canEdit} links={links} also={onlyYou} />
+      {takes && (field.kind === "pages" ? <OnlyYouPages field={field} store={store} links={links} {...own} /> : <OnlyYouValue field={field} reveal={reveals === null ? null : reveal} {...own} />)}
+      {held && field.kind === "pages" && reveal()}
+    </div>
+  );
+}
+
+/** One field: its label, then its value, or for a writer its control, or **Add** while it is empty. `also` is what else can be added to it. */
+function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean; links: Links; also: ReactNode }) {
   const [adding, setAdding] = useState(false);
   const id = `field-${field.key}`;
   // A field's page-wide value, which its control writes, while a DM reads the one only they see below it.
   const stored = state.server === null ? undefined : pageWideFields(state.server)[field.key];
   const draft = state.drafts[field.key];
   const empty = stored === undefined && draft === undefined;
+  const opener = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(opener, canEdit && empty && !adding);
   // A field emptied and saved goes back to **Add**.
   useEffect(() => {
     if (stored === undefined && draft === undefined) setAdding(false);
   }, [stored, draft]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: space(2), minWidth: 0 }}>
-        <label id={`${id}-label`} htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
-          {field.label}
-        </label>
-        {canEdit && empty && !adding && (
-          // Named by its field, its visible word first, since a panel holds several (B5-OPUS-03).
-          <Button onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
+      <label id={`${id}-label`} htmlFor={canEdit ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
+        {field.label}
+      </label>
+      {canEdit && empty && !adding && (
+        <AddLine under="words">
+          {/* Named by its field, its visible word first, since a panel holds several (B5-OPUS-03). */}
+          <Add ref={opener} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
             Add
-          </Button>
-        )}
-      </div>
+          </Add>
+          {also}
+        </AddLine>
+      )}
       {field.kind === "pages" ? (
         (stored !== undefined || adding) && (
           <PagesField field={field} value={stored} links={state.server?.links ?? {}} labels={state.server?.labels} canEdit={canEdit} store={store} calls={links.calls} canCreate={links.canCreate} audience={links.audience} id={id} adding={adding} setAdding={setAdding} />
@@ -207,6 +271,7 @@ function FieldRow({ field, store, state, canEdit, links }: { field: TypeField; s
           {draft.error}
         </p>
       )}
+      {also && (!empty || adding) && <AddLine under="control">{also}</AddLine>}
     </div>
   );
 }
@@ -273,8 +338,9 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
 }
 
 /**
- * Other names: each with a bin that asks on its own spot, and **Add a name** while there are
- * fewer than 10. The list shows the edits not yet answered. The store
+ * Other names: each with a bin that asks on its own spot, and **Add a
+ * name** while there are fewer than 10, in whose place the tenth says why
+ * no more fit. The list shows the edits not yet answered. The store
  * builds each edit on the names as they are when its turn comes, so a
  * quick second removal never brings the first back, and sends a name being
  * added once, so Enter then blur adds it once (M3B-ASTRA-02, M3B-ASTRA-08).
@@ -285,8 +351,10 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
   const guard = usePressGuard(names);
   const add = useRef<HTMLButtonElement>(null);
   const { list, removes } = useRowFocus(names.length, add, guard.ref);
+  const full = names.length >= 10;
+  useOutcomeFocus(add, canEdit && draft === null && !full);
   return (
-    <>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
       {names.length > 0 && (
         <ul {...guard} ref={list} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {names.map((name, i) => (
@@ -320,21 +388,28 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
+                outcomeReplacesControl();
                 store.dispatch({ type: "submitName" });
               }
             }}
             style={fieldStyle}
           />
         ) : (
-          names.length < 10 && <Button ref={add} onClick={() => store.dispatch({ type: "openName" })}>Add a name</Button>
+          !full && (
+            <AddLine under={names.length > 0 ? "control" : "words"}>
+              <Add ref={add} onClick={() => store.dispatch({ type: "openName" })}>
+                Add a name
+              </Add>
+            </AddLine>
+          )
         ))}
-      {canEdit && <p style={muted}>{PAGE_WORDS.upToTen}</p>}
+      {canEdit && full && <p style={muted}>{PAGE_WORDS.upToTen}</p>}
       {canEdit && state.namesError !== null && (
         <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
           {state.namesError}
         </p>
       )}
-    </>
+    </div>
   );
 }
 

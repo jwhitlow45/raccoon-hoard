@@ -180,9 +180,11 @@ async function typeAtEnd(page: Page, text: string): Promise<void> {
 
 const menu = (page: Page) => page.getByRole("listbox", { name: "Pages" });
 
+const focusedName = (page: Page): Promise<string | null | undefined> => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label"));
+
 /** Waits for the editor's chunk and the page's lock, as a writer sees the page once it has loaded. */
 async function editorReady(page: Page): Promise<void> {
-  await page.getByText(/any text to edit it\. Type \/ for blocks, @ to link a page/).waitFor();
+  await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
 }
 
 describe("links, mentions and stubs", () => {
@@ -674,6 +676,7 @@ describe("links, mentions and stubs", () => {
       await page.keyboard.type("Harbor");
       await page.keyboard.press("Enter");
       await page.keyboard.press("Escape");
+      assert.equal(await focusedName(page), "Change Location", "the field closed with the focus in it, which goes to what opens it again");
       // The field's menu outlives its closing, so the same text typed again in it must not wake the old Enter.
       await panel.getByRole("button", { name: "Change Location", exact: true }).click();
       await page.keyboard.type("Harbor");

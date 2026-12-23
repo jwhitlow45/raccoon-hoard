@@ -84,7 +84,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
     {
       why: "an image's `sizes`",
       uses: [
-        "`(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: ${layout.textWidth + 635}px) calc((100vw - 636px) * ${k}), ${",
+        "`(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: ${layout.textWidth + 639}px) calc((100vw - 640px) * ${k}), ${",
         "`(max-width: ${COVER_WIDE_FROM - 1}px) ${",
         "`(max-width: 1023px) calc(100vw - 32px), ${",
         "`(max-width: ${natural + 31}px) calc(100vw - 32px)`",

@@ -108,7 +108,7 @@ export function headerFrame(type: PageType, wide: boolean): HeaderFrame {
  */
 function columnSizes(widen: number): string {
   const k = round(widen);
-  return `(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: ${layout.textWidth + 635}px) calc((100vw - 636px) * ${k}), ${Math.round(layout.textWidth * widen)}px`;
+  return `(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: ${layout.textWidth + 639}px) calc((100vw - 640px) * ${k}), ${Math.round(layout.textWidth * widen)}px`;
 }
 
 /** How much wider than its frame a picture draws at cover scale: 1 when it is no wider than the frame's aspect. */

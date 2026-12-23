@@ -34,7 +34,7 @@ function usePlace(narrow: boolean, width: keyof typeof WIDTHS): { frame: CSSProp
  */
 export function PageColumn({ narrow, width = "list", as: Column = "div", aside, asideFrom, children }: { narrow: boolean; width?: keyof typeof WIDTHS; as?: "div" | "article"; aside?: ReactNode; asideFrom?: number; children: ReactNode }) {
   const { frame, widest } = usePlace(narrow, width);
-  const between = space(7);
+  const between = space(8);
   const own = layout.asideWidth;
   // All or nothing: the whole row while the frame is too small for both, else the aside's own width.
   const asideBasis = asideFrom === undefined ? `${own}px` : `clamp(min(${own}px, 100%), calc((${asideFrom + between + own}px - 100%) * 999), 100%)`;

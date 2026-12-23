@@ -15,9 +15,9 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * (docs/design/m4-audiences.md, sections 5.10, 5.11 and 8, Appendix C, and
  * section 12's Flows end to end and Narrow screens rows for milestone 4c's
  * commit 3). A DM gives a person an alias with **Use an alias** after its
- * step, and a Status and a Location only they see with **Add a value
- * only you see**, while keeping the real name and its Status in their own
- * view. A Player
+ * step, and a Status and a Location only they see with **Status only you
+ * see** and **Location only you see**, while keeping the real name and its
+ * Status in their own view. A Player
  * reads the alias in the page and in a mention of it, and the party's
  * Status, and never the real name. **Remove alias** after its step gives
  * every reader the real name back. An alias with no room to change the
@@ -144,10 +144,11 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
 }
 
 const panelOf = (page: Page) => page.getByRole("complementary", { name: "Properties" });
+const addOnlyYou = (panel: ReturnType<typeof panelOf>, field: string) => panel.getByRole("button", { name: `Add ${field} only you see`, exact: true });
 const editorOf = (page: Page) => page.getByRole("textbox", { name: "Page text" });
 
 async function editorReady(page: Page): Promise<void> {
-  await page.getByText(/any text to edit it\. Type \/ for blocks, @ to link a page/).waitFor();
+  await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
 }
 
 async function status(page: Page): Promise<string> {
@@ -203,10 +204,7 @@ describe("an alias and a value only you see", () => {
         await layoutOk(dm.page, size, "alias-set");
 
         // The Status only the DMs see, under the party's.
-        // The first field's button, Status's, described by its label.
-        const add = panel.getByRole("button", { name: valueWords.addValue, exact: true }).first();
-        assert.equal(await add.getAttribute("aria-describedby"), "field-status-label");
-        await press(size, add);
+        await press(size, addOnlyYou(panel, "Status"));
         await panel.getByLabel("Status, only you").selectOption("dead");
         await panel.getByRole("button", { name: "Remove Status, only you", exact: true }).waitFor();
         await waitFor("the Status stored", async () => (await storedParts(w.mira.id)).includes("status") || null);
@@ -278,7 +276,7 @@ describe("an alias and a value only you see", () => {
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         const panel = panelOf(dm.page);
-        await press(size, panel.locator('button[aria-describedby="field-location-label"]'));
+        await press(size, addOnlyYou(panel, "Location"));
         await dm.page.keyboard.type("Saltmere");
         const menu = panel.getByRole("listbox", { name: "Location, only you" });
         await press(size, menu.getByRole("option", { name: new RegExp(`^${salt.title}`) }).first());
@@ -302,7 +300,7 @@ describe("an alias and a value only you see", () => {
       try {
         const panel = panelOf(again.page);
         await tapTwice(panel.getByRole("button", { name: `Remove ${salt.title} from Location, only you`, exact: true }), (button) => press(size, button));
-        await panel.locator('button[aria-describedby="field-location-label"]').waitFor();
+        await addOnlyYou(panel, "Location").waitFor();
         assert.deepEqual(await storedParts(w.mira.id), []);
         await panel.getByRole("link", { name: "The Docks" }).first().waitFor();
       } finally {
@@ -453,8 +451,8 @@ describe("where the alias and value controls show", () => {
       const panel = panelOf(page);
       // The controls come once the page's store is made, so give them a moment to show before finding none.
       await sleep(500);
-      for (const name of [valueWords.useAnAlias, valueWords.changeAlias, valueWords.removeAlias, valueWords.addValue]) {
-        assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0, name);
+      for (const name of [valueWords.useAnAlias, valueWords.changeAlias, valueWords.removeAlias, /only you see$/]) {
+        assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0, String(name));
       }
     };
     const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);

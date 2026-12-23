@@ -133,7 +133,7 @@ const panelOf = (page: Page) => page.getByRole("complementary", { name: "Propert
 const pickerOf = (page: Page) => page.getByRole("dialog");
 
 async function editorReady(page: Page): Promise<void> {
-  await page.getByText(/any text to edit it\. Type \/ for blocks, @ to link a page/).waitFor();
+  await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
 }
 
 async function status(page: Page): Promise<string> {

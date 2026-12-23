@@ -666,9 +666,13 @@ describe("outside links", () => {
     try {
       await editorOf(page).waitFor();
       await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      // A phone gives the hint its room only while there is nothing to read.
+      const hint = page.getByText(/any text to edit it/);
+      assert.equal(await hint.count(), 1);
       await editorOf(page).tap();
       await page.keyboard.type("See https://Example.com/Map and mailto:mira@example.com then readme.md and example.com and http://old.example ok ");
       await saved(page);
+      assert.equal(await hint.count(), 0);
       let json = await storedJson(made.id);
       assert.ok(json.includes('"href":"https://example.com/Map"'), "stored in the URL parser's form");
       assert.ok(json.includes('"href":"mailto:mira@example.com"'));

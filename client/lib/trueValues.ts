@@ -8,9 +8,8 @@ import { valueWords } from "./valueWords.ts";
  * A page's alias and its values only the DMs see, as one page screen
  * writes them (docs/design/m4-audiences.md, section 5.10, Appendix C):
  * **Use an alias** and **Remove alias**, each after a step that says who
- * sees what from then on, and **Add a value only you see** on a field,
- * each through the properties route, which decides again under its lock.
- * Only a DM who writes the page uses it. Each write goes in the page's
+ * sees what from then on, and the value under a field, each through the
+ * properties route, which decides again under its lock. Only a DM who writes the page uses it. Each write goes in the page's
  * queue, whose answer the page shows, and the page reads itself again after
  * each change in that queue, so the title, the chip and the panel show what
  * the server stored, never an older read's value after it.

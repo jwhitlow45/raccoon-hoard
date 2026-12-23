@@ -144,7 +144,7 @@ A card holds its content 20 px from its edge. The card of a page before
 sign-in holds the page's title too, 16 px above the rest. Three places keep
 a size of their own: the inside of a control, such as an icon and its word,
 the index's rows, 2 px apart so each is a whole target and the list fits,
-and what stands beside a page's column, 28 px from it. A target smaller
+and what stands beside a page's column, 32 px from it. A target smaller
 than 44 px to the eye, such as a link on a line of its own, reaches past
 its line with a negative margin, so the words keep their step. Where such
 a target stands in a row that wraps, as under a page's title, the lines

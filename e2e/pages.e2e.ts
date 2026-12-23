@@ -255,7 +255,7 @@ describe("a DM's pages, end to end", () => {
       await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("Maren Vosk the Elder").waitFor();
       // A Status, then an Other name.
       await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Status", exact: true }).tap();
-      await page.getByLabel("Status").selectOption("dead");
+      await page.getByLabel("Status", { exact: true }).selectOption("dead");
       // The Status shows beside the type as its word and its icon, neither struck nor read twice (D-261202-31).
       const header = page.locator("article span").filter({ hasText: /^Dead$/ });
       await header.waitFor();
@@ -267,6 +267,7 @@ describe("a DM's pages, end to end", () => {
       await page.getByRole("button", { name: "Remove Harbormaster" }).waitFor();
       // The name shows at once, and its field closes once the server has it.
       await page.getByRole("textbox", { name: "Other name" }).waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Add a name", "the focus goes to what adds the next one");
       const stored = (await db.query<{ title: string; fields: Record<string, unknown> }>("select p.title, (select jsonb_object_agg(key, value) from page_fields f where f.page_id = p.id) as fields from pages p where p.campaign_id = $1", [campaign.id])).rows[0];
       assert.deepEqual(stored, { title: "Maren Vosk the Elder", fields: { status: "dead", other_names: ["Harbormaster"] } });
       await layoutOk(page, PHONE, "page-filled");
@@ -527,7 +528,7 @@ describe("the panel's saves", () => {
       // Typing on while a save is out, then a second submission before the first answer (M3B-ASTRA-01).
       const typing = await hold(page, properties, "POST", "first");
       await addTo("Class and level").click();
-      const level = page.getByLabel("Class and level");
+      const level = page.getByLabel("Class and level", { exact: true });
       await level.fill("Fighter 2");
       await level.press("Enter");
       await typing.sent;
@@ -577,9 +578,9 @@ describe("the panel's saves", () => {
       // A Status pick shows while its answer is out (OPUS-14).
       const picking = await hold(page, properties, "POST", "first");
       await addTo("Status").click();
-      await page.getByLabel("Status").selectOption("dead");
+      await page.getByLabel("Status", { exact: true }).selectOption("dead");
       await picking.sent;
-      assert.equal(await page.getByLabel("Status").inputValue(), "dead", "the pick shows before its answer");
+      assert.equal(await page.getByLabel("Status", { exact: true }).inputValue(), "dead", "the pick shows before its answer");
       picking.release();
       await waitForStored(corin.id, (p) => p?.fields?.status === "dead");
       await page.unrouteAll({ behavior: "wait" });
@@ -638,8 +639,8 @@ describe("the panel's saves", () => {
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
       await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Fighter 2");
-      await page.getByLabel("Class and level").press("Enter");
+      await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
       // A second save, queued behind the first.
       await title.fill("Corin Vale");
@@ -671,11 +672,11 @@ describe("the panel's saves", () => {
       const panel = page.getByRole("complementary", { name: "Properties" });
       const held = await hold(page, properties, "POST", "first");
       await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Fighter 2");
-      await page.getByLabel("Class and level").press("Enter");
+      await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
-      await page.getByLabel("Status").selectOption("dead");
+      await page.getByLabel("Status", { exact: true }).selectOption("dead");
       // Away to the type's list while the first save is out and the second waits behind it.
       await page.getByRole("link", { name: "Character", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
@@ -709,11 +710,11 @@ describe("the panel's saves", () => {
       // Held before it reaches the server, so the archive below refuses it.
       const held = await hold(page, properties, "POST", "unsent");
       await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Fighter 2");
-      await page.getByLabel("Class and level").press("Enter");
+      await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
-      await page.getByLabel("Status").selectOption("dead");
+      await page.getByLabel("Status", { exact: true }).selectOption("dead");
       away = true;
       await page.getByRole("link", { name: "Character", exact: true }).tap();
       await page.getByRole("heading", { level: 1, name: "Characters" }).waitFor();
@@ -748,8 +749,8 @@ describe("the panel's saves", () => {
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
       await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Fighter 2");
-      await page.getByLabel("Class and level").press("Enter");
+      await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
       await title.fill("Corin Vale");
       await title.press("Enter");
@@ -784,8 +785,8 @@ describe("the panel's saves", () => {
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
       await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Fighter 2");
-      await page.getByLabel("Class and level").press("Enter");
+      await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
       await title.fill("Corin Vale");
       await title.press("Enter");
@@ -819,8 +820,8 @@ describe("the panel's saves", () => {
         await title.waitFor();
         const first = await hold(page, properties, "POST", "first");
         await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
-        await page.getByLabel("Class and level").fill("Fighter 2");
-        await page.getByLabel("Class and level").press("Enter");
+        await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+        await page.getByLabel("Class and level", { exact: true }).press("Enter");
         await first.sent;
         await title.fill("Corin Vale");
         await title.press("Enter");
@@ -1096,8 +1097,8 @@ describe("the panel's saves", () => {
       const moved = await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/type`, { type: "lore" });
       assert.equal(moved.status, 200);
       await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Fighter 2");
-      await page.getByLabel("Class and level").press("Enter");
+      await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await panel.getByText("Class and level isn't part of a Lore page any more, so your change to it wasn't saved.").waitFor();
       await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("Lore").waitFor();
       assert.equal(await panel.getByText("Class and level", { exact: true }).count(), 0, "the panel is the Lore page's");
@@ -1144,11 +1145,11 @@ describe("the panel's saves", () => {
 
       // Back to Player, which still writes its own page, while a field holds unsaved text.
       await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
-      await page.getByLabel("Class and level").fill("Rogue 1");
+      await page.getByLabel("Class and level", { exact: true }).fill("Rogue 1");
       await setRole("player");
       await learned();
       await title.waitFor();
-      assert.equal(await page.getByLabel("Class and level").inputValue(), "Rogue 1");
+      assert.equal(await page.getByLabel("Class and level", { exact: true }).inputValue(), "Rogue 1");
     } finally {
       await context.close();
     }

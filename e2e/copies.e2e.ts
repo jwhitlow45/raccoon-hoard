@@ -981,7 +981,7 @@ describe("unsaved edits kept on the device", () => {
       await context.setOffline(true);
       const panel = page.getByRole("complementary", { name: "Properties" });
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
-      await page.getByLabel("Status").selectOption("dead");
+      await page.getByLabel("Status", { exact: true }).selectOption("dead");
       await waitFor("the copy", () => copyHolds(page, '"status":"dead"'));
       await page.close();
       // Another device makes the page a Handout, which has no Status.
@@ -1253,7 +1253,7 @@ describe("unsaved edits kept on the device", () => {
         }
         await context.setOffline(true);
         await addField(page, "Status");
-        await page.getByLabel("Status").selectOption("dead");
+        await page.getByLabel("Status", { exact: true }).selectOption("dead");
         await waitFor("the words", async () => (await status(page)) === "Offline, and this device couldn't keep a copy. Keep this page open until you're back online." || null);
         assert.equal(await copyHolds(page, '"status":"dead"'), false);
         await layoutOk(page, LAPTOP, `props-not-kept-${why === "the 21st page" ? "21st" : "refused"}`);
@@ -1414,11 +1414,11 @@ describe("unsaved edits kept on the device", () => {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
       await addField(page, "Class and level");
-      await page.getByLabel("Class and level").click();
+      await page.getByLabel("Class and level", { exact: true }).click();
       await page.keyboard.type("Fighter 3");
       await waitFor("the draft in the copy", () => copyHolds(page, '"drafts":{"fields":{"class":"Fighter 3"}'));
       assert.equal(
-        await page.getByLabel("Class and level").evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
+        await page.getByLabel("Class and level", { exact: true }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
         true,
         "the field never blurred",
       );
@@ -1571,14 +1571,14 @@ describe("unsaved edits kept on the device", () => {
           for (let i = 0; i < 20; i++) await seedCopy(page, `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, campaign.id, { props: { title: `Page ${i + 1}` }, stuck: "conflict" });
         }
         await addField(page, "Class and level");
-        await page.getByLabel("Class and level").click();
+        await page.getByLabel("Class and level", { exact: true }).click();
         await context.setOffline(!online);
         await page.keyboard.type("Fighter 3");
         // Online the words say what is wrong without saying offline.
         const words = online ? "This device couldn't keep a copy of your changes. Keep this page open until they're saved." : "Offline, and this device couldn't keep a copy. Keep this page open until you're back online.";
         await waitFor("the words", async () => (await status(page)) === words || null);
         assert.equal(
-          await page.getByLabel("Class and level").evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
+          await page.getByLabel("Class and level", { exact: true }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
           true,
           "the field never blurred",
         );

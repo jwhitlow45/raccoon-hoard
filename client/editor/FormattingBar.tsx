@@ -9,7 +9,7 @@ import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
 import { linkTarget } from "../components/Form.tsx";
-import { Icon, type BarIconName, type IconName } from "../components/Icon.tsx";
+import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
@@ -333,17 +333,19 @@ function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whe
   );
 }
 
-/** A button of the table's menu, by its words, as Appendix G gives them. */
-function TableButton({ label, sign, disabled, onClick }: { label: string; sign?: IconName | undefined; disabled: boolean; onClick: () => void }) {
+const TABLE_SIGNS = { add: "plus", remove: "trash-2" } as const;
+
+/** A button of the table's menu, by its words, as Appendix G gives them, after the sign of its kind. */
+function TableButton({ label, kind, disabled, onClick }: { label: string; kind: keyof typeof TABLE_SIGNS; disabled: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
       aria-disabled={disabled || undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      {...drawn(sign === undefined ? kinds.actIcon : kinds.removeIcon, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
+      {...drawn(kind === "add" ? kinds.add : kinds.removeIcon, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
     >
-      {sign !== undefined && <Icon name={sign} size={16} />}
+      <Icon name={TABLE_SIGNS[kind]} size={16} />
       {label}
     </button>
   );
@@ -619,16 +621,16 @@ function TableRow({ editor, line }: { editor: Editor; line: CSSProperties }) {
       return { rows: 0, columns: 0 };
     },
   });
-  const items: Array<[string, () => boolean, boolean, IconName?]> = [
-    ["Add row above", () => editor.chain().focus().addRowBefore().run(), size.rows < TABLE_MAX_ROWS],
-    ["Add row below", () => editor.chain().focus().addRowAfter().run(), size.rows < TABLE_MAX_ROWS],
-    ["Add column left", () => editor.chain().focus().addColumnBefore().run(), size.columns < TABLE_MAX_COLUMNS],
-    ["Add column right", () => editor.chain().focus().addColumnAfter().run(), size.columns < TABLE_MAX_COLUMNS],
-    ["Delete row", () => editor.chain().focus().deleteRow().run(), true, "trash-2"],
-    ["Delete column", () => editor.chain().focus().deleteColumn().run(), true, "trash-2"],
-    ["Delete table", () => editor.chain().focus().deleteTable().run(), true, "trash-2"],
+  const items: Array<[string, () => boolean, boolean, keyof typeof TABLE_SIGNS]> = [
+    ["Add row above", () => editor.chain().focus().addRowBefore().run(), size.rows < TABLE_MAX_ROWS, "add"],
+    ["Add row below", () => editor.chain().focus().addRowAfter().run(), size.rows < TABLE_MAX_ROWS, "add"],
+    ["Add column left", () => editor.chain().focus().addColumnBefore().run(), size.columns < TABLE_MAX_COLUMNS, "add"],
+    ["Add column right", () => editor.chain().focus().addColumnAfter().run(), size.columns < TABLE_MAX_COLUMNS, "add"],
+    ["Delete row", () => editor.chain().focus().deleteRow().run(), true, "remove"],
+    ["Delete column", () => editor.chain().focus().deleteColumn().run(), true, "remove"],
+    ["Delete table", () => editor.chain().focus().deleteTable().run(), true, "remove"],
   ];
-  const children: ReactNode[] = items.map(([label, run, allowed, sign]) => <TableButton key={label} label={label} sign={sign} disabled={!allowed} onClick={() => allowed && run()} />);
+  const children: ReactNode[] = items.map(([label, run, allowed, kind]) => <TableButton key={label} label={label} kind={kind} disabled={!allowed} onClick={() => allowed && run()} />);
   return (
     <div role="group" aria-label="Table" style={{ ...buttonRow, ...line }}>
       {children}

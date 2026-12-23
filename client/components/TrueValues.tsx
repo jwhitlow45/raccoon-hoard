@@ -11,6 +11,8 @@ import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState }
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { titleProblemWords } from "../lib/pageWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceButton } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -23,8 +25,8 @@ import { usePressGuard } from "./rowsInPlace.ts";
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
  * sections 5.10 and 8, Appendix C): **Use an alias** and **Remove alias**
  * in **Who sees this**, each after its step, and under each field the
- * value only the DMs read, "Only you: Dead", or **Add a value only you
- * see**. client/lib/trueValues.ts holds what they do and
+ * value only the DMs read, "Only you: Dead", or the Add that opens it,
+ * "Location only you see". client/lib/trueValues.ts holds what they do and
  * client/lib/valueWords.ts what they say.
  */
 
@@ -83,7 +85,12 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
   const [typed, setTyped] = useState("");
   const problem = pageTitleProblem(typed.trim());
   const valid = problem === null;
+  // What opened the form goes while it shows, so the focus goes back to what stands there after it.
+  const opener = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(opener, open === null);
+  const remover = useRef<HTMLButtonElement>(null);
   const close = () => {
+    outcomeReplacesControl();
     setOpen(null);
     setTyped("");
   };
@@ -130,18 +137,22 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
   }
   if (alias === null) {
     return (
-      <Button
-        onClick={() => {
-          values.dismiss();
-          setOpen("set");
-        }}
-      >
-        {valueWords.useAnAlias}
-      </Button>
+      <AddLine under="words">
+        <Add
+          ref={opener}
+          onClick={() => {
+            values.dismiss();
+            setOpen("set");
+          }}
+        >
+          {valueWords.useAnAlias}
+        </Add>
+      </AddLine>
     );
   }
   const removes = (
     <Button
+      ref={remover}
       kind="remove"
       sign="trash-2"
       aria-label={valueWords.removeAlias}
@@ -160,6 +171,7 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
       <div style={{ ...row, flexWrap: "nowrap" }}>
         <p style={{ ...line, flex: 1, minWidth: 0 }}>{valueWords.playersSee(alias)}</p>
         <OpenButton
+          ref={opener}
           open={false}
           aria-label={valueWords.changeAlias}
           onClick={() => {
@@ -182,7 +194,13 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
           )}
           <Foot
             leave={
-              <Button kind="leave" onClick={close}>
+              <Button
+                kind="leave"
+                onClick={() => {
+                  setOpen(null);
+                  remover.current?.focus();
+                }}
+              >
                 {valueWords.cancel}
               </Button>
             }
@@ -214,8 +232,8 @@ export function takesOnlyYou(field: TypeField): boolean {
  * Under a pages field, for a DM (section 5.10, M4C3-OPUS-9): the pages
  * only the DMs read it names, "Location, only you", each a link while it
  * reads, with the field's own controls while they write the page, or
- * **Add a value only you see** while it has none. Its entries are link
- * rows of the value's own, which no reader of the page-wide value reads.
+ * nothing until its Add opens it (`adding`). Its entries are link rows of
+ * the value's own, which no reader of the page-wide value reads.
  */
 export function OnlyYouPages({
   field,
@@ -224,6 +242,8 @@ export function OnlyYouPages({
   state,
   store,
   links,
+  adding,
+  setAdding,
   history = null,
 }: {
   field: Extract<TypeField, { kind: "pages" }>;
@@ -232,13 +252,14 @@ export function OnlyYouPages({
   state: TrueValuesState | null;
   store: PageStore;
   links: { calls: LinkCalls; canCreate: boolean; audience: Audience };
+  adding: boolean;
+  setAdding: (on: boolean) => void;
   /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
 }) {
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
-  const [adding, setAdding] = useState(false);
   // The last entry's removal removes the value, which asks first while it has a reveal history (B4-FABLE-4).
   const [asking, setAsking] = useState<((go: boolean) => void) | null>(null);
   useEffect(() => {
@@ -250,26 +271,16 @@ export function OnlyYouPages({
     return new Promise((settle) =>
       setAsking(() => (go: boolean) => {
         setAsking(null);
-        if (go) void values.setValue(field.key, null).then(settle);
+        if (go) {
+          outcomeReplacesControl();
+          void values.setValue(field.key, null).then(settle);
+        }
         else settle(false);
       }),
     );
   };
   const writes = values !== null && state !== null;
-  if (!held && !(writes && adding)) {
-    if (!writes) return null;
-    return (
-      <Button
-        onClick={() => {
-          values.dismiss();
-          setAdding(true);
-        }}
-        aria-describedby={`field-${field.key}-label`}
-      >
-        {valueWords.addValue}
-      </Button>
-    );
-  }
+  if (!held && !(writes && adding)) return null;
   const id = `only-${field.key}`;
   const error = state?.error?.part === field.key ? state.error.words : null;
   // Its own name in each control's label, "Change Location, only you", apart from the page-wide value's beside it.
@@ -308,7 +319,7 @@ export function OnlyYouPages({
 /**
  * Under a field, for a DM (section 5.10): the value only the DMs read,
  * "Only you: Dead", with its control and **Remove** while they write the
- * page, or **Add a value only you see** while it has none.
+ * page, or nothing until its Add opens it (`adding`).
  *
  * `reveal` draws the value's **Reveal…** with **Remove** at the other end
  * of its line. **Remove** asks on its own spot for a value nobody else was
@@ -319,6 +330,8 @@ export function OnlyYouValue({
   page,
   values,
   state,
+  adding,
+  setAdding,
   history = null,
   reveal = null,
 }: {
@@ -326,6 +339,8 @@ export function OnlyYouValue({
   page: Page;
   values: TrueValues | null;
   state: TrueValuesState | null;
+  adding: boolean;
+  setAdding: (on: boolean) => void;
   /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
   reveal?: ((remove: ReactNode) => ReactNode) | null;
@@ -333,9 +348,9 @@ export function OnlyYouValue({
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
-  const [adding, setAdding] = useState(false);
   // A value with a reveal history asks before it is removed, by **Remove** or by emptying its field (B4-FABLE-4).
   const [removing, setRemoving] = useState(false);
+  const remover = useRef<HTMLButtonElement>(null);
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
   const [draft] = useState(() => new FieldDraft(asText(stored)));
   const [text, setShown] = useState(draft.text);
@@ -357,23 +372,11 @@ export function OnlyYouValue({
     return held && stored !== undefined ? <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p> : null;
   }
   const error = state.error?.part === field.key ? state.error.words : null;
-  if (!held && !adding) {
-    return (
-      // Described by its field's label rather than named by it, so the field's own label still names its control alone.
-      <Button
-        onClick={() => {
-          values.dismiss();
-          setAdding(true);
-        }}
-        aria-describedby={`field-${field.key}-label`}
-      >
-        {valueWords.addValue}
-      </Button>
-    );
-  }
+  if (!held && !adding) return null;
   // Each write settles the draft with its outcome, so an older write's read never replaces newer text and a refused
   // text stays to fix (M4C3-ASTRA-10).
   const write = (value: string | number | null) => {
+    if (value === null) outcomeReplacesControl();
     const settle = draft.sent();
     void values.setValue(field.key, value).then(settle);
   };
@@ -385,6 +388,7 @@ export function OnlyYouValue({
   // Cancel keeps the value, and the field shows it again, emptied as it may have been.
   const keep = () => {
     setRemoving(false);
+    remover.current?.focus();
     draft.kept();
     draft.stored(asText(stored));
     setShown(draft.text);
@@ -412,7 +416,7 @@ export function OnlyYouValue({
   const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
   const label = `${valueWords.remove} ${field.label}, ${whom}`;
   const removes = asks ? (
-    <Button kind="remove" sign="trash-2" aria-expanded={removing} aria-label={label} onClick={() => !state.busy && remove()}>
+    <Button ref={remover} kind="remove" sign="trash-2" aria-expanded={removing} aria-label={label} onClick={() => !state.busy && remove()}>
       {valueWords.remove}
     </Button>
   ) : (

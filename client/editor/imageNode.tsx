@@ -2,13 +2,13 @@ import { NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type ReactNodeV
 import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { HoardImage } from "#shared/editor/extensions.ts";
 import { cleanDescription } from "#shared/pages.ts";
+import { Add } from "../components/Add.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { fieldStyle } from "../components/Field.tsx";
-import { Icon } from "../components/Icon.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, space } from "../lib/theme.ts";
 import type { ImageFacts } from "./imageFacts.ts";
 import type { PastedImages } from "./pastedImages.ts";
 
@@ -18,9 +18,9 @@ import type { PastedImages } from "./pastedImages.ts";
  * description, and Hoard's own copies on the clipboard.
  *
  * A writer's tap selects an image and shows its bar, **Description** and
- * **Remove image**, and an image without a description shows writers the
- * chip **Add a description**, while a reader sees the picture alone with
- * its description as `alt`, an empty one read as decorative. An image
+ * **Remove image**, and an image without a description shows writers
+ * **Add a description** under it, while a reader sees the picture alone
+ * with its description as `alt`, an empty one read as decorative. An image
  * added from a file, a paste or a drop asks for its description at once,
  * under it, with a pasted picture's own filled in. A copy holds the
  * image's ID, its campaign and its budget, and no address, so pasted into
@@ -93,12 +93,10 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
         <img className="hoard-image-picture" alt={alt} {...shown} loading="lazy" decoding="async" draggable={false} onError={() => setFailed(true)} />
       )}
       {editable && describing === null && (selected || alt === "") && (
-        <div role="group" aria-label={IMAGE_WORDS.image} style={row}>
+        // An Add's words stand 16 px under the picture, whose own target they keep clear of, selected or not.
+        <div role="group" aria-label={IMAGE_WORDS.image} style={alt === "" ? { ...row, marginTop: gap.line } : row}>
           {alt === "" ? (
-            <button type="button" onClick={() => setDescribing({ focus: true })} style={chip}>
-              <Icon name="pencil" size={16} />
-              {IMAGE_WORDS.addDescription}
-            </button>
+            <Add onClick={() => setDescribing({ focus: true })}>{IMAGE_WORDS.addDescription}</Add>
           ) : (
             <Button onClick={() => setDescribing({ focus: true })}>{IMAGE_WORDS.description}</Button>
           )}
@@ -178,24 +176,6 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
 
 /** The image's bar and its description's actions: a row that wraps under the picture. */
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2), marginTop: space(2) };
-
-/** **Add a description**: a dashed pill, so it reads as a prompt rather than a part of the page. */
-const chip: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: space(1.5),
-  minHeight: touch,
-  padding: `0 ${space(3.5)}px`,
-  border: `1px dashed ${color.controlBorder}`,
-  borderRadius: radius.pill,
-  background: color.surfaceRaised,
-  color: color.text,
-  fontFamily: "inherit",
-  fontSize: font.body14,
-  fontWeight: weight.strong,
-  whiteSpace: "nowrap",
-  cursor: "pointer",
-};
 
 const describe: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.line, marginTop: gap.within, whiteSpace: "normal" };
 
