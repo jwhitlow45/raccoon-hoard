@@ -236,17 +236,26 @@ dialog[data-hoard-sheet="index"]::backdrop {
   }
 }
 
-/* A busy button's spinner (components/Button.tsx), and its words, which
-   make room for it: half of its 14 px and the 6 px between them. */
+/* A busy button's spinner (components/Button.tsx). The drawing turns inside
+   its own square, since a square that turns is wider than it stands and
+   would push at what is around it. */
 @keyframes hoard-spin {
   to {
     transform: rotate(360deg);
   }
 }
 
+[data-hoard-spinner] path {
+  transform-box: view-box;
+  transform-origin: center;
+  animation: hoard-spin 900ms linear infinite;
+}
+
+/* A busy button's words, on their old place until the spinner shows: half
+   of its 14 px and of the 6 px between them. */
 @keyframes hoard-make-room {
-  to {
-    transform: translateX(10px);
+  from {
+    transform: translateX(-10px);
   }
 }
 
@@ -263,7 +272,7 @@ dialog[data-hoard-sheet="index"]::backdrop {
   }
 
   /* The spinner still says that something is on its way, standing still. */
-  [data-hoard-spinner] {
+  [data-hoard-spinner] path {
     animation: none !important;
   }
 }

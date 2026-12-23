@@ -91,16 +91,17 @@ const stacked: CSSProperties = { gridArea: "1 / 1", display: "inline-flex", alig
 const TAKES_LINES: CSSProperties = { maxWidth: "100%", whiteSpace: "normal", paddingBlock: space(1) };
 
 const SIGN = 16;
+/** The spinner of a button without a sign, and its space to the words. */
+const TURNS = 14;
+const BESIDE = 6;
 /** The spinner shows only once a tap has waited this long, so a quick answer never flashes one. globals.css moves the words at the same time. */
 const AFTER = "1ms 300ms both";
 
 /** What turns while a tap is on its way. */
 export function Spinner({ size, style }: { size: number; style?: CSSProperties }) {
   return (
-    <span style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
-      <span data-hoard-spinner="" style={{ display: "inline-flex", animation: "hoard-spin 900ms linear infinite" }}>
-        <Icon name="loader-circle" size={size} />
-      </span>
+    <span data-hoard-spinner="" style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
+      <Icon name="loader-circle" size={size} />
     </span>
   );
 }
@@ -108,11 +109,10 @@ export function Spinner({ size, style }: { size: number; style?: CSSProperties }
 /**
  * A button's sign and words. While busy the spinner takes the sign's place,
  * or stands before the words in the room the button has at its sides
- * anyway, the words moved half its width, so the button stays as wide as it
- * was and nothing beside it moves.
+ * anyway, the words moved by half of what it takes, so the button stays as
+ * wide as it was and nothing beside it moves.
  */
 function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: boolean; children?: ReactNode }) {
-  const spinner = (at: CSSProperties) => <Spinner size={sign === undefined ? 14 : SIGN} style={{ position: "absolute", ...at }} />;
   if (sign !== undefined) {
     return (
       <>
@@ -120,7 +120,7 @@ function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: bo
           <span style={{ display: "inline-flex", ...(busy ? { animation: `hoard-appear ${AFTER} reverse` } : {}) }}>
             <Icon name={sign} size={SIGN} />
           </span>
-          {busy && spinner({ inset: 0 })}
+          {busy && <Spinner size={SIGN} style={{ position: "absolute", inset: 0 }} />}
         </span>
         {children}
       </>
@@ -128,9 +128,9 @@ function Label({ sign, busy, children }: { sign?: IconName | undefined; busy: bo
   }
   if (!busy) return children;
   return (
-    <span style={{ position: "relative", display: "inline-flex", alignItems: "center", animation: `hoard-make-room ${AFTER}` }}>
-      {spinner({ right: "100%", marginRight: 6 })}
-      {children}
+    <span style={{ display: "inline-flex", alignItems: "center", gap: BESIDE, marginInline: -(TURNS + BESIDE) / 2 }}>
+      <Spinner size={TURNS} />
+      <span style={{ animation: `hoard-make-room ${AFTER}` }}>{children}</span>
     </span>
   );
 }
