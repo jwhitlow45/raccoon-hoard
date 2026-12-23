@@ -54,8 +54,8 @@ export function CampaignShell({
   section?: Section | null | "none";
   /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's. */
   crumbs?: readonly string[];
-  /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9). */
-  page?: string;
+  /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9), or null for a page that has yet to load. */
+  page?: string | null;
   /** The index's counts of the pages the reader can read, null until the campaign loads. */
   counts?: PageCounts | null;
   /** Whether the index shows **Trash**, as it does for a DM or Player (docs/design/m3-pages.md, section 5.9). */
@@ -83,8 +83,11 @@ export function CampaignShell({
   const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
   const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} whoKnows={whoKnows} own={preview === null} /> : null;
-  const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && page !== undefined) ? [] : [current.label])] : null;
-  const trail = inCampaign ? [...inCampaign, ...(page === undefined ? [] : [page])] : (crumbs ?? []);
+  const title = page ?? undefined;
+  const inCampaign = campaign && inside ? [campaign.name, ...(current === null || (current.label === "Home" && title !== undefined) ? [] : [current.label])] : null;
+  // A phone's trail starts at a page's section (Header.tsx), so its first crumb would change from the campaign's name to
+  // the section's as the page loads. It shows none until then.
+  const trail = narrow && page === null ? [] : inCampaign ? [...inCampaign, ...(title === undefined ? [] : [title])] : (crumbs ?? []);
 
   return (
     <div style={{ display: "flex", minHeight: "100dvh", background: color.bg, color: color.text }}>

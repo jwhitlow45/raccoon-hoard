@@ -297,7 +297,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   if (hidden) page = null;
   // Until the page says its type, the shell keeps the section it showed before, and a page gone or failed has none.
   const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : at;
-  const crumb = page?.kind === "page" ? (opened === "none" ? undefined : opened?.title) : page?.kind === "new" ? "New page" : undefined;
+  const crumb = page?.kind === "page" ? (opened === "none" ? undefined : (opened?.title ?? null)) : page?.kind === "new" ? "New page" : undefined;
   return (
     <CampaignShell
       account={account}

@@ -326,6 +326,39 @@ describe("a DM's pages, end to end", () => {
   });
 });
 
+describe("the breadcrumb", () => {
+  test("on a phone a page still loading shows none, so its first crumb never changes from the campaign's name to the type (SPACING-OPUS-7)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/people`, dm);
+    try {
+      const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+      const words = async () => ((await crumbs.textContent()) ?? "").replaceAll("\u00a0", " ");
+      const opened = page.getByRole("textbox", { name: "Title" });
+      await crumbs.getByText("People").waitFor();
+      assert.equal(await words(), "Lanterns of Vel / People");
+      // From its list, and then opened by its address.
+      for (const go of [() => page.getByRole("link", { name: /Mira Vell/ }).tap(), () => page.reload()]) {
+        const read = await hold(page, (url) => url.pathname === `/api/campaigns/${campaign.id}/pages/${mira.id}`, "GET", "first");
+        try {
+          await go();
+          await read.sent;
+          await page.getByRole("button", { name: "Menu" }).waitFor();
+          assert.equal(await words(), "", "while the page loads");
+        } finally {
+          read.release();
+        }
+        await opened.waitFor();
+        await crumbs.getByText("Mira Vell").waitFor();
+        assert.equal(await words(), "People / Mira Vell");
+      }
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("audiences", () => {
   test("a Player's page is only theirs: the DM never sees it, and a Viewer reads nothing shared", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
