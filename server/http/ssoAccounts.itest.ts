@@ -665,6 +665,18 @@ describe("two at once", () => {
     assert.deepEqual([await accountsAt(person.email), await linksOf(person.sub), await usesOf("signup_invites", invite.id)], [0, 0, 0]);
   });
 
+  test("a yes that waits for the account its browser was signed in to holds no question, which a sign-in takes after its accounts", { timeout: 20_000 }, async () => {
+    const before = await signedIn();
+    const q = await question();
+    const invite = await signupInvite();
+    const res = await whileHeld(
+      (tx) => tx.query("select 1 from users where id = $1 for update", [before.account]),
+      () => answerTrip(app, q, yes({ invite: invite.token }), { session: before.session }),
+      async (tx) => assert.equal((await tx.query("select 1 from sso_flows where token_hash = $1 for update skip locked", [sha256(q.token)])).rowCount, 1),
+    );
+    assert.equal(code(res), "200");
+  });
+
   test("two yeses to one question make one account, and the other answers sso_expired", { timeout: 30_000 }, async () => {
     for (let round = 0; round < 5; round++) {
       const person = someoneNew();

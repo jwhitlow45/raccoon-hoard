@@ -131,7 +131,6 @@ export function ssoAccounts(deps: AuthDeps) {
         }
         await lockSignupAddress(tx, email);
         if ((await linkedAccount(tx, who)) !== null) throw new LinkChanged();
-        if (!(await useQuestion(tx, question))) throw new HttpError(400, "sso_expired");
         if (from.kind === "signup" && !(await spendInviteUse(tx, from.inviteId))) throw new HttpError(410, "invite_gone");
         const id = await createAccount(tx, { email, displayName: body.displayName, passwordHash: null, confirmed: true });
         let joined = null;
@@ -142,6 +141,8 @@ export function ssoAccounts(deps: AuthDeps) {
         }
         await tx.query("delete from email_tokens where email = $1 and purpose = 'signup'", [email]);
         const session = await sessions.startSession(tx, req, id);
+        // After the lock of the account the browser was signed in to, as signIn() takes them, so two answers to one question never wait for each other.
+        if (!(await useQuestion(tx, question))) throw new HttpError(400, "sso_expired");
         const account = await readAccount(tx, id, deps.email);
         // Both were written in this transaction, under its own locks.
         if (!session || !account) throw new Error("a new account was not there in its own transaction");
