@@ -794,91 +794,118 @@ const READERS_JSON = (i: string) => `(select coalesce(json_agg(json_build_object
                 where m.campaign_id = ${i}.campaign_id and m.account_id = any(${i}.readers))`;
 
 /**
- * Who knows what's statement, apart so the plan test and the probe read
+ * Who knows what's statement, apart so the plan tests and the probe read
  * the same text. `$1` is the campaign, `$2` the member or null for the
  * party, `$3` the cursor's entry or null, and `$4` how many rows to read.
- * `rel` holds each kept change, of a page or one of its items, that let
- * the member read it before it or after it, `had` and `has` saying which,
- * and each entry's dating change is then found by `seq`, the order the
- * changes took the page's lock (OPUS-30). `chg` holds every kept change
- * of the campaign, and `rel` those of them. `stretch` cuts the history of
- * each page that has an item in `rel`, and of each item, at every change:
- * before the first, the member read it as its `had` says, and from each
- * change to the next, as its `has` says, so a departure, which writes no
- * history, ends a stretch only at the next change. A page with no change
- * kept reads as it does now throughout. An item no longer read is listed
- * only when a stretch of its page and one of its own that let them read
- * both overlap (M4C4-ASTRA-06). `dm_pages` reads each DM page once, and
- * `items` holds every page and every item the page holds now. An entry's key is its page's ID, and
- * for an item the page's ID with the item's, which also orders entries
- * that share a time. The cursor's place is found once, in `cur`, and
- * joined, so a later request costs what the first does: a test for it
+ *
+ * Every step is linear in what the campaign holds, whatever the
+ * statistics say (WHO-KNOWS-SLOW, B4-FABLE-16). The read policy on
+ * `reveals` is estimated to keep a two-hundredth of its rows, so with
+ * statistics fresh or lagging the planner takes any set of changes for a
+ * few rows, and a join of two such sets ran as a nested loop over tens of
+ * millions of pairs. So no set of changes or entries meets another in a
+ * join: `hist` reads the campaign's changes in one scan, sorts them once
+ * by page, item and `seq`, the order the changes took the page's lock
+ * (OPUS-30), and folds each item's changes, the page's own among them,
+ * into one row. Reading each page's changes by a lookup of its own was
+ * rejected: with no statistics the planner read every change of the
+ * campaign again for each page. server/pages/whoKnowsPlan.itest.ts bounds
+ * the rows the plan reads. Each item's row holds:
+ *
+ * - `gave`, `took` and `last`: the newest change that let the member read
+ *   the item when the one before did not, the newest that took it away,
+ *   and the newest that let them read it before it or after it, with the
+ *   time and side of the two that can date an entry.
+ * - `lets_at`: the stretches of `seq` in which the item let them read it,
+ *   before its first change as that change found it, and from each change
+ *   to its next as the change left it, so a departure, which writes no
+ *   history, ends a stretch only at the next change.
+ *
+ * `ent` puts each item's row beside the item as it stands, a DM page, a
+ * secret or a value only some read, by a group rather than a join, and
+ * `paged` gives each row its page's state over a window of the page. An
+ * item no longer read is listed only when its page's stretches and its own
+ * overlap (M4C4-ASTRA-06), and a page with no change kept lets them read
+ * it throughout as it does now. An entry's key is its page's ID, and for
+ * an item the page's ID with the item's, which also orders entries that
+ * share a time. The cursor's place is found once, in `cur`, materialized
+ * and joined, so a later request costs what the first does: a test for it
  * inside each row's filter reads `placed` again for every row
  * (hoard-m4-build4's OPUS-1), which server/http/whoKnows.itest.ts fails in
- * the plan. The cursor's own row comes first, then those after it. Titles,
- * audiences, a secret's words and covers are read only for the rows sent
+ * the plan, and so did `cur` inlined into a nested loop, which
+ * server/pages/whoKnowsPlan.itest.ts fails. The cursor's own row comes
+ * first, then those after it. Titles, audiences, a secret's words and
+ * covers are read only for the rows sent, each page and item by its key
  * (docs/design/m4b-covers.md, section 5.2).
  */
-export const WHO_KNOWS_SQL = `with chg as materialized (
-       select r.page_id, r.item, coalesce(r.secret_id::text, r.field_key, '') as ikey, r.seq, r.at, r.from_audience, r.to_audience,
-              ${LETS_READ("r.from_audience", "r.from_readers")} as had,
-              ${LETS_READ("r.to_audience", "r.to_readers")} as has
-         from reveals r
-        where r.campaign_id = $1),
-     rel as materialized (select c.* from chg c where c.had or c.has),
-     kept as (
-       select rel.page_id, rel.item, rel.ikey,
-              max(rel.seq) filter (where rel.has and not rel.had) as gave,
-              max(rel.seq) filter (where rel.had and not rel.has) as took,
-              max(rel.seq) as last
-         from rel group by rel.page_id, rel.item, rel.ikey),
-     dm_pages as materialized (
-       select p.id, p.trashed_at is null and ${LETS_READ("p.audience", "p.readers")} as reads, p.trashed_at is not null as trashed,
-              ${LETS_READ("p.audience", "p.readers")} as lets
-         from pages p
-        where p.campaign_id = $1 and p.owner_id is null),
-     timeline as (
-       select c.page_id, c.item, c.ikey, c.seq, c.had, c.has, row_number() over w as n, lead(c.seq) over w as next
-         from chg c
-        where c.page_id in (select k.page_id from kept k where k.item <> 'page')
-       window w as (partition by c.page_id, c.item, c.ikey order by c.seq)),
-     stretch as materialized (
-       select t.page_id, t.item, t.ikey, 0 as a, t.seq as b, t.had as lets from timeline t where t.n = 1
-       union all
-       select t.page_id, t.item, t.ikey, t.seq, t.next, t.has from timeline t
-       union all
-       select d.id, 'page', '', 0, null, d.lets from dm_pages d
-        where d.id in (select k.page_id from kept k where k.item <> 'page')
-          and not exists (select 1 from chg c where c.page_id = d.id and c.item = 'page')),
-     items as (
-       select d.id as page_id, 'page'::text as item, ''::text as ikey, d.reads, d.trashed from dm_pages d
-       union all
-       select s.page_id, 'secret', s.id::text, d.reads and ${LETS_READ("s.audience", "s.readers")}, d.trashed
-         from page_secrets s join dm_pages d on d.id = s.page_id where s.campaign_id = $1
-       union all
-       select v.page_id, case when v.part = 'title' then 'title' else 'field' end, case when v.part = 'title' then '' else v.part end,
-              d.reads and ${LETS_READ("v.audience", "v.readers")}, d.trashed
-         from page_true_values v join dm_pages d on d.id = v.page_id where v.campaign_id = $1),
-     listed as (
-       select i.page_id, i.item, i.ikey, i.reads, i.trashed, k.gave, k.took, k.last
-         from items i left join kept k on k.page_id = i.page_id and k.item = i.item and k.ikey = i.ikey
-        where i.reads
-           or (k.page_id is not null
-               and (i.item = 'page'
-                    or exists (select 1 from stretch ps join stretch its on its.page_id = ps.page_id
-                                where ps.page_id = i.page_id and ps.item = 'page' and ps.lets
-                                  and its.item = i.item and its.ikey = i.ikey and its.lets
-                                  and greatest(ps.a, its.a) < least(coalesce(ps.b, 2147483647), coalesce(its.b, 2147483647)))))),
+export const WHO_KNOWS_SQL = `with hist as (
+       select w.page_id, w.item collate "default" as item, w.secret_id, w.field_key collate "default" as field_key,
+              max(w.gave) as gave, max(w.seq) filter (where w.had and not w.has) as took, max(w.last) as last,
+              max(w.at) filter (where w.seq = w.gave) as gave_at, max(w.to_audience) filter (where w.seq = w.gave) as gave_via,
+              max(w.at) filter (where w.seq = w.last) as last_at, bool_or(w.had and not w.has) filter (where w.seq = w.last) as last_hidden,
+              max(case when w.had and not w.has then w.from_audience else w.to_audience end) filter (where w.seq = w.last) as last_via,
+              coalesce(range_agg(int4range(w.seq, w.next)) filter (where w.has), '{}'::int4multirange)
+                + case when bool_or(w.had) filter (where w.seq = w.first) then int4multirange(int4range(0, min(w.first))) else '{}'::int4multirange end as lets_at
+         from (select c.*, lead(c.seq) over i as next, min(c.seq) over i as first,
+                      max(c.seq) filter (where c.has and not c.had) over i as gave,
+                      max(c.seq) filter (where c.had or c.has) over i as last
+                 -- A subquery of its own, so each change's sides are worked out once rather than in every use. Its text
+                 -- keys sort byte by byte, since the items need only fall together, and the window and the group then
+                 -- share one sort.
+                 from (select r.page_id, r.item collate "C" as item, r.secret_id, r.field_key collate "C" as field_key, r.seq, r.at, r.from_audience, r.to_audience,
+                              ${LETS_READ("r.from_audience", "r.from_readers")} as had,
+                              ${LETS_READ("r.to_audience", "r.to_readers")} as has
+                         from reveals r
+                        where r.campaign_id = $1
+                       offset 0) c
+               window i as (partition by c.page_id, c.item, c.secret_id, c.field_key order by c.seq rows between unbounded preceding and unbounded following)) w
+        group by w.page_id, w.item, w.secret_id, w.field_key),
+     ent as (
+       select e.page_id, e.item, e.secret_id, e.field_key, bool_or(e.now) as now, bool_or(e.lets) as lets, bool_or(e.live) as live,
+              max(e.gave) as gave, max(e.took) as took, max(e.last) as last, max(e.gave_at) as gave_at, max(e.gave_via) as gave_via,
+              max(e.last_at) as last_at, bool_or(e.last_hidden) as last_hidden, max(e.last_via) as last_via, range_agg(e.lets_at) as lets_at
+         from (select h.page_id, h.item, h.secret_id, h.field_key, false as now, null::boolean as lets, null::boolean as live,
+                      h.gave, h.took, h.last, h.gave_at, h.gave_via, h.last_at, h.last_hidden, h.last_via, h.lets_at
+                 from hist h
+               union all
+               select p.id, 'page', null, null, true, ${LETS_READ("p.audience", "p.readers")}, p.trashed_at is null,
+                      null, null, null, null, null, null, null, null, null
+                 from pages p where p.campaign_id = $1 and p.owner_id is null
+               union all
+               select s.page_id, 'secret', s.id, null, true, ${LETS_READ("s.audience", "s.readers")}, null,
+                      null, null, null, null, null, null, null, null, null
+                 from page_secrets s where s.campaign_id = $1
+               union all
+               select v.page_id, case when v.part = 'title' then 'title' else 'field' end, null, case when v.part = 'title' then null else v.part end,
+                      true, ${LETS_READ("v.audience", "v.readers")}, null,
+                      null, null, null, null, null, null, null, null, null
+                 from page_true_values v where v.campaign_id = $1) e
+        group by e.page_id, e.item, e.secret_id, e.field_key),
+     paged as (
+       select e.*,
+              bool_or(e.now) filter (where e.item = 'page') over g as dm_page,
+              bool_or(e.live and e.lets) filter (where e.item = 'page') over g as page_reads,
+              bool_or(not e.live) filter (where e.item = 'page') over g as page_trashed,
+              range_agg(case when e.lets_at is not null then e.lets_at when e.lets then '{[0,)}'::int4multirange else '{}'::int4multirange end)
+                filter (where e.item = 'page') over g as page_lets_at
+         from ent e
+       window g as (partition by e.page_id)),
+     dated as (
+       select d.*, d.reads and d.gave > coalesce(d.took, 0) as given
+         from (select q.*, case when q.item = 'page' then q.live and q.lets else q.page_reads and q.lets end as reads
+                 from paged q where q.dm_page and q.now) d),
      placed as (
-       select l.page_id, l.item, l.ikey, case when l.item = 'page' then l.page_id::text else l.page_id::text || '/' || l.item || '/' || l.ikey end as entry,
-              l.reads, l.trashed, case when l.reads then 0 else 1 end as part,
-              coalesce(x.at, '-infinity'::timestamptz) as sort_at, x.at,
-              x.had and not x.has as hidden,
-              case when x.had and not x.has then x.from_audience else x.to_audience end as via
-         from listed l
-         left join rel x on x.page_id = l.page_id and x.item = l.item and x.ikey = l.ikey
-              and x.seq = case when l.reads then case when l.gave > coalesce(l.took, 0) then l.gave end else l.last end),
-     cur as (select c.part, c.sort_at, c.entry from placed c where c.entry = $3::text),
+       select l.page_id, l.item, l.secret_id, coalesce(l.secret_id::text, l.field_key, '') as ikey,
+              case when l.item = 'page' then l.page_id::text else l.page_id::text || '/' || l.item || '/' || coalesce(l.secret_id::text, l.field_key, '') end as entry,
+              l.reads, l.page_trashed as trashed, case when l.reads then 0 else 1 end as part,
+              coalesce(case when l.reads then case when l.given then l.gave_at end else l.last_at end, '-infinity'::timestamptz) as sort_at,
+              case when l.reads then case when l.given then l.gave_at end else l.last_at end as at,
+              case when l.reads then case when l.given then false end else l.last_hidden end as hidden,
+              case when l.reads then case when l.given then l.gave_via end else l.last_via end as via
+         from dated l
+        where l.reads or (l.last is not null and (l.item = 'page' or l.page_lets_at && l.lets_at))),
+     -- Materialized, so the join below reads its one row again for each row rather than searching placed again.
+     cur as materialized (select c.part, c.sort_at, c.entry from placed c where c.entry = $3::text),
      shown as (
        select s.* from placed s left join cur c on true
         where $3::text is null
@@ -889,10 +916,15 @@ select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, 
        case when si.id is not null then json_build_object('kind', si.audience, 'readers', ${READERS_JSON("si")})
             when vi.id is not null then json_build_object('kind', vi.audience, 'readers', ${READERS_JSON("vi")}) end as item_audience,
        si.body as secret_body, ${COVER_COLUMNS}
-  from shown s join pages p on p.campaign_id = $1 and p.id = s.page_id
-  left join page_secrets si on s.item = 'secret' and si.campaign_id = $1 and si.page_id = s.page_id and si.id::text = s.ikey
-  left join page_true_values vi on s.item in ('title', 'field') and vi.campaign_id = $1 and vi.page_id = s.page_id
-        and vi.part = case when s.item = 'title' then 'title' else s.ikey end
+  from shown s
+  -- Each row's page and item by its key, one lookup for each row sent. The offset keeps each a lookup: a join planned on
+  -- the policies' estimate read the campaign's pages again for every row.
+  cross join lateral (select p.* from pages p where p.campaign_id = $1 and p.id = s.page_id offset 0) p
+  left join lateral (select si.* from page_secrets si where s.item = 'secret' and si.campaign_id = $1 and si.page_id = s.page_id and si.id = s.secret_id offset 0) si on true
+  left join lateral (select vi.* from page_true_values vi
+                      where s.item in ('title', 'field') and vi.campaign_id = $1 and vi.page_id = s.page_id
+                        and vi.part = case when s.item = 'title' then 'title' else s.ikey end
+                     offset 0) vi on true
   ${COVER("p")}
  order by s.part, s.sort_at desc, s.entry`;
 
