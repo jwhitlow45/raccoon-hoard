@@ -7,7 +7,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
-import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -48,6 +48,7 @@ const settings = (env: Record<string, string> = {}): Record<string, string> => (
   OIDC_CLIENT_ID: provider.clientId,
   OIDC_CLIENT_SECRET: provider.clientSecret ?? "",
   OIDC_PROVIDER_NAME: "Example ID",
+  TRUST_CF_CONNECTING_IP: "1",
   ...env,
 });
 
@@ -71,7 +72,7 @@ function served(name: string, env: Record<string, string>, tests: () => void): v
     before(async () => {
       server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: settings(env) });
     });
-    // Once the server has run the schema, and before each test, since a fast run's sign-ins from this one address could pass 10 in 10 seconds.
+    // Once the server has run the schema, and before each test, for the requests a test makes itself, from this one address.
     beforeEach(clearLoopbackLimits);
     after(() => server?.stop());
     tests();
@@ -90,9 +91,10 @@ function person(over: Partial<Person> = {}): Who {
   return { ...next, label: next.preferred_username ?? next.name ?? next.sub };
 }
 
-/** Runs `use` on a page of its own, and closes it whatever happens. */
-async function on(size: Size, at: string, account: Pick<TestAccount, "cookie"> | undefined, use: (page: Page, context: BrowserContext) => Promise<void>): Promise<void> {
-  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+/** Runs `use` on a page of its own, and closes it whatever happens. Each has a client address of its own, since the pages of a minute together pass one address's 120 requests. */
+async function on(size: Size, at: string, account: Pick<TestAccount, "cookie"> | undefined, use: (page: Page, context: BrowserContext, ip: string) => Promise<void>): Promise<void> {
+  const ip = visitorIp();
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone, extraHTTPHeaders: { "cf-connecting-ip": ip } });
   try {
     if (account) await useSession(context, server, account);
     const page = await context.newPage();
@@ -101,7 +103,7 @@ async function on(size: Size, at: string, account: Pick<TestAccount, "cookie"> |
     consoles.push(watch);
     await page.goto(server.origin + at);
     await page.locator("section, header").first().waitFor();
-    await use(page, context);
+    await use(page, context, ip);
   } finally {
     await context.close();
   }
@@ -470,7 +472,7 @@ served("with passwords on", {}, () => {
   });
 
   test("a return the provider got wrong says so, and one the server never answered, or a limit refused, is sent again", async () => {
-    await on(PHONE, "/signin", undefined, async (page, context) => {
+    await on(PHONE, "/signin", undefined, async (page, context, ip) => {
       person();
       provider.lies = { returned: { iss: "https://elsewhere.example.com" } };
       await button(page, "Sign in with Example ID").tap();
@@ -482,12 +484,12 @@ served("with passwords on", {}, () => {
       await atProvider(page);
       await said(page, "Can't reach the server. Check your connection and try again.");
       await context.unroute("**/api/sso/finish");
-      // The browser's own address, by IPv4 or IPv6, has made its 10 finishes in 10 seconds.
-      const spent = ["127.0.0.1", "0:0:0:0::/64"].map((ip) => `sso:finish:burst:ip:${ip}`);
-      await db.query("insert into rate_events (key, at) select key, now() + interval '1 hour' from unnest($1::text[]) key, generate_series(1, 10)", [spent]);
+      // The browser's own address has made its 10 finishes in 10 seconds.
+      const spent = `sso:finish:burst:ip:${ip}`;
+      await db.query("insert into rate_events (key, at) select $1, now() + interval '1 hour' from generate_series(1, 10)", [spent]);
       await button(page, "Try again").tap();
       await page.getByText("Too many tries from your network. Try again in ").waitFor();
-      await db.query("delete from rate_events where key = any($1)", [spent]);
+      await db.query("delete from rate_events where key = $1", [spent]);
       await button(page, "Try again").tap();
       await said(page, `No account here is linked to ${who.label}.`);
     });
@@ -573,6 +575,8 @@ served("with accounts for anyone the provider knows", { OIDC_AUTO_CREATE: "true"
   test("Sign up offers the provider without an invite, and a new person makes an account", async () => {
     const who = person();
     await on(DESK, "/signup", undefined, async (page) => {
+      await button(page, "Sign in with Example ID").waitFor();
+      assert.deepEqual([await page.getByRole("textbox").count(), await page.getByText("or with a password").count()], [0, 0], "a password still needs an invite");
       await layoutOk(page, DESK, "sign-up-anyone");
       await button(page, "Sign in with Example ID").click();
       await atProvider(page);
