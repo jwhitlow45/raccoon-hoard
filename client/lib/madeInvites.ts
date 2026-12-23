@@ -1,5 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { CampaignInvite, MadeInvite } from "#shared/campaigns.ts";
+import { useUnsaved } from "../live/reload.ts";
+import { LIVE_WORDS } from "./liveWords.ts";
 import { sessionGeneration } from "./session.ts";
 
 /**
@@ -145,4 +147,16 @@ export function useMadeInvites(campaignId: string): ShownInvites {
   const end = nextEnd(was, now);
   useEffect(() => (end === null ? undefined : atMoment(end + 1, () => rerender((n) => n + 1))), [end]);
   return shownInvites(was, now);
+}
+
+/**
+ * Counts what of the campaign's invites a screen shows, by `shows`, in
+ * **Reload**'s check, with a sentence of its own, since a reload drops its
+ * link and code and the server can't show them again (M5A1-ASTRA-16,
+ * H-M5A1-07). It is registered as the screen mounts and reads what the tab
+ * holds at each check, so an invite whose answer lands while a press
+ * waits counts from that moment.
+ */
+export function useInvitesOnScreen(campaignId: string, shows: (shown: ShownInvites) => boolean): void {
+  useUnsaved({ unsaved: () => shows(shownInvites(current(campaignId), Date.now())), note: LIVE_WORDS.inviteShown });
 }

@@ -11,12 +11,13 @@ import { InviteLink } from "../components/InviteLink.tsx";
 import { MemberList, type InvitesState } from "../components/MemberList.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
+import { useUnsaved } from "../live/reload.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeWords, roleHint } from "../lib/inviteWords.ts";
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
-import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
+import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useInvitesOnScreen, useMadeInvites } from "../lib/madeInvites.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
@@ -70,6 +71,8 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
     loadInvites();
   }, [loadInvites]);
   useEffect(() => onShown(document, () => loadRef.current()), []);
+  // The panel's new invite while it can be made, and each row's new code.
+  useInvitesOnScreen(campaign.id, (shown) => dm && ((!campaign.archived && shown.made !== null) || shown.codes.size > 0));
 
   return (
     <PageColumn narrow={narrow} width="form">
@@ -116,6 +119,8 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
   const email = session.status === "ready" && session.config.email;
   const { made: held, code } = useMadeInvites(campaign.id);
   const [role, setRole] = useState<Role>("player");
+  // The role is chosen by buttons, which the field check can't read, and is sent only by **Make invite** (M5A1-ASTRA-15, H-M5A1-05).
+  useUnsaved({ unsaved: () => role !== "player" });
   const [uses, setUses] = useState(String(INVITE_USES.default));
   const [days, setDays] = useState<number>(INVITE_DAYS.default);
   const [busy, setBusy] = useState(false);

@@ -22,6 +22,8 @@ export const LIVE_WORDS = {
   unreachable: "Can't reach Hoard right now. Try again in a moment.",
   /** **Reload** pressed while something on the page may not be saved yet, with **Keep editing** and **Reload**. */
   unsaved: "Some changes on this page may not be saved yet. Reload anyway?",
+  /** Before the question's other words while Members or Day one shows an invite's link or code, which the server keeps only as hashes. */
+  inviteShown: "The invite on this page can't be shown again after a reload. Copy it first.",
   /** The question's end when only such a sentence asks it. */
   reloadAnyway: "Reload anyway?",
 } as const;

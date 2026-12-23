@@ -4,7 +4,7 @@ import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts"
 import { makeInvite } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, createdWords } from "../lib/campaignWords.ts";
 import { codeLine, INVITE_WORDS, inviteLinkLabel, inviteRefusal } from "../lib/inviteWords.ts";
-import { rememberMadeInvite, useMadeInvites } from "../lib/madeInvites.ts";
+import { rememberMadeInvite, useInvitesOnScreen, useMadeInvites } from "../lib/madeInvites.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { makePage } from "../lib/newPage.ts";
@@ -117,6 +117,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
   // Day one shows the tab's last invite only when it is the kind Day one makes.
   const shown = held.made?.invite.role === "player" ? held.made : null;
   const [session] = useState(screenSession);
+  useInvitesOnScreen(campaign.id, (now) => now.made?.invite.role === "player");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);

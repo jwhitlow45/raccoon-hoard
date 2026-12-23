@@ -21,11 +21,12 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * with **Reload**, and a new version's `4005`, after which the page goes
  * on saving and never reloads by itself. Then **Reload**: in a preview,
  * with nothing open, right after a keystroke, with a save that can't land,
- * a changed form field or a refused title, a dialog opened while it runs,
- * while Hoard can't be reached, with its question closed while the index
- * is asked again, and with a reload that never finishes. Then the question
- * after tries that never opened: no preview's header, even while the tab
- * previews, and the banner naming whose cap refuses the tab's sockets.
+ * a changed form field or a refused title, an invite on screen or its role
+ * chosen, a dialog opened while it runs, while Hoard can't be reached, with
+ * its question closed while the index is asked again, and with a reload
+ * that never finishes. Then the question after tries that never opened: no
+ * preview's header, even while the tab previews, and the banner naming
+ * whose cap refuses the tab's sockets.
  */
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
@@ -445,6 +446,52 @@ describe("Reload after a new version's 4005", () => {
 });
 
 describe("Reload's question and the reload itself", () => {
+  test("an invite on Day one asks with its own sentence, and Members adds it to the changes, its role choice among them", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const stand = standIn(() => ({ welcome: true }));
+    const { context, page } = await open(PHONE, dm, stand.route);
+    try {
+      await go(page, `/c/${campaign.id}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.getByRole("button", { name: "Make invite link" }).tap();
+      await page.getByRole("button", { name: "Copy link" }).waitFor();
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByRole("button", { name: "Reload" }).tap();
+      const invited = page.getByRole("dialog", { name: `${LIVE_WORDS.inviteShown} ${LIVE_WORDS.reloadAnyway}`, exact: true });
+      await invited.waitFor({ timeout: 10_000 });
+      await layoutOk(page, PHONE, "reload-invite");
+      await invited.getByRole("button", { name: "Keep editing" }).tap();
+      await invited.waitFor({ state: "detached" });
+      assert.equal(stand.hellos(), 1, "no reload");
+    } finally {
+      await context.close();
+    }
+
+    const members = await open(LAPTOP, dm, stand.route);
+    try {
+      await go(members.page, `/c/${campaign.id}/members`);
+      await waitFor("the Members page's socket", () => stand.hellos() >= 2);
+      // The role alone, chosen by a button no field check reads.
+      await members.page.getByRole("group", { name: "Join as" }).getByRole("button", { name: "DM", exact: true }).click();
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(members.page).getByRole("button", { name: "Reload" }).click();
+      const changed = members.page.getByRole("dialog", { name: LIVE_WORDS.unsaved, exact: true });
+      await changed.waitFor({ timeout: 10_000 });
+      await changed.getByRole("button", { name: "Keep editing" }).click();
+      await changed.waitFor({ state: "detached" });
+      await members.page.getByRole("button", { name: "Make invite" }).click();
+      await members.page.getByLabel("Invite link", { exact: true }).waitFor();
+      await banner(members.page).getByRole("button", { name: "Reload" }).click();
+      const both = members.page.getByRole("dialog", { name: `${LIVE_WORDS.inviteShown} ${LIVE_WORDS.unsaved}`, exact: true });
+      await both.waitFor({ timeout: 10_000 });
+      await layoutOk(members.page, LAPTOP, "reload-invite-and-changes");
+      assert.equal(stand.hellos(), 2);
+    } finally {
+      await members.context.close();
+    }
+  });
+
   test("a dialog opened while a press runs counts at the check, so the press asks", async () => {
     const { context, page, stand, campaign, made } = await updatingPage(PHONE);
     try {
