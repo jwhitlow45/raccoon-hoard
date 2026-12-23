@@ -266,6 +266,20 @@ test("an Other name left typed in its field counts as not stored, whether its ow
   assert.equal(await s.settle(), true);
 });
 
+test("a Change type on its way counts for Reload's question with no field typed, and stops counting once refused, since the screen shows the server's type again (H-M5A1-04)", async () => {
+  const retypes: Array<(error: unknown) => void> = [];
+  const { store: s } = store({ retype: () => new Promise((_resolve, reject) => retypes.push(reject)) });
+  await tick();
+  assert.equal(s.unsaved(), false);
+  const retyped = s.changeType("lore");
+  await tick();
+  assert.equal(retypes.length, 1, "the write is out");
+  assert.equal(s.unsaved(), true, "out, though every field is stored");
+  retypes[0]?.(new ApiError(409, "page_limit", null, { max: 100, cap: "campaign" }));
+  assert.equal(await retyped, false);
+  assert.equal(s.unsaved(), false);
+});
+
 test("a Change type the free-disk floor stops says the type isn't changed, as the floor's other refusals word it", async () => {
   const { store: s } = store({ retype: () => Promise.reject(new ApiError(507, "storage_full", null)) });
   await tick();

@@ -13,7 +13,7 @@ import { EDITOR_WORDS, keptFieldWords } from "./editorWords.ts";
 import { followProps, Replay } from "./copyProps.ts";
 import { DeviceStore, EPOCH_KEY, MAX_KEPT, parseRecord, type CopyDrafts, type CopyProps, type Guard, type KeptField } from "./deviceStore.ts";
 import { heldNameOf, namesLocked, namesOf, otherNamesOf, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
-import { carryHeldName, closeStore, heldNameWaiting, PageStore } from "./pageStore.ts";
+import { carryHeldName, closedUnsaved, closeStore, heldNameWaiting, PageStore } from "./pageStore.ts";
 import type { Typed } from "./typedEdits.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 import { signOutDevice } from "./signOut.ts";
@@ -1931,9 +1931,11 @@ test("a page closed while idle with a held name stops hearing this tab's epoch, 
     closeStore(key, m.store);
     assert.equal(m.store.snapshot().ended, true, "closed with nothing to send");
     assert.equal(counted.active(), 0, "back to none");
+    assert.equal(closedUnsaved(), true, "the name waiting for the page's next screen counts for Reload's question (H-M5A1-04)");
     const next = new Model();
     carryHeldName(key, next.store);
     assert.equal(next.store.snapshot().nameDraft?.value, "Ash", "carried to the next screen");
+    assert.equal(closedUnsaved(), false, "carried, it is the next screen's to count");
   } finally {
     counted.restore();
   }
