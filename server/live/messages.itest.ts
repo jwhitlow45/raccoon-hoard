@@ -329,10 +329,38 @@ describe("the heartbeat and shutdown", () => {
     } finally {
       clearInterval(pongs);
     }
+    // The heartbeat chose it, with no code, long before the pongs' own bytes could pass the bound.
+    await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
+    const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
+    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: null });
+    assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account));
+  });
+
+  test("an echo of the server's ping sent again and again comes off the received bytes once a ping, so its copies still count", async () => {
+    const { campaign, dm } = await member();
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${livePath(campaign)}`, { headers: { cookie: dm.cookie, origin: ORIGIN, "cf-connecting-ip": freshIp() }, autoPong: false });
+    ws.on("error", () => undefined);
+    // 40 copies of each echo, the first of which keeps the socket, are 39 counted a ping, past RECEIVED_BYTES within about 15 pings.
+    ws.on("ping", (data: Buffer) => {
+      for (let i = 0; i < 40; i++) ws.pong(data);
+    });
+    await new Promise((resolve) => ws.once("open", resolve));
+    ws.send(JSON.stringify({ t: "hello", v: 1, session: dm.id, tab: randomUUID() }));
+    const code = await Promise.race([
+      new Promise<number>((resolve) => ws.once("close", (c) => resolve(c))),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), PING_TEST_MS * 60)),
+    ]);
+    ws.terminate();
+    assert.equal(code, 1006, "cut for the copies' bytes");
+    await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
+    const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
+    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: CLOSE.tooBig });
+    assert.ok(log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account));
   });
 
   test("a tab that only answers the server's pings, for more pings than 8 KiB of pongs, is never cut for their bytes", async () => {
-    const fast = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { pingMs: 5 } });
+    // Every 25 ms, since a busy machine missed an answer to pings every 5 ms now and then, and the heartbeat cut the socket for it.
+    const fast = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { pingMs: 25 } });
     await fast.listen({ port: 0, host: "127.0.0.1" });
     try {
       const { campaign, dm } = await member();
@@ -342,7 +370,8 @@ describe("the heartbeat and shutdown", () => {
       s.ws.on("ping", () => pings++);
       // Each echo is 14 bytes on the wire, so 8 KiB of them is 586.
       await until("700 pings answered", () => pings >= 700 || s.ws.readyState !== WebSocket.OPEN, 60_000);
-      assert.equal(s.ws.readyState, WebSocket.OPEN);
+      const lines = () => log.entries().filter((e) => e.accountId === dm.account && e.msg !== "socket opened").map((e) => `${e.msg} ${e.closedWith ?? ""}`);
+      assert.equal(s.ws.readyState, WebSocket.OPEN, `after ${pings} pings: ${lines().join(", ")}`);
       assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account));
       s.ws.close();
     } finally {
