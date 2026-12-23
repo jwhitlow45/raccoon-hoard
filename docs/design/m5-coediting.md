@@ -752,18 +752,18 @@ The probe scripts and their output are kept outside the repository.
 | A08: updates checked against their schemas and limits before anything is kept | Section 5.5 |
 | CWE-400: bounded updates, socket caps, outbound budgets | Section 7 |
 | Sessions: closing sockets when a session ends | Section 5.9, D-261222-14 |
-| The X-card's tap over the socket | Milestone 7 |
+| The X-card's tap over the socket | v1 (mvp.md section 16) |
 
 ## Appendix I. Hooks for later milestones
 
 | Later work | Where it hooks in |
 | --- | --- |
 | Players (milestone 6) | Party pages give Players edit mode through W, and milestone 6 designs what that changes. Mode becomes per document, since a Player writes the body and no secret. A room loads under its opener's scope and may meet a Player first. A store runs as the newest writer, who may be a Player. The corrections read under the editor's scope, so a Player's mention of a page only DMs read is refused for them alone. The merge-loss guard's `seen` must cover a Player's edits next to a DM's secret, and `rev`, `actionRev`, `storedSv`, per-document `stored` and the documents' `secret_rev`, which reach only writers who read every document of a DM page today, must not tell a Player writer when a secret action happened or when a secret was stored. Client IDs become an attack surface, since one writer's delete set can name items another writer has yet to make, which the check's refusal of waiting deletions starts to bound. A Player's cursor then reaches the page's other co-editors, and a DM's cursor reaches Players only if milestone 6 decides it can without telling where a secret sits (D-261222-122). **New for you** lists `revealed`'s events from `reveals`. **Recent changes** and titles, fields and true values changing live come from a change feed of per-viewer events, which the member class of `deliver()` can carry (D-261222-125) |
-| Sessions (milestone 7) | The live log's entries reach their audiences through `deliver()`, and the X-card's tap travels over the socket, writing no row and no log line. **Open beside** opens a second page on the same socket, within its 4 |
+| Sessions (milestone 7) | The live log's entries reach their audiences through `deliver()`. **Open beside** opens a second page on the same socket, within its 4 |
 | Search (milestone 8) | Indexes the stored JSON each store writes |
 | Export (milestone 10) | Exports the stored JSON, never states |
 | Later: the desktop app | Holds the member's documents and sends its edits over the same socket and checks, as a device copy does |
-| v1 | Version history per audience as snapshots of stored JSON, push notices from `revealed`'s events |
+| v1 | Version history per audience as snapshots of stored JSON, push notices from `revealed`'s events, and the X-card's tap, which travels over the socket while a session runs, writing no row and no log line |
 
 ## Appendix J. Loads, builds and histories
 

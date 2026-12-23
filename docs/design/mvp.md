@@ -258,7 +258,7 @@ Tiers:
   - One field, and Enter adds the entry, stamped with the session's clock.
   - `@` links a page or creates a stub, as in the editor.
   - An audience switch fixed to the field reads **Party** or **DM only**. When DM only, the field's border turns amber, the placeholder says "Log a note only you will see", and a line below says "Stays with you. Never goes in the recap".
-  - Quick chips under the field: **DM only**, **Loot**, **New person** and **Name idea**.
+  - Quick chips under the field: **Loot**, **New person** and **Name idea**. **DM only** is the switch above, not a chip (ux-pass.md).
   - Entries typed while the connection is down stay on the phone and are sent in order, with their times, when it returns.
   - An entry can be edited, given another time or deleted afterwards.
 - **Spare names for improvised characters**: a list the DM keeps for the campaign. **Name idea** puts the next name in the log entry, and using it creates a stub Person and crosses the name off.

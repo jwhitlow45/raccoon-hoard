@@ -521,7 +521,7 @@ look great." The canvas's second page, "Den look, Atlas layout", draws it:
 - **Session pages** use the same pattern: a lane of played, current and
   planned sessions, then Plan, Log, Reveal and Recap tabs, and a side panel
   with who is at the table, the campaign's lines and veils, open threads and
-  Complete session.
+  End session.
 - **Phones** get the tabs too. The DM's live session has Log, Plan, Reveal
   and People, with quick chips (DM only, Loot, New person, Name idea) under
   the log field. A player's home opens on what is new for them, the last
