@@ -248,7 +248,7 @@ describe("who may make one", () => {
   }
 
   test("an address the provider does not call verified makes no account, and the finish says so by leaving it out", async () => {
-    for (const change of [{ email_verified: false }, { email_verified: "true" }, { email: "not an address" }] as Partial<OidcProvider["person"]>[]) {
+    for (const change of [{ email_verified: false }, { email_verified: "yes" }, { email: "not an address" }] as Partial<OidcProvider["person"]>[]) {
       const person = someoneNew(change);
       const q = await question();
       assert.equal(q.ask.email, null, JSON.stringify(change));
@@ -258,13 +258,15 @@ describe("who may make one", () => {
     }
   });
 
+  // A campaign takes 2 members at the least a server may allow, so the full one has a player beside its maker.
   test("an ended invite, a full campaign, another campaign's invite and a spent budget make nothing, and the question waits for another try", async () => {
     const person = someoneNew();
     const q = await question();
     const [ended, other, full] = [await campaignWithInvite({ ended: "revoked" }), await campaignWithInvite(), await campaignWithInvite()];
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [full.campaign, await insertAccount(owner)]);
     const revoked = await signupInvite();
     await owner.query("update signup_invites set revoked_at = now() where id = $1", [revoked.id]);
-    const small = await buildApp({ config: configOf({ email: false, autoCreate: false }, { MEMBERS_PER_CAMPAIGN: "1" }), pool, log, dist: null, hasher });
+    const small = await buildApp({ config: configOf({ email: false, autoCreate: false }, { MEMBERS_PER_CAMPAIGN: "2" }), pool, log, dist: null, hasher });
     const ip = freshIp();
     await fill(limitKey.redeemIp(ip), REDEEM_IP.limit);
     try {

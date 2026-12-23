@@ -216,11 +216,11 @@ describe("a fresh sign-in", () => {
 describe("endpoints at other hosts", () => {
   test("names every host the way would not ask at once, before it asks any, and never the page's own", async () => {
     const r = rig((p) => {
-      for (const host of ["token.example.com", "keys.example.com", "pages.example.com"]) p.refused.add(host);
-      const userinfo_endpoint = "https://keys.example.com/userinfo";
+      for (const host of ["token.example.com", "keys.example.com", "people.example.com", "pages.example.com"]) p.refused.add(host);
+      const userinfo_endpoint = "https://people.example.com/userinfo";
       p.lies = { discovery: { authorization_endpoint: "https://pages.example.com/authorize", token_endpoint: "https://token.example.com/token", jwks_uri: "https://keys.example.com/jwks", userinfo_endpoint } };
     });
-    await assert.rejects(r.client.authorizationUrl(SECRETS), (err: unknown) => err instanceof OidcRefused && err.reason === "endpoint_refused" && err.hosts.join() === "token.example.com,keys.example.com");
+    await assert.rejects(r.client.authorizationUrl(SECRETS), (err: unknown) => err instanceof OidcRefused && err.reason === "endpoint_refused" && err.hosts.join() === "token.example.com,keys.example.com,people.example.com");
     r.provider.refused.clear();
     r.provider.refused.add("pages.example.com");
     assert.equal(new URL(await r.client.authorizationUrl(SECRETS)).host, "pages.example.com");
