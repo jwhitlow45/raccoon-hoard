@@ -1,10 +1,11 @@
 # Every check on pushes to main or ci/ branches, on pull requests to main,
 # and by hand: the typecheck, the unit tests, the integration tests on
 # Postgres in two shards, the client build, the browser tests on the build,
-# a build of the production image, and a secret scan of the whole history.
-# The CI passed job fails unless every other job passed. A ruleset on main
-# will require it once the repository is public, since GitHub refuses
-# rulesets on a private repository on the Free plan.
+# those of the interface size once more in WebKit, a build of the
+# production image, and a secret scan of the whole history. The CI passed
+# job fails unless every other job passed. A ruleset on main will require it
+# once the repository is public, since GitHub refuses rulesets on a private
+# repository on the Free plan.
 #
 # Modeled on raccoon-vtt's .github/workflows/ci.yml at commit d2768be0, with
 # the same pinned actions, Node and Chrome for Testing build.
@@ -41,6 +42,14 @@ env:
   # https://storage.googleapis.com/chrome-for-testing-public/<version>/).
   CHROME_VERSION: 158.0.8127.36
   CHROME_LINUX64_SHA256: dba9cc838e1ce269c33ea68170881127bd15d078fc3ca5891c90802819a4d7c7
+  # The browser the webkit job runs: Playwright's build of WebKit, by the
+  # revision that the installed playwright-core expects (its browsers.json),
+  # from Playwright's own store and checked against this checksum. A new
+  # playwright-core moves both (scripts/workflows.test.ts): the checksum is
+  # the sha256 of webkit-ubuntu-24.04.zip under
+  # https://cdn.playwright.dev/builds/webkit/<revision>/.
+  WEBKIT_REVISION: 2388
+  WEBKIT_UBUNTU_2404_SHA256: 4375ca56620d92f4bc8710b6f0cddc8afd2f50c4cca616a50355d63d715c7803
   # The secret scanner: gitleaks from its GitHub release, checked against
   # the sha256 its release lists for this file. To move to a new version,
   # change both, from gitleaks_<version>_checksums.txt.
@@ -230,6 +239,68 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+  # The interface size and the easy-read font once more in WebKit, the
+  # engine of Safari and of every iPhone browser, whose rectangles under a
+  # zoom changed in Safari 26.4 (docs/design/m6-players.md, section 5.12). A
+  # job of its own, so it adds nothing to the e2e job's time.
+  webkit:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      # The same database as the integration job's.
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_USER: hoard
+          POSTGRES_PASSWORD: hoard
+          POSTGRES_DB: hoard
+        ports:
+          - 5436:5432
+        options: >-
+          --health-cmd "pg_isready -U hoard -d hoard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://hoard:hoard@localhost:5436/hoard
+      E2E_SCREENSHOT_DIR: test-results/e2e-screenshots
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: WebKit
+        run: |
+          zip=webkit-ubuntu-24.04.zip
+          curl -fsSL --retry 3 --max-time 300 -o "$RUNNER_TEMP/$zip" "https://cdn.playwright.dev/builds/webkit/$WEBKIT_REVISION/$zip"
+          echo "$WEBKIT_UBUNTU_2404_SHA256  $RUNNER_TEMP/$zip" | sha256sum -c --quiet -
+          unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/webkit"
+          echo "E2E_WEBKIT_PATH=$RUNNER_TEMP/webkit/pw_run.sh" >> "$GITHUB_ENV"
+      # The system libraries this build links to, from Ubuntu's own archive.
+      - name: WebKit's libraries
+        run: pnpm exec playwright-core install-deps webkit
+      - name: Browser tests
+        run: node --test --test-timeout=300000 --test-force-exit e2e/look.e2e.ts
+      - name: Keep the screenshots
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webkit-screenshots
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 3
+
   # The production image from the Dockerfile, for linux/amd64, loaded into
   # the runner's Docker and pushed nowhere. As raccoon-vtt's image.yml does,
   # it dates the image and every file the build wrote at the commit's time
@@ -282,7 +353,7 @@ jobs:
   # unless each job passed.
   ci-passed:
     name: CI passed
-    needs: [typecheck, unit, integration, build, e2e, image, secret-scan]
+    needs: [typecheck, unit, integration, build, e2e, webkit, image, secret-scan]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

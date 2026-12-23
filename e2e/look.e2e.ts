@@ -1,0 +1,444 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
+import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
+
+/**
+ * The account's interface size and easy-read font in the browser
+ * (docs/design/m6-players.md, section 5.12 and section 12's Look row):
+ * every screen and what opens over it laid out at every size in both fonts,
+ * the choice made on the Account page and kept, the device's copy before
+ * the account answers and on the signed-out screens, the fallback of a
+ * browser that cannot zoom, and the caret, a selection and the menus at the
+ * cursor at 85% and at 130%.
+ *
+ * It runs in Chrome beside the other suites, and once more in WebKit, the
+ * engine of Safari and of every iPhone browser, in CI's webkit job, which
+ * names it with E2E_WEBKIT_PATH.
+ */
+
+type Size = { width: number; height: number; phone: boolean; scales: readonly Look["scale"][] };
+const SIZES: readonly Size[] = [
+  { width: 320, height: 640, phone: true, scales: [85, 100, 130] },
+  { width: 360, height: 740, phone: true, scales: [85, 100, 130] },
+  { width: 390, height: 844, phone: true, scales: [85, 100, 130] },
+  { width: 768, height: 1024, phone: false, scales: [100, 130] },
+  { width: 1280, height: 800, phone: false, scales: [100, 130] },
+  // A phone held sideways, 300 px tall at 130%. Its index stands at the side, as a laptop's does.
+  { width: 844, height: 390, phone: false, scales: [130] },
+];
+const PHONE = SIZES[2]!;
+const LAPTOP = SIZES[4]!;
+const LARGE: Look = { scale: 130, easyFont: false };
+const LARGE_EASY: Look = { scale: 130, easyFont: true };
+
+const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
+let server: Server;
+let db: pg.Pool;
+let browser: Browser;
+let world: LookWorld;
+const consoles: ConsoleWatch[] = [];
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  db = new pg.Pool({ connectionString: DATABASE_URL });
+  await clearLoopbackLimits();
+  world = await lookWorld(server, db);
+  browser = await launchBrowser();
+});
+
+after(async () => {
+  await browser?.close();
+  await db?.end();
+  await server?.stop();
+});
+
+async function openContext(size: Pick<Size, "width" | "height" | "phone">): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  const page = await context.newPage();
+  const watch = new ConsoleWatch();
+  watch.attach(page);
+  consoles.push(watch);
+  return { context, page };
+}
+
+/** What the page draws its app at, as CSS has it. */
+function drawnLook(page: Page): Promise<{ zoom: string; scale: string; font: string }> {
+  return page.evaluate(() => {
+    const w = globalThis as unknown as { document: { getElementById(id: string): unknown; body: unknown }; getComputedStyle(el: unknown): { zoom: string; fontFamily: string; getPropertyValue(name: string): string } };
+    const root = w.getComputedStyle(w.document.getElementById("root"));
+    return { zoom: root.zoom, scale: root.getPropertyValue("--hoard-ui"), font: w.getComputedStyle(w.document.body).fontFamily.split(",")[0]!.replaceAll('"', "") };
+  });
+}
+
+const INTER = "Inter";
+const EASY = "Atkinson Hyperlegible Next";
+const drawnAt = (percent: number, font: string) => ({ zoom: String(percent / 100), scale: percent === 100 ? "" : String(percent / 100), font });
+
+async function storedLook(account: TestAccount): Promise<Look> {
+  const { rows } = await db.query<Look>('select ui_scale as scale, easy_font as "easyFont" from users where email = $1', [account.email]);
+  return rows[0]!;
+}
+
+function keptLook(page: Page): Promise<string | null> {
+  return page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.look"));
+}
+
+/** What a screen's layout breaks. A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows. */
+async function layoutProblems(page: Page, size: Size, inText: string): Promise<string[]> {
+  const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`)) : [];
+  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...targets];
+}
+
+describe("every screen at every interface size, in both fonts", () => {
+  for (const size of SIZES) {
+    test(`lays out at ${size.width} by ${size.height} px`, async () => {
+      const { context, page } = await openContext(size);
+      const problems: string[] = [];
+      try {
+        for (const screen of lookScreens(world)) {
+          await screenAccount(context, server, world, screen);
+          await showScreen(page, server, screen);
+          for (const scale of size.scales) {
+            for (const easyFont of [false, true]) {
+              await lookFromAnotherTab(page, { scale, easyFont });
+              assert.equal((await drawnLook(page)).zoom, String(scale / 100));
+              // The index leaves the side under 640 px of the layout, which a larger size reaches in a wider window.
+              if (screen.name === "home") assert.equal(await page.getByRole("button", { name: "Menu", exact: true }).count(), size.width / (scale / 100) < 640 ? 1 : 0, `Menu at ${scale}%`);
+              for (const problem of await layoutProblems(page, size, "The Docks of Saltmere")) problems.push(`${screen.name} at ${scale}%${easyFont ? " in the easy-read font" : ""}: ${problem}`);
+              if (scale === 130 && easyFont && (size.width === 320 || size.height === 390)) await shots.take(page, `look-${screen.name}-${size.width}-130`, { fullPage: size.phone });
+            }
+          }
+          await lookFromAnotherTab(page, DEFAULT_LOOK);
+        }
+      } finally {
+        await context.close();
+      }
+      assert.deepEqual(problems, []);
+    });
+  }
+
+  for (const size of SIZES.filter((s) => s.width === 320 || s.height === 390)) {
+    test(`and so does what opens over them, at ${size.width} by ${size.height} px`, async () => {
+      const problems: string[] = [];
+      const screens = new Map(lookScreens(world).map((s) => [s.name, s]));
+      for (const layer of LOOK_LAYERS.filter((l) => size.phone || !l.phoneOnly)) {
+        // A device of its own for each, so no text one of them typed waits in the next.
+        const { context, page } = await openContext(size);
+        try {
+          const screen = screens.get(layer.screen)!;
+          await screenAccount(context, server, world, screen);
+          await showScreen(page, server, screen);
+          await lookFromAnotherTab(page, LARGE_EASY);
+          await layer.open(page);
+          await settledLook(page);
+          for (const problem of await layoutProblems(page, size, "The Docks of Saltmere")) problems.push(`${layer.name}: ${problem}`);
+          await shots.take(page, `look-${layer.name}-${size.width}-130`, { fullPage: false });
+        } finally {
+          await context.close();
+        }
+      }
+      assert.deepEqual(problems, []);
+    });
+  }
+});
+
+/** The Look card's parts. */
+const look = (page: Page) => page.getByRole("region", { name: "Look", exact: true });
+const sizeOf = (page: Page, percent: number): Locator => look(page).getByRole("radio", { name: `${percent}%`, exact: true });
+const easyFont = (page: Page): Locator => look(page).getByRole("switch", { name: "Easy-read font", exact: true });
+
+async function accountPage(page: Page, account: TestAccount): Promise<void> {
+  await useSession(page.context(), server, account);
+  await page.goto(`${server.origin}/account`);
+  await look(page).waitFor();
+  await page.getByText("This device", { exact: true }).waitFor();
+  await settledLook(page);
+}
+
+describe("the account's look", () => {
+  test("a size and the font chosen on the Account page draw at once, where the finger is, and every device of the account draws them", async () => {
+    const account = await signedUpAccount(server);
+    const { context, page } = await openContext(PHONE);
+    try {
+      await accountPage(page, account);
+      assert.deepEqual(await look(page).getByRole("radio").evaluateAll((all) => (all as unknown as Array<{ value: string; checked: boolean }>).map((r) => [r.value, r.checked])), LOOK_SCALES.map((s) => [String(s), s === 100]));
+      await sizeOf(page, 130).scrollIntoViewIfNeeded();
+      const before = await sizeOf(page, 130).boundingBox();
+      await sizeOf(page, 130).tap();
+      assert.deepEqual(await drawnLook(page), drawnAt(130, INTER));
+      const now = await sizeOf(page, 130).boundingBox();
+      assert.ok(before && now && Math.abs(now.y - before.y) <= 1, `the size tapped stays where it was: ${before?.y} to ${now?.y}`);
+      await waitFor("the size kept", async () => (await storedLook(account)).scale === 130);
+      await easyFont(page).tap();
+      assert.deepEqual(await drawnLook(page), drawnAt(130, EASY));
+      await waitFor("the font kept", async () => (await storedLook(account)).easyFont);
+      await settledLook(page);
+      await shots.take(page, "look-card-390-130");
+      assert.deepEqual(await layoutProblems(page, PHONE, ""), []);
+      assert.equal(await look(page).getByRole("button").count(), 0, "a choice that is saved says nothing");
+
+      const other = await openContext(LAPTOP);
+      try {
+        await accountPage(other.page, account);
+        assert.deepEqual(await drawnLook(other.page), drawnAt(130, EASY));
+        await shots.take(other.page, "look-card-1280-130");
+        // The keyboard's own way through a radio group.
+        await sizeOf(other.page, 130).focus();
+        await other.page.keyboard.press("ArrowLeft");
+        assert.deepEqual(await drawnLook(other.page), drawnAt(115, EASY));
+        await waitFor("the next size kept", async () => (await storedLook(account)).scale === 115);
+        await easyFont(other.page).press("Space");
+        await waitFor("the font off", async () => !(await storedLook(account)).easyFont);
+        await sizeOf(other.page, 100).click();
+        await waitFor("the usual size kept", async () => (await storedLook(account)).scale === 100);
+        assert.deepEqual(await drawnLook(other.page), drawnAt(100, INTER));
+        assert.equal(await keptLook(other.page), null, "the usual look leaves nothing on the device");
+      } finally {
+        await other.context.close();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the device's copy draws before the account answers, and on the signed-out screens after a sign-out", async () => {
+    const account = await signedUpAccount(server);
+    await setLook(server, account, LARGE_EASY);
+    const { context, page } = await openContext(PHONE);
+    try {
+      await accountPage(page, account);
+      assert.equal(await keptLook(page), JSON.stringify(LARGE_EASY));
+      let answer = (): void => undefined;
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await page.route("**/api/account", async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.goto(`${server.origin}/account`, { waitUntil: "commit" });
+      await waitFor("the look before the answer", async () => (await drawnLook(page).catch(() => null))?.zoom === "1.3");
+      assert.equal((await drawnLook(page)).font, EASY);
+      assert.equal(await look(page).count(), 0, "the account has not answered yet");
+      answer();
+      await look(page).waitFor();
+      await page.unroute("**/api/account");
+
+      await page.getByRole("button", { name: /^Account: / }).tap();
+      await page.getByRole("button", { name: "Sign out", exact: true }).first().tap();
+      await page.getByRole("heading", { level: 1, name: "Sign in" }).waitFor();
+      assert.deepEqual(await drawnLook(page), drawnAt(130, EASY));
+      await page.reload();
+      await page.getByRole("heading", { level: 1, name: "Sign in" }).waitFor();
+      assert.deepEqual(await drawnLook(page), drawnAt(130, EASY));
+      await settledLook(page);
+      await shots.take(page, "look-sign-in-390-130");
+
+      // Another account signs in here, and its own look takes over.
+      const plain = await signedUpAccount(server);
+      await page.getByLabel("Email").fill(plain.email);
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await page.getByRole("button", { name: "Sign in", exact: true }).tap();
+      await page.getByRole("button", { name: /^Account: / }).waitFor();
+      assert.deepEqual(await drawnLook(page), drawnAt(100, INTER));
+      assert.equal(await keptLook(page), null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a choice that cannot be saved stays on the device and says so, until Try again saves it", async () => {
+    const account = await signedUpAccount(server);
+    const { context, page } = await openContext(PHONE);
+    try {
+      await accountPage(page, account);
+      await context.setOffline(true);
+      await sizeOf(page, 115).tap();
+      await look(page).getByText("Not saved to your account.", { exact: true }).waitFor();
+      assert.deepEqual(await drawnLook(page), drawnAt(115, INTER));
+      assert.deepEqual(await storedLook(account), DEFAULT_LOOK);
+      await shots.take(page, "look-not-saved-390-115");
+      assert.deepEqual(await layoutProblems(page, PHONE, ""), []);
+      await context.setOffline(false);
+      await look(page).getByRole("button", { name: "Try again", exact: true }).tap();
+      const saved = look(page).getByText("Saved to your account.", { exact: true });
+      await saved.waitFor();
+      assert.deepEqual(await storedLook(account), { scale: 115, easyFont: false });
+      assert.equal(await saved.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the words that took the button's place have the focus");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a browser whose rectangles leave the zoom out draws at 100%, says why, and keeps the account's choice", async () => {
+    const account = await signedUpAccount(server);
+    await setLook(server, account, LARGE);
+    const { context, page } = await openContext(PHONE);
+    try {
+      // As WebKit answered before Safari 26.4: a rectangle in the zoomed element's own pixels.
+      await context.addInitScript(() => {
+        type Zoomed = { parentElement: Zoomed | null };
+        const w = globalThis as unknown as { Element: { prototype: { getBoundingClientRect(this: Zoomed): { width: number; height: number } } }; getComputedStyle(el: Zoomed): { zoom: string }; DOMRect: new (x: number, y: number, width: number, height: number) => { width: number; height: number } };
+        const real = w.Element.prototype.getBoundingClientRect;
+        w.Element.prototype.getBoundingClientRect = function (this: Zoomed) {
+          const box = real.call(this);
+          let zoom = 1;
+          for (let el: Zoomed | null = this; el !== null; el = el.parentElement) zoom *= Number(w.getComputedStyle(el).zoom) || 1;
+          return zoom === 1 ? box : new w.DOMRect(0, 0, box.width / zoom, box.height / zoom);
+        };
+      });
+      await accountPage(page, account);
+      assert.deepEqual(await drawnLook(page), drawnAt(100, INTER));
+      await look(page).getByText("This browser can't change the interface size. Update it to use this setting.", { exact: true }).waitFor();
+      for (const percent of LOOK_SCALES) assert.equal(await sizeOf(page, percent).getAttribute("aria-disabled"), "true", `${percent}%`);
+      assert.equal(await sizeOf(page, 130).isChecked(), true, "the account's choice shows");
+      await sizeOf(page, 85).tap({ force: true });
+      assert.equal(await sizeOf(page, 130).isChecked(), true);
+      await shots.take(page, "look-cannot-zoom-390");
+      // The font needs no zoom, and the choice sent with it is the account's own size.
+      await easyFont(page).tap();
+      assert.deepEqual(await drawnLook(page), drawnAt(100, EASY));
+      await waitFor("the font kept", async () => (await storedLook(account)).easyFont);
+      assert.deepEqual(await storedLook(account), LARGE_EASY);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the easy-read font's files are fetched only once something is drawn in them, and counts keep the monospace", async () => {
+    const { context, page } = await openContext(LAPTOP);
+    const fetched: string[] = [];
+    page.on("request", (req) => {
+      const file = /\/fonts\/(.+)-[0-9a-f]{8}\.woff2$/.exec(new URL(req.url()).pathname)?.[1];
+      if (file) fetched.push(file);
+    });
+    try {
+      const screens = new Map(lookScreens(world).map((s) => [s.name, s]));
+      await screenAccount(context, server, world, screens.get("page")!);
+      for (const name of ["campaigns", "home", "page"]) await showScreen(page, server, screens.get(name)!);
+      assert.deepEqual(fetched.filter((f) => f.startsWith("Atkinson")), []);
+      await lookFromAnotherTab(page, { scale: 100, easyFont: true });
+      await waitFor("the font", () => fetched.includes("AtkinsonHyperlegibleNext"));
+      const families = await page.evaluate(() => {
+        type El = { textContent: string };
+        const w = globalThis as unknown as { document: { querySelector(s: string): El | null; querySelectorAll(s: string): ArrayLike<El> }; getComputedStyle(el: El): { fontFamily: string } };
+        const of = (el: El | null | undefined) => w.getComputedStyle(el!).fontFamily;
+        const count = Array.from(w.document.querySelectorAll('nav[aria-label="Campaign"] a span')).find((el) => /^\d+\s?pages?$/.test(el.textContent));
+        return { title: of(w.document.querySelector("article textarea")), text: of(w.document.querySelector(".hoard-editor")), button: of(w.document.querySelector("article button")), count: of(count) };
+      });
+      for (const part of ["title", "text", "button"] as const) assert.match(families[part], /^"?Atkinson Hyperlegible Next"?, Inter,/, part);
+      assert.match(families.count, /mono/i);
+      assert.doesNotMatch(families.count, /Atkinson/);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+/** The middle of the character at `index` of the paragraph that starts with `starts`, on the screen, and the line's height there. */
+function characterAt(page: Page, starts: string, index: number): Promise<{ x: number; y: number; left: number; bottom: number }> {
+  return page.evaluate(
+    ([words, at]) => {
+      type Rect = { left: number; top: number; width: number; height: number; bottom: number };
+      type Node = { textContent: string; firstChild: Node };
+      const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createRange(): { setStart(n: Node, i: number): void; setEnd(n: Node, i: number): void; getBoundingClientRect(): Rect } } };
+      const text = Array.from(w.document.querySelectorAll(".hoard-editor p")).find((p) => p.textContent.startsWith(words))!.firstChild;
+      const range = w.document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      const box = range.getBoundingClientRect();
+      return { x: box.left + box.width * 0.2, y: box.top + box.height / 2, left: box.left, bottom: box.bottom };
+    },
+    [starts, index] as const,
+  );
+}
+
+/** What is selected in the page's text, with where in its paragraph the selection starts. */
+function selected(page: Page): Promise<{ text: string; at: number }> {
+  return page.evaluate(() => {
+    const s = (globalThis as unknown as { getSelection(): { toString(): string; anchorOffset: number; focusOffset: number } }).getSelection();
+    return { text: s.toString(), at: Math.min(s.anchorOffset, s.focusOffset) };
+  });
+}
+
+describe("the caret, a selection and the menus at the cursor", () => {
+  for (const scale of [85, 130] as const) {
+    test(`stand where the text is, at ${scale}%`, async () => {
+      const { context, page } = await openContext(LAPTOP);
+      try {
+        const plain = lookScreens(world).find((s) => s.name === "page-plain")!;
+        await screenAccount(context, server, world, plain);
+        await showScreen(page, server, plain);
+        await lookFromAnotherTab(page, { scale, easyFont: false });
+        assert.equal((await drawnLook(page)).zoom, String(scale / 100), "this browser takes a size");
+        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+
+        // Far from the page's corner, where a scale left out would be many characters and lines off.
+        const starts = "Line 7. ";
+        await page.locator(".hoard-editor p").filter({ hasText: starts }).scrollIntoViewIfNeeded();
+        const from = await characterAt(page, starts, 40);
+        await page.mouse.click(from.x, from.y);
+        await waitFor("the caret", async () => (await selected(page)).at === 40);
+        const to = await characterAt(page, starts, 52);
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move((from.x + to.x) / 2, to.y, { steps: 4 });
+        await page.mouse.move(to.x, to.y, { steps: 4 });
+        await page.mouse.up();
+        const words = await page.evaluate((s) => Array.from((globalThis as unknown as { document: { querySelectorAll(q: string): ArrayLike<{ textContent: string }> } }).document.querySelectorAll(".hoard-editor p")).find((p) => p.textContent.startsWith(s))!.textContent.slice(40, 52), starts);
+        await waitFor("the selection", async () => (await selected(page)).text === words);
+
+        // The name of a bar's button, above or under it and in the middle of it.
+        const bold = page.getByRole("button", { name: "Bold", exact: true });
+        await bold.hover();
+        const tip = page.getByRole("tooltip");
+        await tip.waitFor();
+        const [button, name] = [await bold.boundingBox(), await tip.boundingBox()];
+        assert.ok(button && name);
+        assert.ok(Math.abs(button.x + button.width / 2 - (name.x + name.width / 2)) <= 2, `the name is centered on its button: ${JSON.stringify([button, name])}`);
+        const apart = Math.max(name.y - (button.y + button.height), button.y - (name.y + name.height));
+        assert.ok(apart >= 0 && apart <= 16 * (scale / 100), `the name stands beside its button: ${apart} px`);
+        await page.mouse.move(0, 0);
+
+        // The menu of blocks, on the line under the slash that opened it, or on the one over it.
+        await page.mouse.click(from.x, from.y);
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("ArrowUp");
+        await page.keyboard.type("/");
+        const menu = page.getByRole("listbox", { name: "Blocks" });
+        await menu.waitFor();
+        await settledLook(page);
+        const slash = await characterAt(page, "/", 0);
+        const list = await menu.boundingBox();
+        assert.ok(list);
+        assert.ok(Math.abs(list.x - slash.left) <= 24, `the menu starts at the cursor: ${list.x} beside ${slash.left}`);
+        const under = Math.max(list.y - slash.bottom, 2 * slash.y - slash.bottom - (list.y + list.height));
+        assert.ok(under >= -1 && under <= 24, `the menu stands by its line: ${under} px`);
+        assert.ok(list.x >= 0 && list.y >= 0 && list.x + list.width <= LAPTOP.width && list.y + list.height <= LAPTOP.height, `the menu lies in the window: ${JSON.stringify(list)}`);
+        await shots.take(page, `look-blocks-1280-${scale}`, { fullPage: false });
+        const option = menu.getByRole("option", { name: "Heading 2" });
+        await option.click();
+        await page.locator(".hoard-editor h2").waitFor();
+        await sleep(50);
+      } finally {
+        await context.close();
+        // The page as it was, for the next one's lines.
+        await db.query("update pages set body = $2, body_rev = body_rev + 1 where id = $1", [world.plain, world.plainBody]);
+      }
+    });
+  }
+});
+
+test("no page logged an error of its own, a refusal by its policy included", () => {
+  // Signed out, the account's route answers 401, and one test takes the network away, which each browser says in its own words.
+  const asked = /Failed to load resource: (the server responded with a status of 401|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
+  assert.deepEqual(
+    consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line)),
+    [],
+  );
+});

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium, type Page } from "playwright-core";
+import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { TEST_APP_ROLE } from "../server/testing.ts";
 
@@ -218,20 +218,46 @@ export async function waitFor<T>(what: string, check: () => T | Promise<T>, time
  */
 const CHROME_PATH = process.env.E2E_CHROME_PATH;
 
-export async function launchChrome() {
-  const browser = await chromium.launch(CHROME_PATH ? { executablePath: CHROME_PATH, headless: process.env.E2E_HEADED !== "1" } : { channel: "chrome", headless: process.env.E2E_HEADED !== "1" });
-  console.error(`e2e browser: Chrome ${browser.version()}${CHROME_PATH ? " (E2E_CHROME_PATH)" : " (system)"}`);
-  // E2E_CPU_THROTTLE=20 runs every page's CPU 20 times slower, through its DevTools session, to look for the races a slow
-  // runner meets. Each suite makes its own contexts, so the hook goes on `newContext()` rather than in each suite's `open()`.
-  const rate = Number(process.env.E2E_CPU_THROTTLE ?? 0);
+/** Runs `ready` on every context `browser` makes from here on. Each suite makes its own contexts, so this goes on `newContext()` rather than in each suite's `open()`. */
+function onEachContext(browser: Browser, ready: (context: BrowserContext) => Promise<void> | void): void {
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (...args) => {
     const context = await newContext(...args);
-    // Twice the guard's time, since a press can come before what it answers has finished drawing.
-    await context.addInitScript(unhurried, 2 * PRESS_AGAIN_MS);
-    if (rate > 1) context.on("page", (page) => void context.newCDPSession(page).then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate })).catch(() => undefined));
+    await ready(context);
     return context;
   };
+}
+
+export async function launchChrome() {
+  const browser = await chromium.launch(CHROME_PATH ? { executablePath: CHROME_PATH, headless: process.env.E2E_HEADED !== "1" } : { channel: "chrome", headless: process.env.E2E_HEADED !== "1" });
+  console.error(`e2e browser: Chrome ${browser.version()}${CHROME_PATH ? " (E2E_CHROME_PATH)" : " (system)"}`);
+  onEachContext(browser, unhurriedPresses);
+  // E2E_CPU_THROTTLE=20 runs every page's CPU 20 times slower, through its DevTools session, to look for the races a slow
+  // runner meets.
+  const rate = Number(process.env.E2E_CPU_THROTTLE ?? 0);
+  if (rate > 1) {
+    onEachContext(browser, (context) => {
+      context.on("page", (page) => void context.newCDPSession(page).then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate })).catch(() => undefined));
+    });
+  }
+  return browser;
+}
+
+/**
+ * Set, `launchBrowser()` runs this build of Playwright's WebKit, by its
+ * `pw_run.sh`, in place of Chrome. It is the engine of Safari and of every
+ * iPhone browser, and gives rectangles, clicks and fields under the
+ * interface size answers of its own (docs/design/m6-players.md, section
+ * 5.12). CI's webkit job sets it to the build its Playwright expects.
+ */
+const WEBKIT_PATH = process.env.E2E_WEBKIT_PATH;
+
+/** The browser for a suite that runs in both engines, one a run. */
+export async function launchBrowser(): Promise<Browser> {
+  if (!WEBKIT_PATH) return launchChrome();
+  const browser = await webkit.launch({ executablePath: WEBKIT_PATH, headless: process.env.E2E_HEADED !== "1" });
+  console.error(`e2e browser: WebKit ${browser.version()} (E2E_WEBKIT_PATH)`);
+  onEachContext(browser, unhurriedPresses);
   return browser;
 }
 
@@ -250,6 +276,11 @@ function unhurried(later: number): void {
   const { MouseEvent, Event } = globalThis as unknown as Presses;
   // Read anew each time, since a page whose clock a test holds has its own.
   Object.defineProperty(MouseEvent.prototype, "timeStamp", { configurable: true, get: function (this: object) { return (Reflect.get(Event.prototype, "timeStamp", this) as number) + later; } });
+}
+
+/** Has every page of `context` stamp its presses late. Twice the guard's time, since a press can come before what it answers has finished drawing. */
+async function unhurriedPresses(context: BrowserContext): Promise<void> {
+  await context.addInitScript(unhurried, 2 * PRESS_AGAIN_MS);
 }
 
 /** Gives the page's presses the time they are made at, for a test of a second tap too early to be meant. */

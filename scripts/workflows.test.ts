@@ -76,6 +76,12 @@ describe("the workflows", () => {
     });
   }
 
+  test("CI's webkit job runs the WebKit the installed Playwright drives", () => {
+    const { browsers } = JSON.parse(readFileSync(path.join(ROOT, "node_modules", "playwright-core", "browsers.json"), "utf8")) as { browsers: Array<{ name: string; revision: string }> };
+    const ci = workflows.find((w) => w.name === "ci.yml")!.lines;
+    assert.ok(ci.includes(`  WEBKIT_REVISION: ${browsers.find((b) => b.name === "webkit")!.revision}`), "WEBKIT_REVISION and its checksum follow playwright-core");
+  });
+
   test("CI's unit job runs exactly the files `pnpm test` runs", () => {
     const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
     const patterns = (text: string) => [...text.matchAll(/"([^"]+\*\.test\.ts)"/g)].map((m) => m[1]);

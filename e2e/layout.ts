@@ -5,6 +5,11 @@ import type { Page } from "playwright-core";
  * 11). The e2e files compile without the DOM's types, so each function
  * names the little of the DOM it reads, and Playwright sends it to the page
  * as source, so it uses nothing from this module's scope.
+ *
+ * Under the interface size (docs/design/m6-players.md, section 5.12) a
+ * rectangle is in the screen's pixels and `scrollWidth`, `clientWidth` and a
+ * computed style are in the layout's own, so each check divides the first by
+ * the scale the app draws at.
  */
 
 type Rect = { left: number; right: number; top: number; bottom: number; width: number; height: number };
@@ -15,12 +20,14 @@ type El = {
   parentElement: El | null;
   scrollWidth: number;
   clientWidth: number;
+  scrollHeight: number;
+  clientHeight: number;
   getBoundingClientRect(): Rect;
   hasAttribute(name: string): boolean;
   getAttribute(name: string): string | null;
   closest(selector: string): El | null;
 };
-type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string };
+type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; getPropertyValue(name: string): string };
 type Doc = {
   documentElement: { scrollWidth: number; clientWidth: number };
   querySelectorAll(selector: string): ArrayLike<El>;
@@ -28,8 +35,9 @@ type Doc = {
 type Win = { document: Doc; getComputedStyle(el: El): Style; HTMLElement: abstract new () => unknown };
 
 /**
- * Every element that overflows its container sideways, and the page itself
- * when it scrolls sideways. An element overflows when its content is wider
+ * Every element that overflows its container sideways, the page itself
+ * when it scrolls sideways, and every many-line field cut below its text,
+ * which grows with it instead of scrolling. An element overflows when its content is wider
  * than its own box, or when its box reaches past its parent's. Two shapes
  * are allowed, because they are the tidy answer to a narrow screen: a row
  * marked `data-scrolls-sideways` (tab rows, chip rows), and a box that
@@ -48,6 +56,7 @@ export function sidewaysOverflow(): string[] {
     const r = el.getBoundingClientRect();
     return r.width > 0 || r.height > 0;
   };
+  const scale = Number(w.getComputedStyle(doc.querySelectorAll("#root")[0]!).getPropertyValue("--hoard-ui")) || 1;
   const truncates = (style: Style) => style.overflowX !== "visible" && style.textOverflow === "ellipsis";
 
   const view = doc.documentElement.clientWidth;
@@ -57,7 +66,7 @@ export function sidewaysOverflow(): string[] {
     const style = w.getComputedStyle(el);
     if (!shown(el, style)) continue;
     // A screen reader's words, 1 px and clipped on purpose.
-    if (el.getBoundingClientRect().width <= 1 && style.position === "absolute") continue;
+    if (el.getBoundingClientRect().width / scale <= 1.01 && style.position === "absolute") continue;
     const box = el.getBoundingClientRect();
     const sideways = el.hasAttribute("data-scrolls-sideways");
 
@@ -66,6 +75,8 @@ export function sidewaysOverflow(): string[] {
     if (el instanceof w.HTMLElement && style.display !== "inline" && !sideways && !field && !truncates(style) && el.scrollWidth > el.clientWidth + 1) {
       problems.push(`${name(el)} holds ${el.scrollWidth} px of content in ${el.clientWidth} px`);
     }
+
+    if (el.tagName === "TEXTAREA" && el.scrollHeight > el.clientHeight + 1) problems.push(`${name(el)} shows ${el.clientHeight} px of its ${el.scrollHeight} px of text`);
 
     if (style.position === "fixed") {
       if (box.left < -1 || box.right > view + 1) problems.push(`${name(el)} reaches past the window: ${Math.round(box.left)} to ${Math.round(box.right)} of ${view} px`);
@@ -84,14 +95,17 @@ export function sidewaysOverflow(): string[] {
 }
 
 /**
- * Every control smaller than a 44 px target, and every field under 16 px
- * text, which iOS zooms into. A checklist's box alone is as tall as its
+ * Every control smaller than a 44 px target of the layout, which the
+ * interface size makes smaller or larger with everything else, and every
+ * field under 16 px text on the screen, which iOS zooms into. A radio
+ * button or a checkbox holds no text. A checklist's box alone is as tall as its
  * line of text, at least 24 px, since a taller one would tick the next
  * item (docs/design/ux-pass.md, section 5).
  */
 export function smallTargets(): string[] {
   const w = globalThis as unknown as Win;
   const problems: string[] = [];
+  const scale = Number(w.getComputedStyle(w.document.querySelectorAll("#root")[0]!).getPropertyValue("--hoard-ui")) || 1;
   for (const el of Array.from(w.document.querySelectorAll("a[href], button, input, select, textarea, [role=button], [role=tab]"))) {
     const style = w.getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden" || el.closest("[hidden]")) continue;
@@ -99,8 +113,10 @@ export function smallTargets(): string[] {
     if (box.width === 0 && box.height === 0) continue;
     const label = `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40)}"`;
     const tall = el.tagName === "INPUT" && el.closest('ul[data-type="taskList"]') !== null ? 24 : 44;
-    if (box.height < tall - 0.5 || box.width < 44 - 0.5) problems.push(`${label} is ${Math.round(box.width)} by ${Math.round(box.height)} px`);
-    if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && Number.parseFloat(style.fontSize) < 16) problems.push(`${label} has ${style.fontSize} text`);
+    const [width, height] = [box.width / scale, box.height / scale];
+    if (height < tall - 0.5 || width < 44 - 0.5) problems.push(`${label} is ${Math.round(width)} by ${Math.round(height)} px`);
+    const letters = Number.parseFloat(style.fontSize) * scale;
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !/^(radio|checkbox)$/.test(el.getAttribute("type") ?? "") && letters < 16 - 0.01) problems.push(`${label} has ${letters.toFixed(1)} px text`);
   }
   return problems;
 }
@@ -151,7 +167,8 @@ export function crumbProblems(): string[] {
   };
   const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node }; getComputedStyle(el: Node): Style };
   const problems: string[] = [];
-  const widthOf = (el: Node) => el.getBoundingClientRect().width;
+  const scale = Number((w.getComputedStyle(w.document.querySelectorAll("#root")[0]!) as Style).getPropertyValue("--hoard-ui")) || 1;
+  const widthOf = (el: Node) => el.getBoundingClientRect().width / scale;
   const hidden = '[aria-hidden="true"]';
   for (const nav of Array.from(w.document.querySelectorAll('nav[aria-label="Breadcrumb"]'))) {
     const probe = w.document.createElement("span");
