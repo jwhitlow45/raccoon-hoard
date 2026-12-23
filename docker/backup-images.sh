@@ -909,15 +909,18 @@ restore_locked() {
   # write that hides a name after a restore within its bound
   # (docs/design/m4-audiences.md, Appendix A).
   say "Restoring the database from $name..."
-  # First the large objects, a thousand a transaction until none is left,
-  # since each unlink holds a lock to its transaction's end, and the tens
-  # of thousands a role that can only connect makes in a second overflow
-  # the lock table in one (D-261218-18). The app never makes one, so these
-  # go though the restore may fail later. The unlink in the transaction
-  # below takes any made since. The count is read once, and the batches
-  # stop at one for each thousand it found and two more, so a role that
-  # still makes them as fast as they go, connected after the check above,
-  # cannot keep the restore here for good (M4BT-OPUS-08).
+  # First the large objects, a thousand a transaction until a batch finds
+  # fewer, since each unlink holds a lock to its transaction's end, and the
+  # tens of thousands a role that can only connect makes in a second
+  # overflow the lock table in one (D-261218-18). The app never makes one,
+  # so these go though the restore may fail later. The unlink in the
+  # transaction below takes any made since. The count is read once, and the
+  # batches stop at one for each thousand it found and two more, so a role
+  # that still makes them as fast as they go, connected after the check
+  # above, cannot keep the restore here for good (M4BT-OPUS-08). A batch
+  # that unlinks fewer than a thousand has unlinked every one left, so it
+  # ends the loop, and only a role that made more than a thousand after the
+  # count reaches the bound (FU1-OPUS-02).
   if ! held=$(sql -c "select count(*) from pg_catalog.pg_largeobject_metadata"); then
     complain "The database's large objects, which the app never makes, could not be counted before the restore. Nothing else in the database was restored, and the server will not start until a restore runs whole. Fix what the lines above name, then run this restore again."
     return 1
@@ -934,7 +937,7 @@ restore_locked() {
       complain "The database's large objects, which the app never makes, could not be deleted before the restore. Nothing else in the database was restored, and the server will not start until a restore runs whole. Fix what the lines above name, then run this restore again."
       return 1
     fi
-    [ "${unlinked:-0}" != 0 ] || break
+    [ "${unlinked:-0}" -ge 1000 ] || break
   done
   if ! {
     printf '%s\n' \

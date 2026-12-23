@@ -1799,6 +1799,26 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     assert.ok(await finishFromVolume());
     await startDb();
   });
+
+  test("a restore's batches end at the first that unlinks fewer than a thousand, so large objects made after its count by something that then stopped do not stop it at the bound (FU1-OPUS-02)", async () => {
+    const name = await goodOnce();
+    const after = await account();
+    const run = await Detached.start("restore", [name], { BACKUP_TEST_PAUSE: "counted" });
+    await run.pausedAt("counted");
+    // The count read none, so two batches: a thousand, then the last 500, which ends the loop with none left.
+    await withDb(async (db) => {
+      await db.query(`set role ${TEST_APP_ROLE}`);
+      await db.query("select count(lo_create(0)) from generate_series(1, 1500)");
+    });
+    await run.resume();
+    const { code, logs } = await run.done();
+    assert.equal(code, 0, logs);
+    assert.doesNotMatch(logs, /Something kept making large objects/);
+    assert.equal(await count("select 1 from pg_largeobject_metadata"), 0, "every one unlinked");
+    assert.equal(await count("select 1 from users where id = $1", [after.id]), 0, "the dump's database");
+    assert.ok(await finishFromVolume());
+    await startDb();
+  });
 });
 
 /** Polls until `check` answers true, or fails after 10 seconds. */

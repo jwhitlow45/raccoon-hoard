@@ -1072,8 +1072,9 @@ shows. Then, in this order:
    never makes and the restore deletes first. The only way on is to fix
    what the lines above it name, such as a full disk, and run the restore
    again. The server never starts on a database that was not restored. The
-   restore deletes large objects a thousand at a time, as many rounds as
-   it counted thousands and two more. If something connected to the
+   restore deletes large objects a thousand at a time, until a round
+   deletes fewer, in at most as many rounds as it counted thousands and
+   two more. If something connected to the
    database keeps making them past that, it stops with `Something kept
    making large objects`, restores nothing else, and asks you to stop
    whatever is connected and run it again. When the
