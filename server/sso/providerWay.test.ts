@@ -139,10 +139,19 @@ describe("the way to the provider", () => {
 });
 
 describe("requests at once", () => {
+  /** Long past the limit of any request here, whatever else the machine does. */
+  const ENDS_MS = 1_750;
+  let tries = 0;
+
+  /** A request that has to end. One that waits for a slot nobody gives back would otherwise take the whole test's time, and be told as a slow test. */
+  function ends<T>(asked: Promise<T>): Promise<T> {
+    return Promise.race([asked, sleep(ENDS_MS, undefined, { ref: false }).then(() => assert.fail("settled: a request never ended"))]);
+  }
+
   /**
    * Random requests against a provider that answers, answers late, stops halfway, refuses or says nothing.
    *
-   * - `ceiling`: the provider never holds more than 4 of them.
+   * - `ceiling`: the provider never holds more than 4 of them. One the server has let go of no longer counts, since the provider can hear of its closing after the next request.
    * - `settled`: every request ends, by its own limit at the latest.
    * - `right`: one that was answered in time has its own answer.
    * - `returned`: afterwards 4 fit at once again, so no way to end leaks a slot.
@@ -150,25 +159,25 @@ describe("requests at once", () => {
   test("never pass 4, whatever each of them does, and every slot comes back", { timeout: 120_000 }, async () => {
     const LIMIT = 250;
     const act = fc.record({ kind: fc.constantFrom("answer", "late", "halfway", "silent", "large", "reset", "refused"), wait: fc.integer({ min: 0, max: 60 }), after: fc.integer({ min: 0, max: 80 }) });
-    let open = 0;
-    let most = 0;
-    const held = new Map<string, ServerResponse>();
+    let round = 0;
     await fc.assert(
       fc.asyncProperty(fc.array(act, { minLength: 1, maxLength: 14 }), async (acts) => {
         const { fetch } = providerWay(SSO, egress.strict, LIMIT);
-        [open, most] = [0, 0];
+        // Addresses of its own, so a request of the round before that arrives late is not taken for one of these.
+        const at = `${HOST}/${round++}`;
+        const [open, ended] = [new Set<number>(), new Set<number>()];
+        let most = 0;
         acts.forEach(({ kind, wait }, i) => {
-          stub.pictures.set(`${HOST}/${i}`, (_req, res) => {
-            open++;
-            most = Math.max(most, open);
-            res.on("close", () => open--);
+          stub.pictures.set(`${at}/${i}`, (_req, res) => {
+            if (!ended.has(i)) open.add(i);
+            most = Math.max(most, open.size);
+            res.on("close", () => open.delete(i));
             void sleep(kind === "late" ? LIMIT * 2 : wait).then(() => {
               if (res.destroyed) return;
               if (kind === "answer" || kind === "late") res.end(String(i));
               else if (kind === "halfway") res.write("x");
               else if (kind === "large") res.writeHead(200, { "content-length": String(ANSWER_MAX_BYTES + 1) }).write("x");
               else if (kind === "reset") res.socket?.destroy();
-              else held.set(String(i), res);
             });
           });
         });
@@ -176,26 +185,21 @@ describe("requests at once", () => {
           acts.map(async ({ kind, after: start }, i) => {
             await sleep(start);
             const began = performance.now();
-            const text = await fetch(`https://${kind === "refused" ? "elsewhere.example.com" : HOST}/${i}`, GET).then((r) => r.text, () => null);
+            const text = await ends(fetch(`https://${kind === "refused" ? "elsewhere.example.com/" : `${at}/`}${i}`, GET).then((r) => r.text, () => null));
+            open.delete(i);
+            ended.add(i);
             return { text, took: performance.now() - began };
           }),
         );
         assert.ok(most <= REQUESTS_AT_ONCE, `ceiling: ${most} at once`);
         results.forEach(({ text, took }, i) => {
-          assert.ok(took < LIMIT + 1_500, `settled: ${took} ms`);
+          assert.ok(took < ENDS_MS, `settled: ${took} ms`);
           if (text !== null) assert.equal(`${acts[i]?.kind} ${text}`, `answer ${i}`, "right");
         });
-        let together = 0;
-        let release = (): void => undefined;
-        const all = new Promise<void>((resolve) => (release = resolve));
-        stub.pictures.set(`${HOST}/again`, (_req, res) => {
-          if (++together === REQUESTS_AT_ONCE) release();
-          void all.then(() => res.end("again"));
-        });
-        const again = fourAgain(fetch);
-        assert.deepEqual(await again, Array.from({ length: REQUESTS_AT_ONCE }, () => "again"), "returned");
+        assert.ok(await fourAgain(fetch), "returned");
       }),
-      { seed, numRuns: runs ?? 12 },
+      // A failure is told as it is: fast-check's search for a smaller case would run into the test's own limit, which hides what failed.
+      { seed, numRuns: runs ?? 12, endOnFailure: true },
     );
   });
 
@@ -220,8 +224,7 @@ describe("requests at once", () => {
       assert.ok(results.every((r) => r.status === "rejected" && (r.reason as Error).name === "TimeoutError"));
       assert.ok(connects >= 1 && connects <= REQUESTS_AT_ONCE, `${connects} tunnels asked for`);
       swallow = false;
-      stub.picture(HOST, "/again", Buffer.from("again"));
-      assert.equal((await fourAgain(fetch)).length, REQUESTS_AT_ONCE);
+      assert.ok(await fourAgain(fetch), "returned");
     } finally {
       for (const socket of sockets) socket.destroy();
       await out.close();
@@ -229,12 +232,22 @@ describe("requests at once", () => {
     }
   });
 
-  /** Four at once, tried again while tunnels of requests given up on are still on their way back. */
-  async function fourAgain(fetch: ProviderFetch): Promise<string[]> {
+  /**
+   * Whether four fit at once: none is answered before all four are there.
+   * Tried again while tunnels of requests given up on are still on their
+   * way back, each time at an address of its own, or three and one left
+   * over from the try before would pass for four.
+   */
+  async function fourAgain(fetch: ProviderFetch): Promise<boolean> {
     for (let i = 0; i < 20; i++) {
-      const texts = await Promise.all(Array.from({ length: REQUESTS_AT_ONCE }, () => fetch(`https://${HOST}/again`, GET).then((r) => r.text, () => "")));
-      if (texts.every((text) => text === "again")) return texts;
+      const at = `${HOST}/again/${tries++}`;
+      const here: ServerResponse[] = [];
+      stub.pictures.set(at, (_req, res) => {
+        if (here.push(res) === REQUESTS_AT_ONCE) for (const each of here) each.end("again");
+      });
+      const texts = await Promise.all(Array.from({ length: REQUESTS_AT_ONCE }, () => ends(fetch(`https://${at}`, GET).then((r) => r.text, () => ""))));
+      if (texts.every((text) => text === "again")) return true;
     }
-    return [];
+    return false;
   }
 });
