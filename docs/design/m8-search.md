@@ -134,7 +134,7 @@ The index tables, `search_sources`, `search_groups` and `search_builds` carry `c
 
 ## 3. Settings
 
-One: `SEARCH_MEMORY`, the memory one text search's bitmap may take, from 16 MiB (`16777216`) to 1 GiB (`1073741824`), 64 MiB (`67108864`) by default, which reads a passages table of up to 8 GiB exactly (section 2, D-261222-450). The other limits are constants in `shared/search/limits.ts`, and the index's version is `SEARCH_INDEX_VERSION` there. docs/operations.md gains the index's disk (section 7), `SEARCH_MEMORY` with the table size at which to raise it and by how much, and the `search too large` log line (D-261222-409, D-261222-450).
+One: `SEARCH_MEMORY`, the `work_mem` of a search's transaction, which each node of its plan may take and which its bitmaps need, from 16 MiB (`16777216`) to 1 GiB (`1073741824`), 64 MiB (`67108864`) by default, which reads a passages table of up to 8 GiB exactly (section 2, D-261222-450). The other limits are constants in `shared/search/limits.ts`, and the index's version is `SEARCH_INDEX_VERSION` there. docs/operations.md gains the index's disk (section 7), `SEARCH_MEMORY` with the table size at which to raise it and by how much, and the `search too large` log line (D-261222-409, D-261222-450).
 
 ## 4. Routes and messages
 
