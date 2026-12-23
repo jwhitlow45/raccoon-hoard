@@ -529,8 +529,10 @@ create index if not exists page_secrets_unshared on page_secrets (campaign_id) w
 -- every page that links the page again in one transaction, and lz4 does it in about two thirds of pglz's time, which
 -- keeps the worst case the bounds allow within Appendix A's 5 seconds (D-261206-43). A value keeps the method it was
 -- stored with until it is written again, and a server built without lz4 keeps pglz. Neither changes a stored byte
--- count, which is of the values as written. This runs at every start, so a database restored from a backup, whose
+-- count, which is of the values as written. This runs at every whole run, so a database restored from a backup, whose
 -- dump names no method, takes lz4 again, and it alters only a column without it, since each alter locks its table.
+-- The schema's state does not ask what the server could compress with, so a data directory that moves to a Postgres
+-- with lz4 keeps pglz until the file's next change, which costs speed at the caps and nothing else.
 do $$
 begin
   if exists (select 1 from pg_attribute where attrelid = 'public.pages'::regclass and attname in ('body', 'body_ydoc') and attcompression <> 'l') then

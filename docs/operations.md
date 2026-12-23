@@ -116,6 +116,15 @@ sets it at start whenever the role's login fails for its password, so a new
 `SECRET_KEY` takes effect at the next start too. Each start also makes the
 role when it is missing, checks it and grants it what the app needs.
 
+A start skips the schema update when the schema, its grants and the app's
+role are as its last whole run left them. To make the next start, or the
+next admin command without `--no-schema`, run it whole anyway, delete the
+record of that run:
+
+```bash
+docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from schema_last_run'
+```
+
 **The login in `DATABASE_URL`** must be a superuser, as compose's `hoard`
 is, or have CREATEROLE and ADMIN on the app's role. Postgres gives a
 CREATEROLE login ADMIN only on a role it makes itself, so with a role
@@ -850,7 +859,7 @@ docker compose --progress quiet -f docker-compose.server.yml --profile backup ru
 Its dump holds a share lock on every table until it ends, so a schema run
 waits for it, and the site's requests wait behind that. Each start of
 `hoard` and each admin command without `--no-schema` runs the schema when
-the schema, the app's role or the database changed since its last run, so
+the schema, its grants or the app's role changed since its last run, so
 restart nothing and run no admin command while a backup runs.
 
 Each run builds its image first, as below, and `--progress quiet` keeps
