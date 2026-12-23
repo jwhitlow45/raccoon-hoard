@@ -1593,7 +1593,7 @@ The image route's `preview` query meets milestone 4's `403 dm_only`, `409 not_a_
 
 **The backup**, the `backup` service under a compose profile, from the postgres service's pinned image, as root with no capabilities, so it writes only the backups volume it owns, on the database's network alone, with a read-only root, the image volume mounted read-only and no `SECRET_KEY` in its environment:
 
-1. It dumps the database with `pg_dump`, leaving out the table `restore_pending`, as RaccoonVTT's leaves out `backup_runs`, and the data of `auth_sessions`, `email_tokens` and `rate_events`, and reads the dump back before it counts.
+1. It dumps the database with `pg_dump`, leaving out the table `restore_pending`, as RaccoonVTT's leaves out `backup_runs`, and the data of `auth_sessions`, `email_tokens`, `rate_events` and single sign-on's `sso_flows` and `sso_proofs`, and reads the dump back before it counts.
 2. It lists the files the dump's image rows name, and copies each from its place or, when it was deleted since the dump, from the trash. A file found in neither leaves the backup not good.
 3. It writes the deleted accounts' IDs, from `deleted_accounts`, the image volume's `deleted-accounts` file and the previous backup's list, to a `.part` file, and renames it.
 4. It writes the completion record last, only when every step passed.

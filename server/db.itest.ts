@@ -66,16 +66,29 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     expires_at: "not null",
     used_at: "null",
     campaign_invite_id: "null",
+    by_owner: "not null",
   },
   rate_events: { key: "not null", at: "not null" },
-  sso_identities: { issuer: "not null", subject: "not null", user_id: "not null", label: "not null", created_at: "not null", last_used_at: "null" },
-  sso_flows: { token_hash: "not null", kind: "not null", change: "null", session_id: "null", user_id: "null", auth_epoch: "null", created_at: "not null" },
+  sso_identities: { issuer: "not null", subject: "not null", user_id: "not null", label: "not null", created_at: "not null" },
+  sso_flows: {
+    token_hash: "not null",
+    kind: "not null",
+    change: "null",
+    session_id: "null",
+    user_id: "null",
+    auth_epoch: "null",
+    issuer: "null",
+    subject: "null",
+    label: "null",
+    email: "null",
+    created_at: "not null",
+  },
   sso_proofs: { token_hash: "not null", change: "not null", session_id: "not null", user_id: "not null", auth_epoch: "not null", created_at: "not null" },
 };
 
 const ACCOUNT_INDEXES = [
   "auth_sessions_user", "auth_sessions_previous", "email_tokens_user", "email_tokens_email", "rate_events_key_at",
-  "sso_flows_session", "sso_flows_user", "sso_flows_created", "sso_proofs_session", "sso_proofs_user", "sso_proofs_created",
+  "sso_flows_session", "sso_flows_user", "sso_flows_created", "sso_proofs_user", "sso_proofs_created",
 ];
 
 /** Every column of the campaign tables, as docs/design/m2-campaigns.md section 1 gives them. */
@@ -301,12 +314,13 @@ describe("the account tables refuse rows that break their rules", () => {
     assert.equal((await pool.query("select 1 from email_tokens where token_hash = $1", [hash(32)])).rowCount, 0);
   });
 
-  test("an identity at the provider belongs to one account, an account has one at each issuer, and it goes with its account", async () => {
+  test("an identity at the provider belongs to one account, an account has one, and it goes with its account", async () => {
     const insert = "insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $3, 'bree')";
     const [bree, cael] = [await account(), await account()];
     await pool.query(insert, ["https://auth.example.com", "1", bree]);
     await refuses(insert, ["https://auth.example.com", "1", cael], UNIQUE, "an identity linked twice");
-    await refuses(insert, ["https://auth.example.com", "2", bree], UNIQUE, "a second identity at one issuer");
+    await refuses(insert, ["https://auth.example.com", "2", bree], UNIQUE, "a second identity");
+    await refuses(insert, ["https://old.example.com", "2", bree], UNIQUE, "a second identity at another issuer");
     await refuses(insert, ["https://auth.example.com", "3", randomUUID()], FOREIGN_KEY, "no such account");
     // An issuer is exactly its text, so the same `sub` under another spelling is another identity.
     await pool.query(insert, ["https://auth.example.com/", "1", cael]);
@@ -334,6 +348,21 @@ describe("the account tables refuse rows that break their rules", () => {
     await refuses(insert, [hash(43), "confirm", "name", own, user, 1], CHECK, "a change nothing asks to confirm");
   });
 
+  test("a trip waits on a question with the whole identity or none, never to confirm, and holds an address only for a new account", async () => {
+    const user = await account();
+    const own = await session(user, 44);
+    const insert = "insert into sso_flows (token_hash, kind, change, session_id, user_id, auth_epoch, issuer, subject, label, email) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+    const [signIn, link] = [["sign_in", null, null, null, null], ["link", null, own, user, 1]] as const;
+    const [bree, at] = [["https://auth.example.com", "1", "bree"], "bree@example.com"] as const;
+    await pool.query(insert, [hash(45), ...signIn, ...bree, null]);
+    await pool.query(insert, [hash(46), ...signIn, ...bree, at]);
+    await pool.query(insert, [hash(47), ...link, ...bree, null]);
+    for (const lacking of [0, 1, 2]) await refuses(insert, [hash(48), ...signIn, ...bree.map((v, i) => (i === lacking ? null : v)), null], CHECK, `an identity with no part ${lacking}`);
+    await refuses(insert, [hash(48), "confirm", "email", own, user, 1, ...bree, null], CHECK, "a confirm that waits");
+    await refuses(insert, [hash(48), ...link, ...bree, at], CHECK, "a link with an address");
+    await refuses(insert, [hash(48), ...signIn, null, null, null, at], CHECK, "an address of nobody");
+  });
+
   test("a trip and a proof go with the session that made them, and with its account", async () => {
     const user = await account();
     const [gone, kept] = [await session(user, 50), await session(user, 51)];
@@ -343,10 +372,23 @@ describe("the account tables refuse rows that break their rules", () => {
       await pool.query("insert into sso_proofs (token_hash, change, session_id, user_id, auth_epoch) values ($1, 'email', $2, $3, 1)", [hash(52 + i), id, user]);
     }
     await refuses("insert into sso_proofs (token_hash, change, session_id, user_id, auth_epoch) values ($1, 'name', $2, $3, 1)", [hash(54), kept, user], CHECK, "a proof of no change");
+    await refuses("insert into sso_proofs (token_hash, change, session_id, user_id, auth_epoch) values ($1, 'delete', $2, $3, 1)", [hash(54), kept, user], UNIQUE, "a session's second proof");
     await pool.query("delete from auth_sessions where id = $1", [gone]);
     assert.deepEqual(await left(), [1, 1]);
     await pool.query("delete from users where id = $1", [user]);
     assert.deepEqual(await left(), [0, 0]);
+  });
+
+  test("no row a backup keeps points at one it leaves out, which a restore's foreign keys would refuse", async () => {
+    const script = await readFile(new URL("../docker/backup-images.sh", import.meta.url), "utf8");
+    const left = [...new Set([...script.matchAll(/--exclude-table-data=public\.(\w+)/g)].map((m) => m[1]))];
+    assert.ok(left.includes("auth_sessions"));
+    const { rows } = await pool.query<{ link: string }>(
+      `select conrelid::regclass || ' points at ' || confrelid::regclass as link from pg_constraint
+       where contype = 'f' and confrelid::regclass::text = any($1) and not conrelid::regclass::text = any($1)`,
+      [left],
+    );
+    assert.deepEqual(rows, []);
   });
 
   test("a rate event needs its key and its time", async () => {

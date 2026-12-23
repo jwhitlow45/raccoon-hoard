@@ -534,8 +534,9 @@ backup_steps() {
 
   # 2. The dump, writing straight to its file so the archive stays
   # seekable. It leaves out restore_pending, so restoring it never drops a
-  # restore's mark, the rows of sessions, email links and rate counts,
-  # which a restore must never bring back, and large objects, which the
+  # restore's mark, the rows of sessions, email links, trips to the sign-in
+  # provider with the proofs they gave, and rate counts, which a restore
+  # must never bring back, and large objects, which the
   # app never makes and any role that reaches the database can
   # (D-261218-17). It names no column's compression method, so it restores
   # onto a Postgres 17 built with or without lz4, and the schema's run in
@@ -550,6 +551,7 @@ backup_steps() {
     *)
       pg_dump --format=custom --exclude-table=public.restore_pending --no-large-objects --no-toast-compression \
         --exclude-table-data=public.auth_sessions --exclude-table-data=public.email_tokens \
+        --exclude-table-data=public.sso_flows --exclude-table-data=public.sso_proofs \
         --exclude-table-data=public.rate_events --file="$part"
       ;;
   esac

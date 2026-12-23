@@ -114,20 +114,22 @@ create index if not exists rate_events_key_at on rate_events (key, at);
 
 -- An account made from the provider has no password until it sets one.
 alter table users alter column password_hash drop not null;
+-- A reset link the owner's command made. While passwords are off only those work, since such a link then signs in.
+alter table email_tokens add column if not exists by_owner boolean not null default false
+  constraint email_tokens_by_owner_resets check (not by_owner or purpose = 'reset');
 
 create table if not exists sso_identities (
   issuer text not null,                   -- OIDC_ISSUER, exactly as written
   subject text not null,                  -- the provider's `sub`, the only name an account is found by
-  user_id uuid not null references users on delete cascade,
+  user_id uuid not null unique references users on delete cascade,  -- one link for an account
   label text not null,                    -- what the provider calls the person, shown in their own Account page alone
   created_at timestamptz not null default now(),
-  last_used_at timestamptz,
-  primary key (issuer, subject),
-  unique (user_id, issuer)
+  primary key (issuer, subject)
 );
 
 -- A trip to the provider, which lasts 10 minutes and whose row goes as its return is read, so it is used once.
--- `created_at` is its start, since which a fresh sign-in there counts.
+-- `created_at` is its start, since which a fresh sign-in there counts. One that would bind an identity nobody has
+-- linked comes back with whom the provider named, and waits for its person's answer until its 10 minutes end.
 create table if not exists sso_flows (
   token_hash bytea primary key,           -- sha256 of the flow cookie's 32 random bytes
   kind text not null check (kind in ('sign_in', 'link', 'confirm')),
@@ -135,28 +137,35 @@ create table if not exists sso_flows (
   session_id uuid references auth_sessions on delete cascade,     -- the session that began it, and alone may end it
   user_id uuid references users on delete cascade,
   auth_epoch int,                         -- the account's as the trip began, so a password change voids it
+  issuer text,                            -- these three only while the question waits
+  subject text,
+  label text,
+  email text,                             -- the person's address, when the provider verified it, for a new account
   created_at timestamptz not null default now(),
   check ((kind = 'sign_in') = (session_id is null)),
   check ((kind = 'sign_in') = (user_id is null)),
   check ((kind = 'sign_in') = (auth_epoch is null)),
-  check ((kind = 'confirm') = (change is not null))
+  check ((kind = 'confirm') = (change is not null)),
+  check ((issuer is null) = (subject is null) and (issuer is null) = (label is null)),
+  check (issuer is null or kind <> 'confirm'),
+  check (email is null or (kind = 'sign_in' and issuer is not null))
 );
 create index if not exists sso_flows_session on sso_flows (session_id) where session_id is not null;
 create index if not exists sso_flows_user on sso_flows (user_id) where user_id is not null;
 create index if not exists sso_flows_created on sso_flows (created_at);
 
--- A fresh sign-in a confirm trip proved, which stands in for the current password of an account with none, once, for
--- 5 minutes, for one change, in one session and in the one browser that holds the proof cookie. A session cookie
--- alone never spends it, since a copy of one is what the current password guards against.
+-- A fresh sign-in a confirm trip proved, which stands in for the current password of an account with none, and of any
+-- while passwords are off. It counts once, for 5 minutes, for one change, in one session and in the one browser that
+-- holds the proof cookie. A session cookie alone never spends it, since a copy of one is what the current password
+-- guards against.
 create table if not exists sso_proofs (
   token_hash bytea primary key,           -- sha256 of the proof cookie's 32 random bytes
   change text not null check (change in ('password', 'email', 'delete')),
-  session_id uuid not null references auth_sessions on delete cascade,
+  session_id uuid not null unique references auth_sessions on delete cascade,
   user_id uuid not null references users on delete cascade,
   auth_epoch int not null,
   created_at timestamptz not null default now()
 );
-create index if not exists sso_proofs_session on sso_proofs (session_id);
 create index if not exists sso_proofs_user on sso_proofs (user_id);
 create index if not exists sso_proofs_created on sso_proofs (created_at);
 

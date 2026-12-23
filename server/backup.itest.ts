@@ -690,14 +690,17 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     }
   });
 
-  test("a good backup lists three files an image from the dump's own rows, copies each whole, leaves out sessions, email links, rate counts and the restore's table, and keeps every deleted account's ID", async () => {
+  test("a good backup lists three files an image from the dump's own rows, copies each whole, leaves out sessions, email links, trips to the sign-in provider, rate counts and the restore's table, and keeps every deleted account's ID", async () => {
     const dm = await account();
     const c = await campaign([[dm.id, "dm"]]);
     const images = [...(await addImages(c, 2)), ...(await addImages(c, 1, { phone: false })), ...(await addImages(c, 1, { phone: false, pipeline: 1 }))];
     // What the dump must not hold.
     await withDb(async (db) => {
-      await db.query("insert into auth_sessions (id, user_id, token_hash, device_label, expires_at) values ($1, $2, $3, 'Test device', now() + interval '1 day')", [randomUUID(), dm.id, randomBytes(32)]);
+      const session = randomUUID();
+      await db.query("insert into auth_sessions (id, user_id, token_hash, device_label, expires_at) values ($1, $2, $3, 'Test device', now() + interval '1 day')", [session, dm.id, randomBytes(32)]);
       await db.query("insert into email_tokens (token_hash, purpose, email, user_id, expires_at) values ($1, 'confirm', $2, $3, now() + interval '1 day')", [randomBytes(32), dm.email, dm.id]);
+      await db.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch) values ($1, 'link', $2, $3, 1)", [randomBytes(32), session, dm.id]);
+      await db.query("insert into sso_proofs (token_hash, change, session_id, user_id, auth_epoch) values ($1, 'email', $2, $3, 1)", [randomBytes(32), session, dm.id]);
       await db.query("insert into rate_events (key, at) values ('signin:test', now())");
       await db.query("insert into restore_pending default values");
     });
@@ -722,7 +725,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
       assert.ok(listed.every((f) => state.store.includes(f)));
 
       const toc = await asApp(`pg_restore --list /backups/${name}.dump`);
-      for (const table of ["auth_sessions", "email_tokens", "rate_events"]) {
+      for (const table of ["auth_sessions", "email_tokens", "sso_flows", "sso_proofs", "rate_events"]) {
         assert.match(toc, new RegExp(`TABLE public ${table} `), `${table}'s table is in the dump`);
         assert.doesNotMatch(toc, new RegExp(`TABLE DATA public ${table} `), `and its rows are not`);
       }
@@ -1705,7 +1708,7 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     // A backup as one made before backups left large objects out: its dump replaced by pg_dump's own, as the
     // backup service runs it, with the script's options but that one.
     const withLargeObjects = async (name: string) => {
-      const r = await exec("docker", serviceArgs("backup", ["-c", `umask 077 && exec pg_dump --format=custom --exclude-table=public.restore_pending --exclude-table-data=public.auth_sessions --exclude-table-data=public.email_tokens --exclude-table-data=public.rate_events --file=/backups/${name}.dump`], { entrypoint: ["sh"] }));
+      const r = await exec("docker", serviceArgs("backup", ["-c", `umask 077 && exec pg_dump --format=custom --exclude-table=public.restore_pending --exclude-table-data=public.auth_sessions --exclude-table-data=public.email_tokens --exclude-table-data=public.sso_flows --exclude-table-data=public.sso_proofs --exclude-table-data=public.rate_events --file=/backups/${name}.dump`], { entrypoint: ["sh"] }));
       assert.equal(r.code, 0, r.stderr);
       assert.match(await asApp(`pg_restore --list /backups/${name}.dump`), /BLOB/);
     };
