@@ -89,7 +89,7 @@ export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled }: { 
   const past = kinds.removeIcon.hang + ((EMPTY["trash-2"] ?? 0) / 24) * ICON_ALONE;
   return (
     <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, marginRight: -past }}>
-      <IconButton {...on} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
+      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
         {/* The words end on the column's edge, and the finger that found the bin may be past it. */}
         {armed && <span data-hangs="" style={{ position: "absolute", top: 0, bottom: 0, left: "100%", width: past }} />}
       </IconButton>

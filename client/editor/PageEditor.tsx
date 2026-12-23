@@ -1644,8 +1644,9 @@ function EditorSurface({
               </Add>
             )}
           </AddLine>
-          {/* A phone has no room beside them, and someone who has written knows. */}
-          {(!narrow || empty) && <span>{EDITOR_WORDS.hint(touchScreen)}</span>}
+          {/* A phone has no room beside them, and someone who has written knows. Under them it stands closer than their
+              targets reach, so a finger goes through it. */}
+          {(!narrow || empty) && <span style={{ pointerEvents: "none" }}>{EDITOR_WORDS.hint(touchScreen)}</span>}
         </div>
       )}
       {editable && <SlashMenuView store={slash} />}

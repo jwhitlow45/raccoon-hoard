@@ -28,7 +28,7 @@ type El = {
   closest(selector: string): El | null;
   querySelectorAll(selector: string): ArrayLike<El>;
 };
-type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; getPropertyValue(name: string): string };
+type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; paddingLeft: string; paddingRight: string; getPropertyValue(name: string): string };
 type Doc = {
   documentElement: { scrollWidth: number; clientWidth: number };
   querySelectorAll(selector: string): ArrayLike<El>;
@@ -45,7 +45,9 @@ type Win = { document: Doc; getComputedStyle(el: El): Style; HTMLElement: abstra
  * clips its text with an ellipsis. A control without a box, marked
  * `data-hangs`, may also reach 16 px past its column, since its letters or
  * its drawing stand on the column's edge and its target around them
- * (docs/design/ux-pass.md, section 6). The window itself never gives.
+ * (docs/design/ux-pass.md, section 6). A question that opens over its own
+ * line, marked `data-opens-over`, lies past its place on purpose. The
+ * window itself never gives.
  */
 export function sidewaysOverflow(): string[] {
   const w = globalThis as unknown as Win;
@@ -68,7 +70,7 @@ export function sidewaysOverflow(): string[] {
     const over = el.scrollWidth - el.clientWidth;
     if (over > HANGS + 1) return over;
     const end = el.getBoundingClientRect().right;
-    const hanging = Array.from(el.querySelectorAll("[data-hangs]")).map((h) => h.getBoundingClientRect().right - end);
+    const hanging = Array.from(el.querySelectorAll("[data-hangs]")).map((h) => (h.getBoundingClientRect().right - end) / scale);
     return hanging.some((past) => Math.abs(past - over) <= 2) ? 0 : over;
   };
   const truncates = (style: Style) => style.overflowX !== "visible" && style.textOverflow === "ellipsis";
@@ -92,7 +94,7 @@ export function sidewaysOverflow(): string[] {
 
     if (el.tagName === "TEXTAREA" && el.scrollHeight > el.clientHeight + 1) problems.push(`${name(el)} shows ${el.clientHeight} px of its ${el.scrollHeight} px of text`);
 
-    if (style.position === "fixed") {
+    if (style.position === "fixed" || el.hasAttribute("data-opens-over")) {
       if (box.left < -1 || box.right > view + 1) problems.push(`${name(el)} reaches past the window: ${Math.round(box.left)} to ${Math.round(box.right)} of ${view} px`);
       continue;
     }
@@ -101,7 +103,7 @@ export function sidewaysOverflow(): string[] {
     const parentStyle = w.getComputedStyle(parent);
     if (parent.hasAttribute("data-scrolls-sideways") || truncates(parentStyle)) continue;
     const outer = parent.getBoundingClientRect();
-    const give = el.hasAttribute("data-hangs") ? HANGS + 1 : 1;
+    const give = (el.hasAttribute("data-hangs") ? HANGS * scale : 0) + 1;
     if (box.left < outer.left - give || box.right > outer.right + give) {
       problems.push(`${name(el)} reaches past its container ${name(parent)}: ${Math.round(box.left)} to ${Math.round(box.right)} in ${Math.round(outer.left)} to ${Math.round(outer.right)}`);
     }
@@ -209,10 +211,12 @@ export function crumbProblems(): string[] {
       const words = [item, ...Array.from(item.querySelectorAll("*"))].find((el) => el.getAttribute("aria-hidden") !== "true" && w.getComputedStyle(el).textOverflow === "ellipsis");
       if (!words) continue;
       const separators = Array.from(words.querySelectorAll(hidden));
-      const separatorWidth = separators.reduce((sum, el) => sum + widthOf(el), 0);
+      // What is not its words: the separators, and what a finger hits past a step that goes somewhere.
+      const { paddingLeft, paddingRight } = w.getComputedStyle(words);
+      const around = separators.reduce((sum, el) => sum + widthOf(el), 0) + Number.parseFloat(paddingLeft) + Number.parseFloat(paddingRight);
       const text = separators.reduce((t, el) => t.replace(el.textContent ?? "", ""), words.textContent ?? "").trim();
-      const drawn = widthOf(words) - separatorWidth;
-      const whole = words.scrollWidth - separatorWidth;
+      const drawn = widthOf(words) - around;
+      const whole = words.scrollWidth - around;
       const least = [...text].length > 3 ? Math.min(threeCh, whole) : whole;
       if (drawn + 1 < least) problems.push(`the breadcrumb "${text.slice(0, 20)}" is ${Math.round(drawn)} px, under its least of ${Math.round(least)} px`);
       spare.push(drawn > least + 1);
