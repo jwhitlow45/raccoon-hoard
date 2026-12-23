@@ -1,6 +1,6 @@
 # Milestone 8: search
 
-Status: design, 2026-12-22, for review. It builds on main at `1dec2e22`, where milestones 3, 4, 4b and 4c are built and milestone 5's design is merged and being built, and it assumes milestones 5, 6, 7 and 7b are built before its own build starts, as [build-plan.md](build-plan.md) orders them. The owner decisions it makes are D-261222-401 to D-261222-435 in [section 15](#15-decisions). The design was probed once, at a large campaign's size, before the rules it proves ([Appendix G](#appendix-g-measured-numbers)).
+Status: design, 2026-12-22, for review. It builds on main at `1dec2e22`, where milestones 3, 4, 4b and 4c are built and milestone 5's design is merged and being built, and it assumes milestones 5, 6, 7 and 7b are built before its own build starts, as [build-plan.md](build-plan.md) orders them. The owner decisions it makes are D-261222-401 to D-261222-448 in [section 15](#15-decisions). The design was probed at a large campaign's size before the rules it proves, and again after its first review's fixes ([Appendix G](#appendix-g-measured-numbers)).
 
 [build-plan.md](build-plan.md) gives the milestone as "Full text search of pages and pins per audience, the `⌘K` jump box, and Mentioned without a link". The features come from [mvp.md section 13](mvp.md#13-search-and-navigation) ("Full text search across everything the reader may read: titles, other names, text, fields, notes, Journal pages and log entries. Results show a snippet with the words highlighted and filter by type", "`⌘K` (Ctrl+K) opens the jump box: a few letters of a name jump to the page, with recent pages first, and **New page** and **Start session** run from the same box. On a phone, **Search** in the bottom bar opens it", "Pins in search"), [section 4](mvp.md#4-editor-and-linking)'s **Mentioned without a link** ("lists the places where this page's name appears as plain text, with **Link** on each and **Link all**"), section 3's Status marks "in links, lists and search" and covers in "search results", and section 5's "Links, search, the index and the jump box use the alias for those readers, and the real name never matches their search" and "A page a player cannot read does not exist for them. It is left out of search".
 
@@ -2050,6 +2050,21 @@ A row averaged 1,588 bytes with stored keys (324 of text, 455 of lexemes, 611 of
 **Writes.** 107,566 passages loaded in 5,000-row transactions with the GIN index in place took 17.1 s, 159 µs a passage (143 µs for the untagged table). A store of a page of 12 to 25 blocks that changed two blocks and moved the rest down one took 2.2 ms (p95 4.6 ms) over 200 pages, and 1,792 of its 3,727 moves were heap-only. Sharing a DM page with the party retagged its 21 passages in 8 ms and its 309 in 62 ms, inside the sharing transaction. Copying all the passages into a new table and building its indexes took 7.3 s.
 
 Not measured here: the fold in TypeScript, the ranking and snippets in the route, and the network, which the route's tests time.
+
+### After round 1's fixes
+
+Appendix F's SQL was run again in a fresh database on 2026-12-22, over stand-ins for milestones 6, 7 and 7b's tables written from their notes, and probed as the app's role.
+
+**The functional probe**, 259 checks, all passing, over a campaign of 12 pages of every audience with secrets, true values, a cover, notes, log entries, pins and a second campaign:
+- **Writes.** Each write definer as every writer of every kind of source, and the server with no account in scope writing a Viewer's page and a pin. Refused: a writer without the right on each kind of source, a Viewer's own page, a DM's previews, a part outside the closed list, a word that is not folded, a kept block the index lacks, and the app's role writing or reading the index's tables or calling the queue or the group function itself.
+- **Tags against the policies.** For 12 viewers, the DMs, three Players, a Viewer, four previews, a Player asking for a preview and a stranger, the entries their tags reach equal those the policies let them read, at three points: as built, after every kind of audience change, and after the deletions and the purge.
+- **The word rules.** A quote, tsquery syntax, a backslash, a space, upper case, an empty word, 65 letters, 11 slots, 5 forms, a cap past 2,000, too many link targets and 21 links in a slot each refused with `22023`, and 64 letters and non-ASCII letters accepted. A slot's links match the passages that mention them, and a query of one word never matches a passage by a mention alone.
+- **No leak.** 9 viewers by 11 queries, each row's page read back under the policies.
+- **Stale cards.** A rename, a field change and a real name each refused at commit with their card left unwritten and committed with it written, and a change of audience that is no rename.
+- **OPUS-02's five deletions**, a removal from a real name's readers, a demotion to Viewer, a page deleted that a DM-only field links, an account's deletion and the purge, each leaving the index as the policies read.
+- **Cascades** of a secret, a log entry, a pin, a true value, a cover and a note, the queue for a schema change, the group purge, and the retag bound: past it a page's passages deleted and queued and its cards still retagged, and a count that is not a number counting as none.
+
+**The golden walk.** Every row of [Appendix H](#appendix-h-the-golden-queries) ran through these definers as its viewer, with the ranking of section 5.2 written in a script outside the repository over their answers, on the fixture Appendix H lists. The table gives what came back. The script does not model Text's shortest run, which no row reaches.
 
 ## Appendix H. The golden queries
 
