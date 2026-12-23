@@ -481,6 +481,22 @@ served("with passwords on", {}, () => {
     }
   });
 
+  test("Back to the page a trip began on, then Forward, still ends at the question with the invite", async () => {
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    const who = person();
+    await on(PHONE, invite, undefined, async (page) => {
+      await button(page, "Sign in with Example ID").tap();
+      await page.getByRole("heading", { name: "Test provider" }).waitFor();
+      await page.goBack();
+      await button(page, "Sign in with Example ID").waitFor();
+      await page.goForward();
+      await atProvider(page);
+      await said(page, `No account here is linked to ${who.label}.`);
+      await button(page, "Make a new account").tap();
+      await page.waitForURL(`${server.origin}/campaigns`);
+    });
+  });
+
   test("a sign-out in another tab ends this one's question and its way to the provider, and says that the provider may still know the person", async () => {
     const account = await signedUpAccount(server);
     await linked(account.email, person());

@@ -161,8 +161,9 @@ export function takeReturn(loc: Address, replace: (url: string) => void): SsoFin
 
 /**
  * Runs once as the app loads, after a link's own secret was read. Takes
- * the provider's answer out of the address, and what the tab kept out of
- * storage, unless a question waits, which stays there until it is answered.
+ * the provider's answer out of the address, and the trip it answers out of
+ * storage. A question that waits stays there until it is answered, and so
+ * does a trip that has not returned.
  * `/sso` opened in the middle of a trip, as Back from **Use another {name}
  * account** does, has no question left to show, but says so with the way the
  * trip was on. A return of another trip than the one the tab kept, which
@@ -173,8 +174,8 @@ export function openTrip(loc: Address, replace: (url: string) => void): void {
   const returned = takeReturn(loc, replace);
   const trip = kept();
   if (returned !== null) {
-    forget();
     const own = trip !== null && trip.state === returned.state ? trip : null;
+    if (own !== null) forget();
     giveBack(own?.invite ?? null);
     // The press that began the trip was on a page the browser left, so what the trip ends in takes the focus here.
     outcomeReplacesControl();
@@ -184,8 +185,10 @@ export function openTrip(loc: Address, replace: (url: string) => void): void {
     giveBack(trip.invite);
     show({ status: "asking", asks: trip.question.asks, trip });
   } else if (trip !== null) {
-    // A question that a sign-out in another tab ended, while this one was not loaded, goes too, since it can name whoever signed out.
-    forget();
+    // A sign-out in another tab ended the question while this one was not loaded, so its words, which can name whoever
+    // signed out, go. A trip under way is kept until its return or its 10 minutes, since Forward from the page that Back
+    // went to can still bring that.
+    if (trip.question) forget();
     giveBack(trip.invite);
     if (here) show({ status: "failed", error: new ApiError(400, "sso_expired", null), email: null, resend: null, trip });
   }
@@ -276,7 +279,8 @@ onSignedOutElsewhere(tripOver);
 
 /** The person left `/sso`. A trip that failed is over then, so Back never shows its words again, which can name an address. */
 export function pageLeft(): void {
-  if (view.status === "failed") show({ status: "none" });
+  // Still at `/sso`, the page only takes its place again, as in React's rehearsal of each effect in development.
+  if (view.status === "failed" && !isHere(location)) show({ status: "none" });
 }
 
 /** On to `path`, in place of `/sso`, unless the tab has moved on by itself. */

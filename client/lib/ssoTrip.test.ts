@@ -261,12 +261,38 @@ test("Back from Use another account finds no question that would only expire, an
   trips = await load("/sso");
   const view = trips.ssoView();
   assert.ok(view.status === "failed" && view.resend === null && (view.error as ApiError).code === "sso_expired");
-  assert.deepEqual([view.trip.from, view.trip.next, heldInvite()?.preview.campaign.name, store.size], ["/signup", "/join", "Lanterns of Vel", 0]);
+  assert.deepEqual([view.trip.from, view.trip.next, heldInvite()?.preview.campaign.name], ["/signup", "/join", "Lanterns of Vel"]);
   await trips.tryAgain();
   who.linked = true;
   trips = await back(row!.state);
   await trips.finishTrip();
   assert.deepEqual([at(), heldInvite()?.preview.campaign.name], ["/join", "Lanterns of Vel"]);
+});
+
+test("Back to the page a trip began on gives its invite back, and Forward finds the trip with its invite and its path", async () => {
+  await (await joining("link")).signInAtProvider("/signup", "/join");
+  const { state } = row!;
+  // Loaded twice, as by a reload of the page Back went to.
+  for (const _ of [1, 2]) {
+    await load("/signup");
+    assert.equal(heldInvite()?.preview.campaign.name, "Lanterns of Vel");
+  }
+  let trips = await back(state);
+  await trips.finishTrip();
+  let view = trips.ssoView();
+  assert.ok(view.status === "asking");
+  assert.deepEqual([view.trip.next, view.trip.from, view.trip.invite?.kind], ["/join", "/signup", "campaign"]);
+
+  // Its return takes it, and so do its 10 minutes.
+  for (const ends of [() => back(row!.state, "access_denied"), () => ((now += 10 * 60_000), load("/signup"))]) {
+    await (await joining("link")).signInAtProvider("/signup", "/join");
+    await load("/signup");
+    assert.equal(store.size, 1);
+    trips = await ends();
+    assert.equal(store.size, 0);
+  }
+  view = trips.ssoView();
+  assert.deepEqual([view.status, heldInvite()], ["none", null]);
 });
 
 test("a press after its load was stopped begins a new trip, once the old load is given up", async () => {
@@ -520,6 +546,9 @@ test("a failed trip and a waiting question end with the sign-in they came before
   await trip.finishTrip();
   assert.equal(trip.ssoView().status, "failed");
   trip.pageLeft();
+  assert.equal(trip.ssoView().status, "failed", "still there, as in React's rehearsal in development");
+  page = new URL("/signup", ORIGIN);
+  trip.pageLeft();
   assert.deepEqual(trip.ssoView(), { status: "none" });
 
   // A question waits in the tab while the person opens another page there and signs in with a password, or signs out.
@@ -578,7 +607,7 @@ test("a return whose state is another trip's takes nothing the tab kept: not its
   const view = trip.ssoView();
   assert.ok(view.status === "returned");
   assert.deepEqual([view.trip.what, view.trip.next, view.trip.from, view.trip.invite], [{ kind: "sign_in" }, "/", "/signin", null]);
-  assert.deepEqual([linkSecret(), heldInvite(), store.size], [null, null, 0]);
+  assert.deepEqual([linkSecret(), heldInvite(), store.size], [null, null, 1], "its own trip waits for its own return");
   await trip.finishTrip();
   assert.equal(at(), "/");
 });
@@ -602,13 +631,16 @@ test("what the provider sent leaves the address of a page already open too, and 
  *   server asks with, unless another trip replaced that one.
  * - INVITE-KEPT: the tab holds its invite until the invite is spent, has
  *   ended, or was dropped by a load with no trip behind it.
- * - NOTHING-LEFT: once a trip is over the tab stores nothing of it.
+ * - NOTHING-LEFT: once a trip is over, by its return or its 10 minutes,
+ *   the tab stores nothing of it.
  * - NEVER-WAITS: with no request on its way the page finishes nothing.
  */
 const AWAY = ["return", "return", "return", "return", "cancel there", "back", "other tab", "wait"];
 const ASKED = ["make", "make", "another", "another", "reload", "reload", "cancel", "other tab", "wait"];
 const FAILED = ["again", "again", "again", "reload", "other tab", "wait"];
 const IDLE = ["begin", "begin", "begin", "begin", "reload", "other tab", "wait"];
+/** Forward from the page that Back went to is the same trip's return. */
+const FORWARD = ["forward", "forward"];
 test("whatever is lost, repeated or reloaded, the page asks only what the server asks and keeps an unspent invite", async () => {
   const step = fc.record({
     pick: fc.nat(99),
@@ -626,10 +658,18 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
       let invite: string | null = TOKEN;
       let away: string | null = null;
       let leftFrom = "";
+      /** The trip the tab began last, until it returns. */
+      let open: string | null = null;
+      const age = () => now - (JSON.parse(store.get(KEY) ?? "{}") as { at?: number }).at!;
+      /** What a load drops: a trip of 10 minutes, and the invite with no trip behind it. */
+      const loading = () => {
+        if (store.has(KEY) && age() < 10 * 60_000) return;
+        [open, invite] = [null, null];
+      };
       for (const drawn of steps) {
         // Only what a person can do on the page they are on.
         const status = trip.ssoView().status;
-        const can: readonly string[] = away !== null ? AWAY : status === "asking" ? ASKED : status === "failed" ? FAILED : IDLE;
+        const can: readonly string[] = away !== null ? AWAY : status === "asking" ? ASKED : [...(status === "failed" ? FAILED : IDLE), ...(open !== null ? FORWARD : [])];
         const s = { ...drawn, do: can[drawn.pick % can.length] };
         ({ line, refusal } = s);
         who = s.person;
@@ -638,29 +678,35 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
         const leave = async (work: Promise<void>) => {
           leftFrom = page.href;
           await swallow(work);
-          if (page.origin !== ORIGIN) away = page.searchParams.get("state");
+          if (page.origin !== ORIGIN) open = away = page.searchParams.get("state");
         };
         if (away !== null) {
           // The browser is at the provider, so only what can happen there does.
           if (s.do === "return" || s.do === "cancel there") {
             const state: string = away;
             away = null;
-            if (now - (JSON.parse(store.get(KEY) ?? "{}") as { at?: number }).at! >= 10 * 60_000) invite = null;
+            loading();
+            open = null;
             trip = await back(state, s.do === "return" ? undefined : "access_denied");
             await trip.finishTrip();
           } else if (s.do === "back") {
             away = null;
-            if (now - (JSON.parse(store.get(KEY)!) as { at: number }).at >= 10 * 60_000) invite = null;
+            loading();
             trip = await load(leftFrom);
           } else if (s.do === "wait") now += s.ms;
           else row = { state: `state-${++trips}`, kind: "sign_in", asked: null };
         } else if (s.do === "begin") await leave(trip.signInAtProvider("/signup", "/"));
         else if (s.do === "another") await leave(trip.useAnotherPerson());
         else if (s.do === "again") await leave(trip.tryAgain());
-        else if (s.do === "reload") {
-          const asking = trip.ssoView();
-          const lives = asking.status === "asking" && now - asking.trip.at < 10 * 60_000;
-          if (!lives || page.pathname !== "/sso") invite = null;
+        else if (s.do === "forward") {
+          loading();
+          const state = open;
+          open = null;
+          if (state === null) continue;
+          trip = await back(state);
+          await trip.finishTrip();
+        } else if (s.do === "reload") {
+          loading();
           trip = await load(page.href);
         } else if (s.do === "make") {
           const before = trip.ssoView();
@@ -679,7 +725,7 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
           assert.deepEqual({ label: view.asks.label, email: view.asks.email }, { label: row.asked?.label, email: row.asked?.email }, "TRUE-QUESTION");
         }
         assert.equal(away === null ? (linkSecret()?.token ?? null) : invite, invite, "INVITE-KEPT");
-        if (away === null) assert.equal(store.has(KEY), view.status === "asking" || (stored && s.do === "wait"), "NOTHING-LEFT");
+        if (away === null) assert.equal(store.has(KEY), view.status === "asking" || open !== null || (stored && s.do === "wait"), "NOTHING-LEFT");
       }
     }),
     { numRuns: 300 },
