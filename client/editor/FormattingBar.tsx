@@ -303,8 +303,6 @@ function hasIcon(block: BlockItem): block is IconBlock {
 function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whenOff, onClick, onMouseDown }: { kind: "act" | "turnOn" | "open"; icon: BarIconName; label: string; beside: boolean; guard?: Guard; on?: boolean; disabled?: boolean; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
   const tooltip = useTooltip(label, beside);
   const state = stateOf({ off: disabled, chosen: on === true });
-  // One that is off stands beside those that act, so it is as bright as they are: a dim icon here means it can't be tapped.
-  const bright = kind === "turnOn" && state === "rest" ? { color: color.text } : {};
   return (
     <>
       <button
@@ -325,7 +323,7 @@ function BarButton({ kind, icon, label, beside, guard, on, disabled = false, whe
           if (!disabled) onClick();
           else whenOff?.();
         }}
-        {...drawn(kinds[`${kind}Icon`], state, { ...bright, userSelect: "none", WebkitTouchCallout: "none" })}
+        {...drawn(kinds[`${kind}Icon`], state, { userSelect: "none", WebkitTouchCallout: "none" })}
       >
         <Icon name={icon} size={20} />
       </button>

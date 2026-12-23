@@ -221,6 +221,23 @@ describe("the forms of a kind", () => {
       }
     }
   });
+
+  test("every box has the same corner, but for a pill's round ends and what is as wide as its line", () => {
+    for (const name of NAMES) {
+      const { borderRadius, borderWidth } = looks[name].box;
+      if (name === "pick") assert.equal(borderRadius, 999);
+      else if (name === "view") assert.equal(borderRadius, 0, "a line lies under the shown one");
+      else if (borderWidth > 0) assert.equal(borderRadius, KIND_SIZES.corner, name);
+    }
+  });
+
+  test("an icon that turns on is as bright at rest as one that acts, so it stands well apart from off", () => {
+    for (const { colors } of Object.values(PALETTES)) {
+      const { turnOnIcon, actIcon } = kindLooks(colors);
+      assert.equal(turnOnIcon.rest.color, actIcon.rest.color);
+      assert.ok(contrast(turnOnIcon.rest.color, turnOnIcon.off.color) >= 3);
+    }
+  });
 });
 
 describe("the parts of a kind", () => {

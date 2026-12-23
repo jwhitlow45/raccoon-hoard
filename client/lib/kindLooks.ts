@@ -317,11 +317,11 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
     /** The same in a tool's bar. Sign: a small switch after the words. */
     turnOnBar: kind(box(sizes), { ...boxed(c), rest: { ...boxed(c).rest, backgroundColor: CLEAR, borderColor: c.off.edge }, off: { ...boxed(c).off, backgroundColor: CLEAR }, chosen: picked, offChosen: pickedOff }),
     /** The same as an icon in a text's bar, such as bold. Sign: the lit icon. */
-    turnOnIcon: kind(box(sizes, { paddingInline: 0 }), { ...flat(c, c.wordsQuiet), chosen: picked, offChosen: pickedOff }),
+    turnOnIcon: kind(box(sizes, { paddingInline: 0 }), { ...flat(c), chosen: picked, offChosen: pickedOff }),
     /** Takes words or a number. Sign: a field in the ground's color with a clear edge. */
     type: kind(box(sizes, { minWidth: 0, fontSize: sizes.typed, fontWeight: 400 }), { ...boxed(c), rest: typed(c), hover: { ...typed(c), borderColor: c.wordsQuiet }, pressed: { ...typed(c), borderColor: c.wordsQuiet }, off: { ...boxed(c).off, backgroundColor: c.ground } }),
     /** Types a ready value into the field beside it, and never stays marked. Sign: a flat patch with no edge. The patch stays under a mouse, since the raised fill is the ground itself on a raised card. */
-    fillIn: kind(box(sizes, { borderRadius: Math.max(0, sizes.corner - 4) }), { rest: patch(CLEAR), hover: patch(c.edge), pressed: patch(c.words), off: flat(c).off }),
+    fillIn: kind(box(sizes), { rest: patch(CLEAR), hover: patch(c.edge), pressed: patch(c.words), off: flat(c).off }),
     /** Moves one number up or down: the minus and the plus of one frame (`kindParts`) around the value. */
     step: kind(box(sizes, { paddingInline: 0 }), joined(c), { ring: FOCUS_INSIDE }),
   };
