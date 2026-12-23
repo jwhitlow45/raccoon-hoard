@@ -806,7 +806,7 @@ describe("the controls at every interface size", () => {
   });
 });
 
-test("a 320 px phone at 130% shows whole what a new page is named, who sees it, and the example of a date", async () => {
+test("a 320 px phone at 130% shows whole what a new page is named and who sees it", async () => {
   const { context, page } = await openContext(SIZES[0]!);
   const cut = (of: Locator) =>
     of.evaluateAll((found) =>
@@ -825,24 +825,6 @@ test("a 320 px phone at 130% shows whole what a new page is named, who sees it, 
       await settledLook(page);
       assert.deepEqual(await cut(create), [], "the row that creates a page");
       await shots.take(page, `look-create-row-320-130${easyFont ? "-easy" : ""}`, { fullPage: false });
-
-      const home = lookScreens(world).find((s) => s.name === "home")!;
-      await showScreen(page, server, home);
-      await lookFromAnotherTab(page, { scale: 130, easyFont });
-      const room = await page.getByLabel("When you play").evaluate((el) => {
-        type Field = { placeholder: string; offsetWidth: number; parentElement: { append(n: unknown): void } };
-        const w = globalThis as unknown as { document: { createElement(t: string): { textContent: string; style: Record<string, string>; offsetWidth: number; remove(): void } }; getComputedStyle(el: unknown): Record<string, string> };
-        const field = el as unknown as Field;
-        const s = w.getComputedStyle(field);
-        const words = w.document.createElement("span");
-        Object.assign(words.style, { position: "absolute", visibility: "hidden", whiteSpace: "nowrap", fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight });
-        words.textContent = field.placeholder;
-        field.parentElement.append(words);
-        const width = words.offsetWidth;
-        words.remove();
-        return field.offsetWidth - ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, side) => sum + parseFloat(s[side]!), 0) - width;
-      });
-      assert.ok(room >= 0, `the date's example is ${-room} px wider than its field`);
       await db.query("update pages set body = $2, body_rev = body_rev + 1 where id = $1", [world.plain, world.plainBody]);
     }
   } finally {

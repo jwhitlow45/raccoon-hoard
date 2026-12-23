@@ -15,7 +15,8 @@ const SHOW_QR = "Show QR code";
  * A new invite's link, shown once (D-261201-10), with **Copy link**,
  * **Share** where the browser offers a share sheet, and **Show QR code**,
  * then `below`, such as its code. Day one and the invite panel both show
- * one, Day one with **Copy link** as its area's crest-yellow action.
+ * one, Day one with **Copy link** as its main button while its step is
+ * the next one.
  * `code` is the invite's code for the QR sheet, null once it no longer
  * works.
  */

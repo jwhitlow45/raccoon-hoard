@@ -140,7 +140,7 @@ describe("inviting and joining, end to end", () => {
     const contexts = [context];
     try {
       // Day one makes a Player invite for 6 people and 7 days, and shows it once.
-      await page.getByText("0 of 3 done").waitFor();
+      await page.getByText("0 of 2 done").waitFor();
       await page.getByRole("button", { name: "Make invite link" }).tap();
       const link = await page.getByLabel("Invite link, good for 7 days").inputValue();
       assert.match(link, new RegExp(`^${server.origin}/join#invite=[A-Za-z0-9_-]{43}$`));
@@ -304,7 +304,8 @@ describe("inviting and joining, end to end", () => {
 
       await page.getByRole("button", { name: "Menu" }).tap();
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "Home", exact: true }).tap();
-      await page.getByText("1 of 3 done").waitFor();
+      await page.getByText("1 of 2 done").waitFor();
+      assert.deepEqual(await page.locator('main [data-kind="main"]').allTextContents(), ["Add page"], "the finished step's button is yellow no more, and the next one's is");
 
       // A field whose error clears gets its own outline back, not the text's color.
       await page.goto(`${server.origin}/c/${campaign.id}/settings`);
@@ -498,7 +499,7 @@ describe("narrow screens", () => {
 
         await page.goto(`${server.origin}/c/${campaign.id}`);
         await page.getByRole("button", { name: "Make invite link" }).waitFor();
-        await page.getByText("1 of 3 done").waitFor();
+        await page.getByText("1 of 2 done").waitFor();
         await layoutOk(page, size, "c5-day-one");
         await press(size, page.getByRole("button", { name: "Make invite link" }));
         const link = await page.getByLabel(/^Invite link, good for 7 days$/).inputValue();

@@ -119,8 +119,6 @@ export const layout = {
   asideWidth: 280,
   /** The least width of a campaign's Home that leaves its card beside it. With less, the card goes under it. */
   homeBesideCard: 480,
-  /** A field for a day and a time, so its button stands beside it rather than at the card's far edge. */
-  whenWidth: 280,
   /** Every page before sign-in, which is one card. */
   signedOutWidth: 400,
 } as const;

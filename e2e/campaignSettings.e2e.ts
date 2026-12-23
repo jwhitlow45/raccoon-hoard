@@ -162,9 +162,9 @@ describe("a DM's Settings, end to end", () => {
       await banner.getByRole("button", { name: "Reopen" }).waitFor();
       await page.getByText("Reopen the campaign to invite people.").waitFor();
       assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0);
-      for (const field of ["#day-one-name", "#day-one-when"]) assert.equal(await page.locator(field).isEditable(), false, `${field} is read only`);
+      assert.equal(await page.locator("#day-one-name").isEditable(), false, "the name is read only");
       assert.equal(await page.locator("#day-one-type").isDisabled(), true);
-      for (const button of ["Add page", "Plan session 1"]) assert.equal(await page.getByRole("button", { name: button }).isDisabled(), true, button);
+      assert.equal(await page.getByRole("button", { name: "Add page" }).isDisabled(), true);
       // Off, they stay in the keyboard's way and say why, and a tap or Enter does nothing.
       const add = page.getByRole("button", { name: "Add page" });
       await add.focus();

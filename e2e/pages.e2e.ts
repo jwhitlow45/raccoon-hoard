@@ -225,14 +225,15 @@ describe("a DM's pages, end to end", () => {
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const { context, page } = await open(PHONE, `/c/${campaign.id}`, dm);
     try {
-      await page.getByText("0 of 3 done").waitFor();
+      await page.getByText("0 of 2 done").waitFor();
       await page.getByText("Only you see a new page. Share it from the chip under its title when the party should read it.").waitFor();
       await page.getByRole("button", { name: "Add page" }).tap();
       await page.locator("#day-one-name-error").getByText("Give the page a name.").waitFor();
       await page.getByLabel("Name", { exact: true }).fill("Maren Vosk");
       await page.getByRole("button", { name: "Add page" }).tap();
       await page.getByText("Maren Vosk is added.").waitFor();
-      await page.getByText("1 of 3 done").waitFor();
+      await page.getByText("1 of 2 done").waitFor();
+      await page.getByRole("region", { name: "Step 2: Add who and what they'll meet first, done" }).getByText("Done", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Menu" }).tap();
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "People 1 page", exact: true }).waitFor();
       await page.keyboard.press("Escape");
@@ -1341,7 +1342,7 @@ describe("narrow screens", () => {
         await page.getByRole("heading", { level: 1, name: "New page" }).waitFor();
         await layoutOk(page, size, "long-new-page");
         await page.goto(`${server.origin}/c/${campaign.id}`);
-        await page.getByText("1 of 3 done").waitFor();
+        await page.getByText("1 of 2 done").waitFor();
         await layoutOk(page, size, "long-day-one");
       } finally {
         await context.close();

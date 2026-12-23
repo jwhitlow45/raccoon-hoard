@@ -19,7 +19,7 @@ import { DOING } from "../lib/working.ts";
 import { ARCHIVED_ID } from "./ArchivedBanner.tsx";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
-import { Field, fieldStyle, selectStyle } from "./Field.tsx";
+import { Field, selectStyle } from "./Field.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine, TextField } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
@@ -30,21 +30,23 @@ import { PageColumn, PageTitle } from "./PageColumn.tsx";
 /**
  * A DM's Home, "Day one" on the design canvas (docs/design/ux-pass.md,
  * section 1, and docs/design/m2-campaigns.md, section 8): the campaign's
- * name and when it was made, three numbered steps to the first session,
+ * name and when it was made, two numbered steps to the first session,
  * and a card that teaches the three audiences. Step 1 makes a Player
  * invite for 6 people and 7 days, and counts as done once the campaign has
  * another member. Step 2 makes a page of a name and a type, and counts as
  * done once the campaign has a page outside the trash the DM can read
- * (docs/design/m3-pages.md, section 5.2). Step 3 stays static until the
- * milestone that builds sessions wires it. An archived campaign takes no
- * new members, so step 1 says to reopen it instead (Appendix F), and
- * nothing changes in it, so steps 2 and 3 are read only.
+ * (docs/design/m3-pages.md, section 5.2). The third step of the design,
+ * planning session 1, comes with the milestone that builds sessions. Only
+ * the step to do next has a yellow button, and a finished one says Done.
+ * An archived campaign takes no new members, so step 1 says to reopen it
+ * instead (Appendix F), and nothing changes in it, so step 2 is read only.
  */
 export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; pages: number; dmCount: number; narrow: boolean; retry: () => void }) {
   const archived = campaign.archived;
   const invited = campaign.memberCount > 1;
   const paged = pages > 0;
   const roomy = useLayoutFrom(layout.smallestPhone);
+  const next = !invited ? 1 : !paged ? 2 : null;
   return (
     <PageColumn
       narrow={narrow}
@@ -68,28 +70,16 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
     >
       <PageTitle line={<>D&D 2024 rules · {createdWords(campaign.createdAt)}</>}>{campaign.name}</PageTitle>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
-        <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
-        <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 3 done</span>
+        <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Two steps to your first session</h2>
+        <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 2 done</span>
       </div>
 
-      <Step n={1} title="Invite your players" current={!invited} done={invited}>
-        {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} retry={retry} />}
+      <Step n={1} title="Invite your players" current={next === 1} done={invited}>
+        {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} current={next === 1} retry={retry} />}
       </Step>
 
-      <Step n={2} title="Add who and what they'll meet first" current={invited && !paged} done={paged}>
-        <AddPageStep campaign={campaign} dmCount={dmCount} retry={retry} />
-      </Step>
-
-      <Step n={3} title="Plan session 1">
-        <div style={stepParts}>
-          <Row align="flex-end">
-            <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: layout.whenWidth }}>
-              <input id="day-one-when" type="text" readOnly={archived} placeholder="Dec 3, 7 pm" style={fieldStyle} />
-            </Field>
-            <Button disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined}>Plan session 1</Button>
-          </Row>
-          <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
-        </div>
+      <Step n={2} title="Add who and what they'll meet first" current={next === 2} done={paged}>
+        <AddPageStep campaign={campaign} dmCount={dmCount} current={next === 2} retry={retry} />
       </Step>
     </PageColumn>
   );
@@ -112,7 +102,7 @@ function stepCard(current = false): CSSProperties {
  * confirmation made in another tab, and the server's refusal of an
  * unconfirmed one gives the words, as New campaign's does.
  */
-function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name">; retry: () => void }) {
+function InviteStep({ campaign, current, retry }: { campaign: Pick<Campaign, "id" | "name">; current: boolean; retry: () => void }) {
   const held = useMadeInvites(campaign.id);
   // Day one shows the tab's last invite only when it is the kind Day one makes.
   const shown = held.made?.invite.role === "player" ? held.made : null;
@@ -151,12 +141,12 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
           code={held.code}
           label={inviteLinkLabel(shown.invite.expiresAt)}
           campaignName={campaign.name}
-          primaryCopy
+          primaryCopy={current}
           below={held.code !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{codeLine(held.code)}</p>}
         />
       ) : (
         <Foot>
-          <Button kind="main" aria-busy={busy || undefined} onClick={() => void makeLink()}>
+          <Button kind={current ? "main" : "act"} aria-busy={busy || undefined} onClick={() => void makeLink()}>
             Make invite link
           </Button>
         </Foot>
@@ -179,7 +169,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
  * that is bound, and stops for good when another sign-in took over
  * (D-261202-34, M3B-SEC-13).
  */
-function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "id" | "archived">; dmCount: number; retry: () => void }) {
+function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Campaign, "id" | "archived">; dmCount: number; current: boolean; retry: () => void }) {
   const [title, setTitle] = useState("");
   const [type, setType] = useState<PageType>("person");
   const [error, setError] = useState<FormError | null>(null);
@@ -260,7 +250,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
             ))}
           </select>
         </Field>
-        <Button kind="main" type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined} doing={DOING.create}>
+        <Button kind={current ? "main" : "act"} type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined} doing={DOING.create}>
           Add page
         </Button>
       </Row>
@@ -298,7 +288,13 @@ function Step({ n, title, current = false, done = false, children }: { n: number
         >
           {n}
         </span>
-        <h3 style={{ margin: 0, fontSize: font.input, fontWeight: weight.bold, minWidth: 0 }}>{title}</h3>
+        <h3 style={{ flex: "1 1 auto", margin: 0, fontSize: font.input, fontWeight: weight.bold, minWidth: 0 }}>{title}</h3>
+        {/* The section's name says it for a screen reader. */}
+        {done && (
+          <span aria-hidden="true" style={{ flex: "0 0 auto", color: color.textMuted, fontWeight: weight.strong }}>
+            Done
+          </span>
+        )}
       </div>
       {children}
     </section>

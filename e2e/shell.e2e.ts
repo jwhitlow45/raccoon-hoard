@@ -81,10 +81,10 @@ for (const size of WIDTHS) {
         await shots.take(page, `day-one-${size.width}`);
         assert.deepEqual(await checkSideways(page), []);
         assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), CAMPAIGN);
-        for (const step of ["Invite your players", "Add who and what they'll meet first", "Plan session 1"]) await page.getByRole("heading", { name: step }).waitFor();
+        for (const step of ["Invite your players", "Add who and what they'll meet first"]) await page.getByRole("heading", { name: step }).waitFor();
         await page.getByRole("heading", { name: "Who sees what" }).waitFor();
         for (const words of ["Only you", "The party", "One player"]) assert.equal(await page.getByText(words, { exact: true }).count(), 1, words);
-        assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 1, "one primary action");
+        assert.deepEqual(await page.locator('main [data-kind="main"]').allTextContents(), ["Make invite link"], "one yellow button, the next step's");
         // Fields are 16 px or a little more everywhere, so a phone never zooms into one.
         for (const field of await page.locator("input, select").all()) {
           const letters = await field.evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(e: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));

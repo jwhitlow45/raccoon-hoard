@@ -46,7 +46,7 @@ second page.
    the source for labels.
 7. **Teach in place.** Hints sit where the action is ("Type / for blocks"),
    empty sections say what goes there, and a new campaign shows its first
-   three steps. There is no tour to click through.
+   steps. There is no tour to click through.
 8. **Forgiving.** Undo on reveals and deletions, a 30-day trash, autosave.
    A reveal's undo hides the content again and says plainly that readers
    may remember it. A tap that takes something away for good with no Undo
@@ -245,6 +245,9 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **A solid yellow button is Main and nothing else.** What is chosen or on
   has a ring. Color is never alone: every kind keeps a box, a sign, an
   underline or its words beside it.
+- **One solid yellow button is in view at a time**, a card, a banner and a
+  step counted together, but for two whole ways to one thing (rule 5). On a
+  new campaign's Home the step to do next has it, and a finished one doesn't.
 - **A sign means one thing.** The eye shows something to players, the lock
   hides it from them again, the bin deletes, the door lets somebody or a
   device leave, the broken chain unlinks, the mask is the name players see in place of the real one,

@@ -28,8 +28,9 @@ type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
 /**
  * A campaign's **Settings**, `/c/<id>/settings` (docs/design/m2-campaigns.md,
  * sections 5.1 and 8, Appendix F): the name, **Archive campaign** or
- * **Reopen campaign**, and **Delete campaign**, one card each, each with
- * its own primary action. Only a DM changes them, and only an open
+ * **Reopen campaign**, and **Delete campaign**, one card each, with at
+ * most one yellow button. **Archive campaign** has none, since it asks
+ * nothing and **Reopen campaign** undoes it. Only a DM changes them, and only an open
  * campaign's name changes. Everyone else sees the name. Every member sees
  * **Leave campaign**, which for the last DM picks who runs it next, and
  * for anyone who owns only-me pages here says what becomes of them, with
@@ -201,7 +202,7 @@ function ArchiveCard({ campaign, session, change }: { campaign: Campaign; sessio
       {!campaign.archived && <p style={muted}>{CAMPAIGN_WORDS.archiveHint}</p>}
       <StatusLine message={shown?.text ?? null} drawn={shown !== null} tone={shown?.tone ?? "info"} statusRef={statusRef} />
       <Foot>
-        <Button {...guard} kind="main" aria-busy={busy || undefined} onClick={() => void act(!campaign.archived)}>
+        <Button {...guard} kind={campaign.archived ? "main" : "act"} aria-busy={busy || undefined} onClick={() => void act(!campaign.archived)}>
           {campaign.archived ? "Reopen campaign" : "Archive campaign"}
         </Button>
       </Foot>
