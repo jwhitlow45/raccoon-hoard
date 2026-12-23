@@ -6,6 +6,7 @@ import { Button } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
@@ -154,33 +155,34 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
 
   // A preview reads as the Player or the party, and changes nothing (docs/design/m4-audiences.md, section 5.4).
   const writer = role !== "viewer" && !preview;
-  const column: CSSProperties = { boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexDirection: "column", gap: space(4), maxWidth: 760 };
   if (listed.status === "stopped") {
     return (
-      <div style={column}>
-        <h1 style={{ margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{section.label}</h1>
+      <PageColumn narrow={narrow}>
+        <PageTitle>{section.label}</PageTitle>
         <p role="status" style={muted}>
           {PAGE_WORDS.sessionChanged}
         </p>
         <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
           Reload
         </Button>
-      </div>
+      </PageColumn>
     );
   }
   return (
-    <div style={column}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: space(3) }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: space(1), minWidth: 0 }}>
-          <h1 style={{ margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{section.label}</h1>
-          <p style={{ margin: 0, color: color.textMuted }}>{pageCountWords(count)}</p>
-        </div>
-        {writer && !campaign.archived && (
-          <Link href={newPagePath(campaign.id, type)} style={primaryLink}>
-            {newOfTypeWords(type)}
-          </Link>
-        )}
-      </div>
+    <PageColumn narrow={narrow}>
+      <PageTitle
+        line={pageCountWords(count)}
+        action={
+          writer &&
+          !campaign.archived && (
+            <Link href={newPagePath(campaign.id, type)} style={primaryLink}>
+              {newOfTypeWords(type)}
+            </Link>
+          )
+        }
+      >
+        {section.label}
+      </PageTitle>
       <div role="group" aria-label="Order" style={{ display: "flex", gap: space(2) }}>
         {(["name", "changed"] as const).map((s) => (
           <button
@@ -247,7 +249,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
           )}
         </>
       )}
-    </div>
+    </PageColumn>
   );
 }
 

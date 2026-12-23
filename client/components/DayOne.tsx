@@ -21,6 +21,7 @@ import { breaksAnywhere, StatusLine, TextField, type FormError } from "./Form.ts
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
 import { Link } from "./Link.tsx";
+import { PageColumn, PageTitle } from "./PageColumn.tsx";
 
 /**
  * A DM's Home, "Day one" on the design canvas (docs/design/ux-pass.md,
@@ -40,74 +41,52 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
   const invited = campaign.memberCount > 1;
   const paged = pages > 0;
   return (
-    <div
-      style={{
-        boxSizing: "border-box",
-        padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`,
-        display: "flex",
-        flexWrap: "wrap",
-        gap: space(7),
-        alignItems: "flex-start",
-      }}
+    <PageColumn
+      narrow={narrow}
+      asideFrom={480}
+      aside={
+        <aside aria-labelledby="who-sees-what">
+          <section style={card()}>
+            <h2 id="who-sees-what" style={{ margin: 0, fontSize: font.input, fontWeight: weight.bold }}>
+              Who sees what
+            </h2>
+            {/* One grid for the three, so their words start in one column whatever each chip's width. */}
+            <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", justifyItems: "start", gap: `${space(3)}px ${space(2.5)}px`, alignItems: "start" }}>
+              <Audience chip={<AudienceChip kind="only">Only you</AudienceChip>}>New pages, and secrets inside shared pages.</Audience>
+              <Audience chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
+              <Audience chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
+            </div>
+            <p style={{ margin: 0, lineHeight: leading.body }}>{inlineMarkdown("Before you share, use **Preview as** on any page to see exactly what a player sees.")}</p>
+          </section>
+        </aside>
+      }
     >
-      <div style={{ flex: "999 1 480px", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: space(1.5) }}>
-          <h1 style={campaignHeading}>{campaign.name}</h1>
-          <p style={{ margin: 0, color: color.textMuted }}>D&D 2024 rules · {createdWords(campaign.createdAt)}</p>
-        </div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3), marginTop: space(2) }}>
-          <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
-          <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 3 done</span>
-        </div>
-
-        <Step n={1} title="Invite your players" current={!invited} done={invited}>
-          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} retry={retry} />}
-        </Step>
-
-        <Step n={2} title="Add who and what they'll meet first" current={invited && !paged} done={paged}>
-          <AddPageStep campaign={campaign} dmCount={dmCount} retry={retry} />
-        </Step>
-
-        <Step n={3} title="Plan session 1">
-          <Row align="flex-end">
-            <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: 280 }}>
-              <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
-            </Field>
-            <Button disabled={archived}>Plan session 1</Button>
-          </Row>
-          <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
-        </Step>
+      <PageTitle line={<>D&D 2024 rules · {createdWords(campaign.createdAt)}</>}>{campaign.name}</PageTitle>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: space(3) }}>
+        <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Three steps to your first session</h2>
+        <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 3 done</span>
       </div>
 
-      <aside aria-labelledby="who-sees-what" style={{ flex: "1 1 280px", minWidth: 0, maxWidth: 360, display: "flex", flexDirection: "column", gap: space(3.5) }}>
-        <section style={card()}>
-          <h2 id="who-sees-what" style={{ margin: 0, fontSize: font.input, fontWeight: weight.bold }}>
-            Who sees what
-          </h2>
-          {/* One grid for the three, so their words start in one column whatever each chip's width. */}
-          <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", justifyItems: "start", gap: `${space(3)}px ${space(2.5)}px`, alignItems: "start" }}>
-            <Audience chip={<AudienceChip kind="only">Only you</AudienceChip>}>New pages, and secrets inside shared pages.</Audience>
-            <Audience chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
-            <Audience chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
-          </div>
-          <p style={{ margin: 0, lineHeight: leading.body }}>{inlineMarkdown("Before you share, use **Preview as** on any page to see exactly what a player sees.")}</p>
-        </section>
-      </aside>
-    </div>
+      <Step n={1} title="Invite your players" current={!invited} done={invited}>
+        {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} retry={retry} />}
+      </Step>
+
+      <Step n={2} title="Add who and what they'll meet first" current={invited && !paged} done={paged}>
+        <AddPageStep campaign={campaign} dmCount={dmCount} retry={retry} />
+      </Step>
+
+      <Step n={3} title="Plan session 1">
+        <Row align="flex-end">
+          <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px" }}>
+            <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
+          </Field>
+          <Button disabled={archived}>Plan session 1</Button>
+        </Row>
+        <Hint>The plan holds an opening scene, scenes, secrets and clues to reveal, encounters and spare names. Fill in as much or as little as you like.</Hint>
+      </Step>
+    </PageColumn>
   );
 }
-
-/** A campaign's name at the top of its Home, whole, with its lines balanced, breaking anywhere rather than running off a phone (section 8). */
-export const campaignHeading: CSSProperties = {
-  margin: 0,
-  fontSize: font.pageTitle,
-  fontWeight: weight.bold,
-  letterSpacing: "-0.015em",
-  lineHeight: leading.tight,
-  textWrap: "balance",
-  overflowWrap: "anywhere",
-  minWidth: 0,
-};
 
 function card(current = false): CSSProperties {
   return {

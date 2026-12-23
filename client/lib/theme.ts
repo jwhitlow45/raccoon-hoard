@@ -80,4 +80,33 @@ export const layout = {
   /** Below this width the index leaves the side and opens from a Menu button (docs/design/ux-pass.md, rule 11). */
   narrowBelow: 640,
   sidebarWidth: 256,
+  /** A page's text, a list and a campaign's Home. */
+  readingWidth: 760,
+  /** Settings, forms and the campaign list. */
+  formWidth: 560,
+  /** What stands beside a page's text, as its details do. */
+  asideWidth: 280,
+  /** Every page before sign-in, which is one card. */
+  signedOutWidth: 400,
 } as const;
+
+/**
+ * The spaces between things, by how much they belong together
+ * (docs/design/ux-pass.md, section 5). client/body.css holds the rhythm of
+ * a page's own text.
+ */
+export const gap = {
+  /** Parts of one thing: a label and its field, a title and the line under it. */
+  tight: space(1.5),
+  /** Neighbors of one kind: buttons in a row, the rows of a list. */
+  near: space(2),
+  /** One card's heading, words and actions. */
+  block: space(3),
+  /** The fields of a form, and the cards of a page. */
+  field: space(4),
+  /** The parts of a page: its title and what it holds, one section and the next. */
+  section: space(6),
+} as const;
+
+/** The room between a card's edge and what it holds. */
+export const cardPadding = space(5);

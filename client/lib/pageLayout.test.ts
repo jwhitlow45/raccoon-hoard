@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseSync } from "vite";
+import { layout, touch } from "./theme.ts";
+
+const CLIENT = fileURLToPath(new URL("..", import.meta.url));
+
+/** Drawn by SignedOutShell, whose one column is the page's width. Join is drawn by it too, and in App's PageColumn once signed in. */
+const BEFORE_SIGN_IN = ["Confirm.tsx", "Forgot.tsx", "Join.tsx", "Reset.tsx", "SignIn.tsx", "SignUp.tsx", "Welcome.tsx"];
+
+/** What draws a whole page, or a card over one, outside client/pages. */
+const PAGE_PARTS = ["App.tsx", "components/ArchivedBanner.tsx", "components/CampaignHome.tsx", "components/ConfirmBanner.tsx", "components/DayOne.tsx", "components/SignOutFailed.tsx", "components/SignedOutShell.tsx"];
+
+const WIDTHS = new Set(["width", "minWidth", "maxWidth", "inlineSize", "minInlineSize", "maxInlineSize"]);
+
+type Node = { type: string; start: number; [key: string]: unknown };
+
+function isNode(value: unknown): value is Node {
+  return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
+}
+
+function nodesIn(node: Node): Node[] {
+  return [node, ...Object.values(node).flatMap((value) => (Array.isArray(value) ? value : [value]).flatMap((child) => (isNode(child) ? nodesIn(child) : [])))];
+}
+
+/**
+ * The widths a source sets in pixels, wider than a touch target: a number,
+ * or one in a string or a template such as `min(100%, 480px)`. An icon, a
+ * mark and a 44 px target keep their own size, and a width named in the
+ * theme is no width of the page's own.
+ */
+function ownWidths(name: string, source: string): string[] {
+  const parsed = parseSync(name, source);
+  assert.deepEqual(parsed.errors.map((e) => e.message), [], `${name} parses`);
+  return nodesIn(parsed.program as unknown as Node).flatMap((node) => {
+    if (node.type !== "Property" || !isNode(node.key) || !WIDTHS.has(String(node.key.name ?? node.key.value)) || !isNode(node.value)) return [];
+    const sizes = nodesIn(node.value).flatMap((value) => {
+      if (value.type === "Literal" && typeof value.value === "number") return [value.value];
+      const text = value.type === "Literal" ? value.value : value.type === "TemplateElement" ? (value.value as { raw: string }).raw : null;
+      return typeof text === "string" ? Array.from(text.matchAll(/(\d+(?:\.\d+)?)px/g), (m) => Number(m[1])) : [];
+    });
+    return sizes.some((size) => size > touch) ? [`${name}:${source.slice(0, node.start).split("\n").length}: ${source.slice(node.start, node.end as number)}`] : [];
+  });
+}
+
+const read = (file: string) => readFileSync(path.join(CLIENT, file), "utf8");
+
+test("no page sets a width of its own (docs/design/ux-pass.md, section 5)", () => {
+  const pages = readdirSync(path.join(CLIENT, "pages")).filter((f) => f.endsWith(".tsx"));
+  assert.ok(pages.length > 10, "the scan found the pages");
+  assert.deepEqual([...pages.map((f) => `pages/${f}`), ...PAGE_PARTS].flatMap((f) => ownWidths(f, read(f))), []);
+});
+
+test("every page a signed-in person opens stands in the shared column", () => {
+  const pages = readdirSync(path.join(CLIENT, "pages")).filter((f) => f.endsWith(".tsx") && !BEFORE_SIGN_IN.includes(f));
+  const without = pages.filter((f) => !read(`pages/${f}`).includes("<PageColumn "));
+  assert.deepEqual(without, []);
+  assert.match(read("App.tsx"), /<PageColumn [^>]*>\s*<Join /);
+});
+
+test("the scan reads a width as a number, in a string and on either side of a condition, and leaves small marks, shares and the theme's own", () => {
+  const probe = [
+    "const a = { maxWidth: 400 };",
+    'const b = { width: "min(100%, 480px)" };',
+    "const c = (on: boolean) => ({ maxWidth: on ? 560 : undefined });",
+    'const d = { width: 8, minWidth: touch, maxWidth: "100%" };',
+    "const e = { maxWidth: layout.formWidth };",
+  ].join("\n");
+  assert.deepEqual(ownWidths("probe.tsx", probe), ["probe.tsx:1: maxWidth: 400", 'probe.tsx:2: width: "min(100%, 480px)"', "probe.tsx:3: maxWidth: on ? 560 : undefined"]);
+  assert.ok(layout.formWidth < layout.readingWidth);
+});

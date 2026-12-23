@@ -12,7 +12,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, font, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, layout, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 
 /*
@@ -219,7 +219,7 @@ export function CoverActions({ act, online, busy }: { act: (action: CoverAction)
 }
 
 /** The cover's menu, opened under the header, as the page's own menu is. */
-const panel: CSSProperties = { maxWidth: 560, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
+const panel: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
 
 /**
  * The header's line for the cover (Appendix A): "Cover removed." with

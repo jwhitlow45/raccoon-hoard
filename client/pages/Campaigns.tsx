@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { CampaignListing } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, muted, pageHeading } from "../components/Form.tsx";
+import { breaksAnywhere, muted } from "../components/Form.tsx";
 import { Crest } from "../components/Index.tsx";
 import { Link } from "../components/Link.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, listCampaigns } from "../lib/api.ts";
 import { campaignNotice, campaignNoticeShown } from "../lib/campaignNotice.ts";
@@ -47,51 +48,52 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
   const open = state.status === "ready" ? state.campaigns.filter((c) => !c.archived) : [];
   const archived = state.status === "ready" ? state.campaigns.filter((c) => c.archived) : [];
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <div style={{ maxWidth: 560, display: "flex", flexDirection: "column", gap: space(4) }}>
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: space(3) }}>
-          <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>Your campaigns</h1>
+    <PageColumn narrow={narrow} width="form">
+      <PageTitle
+        action={
           <Link href="/campaigns/new" style={primaryLink}>
             New campaign
           </Link>
-        </div>
-        {notice !== null && (
-          <p ref={noticeRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none", ...breaksAnywhere }}>
-            {notice}
-          </p>
-        )}
-        {state.status === "loading" && (
+        }
+      >
+        Your campaigns
+      </PageTitle>
+      {notice !== null && (
+        <p ref={noticeRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none", ...breaksAnywhere }}>
+          {notice}
+        </p>
+      )}
+      {state.status === "loading" && (
+        <p role="status" style={muted}>
+          {CAMPAIGN_WORDS.loadingCampaigns}
+        </p>
+      )}
+      {state.status === "failed" && (
+        <>
           <p role="status" style={muted}>
-            {CAMPAIGN_WORDS.loadingCampaigns}
+            {commonWords(state.error)}
           </p>
-        )}
-        {state.status === "failed" && (
-          <>
-            <p role="status" style={muted}>
-              {commonWords(state.error)}
-            </p>
-            <Button onClick={load} style={{ alignSelf: "flex-start" }}>
-              Try again
-            </Button>
-          </>
-        )}
-        {state.status === "ready" && state.campaigns.length === 0 && <p style={muted}>{CAMPAIGN_WORDS.empty}</p>}
-        {open.length > 0 && <CampaignList campaigns={open} label="Your campaigns" />}
-        {archived.length > 0 && (
-          <section aria-labelledby="campaigns-archived" style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
-            <h2 id="campaigns-archived" style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold }}>
-              {CAMPAIGN_WORDS.archived}
-            </h2>
-            <CampaignList campaigns={archived} label={CAMPAIGN_WORDS.archived} />
-          </section>
-        )}
-        {state.status === "ready" && (
-          <Link href="/join" style={secondaryLink}>
-            Enter invite code
-          </Link>
-        )}
-      </div>
-    </div>
+          <Button onClick={load} style={{ alignSelf: "flex-start" }}>
+            Try again
+          </Button>
+        </>
+      )}
+      {state.status === "ready" && state.campaigns.length === 0 && <p style={muted}>{CAMPAIGN_WORDS.empty}</p>}
+      {open.length > 0 && <CampaignList campaigns={open} label="Your campaigns" />}
+      {archived.length > 0 && (
+        <section aria-labelledby="campaigns-archived" style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
+          <h2 id="campaigns-archived" style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold }}>
+            {CAMPAIGN_WORDS.archived}
+          </h2>
+          <CampaignList campaigns={archived} label={CAMPAIGN_WORDS.archived} />
+        </section>
+      )}
+      {state.status === "ready" && (
+        <Link href="/join" style={secondaryLink}>
+          Enter invite code
+        </Link>
+      )}
+    </PageColumn>
   );
 }
 

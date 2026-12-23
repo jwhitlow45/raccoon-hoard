@@ -6,6 +6,7 @@ import { Button } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
 import { StatusLine } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { ApiError, deletePageForGood, listTrash, restorePage } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
@@ -138,27 +139,22 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
   }
 
   const acts = role !== "viewer" && !campaign.archived;
-  const column: CSSProperties = { boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexDirection: "column", gap: space(4), maxWidth: 760 };
-  const heading = <h1 style={{ margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{TRASH_WORDS.title}</h1>;
   if (listed.status === "stopped") {
     return (
-      <div style={column}>
-        {heading}
+      <PageColumn narrow={narrow}>
+        <PageTitle>{TRASH_WORDS.title}</PageTitle>
         <p role="status" style={muted}>
           {PAGE_WORDS.sessionChanged}
         </p>
         <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
           Reload
         </Button>
-      </div>
+      </PageColumn>
     );
   }
   return (
-    <div style={column}>
-      <div style={{ display: "flex", flexDirection: "column", gap: space(1) }}>
-        {heading}
-        <p style={muted}>{TRASH_WORDS.intro}</p>
-      </div>
+    <PageColumn narrow={narrow}>
+      <PageTitle line={TRASH_WORDS.intro}>{TRASH_WORDS.title}</PageTitle>
       <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
       {listed.status === "loading" ? (
         <p role="status" style={muted}>
@@ -216,7 +212,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
           ))}
         </ul>
       )}
-    </div>
+    </PageColumn>
   );
 }
 

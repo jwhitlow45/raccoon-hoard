@@ -8,6 +8,7 @@ import { AccountMenu } from "./AccountMenu.tsx";
 import { Header } from "./Header.tsx";
 import { Index, type IndexCampaign } from "./Index.tsx";
 import { MenuSheet } from "./MenuSheet.tsx";
+import { BesideIndex } from "./PageColumn.tsx";
 import { UnsavedPages } from "./UnsavedPages.tsx";
 
 /**
@@ -97,7 +98,9 @@ export function CampaignShell({
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
         <Header crumbs={trail} narrow={narrow} onMenu={index ? () => setMenuOpen(true) : null} account={<AccountMenu account={account} />} />
         {preview ?? <UnsavedPages account={account.id} narrow={narrow} />}
-        <main style={{ flex: 1, minWidth: 0 }}>{children(narrow)}</main>
+        <main style={{ flex: 1, minWidth: 0 }}>
+          <BesideIndex value={index !== null || loading}>{children(narrow)}</BesideIndex>
+        </main>
       </div>
       {narrow && index && (
         <MenuSheet open={menuOpen} onClose={() => setMenuOpen(false)}>

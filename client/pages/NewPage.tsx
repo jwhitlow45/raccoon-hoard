@@ -4,12 +4,13 @@ import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts"
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
 import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { navigate } from "../lib/navigation.ts";
 import { makePage, makesPages } from "../lib/newPage.ts";
 import { useBoundScreen } from "../lib/pageSession.ts";
 import { newPageAudienceWords, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, leading, space, weight } from "../lib/theme.ts";
+import { color, leading } from "../lib/theme.ts";
 
 /**
  * **New page** (section 8, Appendix G): **Name** and **Type**, the type
@@ -52,9 +53,9 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
 
   const writer = makesPages(role, campaign.archived);
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <form onSubmit={(e) => void submit(e)} noValidate style={{ ...card(), maxWidth: 480 }}>
-        <h1 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>New page</h1>
+    <PageColumn narrow={narrow} width="form">
+      <PageTitle>New page</PageTitle>
+      <form onSubmit={(e) => void submit(e)} noValidate style={card()}>
         {writer && (stopped || binding.status === "stopped") ? (
           <>
             <p role="status" style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>
@@ -99,6 +100,6 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
           <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{campaign.archived ? "Reopen the campaign to add pages." : "A Viewer reads pages and makes none."}</p>
         )}
       </form>
-    </div>
+    </PageColumn>
   );
 }

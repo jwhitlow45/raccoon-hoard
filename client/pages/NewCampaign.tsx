@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { campaignNameProblem } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
-import { card, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { card, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, createCampaign } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, campaignLimitWords, nameProblemWords, newCampaignsSpentWords } from "../lib/campaignWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
-import { font, space } from "../lib/theme.ts";
 
 /**
  * **New campaign**, `/campaigns/new` (docs/design/m2-campaigns.md,
@@ -61,32 +61,30 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
   }
 
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <div style={{ maxWidth: 400, display: "flex", flexDirection: "column", gap: space(4) }}>
-        <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>New campaign</h1>
-        <form noValidate onSubmit={submit} style={card()}>
-          <TextField
-            id="campaignName"
-            label="Name"
-            autoComplete="off"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            error={error}
-            inputRef={nameRef}
-            aria-describedby={error?.field === "campaignName" ? "campaignName-error campaignName-hint" : "campaignName-hint"}
-            after={
-              <p id="campaignName-hint" style={muted}>
-                {CAMPAIGN_WORDS.nameHint}
-              </p>
-            }
-          />
-          <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-          <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-            Create campaign
-          </Button>
-        </form>
-      </div>
-    </div>
+    <PageColumn narrow={narrow} width="form">
+      <PageTitle>New campaign</PageTitle>
+      <form noValidate onSubmit={submit} style={card()}>
+        <TextField
+          id="campaignName"
+          label="Name"
+          autoComplete="off"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          error={error}
+          inputRef={nameRef}
+          aria-describedby={error?.field === "campaignName" ? "campaignName-error campaignName-hint" : "campaignName-hint"}
+          after={
+            <p id="campaignName-hint" style={muted}>
+              {CAMPAIGN_WORDS.nameHint}
+            </p>
+          }
+        />
+        <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
+        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+          Create campaign
+        </Button>
+      </form>
+    </PageColumn>
   );
 }
 

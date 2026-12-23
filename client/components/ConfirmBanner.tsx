@@ -3,9 +3,10 @@ import type { Account } from "#shared/accounts.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, sendConfirmLink } from "../lib/api.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, leading, radius, space } from "../lib/theme.ts";
+import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
+import { Banner } from "./PageColumn.tsx";
 
 /**
  * The confirm banner (docs/design/m1-accounts.md, section 4.5, Appendix F),
@@ -42,21 +43,7 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
   }
 
   return (
-    <section
-      aria-label="Confirm your email"
-      style={{
-        margin: narrow ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0`,
-        maxWidth: 400,
-        padding: space(4),
-        borderRadius: radius.lg,
-        background: color.surfaceRaised,
-        border: `1px solid ${color.border}`,
-        display: "flex",
-        flexDirection: "column",
-        gap: space(3),
-        minWidth: 0,
-      }}
-    >
+    <Banner label="Confirm your email" narrow={narrow}>
       <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>
         {WORDS.unconfirmed} We'll send a link to {account.email}.
       </p>
@@ -64,6 +51,6 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
       <Button kind="primary" aria-busy={busy || undefined} onClick={() => void send()} style={{ alignSelf: "flex-start" }}>
         Send link
       </Button>
-    </section>
+    </Banner>
   );
 }

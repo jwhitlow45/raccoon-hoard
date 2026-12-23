@@ -3,7 +3,8 @@ import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type 
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
-import { breaksAnywhere, card, emailInput, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, emailInput, muted, NewPasswordField, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getSessions, signOutOthers } from "../lib/api.ts";
@@ -33,16 +34,14 @@ export function Account({ account, narrow, email }: { account: AccountData; narr
     devicesChanged();
   }, [devicesChanged]);
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <div style={{ maxWidth: 400, display: "flex", flexDirection: "column", gap: space(4) }}>
-        <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>Account</h1>
-        <EmailCard account={account} email={email} onChanged={devicesChanged} passwordChanges={passwordChanges} />
-        <NameCard account={account} />
-        <PasswordCard onChanged={passwordChanged} email={email} />
-        <DevicesCard version={devicesVersion} />
-        <DeleteCard email={email} />
-      </div>
-    </div>
+    <PageColumn narrow={narrow} width="form">
+      <PageTitle>Account</PageTitle>
+      <EmailCard account={account} email={email} onChanged={devicesChanged} passwordChanges={passwordChanges} />
+      <NameCard account={account} />
+      <PasswordCard onChanged={passwordChanged} email={email} />
+      <DevicesCard version={devicesVersion} />
+      <DeleteCard email={email} />
+    </PageColumn>
   );
 }
 

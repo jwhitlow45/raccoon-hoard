@@ -5,9 +5,10 @@ import { useCopies } from "../lib/device.ts";
 import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signOutDevice } from "../lib/signOut.ts";
-import { color, leading, radius, space } from "../lib/theme.ts";
+import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
+import { Banner } from "./PageColumn.tsx";
 import { SignOutStep } from "./SignOutStep.tsx";
 
 /**
@@ -53,21 +54,7 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
   }
 
   return (
-    <section
-      aria-label="Still signed in"
-      style={{
-        margin: place === "column" ? 0 : place === "narrow" ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0`,
-        maxWidth: 400,
-        padding: space(4),
-        borderRadius: radius.lg,
-        background: color.surfaceRaised,
-        border: `1px solid ${color.border}`,
-        display: "flex",
-        flexDirection: "column",
-        gap: space(3),
-        minWidth: 0,
-      }}
-    >
+    <Banner label="Still signed in" narrow={place === "column" ? null : place === "narrow"}>
       <p ref={textRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
         {stillSignedIn(account.email)} {words}
       </p>
@@ -79,6 +66,6 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
           Sign out
         </Button>
       )}
-    </section>
+    </Banner>
   );
 }

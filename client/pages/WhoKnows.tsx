@@ -6,6 +6,7 @@ import { Button } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
 import { StatusLine } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { SharingNotice } from "../components/Sharing.tsx";
 import { ApiError, changeAudience, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
@@ -235,28 +236,23 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
     };
   }, [campaign.id]);
 
-  const column: CSSProperties = { boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexDirection: "column", gap: space(4), maxWidth: 760, minWidth: 0 };
-  const heading = <h1 style={{ margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight }}>{KNOWS_WORDS.title}</h1>;
   if (stopped) {
     return (
-      <div style={column}>
-        {heading}
+      <PageColumn narrow={narrow}>
+        <PageTitle>{KNOWS_WORDS.title}</PageTitle>
         <p role="status" style={muted}>
           {PAGE_WORDS.sessionChanged}
         </p>
         <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
           Reload
         </Button>
-      </div>
+      </PageColumn>
     );
   }
 
   return (
-    <div style={column}>
-      <div style={{ display: "flex", flexDirection: "column", gap: space(1) }}>
-        {heading}
-        <p style={muted}>{KNOWS_WORDS.intro}</p>
-      </div>
+    <PageColumn narrow={narrow}>
+      <PageTitle line={KNOWS_WORDS.intro}>{KNOWS_WORDS.title}</PageTitle>
       <StatusLine message={message} drawn={message !== null} tone="error" statusRef={statusRef} />
       {who === null ? (
         <MemberList members={members} open={open} again={loadMembers} />
@@ -270,7 +266,7 @@ export function WhoKnows({ campaign, narrow, retry }: { campaign: Pick<Campaign,
           loadEntries();
         }} shareAgain={(entry) => void shareAgain(entry)} />
       )}
-    </div>
+    </PageColumn>
   );
 }
 

@@ -8,6 +8,7 @@ import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
+import { PageColumn } from "./components/PageColumn.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { commonWords } from "./lib/accountWords.ts";
@@ -23,7 +24,6 @@ import { startCopySender } from "./lib/sendCopies.ts";
 import { HOME, MEMBERS, SETTINGS, sectionOfType, TRASH, WHO_KNOWS, type Section } from "./lib/sections.ts";
 import { endedSeen, endPreview, usePreviewState } from "./lib/preview.ts";
 import { loadSession, onNewSignIn, sessionGeneration, signedOut, useSession } from "./lib/session.ts";
-import { space } from "./lib/theme.ts";
 import { useCampaign } from "./lib/useCampaign.ts";
 import { Account } from "./pages/Account.tsx";
 import { CampaignSettings } from "./pages/CampaignSettings.tsx";
@@ -166,11 +166,9 @@ export function App() {
       return outside(["Account"], (narrow) => <Account account={account} narrow={narrow} email={session.config.email} />);
     case "join":
       return outside(["Your campaigns", "Join a campaign"], (narrow) => (
-        <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-          <div style={{ maxWidth: 400, display: "flex", flexDirection: "column", gap: space(4) }}>
-            <Join config={session.config} account={account} />
-          </div>
-        </div>
+        <PageColumn narrow={narrow} width="form">
+          <Join config={session.config} account={account} />
+        </PageColumn>
       ));
     case "campaign":
       // Keyed by the campaign, so another campaign starts from its own load, and by the read generation, so a preview's

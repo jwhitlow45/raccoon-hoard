@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "re
 import type { Account, ServerConfig } from "#shared/accounts.ts";
 import { formatInviteCode } from "#shared/inviteCode.ts";
 import { Button } from "../components/Button.tsx";
-import { campaignHeading } from "../components/DayOne.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { titleStyle } from "../components/PageColumn.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, checkInvite, joinCampaign } from "../lib/api.ts";
@@ -261,7 +261,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
     const { preview, source } = view;
     return (
       <section aria-labelledby="join-title" style={card()}>
-        <h1 id="join-title" ref={previewRef} tabIndex={-1} style={{ ...campaignHeading, fontSize: 28, outline: "none" }}>
+        <h1 id="join-title" ref={previewRef} tabIndex={-1} style={{ ...titleStyle, fontSize: 28, outline: "none" }}>
           {preview.campaign.name}
         </h1>
         <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{invitedWords(preview.invitedBy, preview.role)}</p>

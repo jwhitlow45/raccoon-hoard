@@ -4,9 +4,10 @@ import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, reopenCampaign } from "../lib/api.ts";
 import { CAMPAIGN_WORDS } from "../lib/campaignWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
-import { color, leading, radius, space } from "../lib/theme.ts";
+import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { StatusLine } from "./Form.tsx";
+import { Banner } from "./PageColumn.tsx";
 
 /**
  * The archived banner at the top of every page of an archived campaign
@@ -48,21 +49,7 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
 
   if (!campaign.archived && !reopened) return null;
   return (
-    <section
-      aria-label="Archived"
-      style={{
-        margin: narrow ? `${space(4)}px ${space(4)}px 0` : `${space(6)}px ${space(9)}px 0`,
-        maxWidth: 400,
-        padding: space(4),
-        borderRadius: radius.lg,
-        background: color.surfaceRaised,
-        border: `1px solid ${color.border}`,
-        display: "flex",
-        flexDirection: "column",
-        gap: space(3),
-        minWidth: 0,
-      }}
-    >
+    <Banner label="Archived" narrow={narrow}>
       {campaign.archived ? (
         <>
           <p ref={textRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none" }}>
@@ -83,6 +70,6 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
           {CAMPAIGN_WORDS.reopened}
         </p>
       )}
-    </section>
+    </Banner>
   );
 }

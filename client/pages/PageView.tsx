@@ -11,6 +11,7 @@ import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
+import { PageColumn, titleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
@@ -45,7 +46,7 @@ import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
-import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, layout, leading, radius, space, touch } from "../lib/theme.ts";
 
 /**
  * The editor, in a chunk of its own that loads when a page opens, so the
@@ -377,142 +378,139 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // The budget a copied image's paste names, as the editor's does: the DMs' for a DM page, the writer's own for an only-me one.
   const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px`, display: "flex", flexWrap: wide ? "nowrap" : "wrap", gap: space(7), alignItems: "flex-start" }}>
-      <article style={{ flex: "1 1 0", minWidth: 0, maxWidth: 760, display: "flex", flexDirection: "column", gap: space(4) }}>
-        {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
-        <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
-          {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
-          <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={heading}>{page.title}</h1>}</div>
-          {(canEdit || dmMenu) && (
-            <button ref={actionsButton} type="button" aria-label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} style={menuButton}>
-              <Icon name="ellipsis" size={20} />
-            </button>
-          )}
+    <PageColumn narrow={narrow} as="article" aside={wide ? panel : undefined}>
+      {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
+      <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
+        {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
+        <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
+        {(canEdit || dmMenu) && (
+          <button ref={actionsButton} type="button" aria-label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} style={menuButton}>
+            <Icon name="ellipsis" size={20} />
+          </button>
+        )}
+      </div>
+      {page.cover !== null && coverFrame === "whole" && headerCover}
+      {coverMenuShown && <CoverActions act={coverAct} online={online} busy={coverState?.busy ?? false} />}
+      {canEdit && menuOpen && session !== null && (
+        <PageActions
+          page={page}
+          store={store}
+          state={state}
+          session={session}
+          campaignId={campaignId}
+          moved={retry}
+          changed={() => setMenuOpen(false)}
+          previewAs={previewAs}
+          copy={() => void copy()}
+          copying={copying}
+          copyError={copyError}
+          history={removalHistory(page, shared)}
+          addCover={
+            covers !== null && page.cover === null
+              ? {
+                  online,
+                  busy: coverState?.busy ?? false,
+                  open: () => {
+                    setMenuOpen(false);
+                    covers.dismiss();
+                    setSheet({ step: "choose", mode: "add" });
+                  },
+                }
+              : null
+          }
+        />
+      )}
+      {!canEdit && dmMenu && menuOpen && (
+        <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
+          {previewAs}
         </div>
-        {page.cover !== null && coverFrame === "whole" && headerCover}
-        {coverMenuShown && <CoverActions act={coverAct} online={online} busy={coverState?.busy ?? false} />}
-        {canEdit && menuOpen && session !== null && (
-          <PageActions
-            page={page}
-            store={store}
-            state={state}
-            session={session}
-            campaignId={campaignId}
-            moved={retry}
-            changed={() => setMenuOpen(false)}
-            previewAs={previewAs}
-            copy={() => void copy()}
-            copying={copying}
-            copyError={copyError}
-            history={removalHistory(page, shared)}
-            addCover={
-              covers !== null && page.cover === null
-                ? {
-                    online,
-                    busy: coverState?.busy ?? false,
-                    open: () => {
-                      setMenuOpen(false);
-                      covers.dismiss();
-                      setSheet({ step: "choose", mode: "add" });
-                    },
-                  }
-                : null
-            }
-          />
-        )}
-        {!canEdit && dmMenu && menuOpen && (
-          <div id="page-actions" role="group" aria-label="Page actions" style={actions}>
-            {previewAs}
-          </div>
-        )}
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
-          {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
-          <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
-            <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
-            {PAGE_TYPES[page.type].label}
-          </Link>
-          {status !== null && (
-            // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
-            <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
-              {status}
-              {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
-            </span>
-          )}
-          <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
-          {/* While the party reads the real name too, the alias is no one's name, so the chip goes. */}
-          {page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
-          <ItemChips page={page} />
-          {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
-          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
-            {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
-                move under the row's other words first, so short words keep to one line. */}
-            {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
-            {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+      )}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
+        {/* At least a touch target wide, since "Map" and "Lore" alone are narrower. */}
+        <Link href={sectionPath(campaignId, section)} style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minHeight: touch, minWidth: touch, color: color.textMuted, textDecoration: "none" }}>
+          <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
+          {PAGE_TYPES[page.type].label}
+        </Link>
+        {status !== null && (
+          // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
+          <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
+            {status}
+            {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
           </span>
-        </div>
-        {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
-        <SharingNotice sharing={archived ? null : sharing} state={shared} />
-        <ItemNotice reveals={revealing} />
-        {picking && revealing !== null && <RevealPicker reveals={revealing} page={page} dmCount={dmCount} wide={wide} onClose={() => setPicking(false)} />}
-        {formerDm && (
-          <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-            {SECRET_WORDS.formerDm}
-          </p>
         )}
-        <CoverLine covers={covers} state={coverState} sheetOpen={sheetShown} refocus={focusCover} />
-        {sheetShown && sheet !== null && covers !== null && coverState !== null && <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />}
-        {added !== null && (
-          <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-            {added}
-          </p>
-        )}
-        {page.trashed && page.trash !== null && !editorTrashLine && (
-          <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
-        )}
-        {restoreError !== null && (
-          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-            {restoreError}
-          </p>
-        )}
-        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
-          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} />}>
-            <PageEditor
-              key={page.id}
-              page={page}
-              campaignId={campaignId}
-              canEdit={canEdit}
-              readOnly={page.trashed ? "trashed" : archived ? "archived" : !page.canEdit ? "read_only" : null}
-              narrow={narrow}
-              store={store}
-              read={() => store.readNow()}
-              saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
-              beforeClose={(run) => store.beforeClose(run)}
-              onStatus={setSaveStatus}
-              campaignMoved={retry}
-              keepKey={keepKey}
-              copies={!preview}
-              calls={calls}
-              canCreate={!preview && makesPages(role, archived)}
-              audience={role === "dm" ? "dms" : "author"}
-              restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
-              trashLine={setEditorTrashLine}
-              images={uploads}
-              formerDm={() => setFormerDm(true)}
-              revealSecret={revealing === null ? null : (id) => openReveal({ kind: "secret", id })}
-              keep={(entry, signIn) => {
-                if (preview) return;
-                // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
-                const now = store.snapshot();
-                if (entry === null || now.sessionChanged || now.view === "gone") dropKept(keepKey, signIn);
-                else keepText(keepKey, entry, signIn);
-              }}
-            />
-          </Suspense>
-        </EditorBoundary>
-        {!wide && panel}
-      </article>
-      {wide && <div style={{ flex: "0 0 280px", minWidth: 0 }}>{panel}</div>}
-    </div>
+        <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
+        {/* While the party reads the real name too, the alias is no one's name, so the chip goes. */}
+        {page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
+        <ItemChips page={page} />
+        {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
+        <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
+          {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
+              move under the row's other words first, so short words keep to one line. */}
+          {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
+          {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+        </span>
+      </div>
+      {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
+      <SharingNotice sharing={archived ? null : sharing} state={shared} />
+      <ItemNotice reveals={revealing} />
+      {picking && revealing !== null && <RevealPicker reveals={revealing} page={page} dmCount={dmCount} wide={wide} onClose={() => setPicking(false)} />}
+      {formerDm && (
+        <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+          {SECRET_WORDS.formerDm}
+        </p>
+      )}
+      <CoverLine covers={covers} state={coverState} sheetOpen={sheetShown} refocus={focusCover} />
+      {sheetShown && sheet !== null && covers !== null && coverState !== null && <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />}
+      {added !== null && (
+        <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+          {added}
+        </p>
+      )}
+      {page.trashed && page.trash !== null && !editorTrashLine && (
+        <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
+      )}
+      {restoreError !== null && (
+        <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+          {restoreError}
+        </p>
+      )}
+      <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
+        <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} />}>
+          <PageEditor
+            key={page.id}
+            page={page}
+            campaignId={campaignId}
+            canEdit={canEdit}
+            readOnly={page.trashed ? "trashed" : archived ? "archived" : !page.canEdit ? "read_only" : null}
+            narrow={narrow}
+            store={store}
+            read={() => store.readNow()}
+            saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
+            beforeClose={(run) => store.beforeClose(run)}
+            onStatus={setSaveStatus}
+            campaignMoved={retry}
+            keepKey={keepKey}
+            copies={!preview}
+            calls={calls}
+            canCreate={!preview && makesPages(role, archived)}
+            audience={role === "dm" ? "dms" : "author"}
+            restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
+            trashLine={setEditorTrashLine}
+            images={uploads}
+            formerDm={() => setFormerDm(true)}
+            revealSecret={revealing === null ? null : (id) => openReveal({ kind: "secret", id })}
+            keep={(entry, signIn) => {
+              if (preview) return;
+              // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
+              const now = store.snapshot();
+              if (entry === null || now.sessionChanged || now.view === "gone") dropKept(keepKey, signIn);
+              else keepText(keepKey, entry, signIn);
+            }}
+          />
+        </Suspense>
+      </EditorBoundary>
+      {!wide && panel}
+    </PageColumn>
   );
 }
 
@@ -520,9 +518,6 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
 function secretMenuButton(id: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-hoard-secret="${CSS.escape(id)}"] button[aria-label="${SECRET_WORDS.menu}"]`);
 }
-
-/** A page's heading, whole, its lines balanced, breaking anywhere rather than running off a phone (section 8). */
-const heading: CSSProperties = { margin: 0, fontSize: font.pageTitle, fontWeight: weight.bold, letterSpacing: "-0.015em", lineHeight: leading.tight, textWrap: "balance", overflowWrap: "anywhere" };
 
 /**
  * The title as a writer's single-line field, which wraps to keep the title
@@ -559,7 +554,7 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
             store.dispatch({ type: "submit", key: TITLE });
           }
         }}
-        style={{ ...heading, display: "block", width: "100%", boxSizing: "border-box", resize: "none", overflow: "hidden", minHeight: touch, padding: 0, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", color: color.text, fontFamily: "inherit" }}
+        style={{ ...titleStyle, display: "block", width: "100%", boxSizing: "border-box", resize: "none", overflow: "hidden", minHeight: touch, padding: 0, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", color: color.text, fontFamily: "inherit" }}
       />
       {error !== null && (
         <p role="status" style={{ margin: `${space(1.5)}px 0 0`, color: color.dangerText, lineHeight: leading.body }}>
@@ -722,7 +717,7 @@ function PageActions({
 }
 
 /** The page's menu, opened under the title. */
-const actions: CSSProperties = { maxWidth: 400, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
+const actions: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-box", padding: space(3), borderRadius: radius.lg, background: color.surfaceRaised, border: `1px solid ${color.border}`, display: "flex", flexDirection: "column", gap: space(3) };
 
 const menuButton: CSSProperties = {
   cursor: "pointer",

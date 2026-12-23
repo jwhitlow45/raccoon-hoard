@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
-import { breaksAnywhere, card, Checkbox, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, Checkbox, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
@@ -36,31 +37,29 @@ type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
 export function CampaignSettings({ campaign, role, onlyMePages, narrow, change, retry }: { campaign: Campaign; role: Role; onlyMePages: number; narrow: boolean; change: Change; retry: () => void }) {
   const dm = role === "dm";
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <div style={{ maxWidth: 400, display: "flex", flexDirection: "column", gap: space(4) }}>
-        <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>Settings</h1>
-        {dm && !campaign.archived ? (
-          <NameCard campaign={campaign} change={change} />
-        ) : (
-          <Card id="settings-name" title="Name">
-            <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{campaign.name}</p>
-            {dm && <p style={muted}>{CAMPAIGN_WORDS.renameArchived}</p>}
-          </Card>
-        )}
-        {dm ? (
-          <>
-            <ArchiveCard campaign={campaign} change={change} />
-            <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
-            <DeleteCard campaign={campaign} retry={retry} />
-          </>
-        ) : (
-          <>
-            <p style={muted}>{CAMPAIGN_WORDS.settingsNotDm}</p>
-            <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
-          </>
-        )}
-      </div>
-    </div>
+    <PageColumn narrow={narrow} width="form">
+      <PageTitle>Settings</PageTitle>
+      {dm && !campaign.archived ? (
+        <NameCard campaign={campaign} change={change} />
+      ) : (
+        <Card id="settings-name" title="Name">
+          <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{campaign.name}</p>
+          {dm && <p style={muted}>{CAMPAIGN_WORDS.renameArchived}</p>}
+        </Card>
+      )}
+      {dm ? (
+        <>
+          <ArchiveCard campaign={campaign} change={change} />
+          <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
+          <DeleteCard campaign={campaign} retry={retry} />
+        </>
+      ) : (
+        <>
+          <p style={muted}>{CAMPAIGN_WORDS.settingsNotDm}</p>
+          <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
+        </>
+      )}
+    </PageColumn>
   );
 }
 

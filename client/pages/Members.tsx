@@ -3,9 +3,10 @@ import { normalizeEmail } from "#shared/accounts.ts";
 import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type Role } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, fieldStyle } from "../components/Field.tsx";
-import { breaksAnywhere, card, emailInput, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, emailInput, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
 import { MemberList, type InvitesState } from "../components/MemberList.tsx";
+import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
@@ -63,22 +64,20 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
   useEffect(() => onShown(document, () => loadRef.current()), []);
 
   return (
-    <div style={{ boxSizing: "border-box", padding: narrow ? `${space(6)}px ${space(4)}px ${space(8)}px` : `${space(8)}px ${space(9)}px ${space(10)}px` }}>
-      <div style={{ maxWidth: 560, display: "flex", flexDirection: "column", gap: space(4) }}>
-        <h1 style={{ ...pageHeading, fontSize: font.pageTitle, letterSpacing: "-0.015em" }}>{INVITE_WORDS.membersTitle}</h1>
-        <MemberList campaign={campaign} dm={dm} invites={dm ? invites : null} reloadInvites={loadInvites} retry={retry} />
-        {dm && (
-          <>
-            <Card id="invite-panel" title={INVITE_WORDS.panelTitle}>
-              {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
-            </Card>
-            <Card id="live-invites" title={INVITE_WORDS.liveTitle}>
-              <LiveInvites campaign={campaign} state={invites} reload={loadInvites} retry={retry} />
-            </Card>
-          </>
-        )}
-      </div>
-    </div>
+    <PageColumn narrow={narrow} width="form">
+      <PageTitle>{INVITE_WORDS.membersTitle}</PageTitle>
+      <MemberList campaign={campaign} dm={dm} invites={dm ? invites : null} reloadInvites={loadInvites} retry={retry} />
+      {dm && (
+        <>
+          <Card id="invite-panel" title={INVITE_WORDS.panelTitle}>
+            {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
+          </Card>
+          <Card id="live-invites" title={INVITE_WORDS.liveTitle}>
+            <LiveInvites campaign={campaign} state={invites} reload={loadInvites} retry={retry} />
+          </Card>
+        </>
+      )}
+    </PageColumn>
   );
 }
 
@@ -171,7 +170,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
           <p style={{ ...muted, fontSize: font.small }}>{roleHint(role)}</p>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: space(3), alignItems: "flex-start" }}>
-          <Field id="invite-uses" label={INVITE_WORDS.usesLabel} style={{ flex: "1 1 140px", maxWidth: 200 }}>
+          <Field id="invite-uses" label={INVITE_WORDS.usesLabel} style={{ flex: "1 1 140px" }}>
             <input
               id="invite-uses"
               ref={usesRef}
@@ -192,7 +191,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
               </p>
             )}
           </Field>
-          <Field id="invite-days" label={INVITE_WORDS.daysLabel} style={{ flex: "1 1 140px", maxWidth: 200 }}>
+          <Field id="invite-days" label={INVITE_WORDS.daysLabel} style={{ flex: "1 1 140px" }}>
             <select id="invite-days" value={days} onChange={(e) => setDays(Number(e.target.value))} style={fieldStyle}>
               {DAY_CHOICES.map((d) => (
                 <option key={d} value={d}>
