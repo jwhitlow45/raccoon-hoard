@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DisplayName, type Account, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, formFields, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
@@ -15,7 +15,7 @@ import { signInPath } from "../lib/router.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
 import { closeQuestion, finishTrip, linkPerson, makeAccount, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
 import { againWords, finishingWords, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, orSignOutAt, signInToLink, signInWith, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
-import { color, leading, space } from "../lib/theme.ts";
+import { color, gap, leading } from "../lib/theme.ts";
 
 type Asking = Extract<SsoView, { status: "asking" }>;
 
@@ -129,7 +129,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
         <NewAccount config={config} view={view} inviteEnded={inviteEnded} email={asks.email} suggested={asks.kind === "ask_new" ? asks.name : ""} blocked={another.busy} onBusy={setMaking} />
       )}
       <OrLine>or</OrLine>
-      <div style={{ display: "flex", flexDirection: "column", gap: space(2) }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.within }}>
         <SsoButton aria-busy={another.busy || undefined} onClick={() => !making && another.go(useAnotherPerson)}>
           {useAnother(name)}
         </SsoButton>
@@ -219,7 +219,7 @@ function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBu
   }, [pending, busy, challenged, turnstile.token, turnstile.failed]);
 
   return (
-    <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
+    <form noValidate onSubmit={submit} style={formFields}>
       {joining !== null && <p style={words}>{signUpToJoinWords(joining.preview.campaign.name)}</p>}
       {inviteEnded !== null && (
         <p role="status" style={{ ...words, color: color.dangerText }}>
@@ -229,7 +229,7 @@ function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBu
       <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
       <p style={{ ...muted, ...breaksAnywhere }}>{willUse(email)}</p>
       {challenged && (
-        <div style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
           <p ref={checkRef} role="status" tabIndex={-1} style={{ ...muted, color: color.text, outline: "none" }}>
             {INVITE_WORDS.checkCode}
           </p>
@@ -297,7 +297,7 @@ function LinkPerson({ name, account, view }: { name: string; account: Account; v
       <h1 id="sso-title" ref={titleRef} tabIndex={-1} style={{ ...pageHeading, ...breaksAnywhere, outline: "none" }}>
         {linkQuestion(asks.label)}
       </h1>
-      <dl style={{ margin: 0, display: "flex", flexDirection: "column", gap: space(3) }}>
+      <dl style={{ ...formFields, margin: 0 }}>
         <Address of="This account" email={account.email} />
         {asks.email !== null && <Address of={`On ${name}`} email={asks.email} />}
       </dl>
@@ -315,7 +315,7 @@ function LinkPerson({ name, account, view }: { name: string; account: Account; v
 
 function Address({ of, email }: { of: string; email: string }) {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: space(1), ...breaksAnywhere }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: gap.line, ...breaksAnywhere }}>
       <dt style={{ color: color.textMuted }}>{of}</dt>
       <dd style={{ margin: 0 }}>{email}</dd>
     </div>

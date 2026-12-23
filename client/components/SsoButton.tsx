@@ -2,7 +2,7 @@ import { useRef, useState, type ComponentProps, type ReactNode, type RefObject }
 import type { ServerConfig } from "#shared/accounts.ts";
 import { signInAtProvider, type TripFor } from "../lib/ssoTrip.ts";
 import { signInWith, SSO_WORDS, tripError, type Ways } from "../lib/ssoWords.ts";
-import { color, font, space } from "../lib/theme.ts";
+import { color, font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
 
@@ -20,7 +20,7 @@ export function SsoButton({ style, ...rest }: ComponentProps<typeof Button>) {
 export function OrLine({ children }: { children: ReactNode }) {
   const line = <span aria-hidden="true" style={{ flex: "1 1 0", minWidth: space(4), height: 1, background: color.border }} />;
   return (
-    <p style={{ margin: 0, display: "flex", alignItems: "center", gap: space(3), color: color.textMuted, fontSize: font.small }}>
+    <p style={{ margin: 0, display: "flex", alignItems: "center", gap: gap.within, color: color.textMuted, fontSize: font.small }}>
       {line}
       <span style={{ minWidth: 0 }}>{children}</span>
       {line}
