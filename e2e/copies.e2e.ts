@@ -458,7 +458,7 @@ describe("unsaved edits kept on the device", () => {
       await page.getByRole("button", { name: "Discard my changes" }).tap();
       const step = page.getByRole("group", { name: "Discard your changes to this page? They can't come back." });
       await step.waitFor();
-      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Discard your changes to this page? They can't come back.", "the question has the focus");
+      assert.equal(await focusedText(page), "Discard your changes to this page? They can't come back.", "the question has the focus");
       await step.getByRole("button", { name: "Copy my text" }).waitFor();
       await layoutOk(page, PHONE, "read-only-discard");
       await step.getByRole("button", { name: "Cancel" }).tap();
