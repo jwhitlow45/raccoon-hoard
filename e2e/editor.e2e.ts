@@ -1941,7 +1941,7 @@ type Drawn = { tag?: string; text?: string; attrs?: Record<string, unknown>; sty
  * and around a secret's blocks, whose children stand in their place, and a
  * secret's menu, which only a DM's editor holds.
  */
-async function drawnBody(page: Page, selector: string): Promise<{ width: number; tree: Drawn[] }> {
+async function drawnBody(page: Page, selector: string): Promise<{ width: number; height: number; tree: Drawn[] }> {
   return page.evaluate((sel) => {
     const doc = (globalThis as unknown as { document: { querySelector(s: string): HTMLElementLike | null } }).document;
     type HTMLElementLike = {
@@ -1987,19 +1987,39 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
       const box = [b.x - origin.x, b.y - origin.y, b.width, b.height].map((n) => Math.round(n));
       return { tag, attrs, style, box, children: Array.from(node.childNodes).flatMap((child) => visit(child) ?? []) };
     };
-    return { width: Math.round(origin.width), tree: Array.from(root.childNodes).flatMap((child) => visit(child) ?? []) };
+    return { width: Math.round(origin.width), height: Math.round(origin.height), tree: Array.from(root.childNodes).flatMap((child) => visit(child) ?? []) };
   }, selector);
 }
 
 /** That two drawings hold the same elements, attributes and look, and each box within a pixel of the other's. */
-function sameDrawing(actual: { width: number; tree: Drawn[] }, expected: { width: number; tree: Drawn[] }, what: string): void {
+function sameDrawing(actual: { width: number; height: number; tree: Drawn[] }, expected: { width: number; height: number; tree: Drawn[] }, what: string): void {
   assert.equal(actual.width, expected.width, `${what}: the body's width`);
+  assert.ok(Math.abs(actual.height - expected.height) <= 1, `${what}: ${actual.height} px tall, the editor's ${expected.height}`);
   const boxes = (tree: Drawn[]): number[][] => tree.flatMap((d) => (d.box ? [d.box, ...boxes(d.children ?? [])] : []));
   const shape = (tree: Drawn[]): Drawn[] => tree.map(({ box: _box, children, ...rest }) => (children ? { ...rest, children: shape(children) } : rest));
   assert.deepEqual(shape(actual.tree), shape(expected.tree), what);
   const a = boxes(actual.tree);
   const e = boxes(expected.tree);
   for (let i = 0; i < e.length; i++) assert.ok(a[i]!.every((n, j) => Math.abs(n - e[i]![j]!) <= 1), `${what}: element ${i} at ${a[i]!.join(",")}, the editor's at ${e[i]!.join(",")}`);
+}
+
+/**
+ * The rhythm of a page's text (docs/design/ux-pass.md, section 5): no space
+ * before its first block or after its last, a heading closer to what it
+ * heads than to what it follows, and a list's items closer than paragraphs.
+ */
+function assertRhythm(body: { height: number; tree: Drawn[] }): void {
+  const gaps = (blocks: Drawn[]) => blocks.slice(1).map((block, i) => block.box![1]! - (blocks[i]!.box![1]! + blocks[i]!.box![3]!));
+  const last = body.tree.at(-1)!.box!;
+  assert.equal(body.tree[0]!.box![1], 0, "the text starts with its first block");
+  assert.ok(Math.abs(last[1]! + last[3]! - body.height) <= 1, "the text ends with its last block");
+  const between = gaps(body.tree);
+  const headings = body.tree.flatMap((block, i) => (/^h[1-3]$/.test(block.tag!) && i > 0 && i < body.tree.length - 1 ? [i] : []));
+  assert.ok(headings.length > 0, "the text has a heading inside it");
+  for (const i of headings) assert.ok(between[i - 1]! >= 2 * between[i]!, `a heading ${between[i - 1]} px after what it follows and ${between[i]} px before what it heads`);
+  for (const [i, gap] of between.entries()) assert.ok(gap >= 8, `the ${body.tree[i]!.tag} and the ${body.tree[i + 1]!.tag} after it stand ${gap} px apart`);
+  const lists = body.tree.filter((block) => block.tag === "ul" || block.tag === "ol").filter((block) => block.children!.length > 1);
+  for (const list of lists) for (const gap of gaps(list.children!)) assert.ok(gap >= 2 && gap <= 6, `a list's items stand ${gap} px apart`);
 }
 
 describe("the body without the editor", () => {
@@ -2043,6 +2063,7 @@ describe("the body without the editor", () => {
       assert.ok(JSON.stringify(editor.tree).includes('"text":"then leave by the long road'), "the editor draws the line after the hard break");
       assert.equal(await editorOf(page).locator(".hoard-link-mark").count(), 1, "the page link's run, a mention inside it, draws its Status mark once");
       sameDrawing(before, editor, "the body before the editor arrives");
+      assertRhythm(editor);
       await clean(page);
 
       const failing = await newContext(LAPTOP, dm);

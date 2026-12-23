@@ -23,26 +23,86 @@
   color: #f1efe9;
 }
 
-:is(.hoard-editor, .hoard-body) > * + * {
-  margin-top: 0.75em;
+/* The rhythm of a page's text (docs/design/ux-pass.md, section 5): a gap between paragraphs, more above a heading
+   than below it, and room around what stands apart from the text. Margins meet by collapsing, so the larger of two
+   neighbors' is the space between them, and an element that only wraps blocks, as TipTap's around a view and a secret
+   its reader reads as ordinary text (D-261206-21, M4C2-SEC-03), changes nothing. So each block's own margin is all it
+   takes for the editor and the read-only body to space it alike, and nothing moves when an editor opens. They weigh
+   nothing (`:where()`), so the edges below win wherever a text starts and ends. */
+:where(.hoard-editor, .hoard-body) :where(p, ul, ol) {
+  margin: 0 0 12px;
 }
 
-:is(.hoard-editor, .hoard-body) p {
-  margin: 0;
+:where(.hoard-editor, .hoard-body) :where(h1) {
+  margin: 32px 0 8px;
 }
 
-:is(.hoard-editor, .hoard-body) h1,
-:is(.hoard-editor, .hoard-body) h2,
-:is(.hoard-editor, .hoard-body) h3 {
-  margin: 1.2em 0 0;
+:where(.hoard-editor, .hoard-body) :where(h2) {
+  margin: 28px 0 8px;
+}
+
+:where(.hoard-editor, .hoard-body) :where(h3) {
+  margin: 24px 0 8px;
+}
+
+:where(.hoard-editor, .hoard-body) :where(blockquote, .tableWrapper, .hoard-image, .hoard-secret:not(.hoard-secret-plain)) {
+  margin: 16px 0;
+}
+
+:where(.hoard-editor, .hoard-body) :where(hr) {
+  margin: 24px 0;
+}
+
+/* A list's items stand close, as do the parts of one. */
+:is(.hoard-editor, .hoard-body) li + li {
+  margin-top: 4px;
+}
+
+:is(.hoard-editor, .hoard-body) :is(li, li > div) > :is(p, ul, ol) {
+  margin-bottom: 4px;
+}
+
+:is(.hoard-editor, .hoard-body) :is(li, li > div) > p + p {
+  margin-top: 8px;
+}
+
+/* No space of its own where a text, a quote, a list's item, a table's cell or a secret's frame starts and ends. The
+   text can also start and end with a secret that reads as ordinary text, whose first and last blocks are then its own.
+   In the editor an image and a secret stand in an element of TipTap's, named for React, and a secret's blocks in
+   another. A checklist's label keeps the margins that let it take no more height than its line. */
+:is(
+    .hoard-editor,
+    .hoard-body,
+    .hoard-editor > .node-secret:first-child > .hoard-secret-plain [data-node-view-content-react],
+    .hoard-body > .hoard-secret-plain:first-child,
+    .hoard-editor .hoard-secret-content > [data-node-view-content-react],
+    .hoard-body .hoard-secret-content,
+    :is(.hoard-editor, .hoard-body) :is(blockquote, li, li > div, td, th)
+  ) {
+  > :first-child:not(label),
+  > .react-renderer:first-child > * {
+    margin-top: 0;
+  }
+}
+
+:is(
+    .hoard-editor,
+    .hoard-body,
+    .hoard-editor > .node-secret:last-child > .hoard-secret-plain [data-node-view-content-react],
+    .hoard-body > .hoard-secret-plain:last-child,
+    .hoard-editor .hoard-secret-content > [data-node-view-content-react],
+    .hoard-body .hoard-secret-content,
+    :is(.hoard-editor, .hoard-body) :is(blockquote, li, li > div, td, th)
+  ) {
+  > :last-child,
+  > .react-renderer:last-child > * {
+    margin-bottom: 0;
+  }
+}
+
+:is(.hoard-editor, .hoard-body) :is(h1, h2, h3) {
   line-height: 1.2;
   text-wrap: balance;
-}
-
-:is(.hoard-editor, .hoard-body) > h1:first-child,
-:is(.hoard-editor, .hoard-body) > h2:first-child,
-:is(.hoard-editor, .hoard-body) > h3:first-child {
-  margin-top: 0;
 }
 
 :is(.hoard-editor, .hoard-body) h1 {
@@ -59,7 +119,6 @@
 
 :is(.hoard-editor, .hoard-body) ul,
 :is(.hoard-editor, .hoard-body) ol {
-  margin: 0;
   padding-left: 1.5em;
 }
 
@@ -67,12 +126,7 @@
   position: relative;
 }
 
-:is(.hoard-editor, .hoard-body) li > p {
-  margin: 0;
-}
-
 :is(.hoard-editor, .hoard-body) blockquote {
-  margin: 0;
   padding-left: 1em;
   border-left: 3px solid #76747f;
   color: #a7a5ad;
@@ -81,7 +135,6 @@
 :is(.hoard-editor, .hoard-body) hr {
   border: none;
   border-top: 1px solid #3a3a44;
-  margin: 1.25em 0;
 }
 
 :is(.hoard-editor, .hoard-body) a {
@@ -107,6 +160,8 @@
   gap: 4px;
   max-width: 100%;
   vertical-align: bottom;
+  /* Its underline hangs below the line it stands in, which it would otherwise make a pixel taller than the lines around it. */
+  margin-bottom: -1px;
 }
 
 :is(.hoard-editor, .hoard-body) .hoard-mention-link .hoard-link-name {
@@ -240,38 +295,10 @@
   white-space: normal;
 }
 
-/* A framed secret's blocks stand apart inside its frame (docs/design/m4-audiences.md, section 5.9). The editor holds
-   them in the element TipTap gives a node view's content, and the read-only body in an element of its own. */
-:is(.hoard-editor, .hoard-body) .hoard-secret:not(.hoard-secret-plain) [data-node-view-content-react] > * + *,
-:is(.hoard-editor, .hoard-body) .hoard-secret-content > * + *,
-:is(.hoard-editor, .hoard-body) .hoard-secret:not(.hoard-secret-plain) > * + * {
-  margin-top: 0.75em;
-}
-
-/* A secret its reader reads as the party does is ordinary text (D-261206-21), so it lays out exactly as its blocks
-   would with no secret around them (M4C2-SEC-03): its wrappers, the read-only body's, TipTap's and the node view's
-   content, take no space of their own and margins pass through them, and each block takes the space a block of the
-   body takes at its place. That space is at no specificity of its own, so a heading's, a paragraph's, a list's and a
-   rule's own margins win inside as they do in the body, and a page that starts with such a secret, or a frame just
-   before it, sets its first block's as the body's first block, or the block after a frame, has it. */
-.hoard-body > .hoard-secret-plain,
-.hoard-editor > .node-secret > .hoard-secret-plain,
-.hoard-editor .hoard-secret-plain > [data-node-view-content-react] {
-  margin-top: 0;
-}
-
-:where(.hoard-body > .hoard-secret-plain, .hoard-editor .hoard-secret-plain > [data-node-view-content-react]) > * {
-  margin-top: 0.75em;
-}
-
-.hoard-body > .hoard-secret-plain:first-child > :first-child,
-.hoard-editor > .node-secret:first-child > .hoard-secret-plain > [data-node-view-content-react] > :first-child {
-  margin-top: 0;
-}
-
-.hoard-body > .hoard-secret:not(.hoard-secret-plain) + .hoard-secret-plain > :first-child,
-.hoard-editor > .node-secret:has(> .hoard-secret:not(.hoard-secret-plain)) + .node-secret > .hoard-secret-plain > [data-node-view-content-react] > :first-child {
-  margin-top: 0.75em;
+/* Whatever a framed secret says between its label and its blocks, as that it reaches past its page, stands apart from
+   both. The label's row is a touch target tall, which is room enough on its own. */
+:is(.hoard-editor, .hoard-body) .hoard-secret > :not(:first-child) + .hoard-secret-content {
+  margin-top: 12px;
 }
 
 /* A framed secret's own element keeps white space as TipTap's wrapper of the editor's frame does, and its blocks keep
@@ -279,34 +306,6 @@
 .hoard-body .hoard-secret-content,
 .hoard-editor .hoard-secret [data-node-view-content-react] {
   white-space: break-spaces !important;
-}
-
-/* A paragraph takes no space above it, so one after a framed secret would touch its border. The block after a
-   frame stands apart from it as the frame does from the block before. TipTap wraps the editor's frame in an element
-   of its own, named for the node. */
-.hoard-body > .hoard-secret:not(.hoard-secret-plain) + *,
-.hoard-editor > .node-secret:has(> .hoard-secret:not(.hoard-secret-plain)) + * {
-  margin-top: 0.75em;
-}
-
-/* The editor wraps an image's view in an element of TipTap's, which would
-   take the space between blocks, so the image inside it takes it, as the
-   read-only body's image does. The two margins collapse alike. */
-.hoard-editor > .node-image {
-  margin-top: 0;
-}
-
-.hoard-editor > * + .node-image > .hoard-image {
-  margin-top: 0.75em;
-}
-
-/* A secret's view too, so its frame takes the space as the read-only body's frame does. */
-.hoard-editor > .node-secret {
-  margin-top: 0;
-}
-
-.hoard-editor > * + .node-secret > .hoard-secret:not(.hoard-secret-plain) {
-  margin-top: 0.75em;
 }
 
 :is(.hoard-editor, .hoard-body) .hoard-image-picture {

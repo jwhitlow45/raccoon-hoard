@@ -11,14 +11,16 @@ import { audience, color, radius, space } from "../lib/theme.ts";
 
 /**
  * The frame's box: its border in the label's color and line, with room
- * inside for the label's row and the blocks. The space above it is the
- * space between any two blocks (client/body.css).
+ * inside for the label's row and the blocks. The row is taller than its
+ * label, so the box adds less above it than below the blocks, and the
+ * label and the text stand as far from the border as each other. The
+ * space around the box is client/body.css's.
  */
 export function secretBox(label: SecretLabel): CSSProperties {
   const look = audience[label.look];
   return {
     boxSizing: "border-box",
-    padding: `${space(2)}px ${space(3)}px`,
+    padding: `${space(1)}px ${space(3)}px ${space(3)}px`,
     border: `2px ${look.line} ${label.look === "party" ? color.controlBorder : look.border}`,
     borderRadius: radius.md,
     minWidth: 0,
