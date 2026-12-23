@@ -4,7 +4,7 @@ import { commonWords, stillSignedIn } from "../lib/accountWords.ts";
 import { useCopies } from "../lib/device.ts";
 import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
-import { signOutDevice, thenSignIn } from "../lib/signOut.ts";
+import { signOutDevice } from "../lib/signOut.ts";
 import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
@@ -42,7 +42,7 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
     setBusy(true);
     setFailed(null);
     try {
-      await signOutDevice(thenSignIn);
+      await signOutDevice();
       navigate("/signin", { replace: true });
     } catch (err) {
       setAsking(false);

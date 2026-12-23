@@ -220,6 +220,24 @@ served("with passwords on", {}, () => {
     });
   });
 
+  test("a friend who signs a linked person out on Sign up is told that the provider may still know them", async () => {
+    const account = await signedUpAccount(server, { displayName: "Bree Tealeaf" });
+    await linked(account.email, person());
+    const invite = (await makeInvite(server)).slice(server.origin.length);
+    await on(PHONE, invite, account, async (page) => {
+      await page.getByText("You're signed in as Bree Tealeaf").waitFor();
+      const asked: string[] = [];
+      page.on("request", (req) => void (req.url().includes("/api/") && asked.push(`${req.method()} ${new URL(req.url()).pathname}`)));
+      await button(page, "Sign out").tap();
+      await said(page, "You may still be signed in to Example ID.");
+      assert.equal(await focused(page), "You may still be signed in to Example ID.");
+      assert.equal(asked[0], "DELETE /api/session", "nothing is asked before the sign-out");
+      const [words, provider] = [await page.getByText("You may still be signed in to Example ID.").boundingBox(), await button(page, "Sign in with Example ID").boundingBox()];
+      assert.ok(words!.y + words!.height <= provider!.y, "the words come before the button they are about");
+      await layoutOk(page, PHONE, "sign-up-after-sign-out");
+    });
+  });
+
   test("sign in, link and confirm by keyboard alone", async () => {
     const account = await signedUpAccount(server);
     const who = person();

@@ -1,9 +1,9 @@
-import { getAccountSso, signOut } from "./api.ts";
+import { useSyncExternalStore } from "react";
+import { signOut } from "./api.ts";
 import { device } from "./device.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
-import { adoptAgain, sessionGeneration, sessionState, signedOut } from "./session.ts";
+import { adoptAgain, sessionGeneration, signedOut } from "./session.ts";
 import { clearSignInHint, leaveSignInHint } from "./signInHint.ts";
-import { stillAtProvider } from "./ssoWords.ts";
 
 /*
  * Leaving this device's sign-in (docs/design/m3-pages.md, section 5.6):
@@ -23,38 +23,46 @@ import { stillAtProvider } from "./ssoWords.ts";
  * deletion's is: its answer cleared the browser's cookie and storage,
  * whichever sign-in they held by then, so the epoch any later sign-in
  * adopted goes too, and the screen and every editor end (M3D-SEC-15).
- * Hoard's sign-out leaves the provider's session as it is, so `beforeShown`
- * is told the words for a linked account, or null (`thenSignIn()`).
  */
-export async function signOutDevice(beforeShown?: (atProvider: string | null) => void): Promise<void> {
+export async function signOutDevice(beforeShown?: () => void): Promise<void> {
   const since = sessionGeneration();
-  // Asked while there is still a session to ask with. A failure only loses the words.
-  const [atProvider] = await Promise.all([linkedProvider(), device().epochs.retire()]);
+  await device().epochs.retire();
   try {
-    await signOut();
+    if (await signOut()) stillThere();
   } catch (err) {
     void adoptAgain(since);
     throw err;
   }
   await device().epochs.retire();
-  beforeShown?.(atProvider === null ? null : stillAtProvider(atProvider));
+  beforeShown?.();
   signedOut();
 }
 
-/** The provider's name when this account is linked there. */
-async function linkedProvider(): Promise<string | null> {
-  const state = sessionState();
-  const provider = state.status === "ready" ? state.config.sso : null;
-  if (provider === null) return null;
-  return getAccountSso().then(
-    ({ link }) => (link === null ? null : provider.name),
-    () => null,
-  );
+/**
+ * Whether a sign-out in this tab was of an account linked at the sign-in
+ * provider. Hoard's sign-out leaves the provider's own session as it is,
+ * so whoever presses its button next may come in as the last person, and
+ * the words stand above the button wherever it shows (SsoButton.tsx,
+ * docs/design/sso.md, section 9). They stay until the page loads anew:
+ * nothing here can tell when that session ends.
+ */
+let atProvider = false;
+const listeners = new Set<() => void>();
+
+function stillThere(): void {
+  atProvider = true;
+  for (const listener of listeners) listener();
 }
 
-/** For a **Sign out** that Sign in follows, which then says what the provider still holds (docs/design/sso.md, section 9). */
-export function thenSignIn(atProvider: string | null): void {
-  if (atProvider !== null) leaveSignInHint({ email: "", notice: atProvider });
+export function maybeAtProvider(): boolean {
+  return atProvider;
+}
+
+export function useMaybeAtProvider(): boolean {
+  return useSyncExternalStore((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }, maybeAtProvider);
 }
 
 /**
@@ -84,7 +92,7 @@ export async function signOutRotated(): Promise<void> {
   const held = device().store.heldCopies() > 0;
   if (held) leaveSignInHint({ email: "", notice: PAGE_WORDS.copiesDeletedAtSignOut });
   try {
-    await signOut();
+    if (await signOut()) stillThere();
   } catch (err) {
     if (held) clearSignInHint();
     throw err;

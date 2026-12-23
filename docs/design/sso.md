@@ -213,7 +213,7 @@ Words that send a person to a password, or to **Forgot password**, show only whe
 | `password_login_off`, on a page from before the change | "Signing in with a password is turned off on this server." |
 | Reset, on a linked account | "This also unlinks {name}. If you didn't link it, whoever did loses the account." |
 | After a reset with passwords off | "You're signed in. Link {name} now, since this browser is the only way into your account until you do." |
-| After **Sign out** of a linked account | "You may still be signed in to {name}." |
+| After any **Sign out** of a linked account | "You may still be signed in to {name}." above the provider's button on every page that has it, until the page loads anew |
 
 ## 10. Tests
 

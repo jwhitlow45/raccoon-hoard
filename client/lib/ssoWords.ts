@@ -109,7 +109,7 @@ export const confirmWith = (name: string) => `Confirm it's you by signing in to 
 
 /** On Reset password, for a linked account. */
 export const resetUnlinks = (name: string) => `This also unlinks ${name}. If you didn't link it, whoever did loses the account.`;
-/** At Sign in, after **Sign out** of a linked account. */
+/** Above the provider's button, after **Sign out** of a linked account. */
 export const stillAtProvider = (name: string) => `You may still be signed in to ${name}.`;
 
 /** How an account proves it is its person's before a sensitive change (docs/design/sso.md, section 3.3). */

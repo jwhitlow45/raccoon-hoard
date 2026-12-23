@@ -1,7 +1,9 @@
 import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import type { ServerConfig } from "#shared/accounts.ts";
+import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { useMaybeAtProvider } from "../lib/signOut.ts";
 import { signInAtProvider, type TripFor } from "../lib/ssoTrip.ts";
-import { signInWith, SSO_WORDS, tripError, type Ways } from "../lib/ssoWords.ts";
+import { signInWith, SSO_WORDS, stillAtProvider, tripError, type Ways } from "../lib/ssoWords.ts";
 import { color, font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
@@ -56,12 +58,17 @@ export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolea
  * password form with "or with a password" between, or `alone`, as the one
  * primary button, where there is no such form, as while passwords are off.
  * `from` is the page it is on, which a cancelled trip comes back to, and
- * `next` where a sign-in goes.
+ * `next` where a sign-in goes. After a sign-out of a linked account it says
+ * first that the provider may still know that person.
  */
 export function SignInWithProvider({ config, sso, from, next, alone = !config.passwordLogin }: { config: ServerConfig; sso: NonNullable<ServerConfig["sso"]>; from: string; next: string; alone?: boolean }) {
   const trip = useTrip({ kind: "sign_in" }, sso.name, { password: config.passwordLogin, forgot: false });
+  const still = useMaybeAtProvider();
+  const stillRef = useRef<HTMLParagraphElement>(null);
+  useOutcomeFocus(stillRef, still);
   return (
     <>
+      {still && <StatusLine message={stillAtProvider(sso.name)} drawn tone="info" statusRef={stillRef} />}
       <SsoButton
         kind={alone ? "primary" : "secondary"}
         aria-busy={trip.busy || undefined}

@@ -4,7 +4,7 @@ import type { Account } from "#shared/accounts.ts";
 import { ApiError } from "./api.ts";
 import { device } from "./device.ts";
 import { accountChanged, accountFieldsChanged, addressConfirmed, loadSession, onSignInMoved, reloadAccount, sessionGeneration, sessionState as snapshot, signedIn, signedOut, signOutFailed } from "./session.ts";
-import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
+import { accountDeleted, maybeAtProvider, signOutDevice, signOutRotated } from "./signOut.ts";
 
 /**
  * The session store and late answers (docs/design/m1-accounts.md,
@@ -265,6 +265,28 @@ test("a sign-out whose success is answered after a newer sign-in here still show
     assert.equal(now.status === "ready" && now.account, answer === 204 ? null : CORIN, String(answer));
     assert.equal(result, answer === 204 ? undefined : "refused");
   }
+});
+
+test("a sign-out sends one request, whose own answer says whether the provider may still have the person signed in", async () => {
+  for (const [answer, says] of [[() => new Response(null, { status: 204 }), false], [json({ error: "internal" }, 500), false], [json({ linked: true }), true]] as const) {
+    await ready(BREE);
+    const asked: string[] = [];
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      asked.push(`${init?.method ?? "GET"} ${String(input)}`);
+      return Promise.resolve(answer());
+    }) as typeof fetch;
+    // The screen that follows draws the words at once, so they are there before it shows.
+    let shown: boolean | null = null;
+    await signOutDevice(() => (shown = maybeAtProvider())).catch(() => undefined);
+    assert.equal(asked.filter((request) => request === "DELETE /api/session").length, 1);
+    assert.equal(asked[0], "DELETE /api/session", "and nothing is asked before it");
+    assert.deepEqual([shown ?? false, maybeAtProvider()], [says, says]);
+  }
+  // The provider's own session outlasts whoever signs in and out here meanwhile.
+  await ready(CORIN);
+  globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
+  await signOutDevice();
+  assert.equal(maybeAtProvider(), true);
 });
 
 test("a tab signed in with no epoch of its own follows the stored one it last read: the same account's new session is no takeover, another account's is, and none stored signs it out (M4-HELD-CROSS-TAB, OPUS-1, OPUS-3)", async () => {

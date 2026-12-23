@@ -1,4 +1,4 @@
-import type { Account, AccountSso, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput, SsoAnswered, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
+import type { Account, AccountSso, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedOut, SignedUp, SignInInput, SignUpInput, SsoAnswered, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
@@ -111,8 +111,9 @@ export async function signIn(body: SignInInput): Promise<Account> {
   return (await request<{ account: Account }>("POST", "/api/sign-in", body)).account;
 }
 
-export function signOut(): Promise<void> {
-  return request("DELETE", "/api/session");
+/** Whether the account it signed out is linked at the sign-in provider, whose own session goes on. */
+export async function signOut(): Promise<boolean> {
+  return (await request<SignedOut | undefined>("DELETE", "/api/session")) !== undefined;
 }
 
 /** Whether a sign-up invite still works, without spending it. */
