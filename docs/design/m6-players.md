@@ -567,7 +567,7 @@ Milestone 5's lines name a note's document as `note` with its ID. No line carrie
 | | at a cap | "You have 100 notes on this page, counting those in the trash. Delete some for good from the trash to add more." and, at `NOTES_PER_MEMBER`, "You have 1,000 notes in this campaign, counting those in the trash. Delete some for good from the trash to add more." |
 | The Journal | empty | "No journal entries yet. Write what happened, tied to the session it happened in." with **New entry** |
 | | groups | "Taken down by a DM", "Session 12: The Sunken Temple", "Not tied to a session", "Your notes", "On a page you cannot open now" |
-| A taken-down item | its row, to its owner | "A DM took this down. Only you and the DMs can see it." with **Restore** ("Restore as Only me") and **Delete now** |
+| A taken-down item | its row, to its owner | "A DM took this down. Only you and the DMs can see it. It will be deleted on Jan 21 unless you restore it." with **Restore** ("Restore as Only me") and **Delete now** |
 | | **Take it down**, the DM's box | "Take down Mira Vell? It goes to Bree's trash, where only Bree and the DMs can see it. Bree can restore it as Only me or delete it, and otherwise it is deleted after 30 days." |
 | Party notes | empty | "No party pages yet. Make one the whole party can write in, such as a list of leads." with **New party page** |
 | | a party editor's properties | "Only Bree and the DMs change this page's name and fields." or "Only the DMs change ..." |
