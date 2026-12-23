@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
@@ -394,6 +394,40 @@ describe("a page", () => {
     });
   }
 
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on Change type, whose first takes the line of a refusal away and brings Delete page up, deletes nothing, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const { context, page, asked } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const held: Route[] = [];
+        await context.route("**/type", (route) => (held.length === 0 ? route.fulfill({ status: 507, contentType: "application/json", body: JSON.stringify({ error: "storage_full" }) }).then(() => void held.push(route)) : void held.push(route)));
+        await press(size, page.getByRole("button", { name: "Page actions" }));
+        const actions = page.getByRole("group", { name: "Page actions" });
+        const change = actions.getByRole("button", { name: "Change type", exact: true });
+        const remove = actions.getByRole("button", { name: "Delete page", exact: true });
+        const line = actions.getByText("The server is short of space, so the type isn't changed. Try again later.");
+        await actions.getByLabel("Change type", { exact: true }).selectOption("lore");
+        await press(size, change);
+        await line.waitFor();
+        await change.click({ trial: true });
+        const at = (await change.boundingBox())!;
+        const spot = { x: at.x + at.width / 2, y: at.y + at.height - 1 };
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await line.waitFor({ state: "hidden" });
+        const up = (await remove.boundingBox())!;
+        assert.ok(spot.x > up.x && spot.x < up.x + up.width && spot.y > up.y && spot.y < up.y + up.height, `Delete page came up under the finger (${JSON.stringify({ spot, up })})`);
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.deepEqual(asked, Array.from({ length: 2 }, () => `POST /api/campaigns/${w.id}/pages/${made.id}/type`));
+        assert.equal(new URL(page.url()).pathname, `/c/${w.id}/pages/${made.id}`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a tap where Reveal… the real name stood, just after Remove alias opened its step there, shows no one the real name, on a phone", async () => {
     const w = await table();
     const made = await newPage(w.dm, w.id, "person", "Mira Vell");
@@ -775,10 +809,12 @@ describe("a sheet", () => {
   });
 });
 
-test("no page logged an error or a warning", () => {
+test("no page logged an error or a warning but the refused type's", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
+  // Chrome logs every answer of 400 or more as a failed resource, such as the type's that this suite refuses.
+  const refusedType = /^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/type\)$/;
   for (const watch of consoles) {
-    assert.deepEqual(watch.errors, []);
+    assert.deepEqual(watch.errors.filter((e) => !refusedType.test(e)), []);
     assert.deepEqual(watch.warnings, []);
   }
 });
