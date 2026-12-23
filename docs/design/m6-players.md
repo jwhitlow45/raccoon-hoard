@@ -1,0 +1,719 @@
+# Milestone 6: players
+
+Status: design, 2026-12-22. It builds on main at `1dec2e22`, where milestones 3, 4, 4b and 4c are built (pages, the editor, audiences, the per-viewer projection, **Preview as**, **Who knows what**, **Duplicate**, images, secrets, alias names and true values) and milestone 5's design is merged and being built (live documents, the campaign's executor, holds and rechecks, device copies as Yjs differences). Every page body, secret and note this milestone adds or opens to new writers is a live document under [m5-coediting.md](m5-coediting.md)'s rules, and this note says only where those rules change. The owner decisions it relies on are D-261222-201 to D-261222-232 in [section 15](#15-decisions). The design was probed once, on a campaign of 5,600 pages, 20,000 notes and 50,000 history rows ([Appendix F](#appendix-f-measured-numbers)).
+
+[build-plan.md](build-plan.md) gives the milestone as "Player notes and their audiences, the journal, party pages, Pin and Favorite, the DM's and players' homes, and the interface size and easy-read font settings". J asked for it in the first request: "I'd love this to allow sign up from players and dms so the dm can have a public version of notes for players and a private one. Player should also be able to create public snd private notes etc" ([exploration.md](exploration.md#what-was-asked)). The features come from [mvp.md section 6](mvp.md#6-player-features) in full, the parts of sections 1, 3, 5, 13, 14, 17, 18 and 19 that name notes, the Journal, party pages, **Pin**, **Favorite**, the homes, the interface size and the easy-read font, and [exploration.md section 4](exploration.md#4-the-visibility-model)'s table and rules with its decision 2 ("Only me" means the player alone, never the DM). The rules that bind them are the [assurance case](../assurance-case.md)'s What you can expect items 1, 2, 3, 6 and 10, its threat model's Player row, Authorization on every row, The projection and its side channels, Edits, copies and audiences, Live co-editing, Uploads and quotas, Personal data and Logs. [Appendix H](#appendix-h-the-assurance-cases-requirements) maps each requirement to the part of this note that builds it, or to the later milestone that does. The hook rows each earlier note left for this milestone are met here: [m1-accounts.md](m1-accounts.md#appendix-g-hooks-for-later-milestones)'s and [m2-campaigns.md](m2-campaigns.md#appendix-g-hooks-for-later-milestones)'s rows on only-me notes and account deletion, [m3-pages.md Appendix H](m3-pages.md#appendix-h-hooks-for-later-milestones)'s milestone 6 row, [m4-audiences.md Appendix H](m4-audiences.md#appendix-h-hooks-for-later-milestones)'s Players row with M4-SEC-17, OPUS-11, OPUS-15 and M4C1-OPUS-10, [m4b-images.md Appendix I](m4b-images.md#appendix-i-hooks-for-later-milestones)'s Players row, and [m5-coediting.md Appendix I](m5-coediting.md#appendix-i-hooks-for-later-milestones)'s Players row. RaccoonVTT at `8f2aff5f790f` is the model for the interface size (`client/features/device/settings.ts`, `fit.ts` and `layout.ts`), copying no file.
+
+## Scope
+
+- **In, milestone 6a (what players write):** a Player's own pages with the four audiences **Only me**, **Me and the DM**, **The party** and chosen players, set by their owner alone. Notes on any page a member can read, each its own row and live document with its own audience, written by its author and, when its author says so, by the party. The **Journal**: a twelfth page type, **Journal entry**, with a Session field, and its list. Party pages: any page the party reads can let the party edit its text with **The party can edit**. A Player's own Character page with its D&D Beyond link, to which the DMs add secrets and DM-only values that its owner never reads. Live editing by writers who do not read every document of a page, with the changes to milestone 5's access table, guard, stores, revisions and cursors that this needs. Shared content passing to the DMs when its owner's seat ends. The budgets, caps and projection, twin and property tests grown to all of it, above all that no DM reads an only-me page or note by any path.
+- **In, milestone 6b (homes and settings):** **Pin** (DMs) and **Favorite** (every member), the sidebar's **Pinned**, **Favorites** and **Party notes** rows, the DM's home and the player's home with **New for you**, the phone's bottom bar for Players and Viewers (**Home**, **Browse**, **Party notes**, **Journal**), and the interface size and easy-read font, stored per account and applied on every screen.
+- **Out**, each with its hook in [Appendix I](#appendix-i-hooks-for-later-milestones): the session lane, **Start session**, the home's next session and last recap, "since the last session" as **New for you**'s start, **What you missed** and a session's list of Journal entries (milestone 7), search over notes and the Journal and the jump box (milestone 8), a member's export with their own notes and Journal (milestone 10), players' pins on maps (milestone 7b), images in notes (later), and from v1 **Ask the DM**, character goals and hooks, the loot ledger, **Save to my Journal**, **Suggest a quest**, the D&D Beyond import, version history, in-app notifications and the admin page's view of a campaign.
+- **Fixed by J** (mvp.md sections 1, 3, 5, 6, 13, 14, 17, 18 and 19, exploration.md section 4 and its decision 2, ux-pass.md and the assurance case): a player writes notes on any page they can read and picks who reads each one, **Only me**, **Me and the DM**, **The party** or chosen players. "Only me" is for its author alone, never the DM, and the picker says so: "Only me. Not even the DM sees this." Who may read a note is set apart from who may edit it, so a note the party reads can stay editable by its author alone, and only a note's author changes either, so a DM cannot widen a player's note. DMs write notes too, with the same audiences. The Journal is a player's own pages, each with its own audience, starting as only me, and an entry can be tied to any session, one already played included. Party pages are pages the whole party edits, made by a DM or a player with **The party can edit**, and a player who edits one changes its text, never its audience, its secrets or its DM-only fields. A player makes their own Character page, edits its text and fields and links their D&D Beyond sheet, and a DM can add secrets and DM-only fields to it that the player never sees. A DM reads and changes everything in the campaign except players' "only me" notes and Journals. **Preview as** never shows Bree's only-me notes or Journal. Deleting an account deletes its only-me notes and Journal at once, and the campaign content it wrote stays for the DMs. A player deletes their own notes and Journal pages and the party pages they made. **Duplicate** copies no notes. **Pin** is for DMs and puts a page on the home of everyone who can read it, and **Favorite** adds a page to your own list. The DM's home shows the next session, recent changes, open quests and pinned pages, and a player's home shows **New for you**, the last recap, the people they've met and the places they've been, active quests and pinned pages. A phone gives a player **Home**, **Browse**, **Party notes** and **Journal**. The interface size is 85%, 100%, 115% or 130%, and the easy-read font is Atkinson Hyperlegible or OpenDyslexic, credited in CREDITS.md. Every view built from other content is built from the viewer's projection. Logs never hold note text.
+
+## 1. Data model
+
+These go into `db/schema.sql` in milestone 6a's commit 1, with the grants and policies of section 2 ([Appendix E](#appendix-e-the-schemas-security-sql)), except the users' look columns, which go in with milestone 6b's commit 9. No release has shipped, so the database format stays 1 (D-261206-9).
+
+```sql
+-- Pages: an owned page gains audiences, any page the party reads can let the party edit its text, and a page's
+-- DMs' parts are counted apart from its own (sections 1 and 7).
+alter table pages add column if not exists party_edits boolean not null default false;  -- The party can edit its body
+alter table pages add column if not exists dm_bytes integer not null default 0;          -- its secrets' and true values' bytes, the DMs'
+alter table pages add column if not exists body_store_rev integer not null default 0;    -- the body's own stores (section 5.8)
+alter table pages add column if not exists cut_rev integer not null default 0;           -- the body_store_rev of its last store that removed a top-level block
+alter table page_secrets add column if not exists store_rev integer not null default 0;  -- the secret's own stores
+-- pages_type_check gains 'journal', pages_check becomes (audience <> 'author' or owner_id is not null), and new checks:
+-- party_edits only on audience 'party' outside the trash, and no owner among its own readers (Appendix E).
+
+create table if not exists page_notes (
+  campaign_id uuid not null,
+  page_id uuid,                            -- null once its page is deleted for good, when only its author reads it
+  id uuid primary key,                     -- made by the server
+  author_id uuid references users on delete cascade,  -- sets who reads and edits it, null once it passes to the DMs
+  audience text not null check (audience in ('author', 'dms', 'party', 'chosen')),
+  readers uuid[] not null default '{}',    -- the chosen Players of 'chosen', never its author
+  party_edits boolean not null default false,  -- The party can edit, only on a party note of a party page
+  body jsonb not null,                     -- the checked note document, at most 64 KiB
+  ydoc bytea, ydoc_id uuid, ydoc_structs integer, ydoc_build_structs integer,  -- milestone 5's columns, for a note
+  store_rev integer not null default 0,
+  text_bytes integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),  -- the newest change to its body
+  trashed_at timestamptz,
+  unique (page_id, id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete set null (page_id),
+  check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500),
+  check (audience <> 'author' or author_id is not null),
+  check (not party_edits or (audience = 'party' and trashed_at is null and page_id is not null))
+);
+alter table page_links add column if not exists source_note uuid;  -- set for a link inside a note
+alter table page_bytes add column if not exists party boolean not null default false;  -- the party's row, owner_id null (section 7),
+                                                                                         -- its key becoming (campaign_id, owner_id, party)
+
+create table if not exists page_pins (     -- a DM page on the homes of its readers, in the DMs' order
+  campaign_id uuid not null, page_id uuid not null primary key, place integer not null check (place between 0 and 19),
+  pinned_by uuid references users on delete set null, pinned_at timestamptz not null default now(),
+  unique (campaign_id, place) deferrable initially deferred,
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade);
+create table if not exists page_favorites (  -- a member's own list
+  campaign_id uuid not null, account_id uuid not null, page_id uuid not null, added_at timestamptz not null default now(),
+  primary key (account_id, page_id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
+  foreign key (campaign_id, account_id) references campaign_members (campaign_id, account_id) on delete cascade);
+create table if not exists note_choices (    -- the picker's memory of a member's last note audience
+  campaign_id uuid not null, account_id uuid not null,
+  audience text not null check (audience in ('author', 'dms', 'party', 'chosen')), readers uuid[] not null default '{}',
+  party_edits boolean not null default false,
+  primary key (campaign_id, account_id),
+  foreign key (campaign_id, account_id) references campaign_members (campaign_id, account_id) on delete cascade);
+
+-- Milestone 6b's commit 9:
+alter table users add column if not exists ui_scale smallint not null default 100 check (ui_scale in (85, 100, 115, 130));
+alter table users add column if not exists easy_font boolean not null default false;
+```
+
+- **Owned pages.** `owner_id` says who writes a page and `audience` who else reads it, as milestone 4 set out, and an owned page may now be `dms` (**Me and the DM**), `party` or `chosen` as well as `author` (D-261222-207). Its owner alone changes its audience, through the audience module, as a DM changes a DM page's. A DM who was a Player keeps the pages they own, and these rules apply to them as to any owner.
+- **Notes.** A note belongs to a page and to its author, whatever the author's role, and shows in the page's **Notes** tab, never inside its body (D-261222-202). Its audience is one of the four, for a DM as for a Player, with **Me and the DM** shown to a DM as **The DMs** (D-261222-203). Only its author sets its audience, its readers and **The party can edit**, moves it to the trash and restores it (D-261222-204). Its body is a document of the page body's schema without images or secrets, at most 64 KiB, 2,000 nodes and 50 handles, so a note stays a note (D-261222-225). A link or mention in it is a `page_links` row with `source_note`, read under the note's policy as a secret's is under the secret's (Appendix E).
+- **Journal entries.** `journal` is the twelfth type, **Journal entry**, listed as **Journal** with slug `journal`, with Other names and one field, `session` Session: 1 Session page (D-261222-209). Its index mark is `#f2c46d` with an open book icon, and its empty words are "No journal entries yet. Write what happened, tied to the session it happened in."
+- **The Character type** gains `dndbeyond` D&D Beyond: a D&D Beyond character, a new field kind that stores the character's number alone, 1 to 12 digits, read from any `https://www.dndbeyond.com/characters/<number>` or `https://www.dndbeyond.com/profile/<name>/characters/<number>` address pasted into it, and shown as **Open in D&D Beyond**, a link to `https://www.dndbeyond.com/characters/<number>` (D-261222-218). On a Character page with an owner, **Played by** shows the owner's display name to the page's readers, and its text field shows only on a DM's Character page.
+- **Bytes and revisions.** `dm_bytes` keeps a page's DMs' parts, its secrets, true values, their link rows and image uses, order changes, stamps and deleted secrets' rows, apart from its own parts in `text_bytes`, so each counts against the right budget (section 7, D-261222-211). `body_store_rev`, each secret's and each note's `store_rev`, and `cut_rev` are the revisions tabs see from now on, so no number a writer receives moves for a store of a document they do not read (section 5.8, D-261222-214). `body_rev` stays the room's store guard and leaves every message.
+- **Pins, favorites and the picker's memory** are rows per page and per member that go with the page, and with the member's row when they leave or are removed (section 5.10). `note_choices` keeps the last audience a member gave a note in that campaign, its readers cleaned by `hoard_forget_reader()` as every reader list is.
+- **The look** is two columns on the account, read with it and written by its own route (section 5.12).
+
+## 2. Row-level security
+
+Milestone 4's three predicates stay apart, R grows two clauses, and two new ones say who writes part of a page without writing all of it. Each reads the viewer functions as milestone 4's do ([Appendix E](#appendix-e-the-schemas-security-sql)).
+
+- **R, who reads a page,** gains two changes (D-261222-207). The DMs read an owned page that is not **Only me** only outside the trash, since a page in the trash reads only to those who write it by role, and its owner is the one writer of an owned page: `(audience <> 'author' and viewer_role = 'dm' and (owner_id is null or trashed_at is null))`. A DM's preview of Bree reads Bree's own pages that are not only me: `(owner_id = viewer_id and preview <> '' and audience <> 'author' and trashed_at is null)`, which the DM reads anyway, so **Preview as** shows Bree's page as Bree's device has it, minus only-me pages alone. Every other clause is milestone 4's, so the owner reads their own pages in every audience and no preview reads an only-me page.
+- **W, who writes a page,** is milestone 4's and still decides its title, type, fields, cover, audience, **The party can edit**, **Duplicate** and trash.
+- **B, who writes its body,** is W, or a DM or Player who can write in the campaign when the page lets the party edit it: `party_edits and audience = 'party' and trashed_at is null`. A Viewer never writes. B covers the body, its link rows and its image uses, and nothing else of the page (D-261222-210).
+- **S, who writes its DMs' parts** (secrets, true values, their links and uses, order changes, stamps and deleted secrets), is a DM who can write: on a page with no owner, as milestone 4c has it, and on an owned page only when it is a Character page that the DMs read, `type = 'character' and audience <> 'author' and trashed_at is null` (D-261222-218). So the DMs never write an owned page's body, and no Player writes a DMs' part of any page.
+- **Notes** have their own read predicate, NR: a note's author reads it while a member and with no preview, wherever its page stands, and anyone else reads it outside the trash when they read its page and its audience admits them as a page's would, the DMs every audience but only me, and a DM's preview of Bree reads Bree's own notes that are not only me. A note passed to the DMs reads as a DM page's part. Its body is written by its author, by a DM once it passed to the DMs, or, with **The party can edit**, by every DM and Player who reads it (NW). Its audience, readers, **The party can edit**, trash and **Delete now** are its author's alone, or any DM's once it passed to them (NA), never a reader's or editor's (D-261222-204).
+
+| Table | Read | Insert | Update | Delete |
+| --- | --- | --- | --- | --- |
+| `pages` | R | milestone 4's: `dms` from a DM, `author` from its owner | W for every granted column. B for the body's columns alone, and S for none: a definer trigger, `hoard_page_columns()`, refuses any other change by an actor who is not W | W |
+| `page_links` | milestone 4's, and a row with `source_note` under that note's NR | a body row by B, a field row by W, a secret's or true value's row by S, a note's row by NW | the same split | the same split |
+| `asset_uses` | milestone 4b's | the body's by B, the cover's by W, a secret's and the real cover's by S | none | the same split |
+| `page_secrets`, `page_true_values`, `secret_order_changes`, `secret_stamps`, `page_deleted_secrets` | milestone 4c's and 5's | S | S | S |
+| `page_notes` | NR | its author, who can write and reads its page with no preview | NW for its body's columns, and NA for the rest, held to that by `hoard_note_columns()` | NA |
+| `page_pins` | its page under R | a DM who can write, on a page with no owner | the same | the same |
+| `page_favorites` | the member's own rows on pages they read, with no preview | the member, on a page they read | none | the member |
+| `note_choices` | the member's own row, with no preview | the member | the member | the member |
+| `page_bytes` | milestone 3's rows, and the party's row for every DM and Player | none: the triggers write it | none | none |
+| `reveals` | milestone 4's, and only rows of a page the viewer reads | milestone 4's on a page with no owner, and S on an owned page's DMs' parts | none | none |
+
+**Counting and placing through definer steps (D-261222-217).** A writer who does not read every part of a page still has to count its bytes exactly and keep its secrets placed. `hoard_count_page(page)` and `hoard_count_note(note)` replace the sum `hoard_page_bytes()` read under the policies: each refuses an actor who is not B or S of the page, or NW of the note, counts every part with no policy, writes `text_bytes` and `dm_bytes` itself and returns the two numbers, which never leave the server, so the app's role loses `update` on both columns. `hoard_secret_anchors(page)` returns each secret's ID and anchor to a body writer, and `hoard_place_secrets(page, ids, ats, places)` writes each secret's index and place, both refusing an actor who is not B, so a store run as a party editor places every secret it cannot read and learns nothing of them: no text, audience or reader, and the anchors and indexes stay on the server.
+
+**Reader lists follow the members.** `hoard_forget_reader()` takes a departing Player out of every note's readers and every `note_choices` row in the campaign as it does pages', secrets' and true values', and an emptied list falls back to **Me and the DM** on a note as on an owned page, which keeps every reader left, since the DMs read every audience but only me. It writes no history and moves no time.
+
+**Shared content passes to the DMs.** `hoard_pass_to_dms(campaign, account)` runs inside `hoard_purge_campaign()` for each departure whose 30 days ended or whose seat was freed, and inside `deleteAccount()` for each of the account's campaigns, under the campaign's lock and before the account's rows go. It deletes the account's only-me pages and notes there, and its notes left on no page, and sets the owner of each of its other pages, and the author of each of its other notes, to null, so what the party or the DMs read stays as a DM page or a DM note with its audience, and the bytes move to the DMs' budget ([section 5.9](#59-departures-hand-overs-and-account-deletion), D-261222-219). The app's role cannot run it or change an owner or author.
+
+**Reads of only me (OPUS-15).** Each query that reads `audience = 'author'` is sorted: `projectOnlyMePages()`, Leave's count and the departure deletes in `hoard_purge_campaign()` and `hoard_join_campaign()` mean private items and stay on `author`, counting only-me notes beside pages, while `createPage()`'s cap count means owned pages and moves to `owner_id`. `hoard_owns_only_me()` in `pages_make` and `assets_make` already reads `owner_id`, so it means "owns a page here" and keeps working for a promoted DM.
+
+**Requests.** As milestone 4's. A write route reads its asker's right for the part it writes: W for the page's properties and audience, B for the body, S for a DMs' part, NW and NA for a note. A part the asker reads but cannot write answers `403 read_only`, and one they cannot read `404 not_found`, decided before any revision, trash state or count is read, as milestone 4's OPUS-4 has it. The source test grows to `page_notes`, `page_pins`, `page_favorites` and `note_choices`, so no file but `project.ts` reads them for an answer, and the policy-text test finds B, S, NW and NA in the policies that name them and no viewer function in any write policy.
+
+## 3. Settings
+
+`server/config.ts` gains or changes these, checked at boot, the numbers digits only, each added to `.env.example`, docs/operations.md and the `hoard` service's `environment` in `docker-compose.server.yml` by the commit that first reads it.
+
+| Variable | Default | Check |
+| --- | --- | --- |
+| `PAGES_PER_PLAYER` | `300`, was `100` | 1 to 10,000. Each member's own pages in a campaign, Journal entries included, the trash included (D-261222-229) |
+| `PAGE_BYTES_PER_PLAYER` | `2097152`, unchanged | 1 MiB to 1 GiB. Each member's own pages and their notes in a campaign, outside the party's budget, the trash included |
+| `PAGE_BYTES_DMS` | `234881024`, was `268435456` | 1 MiB to 64 GiB. The DM pages' own parts outside the party's budget, and every page's DMs' parts, 224 MiB by default |
+| `PAGE_BYTES_PARTY` | `33554432` | 1 MiB to 1 GiB. The own parts of every page and note the party can edit in a campaign, 32 MiB by default, so the defaults still add up to the 1 GiB a campaign holds (D-261222-211) |
+| `NOTES_PER_MEMBER` | `1000` | 1 to 100,000. Each member's notes in a campaign, the trash included |
+| `NEW_NOTES_PER_DAY` | `500` | 1 to 10,000. New notes an account makes in a day, a daily budget apart from its pages' |
+
+The constants are in `shared/notes.ts` and `shared/home.ts`: 100 notes a page for each author, the trash included, 20 notes a subscription follows at once, 20 pins a campaign, 100 favorites a member counted over the pages they read, and the home's list sizes (section 7).
+
+## 4. Routes and messages
+
+Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session check, and milestone 5's hold declared for each route that changes data in the route catalog. The routes marked previewable take `x-hoard-preview` as milestone 4's do. [Appendix A](#appendix-a-routes-and-messages) gives each body and answer, and [Appendix D](#appendix-d-error-codes) the new codes.
+
+| Route | Who | What | Hold |
+| --- | --- | --- | --- |
+| `POST .../pages/:pageId/audience` (milestone 4's) | W | an owned page takes all four audiences, and every page `partyEdits` | the page |
+| `GET .../pages/:pageId/notes?after=` | a reader, previewable | the notes the viewer reads, oldest first, 50 at a time | |
+| `POST .../pages/:pageId/notes` | a DM or Player who reads the page | a new note, empty, in the audience the request names or the member's last | the page |
+| `POST .../notes/:noteId/audience` | NA | the note's audience, readers and `partyEdits`, with `from` | the page |
+| `POST .../notes/:noteId/trash`, `.../restore`, `DELETE .../notes/:noteId` | NA | the trash, **Restore** and **Delete now**, the last from the trash only | the page |
+| `GET .../my-notes?after=` | a member | the asker's own notes, newest first, for the Journal | |
+| `PUT .../pins/:pageId`, `DELETE .../pins/:pageId`, `POST .../pins/order` | a DM | pin, unpin, and the pins' order | none |
+| `PUT .../favorites/:pageId`, `DELETE .../favorites/:pageId` | a member | add or remove a favorite | none |
+| `GET .../home` | a member, previewable | the home of the viewer's role (section 5.11) | |
+| `GET /api/campaigns/:id` (milestone 2's) | a member, previewable | gains `sidebar`: the pinned pages and favorites the viewer reads and the count of party pages | |
+| `GET .../pages?type=` (milestone 3's) | a reader, previewable | a Journal entry's row gains the session it names | |
+| `POST /api/account/look` | an account | `{scale, easyFont}` | none |
+
+The socket keeps milestone 5's messages and protocol, raised to its next version, so an older tab reloads once nothing is unsaved: `follow` names the notes a subscription follows, an `edit` may name a note's document, `opened` and `stored` carry each document's own `rev`, `mode` may name one document, and `update` adds and removes notes ([Appendix A](#appendix-a-routes-and-messages)).
+
+## 5. Flows
+
+### 5.1 Who reads and writes what
+
+The table is the whole rule, R, W, B, S, NR, NW and NA as section 2 writes them. "Party" means every Player and Viewer, and a note, to anyone but its author, or a DMs' part also needs its page readable, as a secret does.
+
+| Item | The DMs | Its owner or author | Other Players | Viewers |
+| --- | --- | --- | --- | --- |
+| A DM page | read and write | | its audience reads | the party's read |
+| A page or note **The party can edit** | write the body | write all of it | write the body | read |
+| An owned page or a note, **Only me** | nothing, a co-DM's own included | read and write | nothing | nothing |
+| **Me and the DM** (**The DMs** for a DM's note) | read | read and write | nothing | nothing |
+| **The party** | read | read and write | read | read |
+| Chosen players | read | read and write | those chosen read | nothing |
+| The DMs' parts of a Character page | read and write | never, unless revealed | by each part's audience | the party's read |
+
+A Player's page differs from a DM's only in who holds it. It takes every type and field. Its owner alone writes its properties, sets its audience, moves it to the trash and restores it, and it waits in its owner's trash, where no DM reads it, since a page in the trash reads only to those who write it by role. It counts against its owner's cap and budget, it stays its owner's through a hand-over and a role change, and when its owner's seat ends it is deleted if only me and becomes a DM page otherwise (section 5.9). A DM page is every DM's, whoever made it.
+
+### 5.2 Sharing a page or a note
+
+The chip under an owned page's title, and on each note card, is a button for its owner: **Only me**, **Me and the DM**, **The party sees this page** or **Shared with Corin**. It opens milestone 4's picker with the owner's four choices, each with its line: "Only me. Not even the DM sees this.", "You and the DMs.", "Every player and viewer, and the DMs.", and for chosen players a box per Player and "The players you tick, and the DMs." Under **The party** a box reads **The party can edit** with "Players can change its text. Only you choose who sees it." A widening says "Corin sees it right away. You can hide it again, but anyone who read it will remember." and a narrowing "Hide it from Corin? Anyone who already read it may remember it." ([Appendix C](#appendix-c-screen-states-and-words)). A DM's picker for a DM page is milestone 4's, gaining the same box under **The party**. A note never reaches past its page's readers, so on a page the party does not read, its picker adds "Only those who can open this page read it." under every choice.
+
+The audience route of milestone 4 serves owned pages and the note route notes, each under its hold of the page. It reads the item under its lock, answers a reader who is not its owner `403 read_only`, refuses an owner among the readers and `partyEdits` on any audience but the party's as `400 invalid_body`, checks each reader as a current Player under the lock (`409 readers_changed`), and answers `409 audience_changed` when `from` is stale. A note's party editing also needs its page to be the party's outside the trash. The route writes no history for an owned page or a note (D-261222-208), and updates `note_choices` with a note's new audience. Turning party editing on moves the item's own bytes into the party's budget and answers `409 page_space` with `cap: "party"` when that passes it. A narrowing never waits for space: turning party editing off, or narrowing a page from the party, moves the bytes back to their owner's budget, which may then stand past its limit until it shrinks, and narrowing a page from the party turns off party editing of the page and of every note on it in the same transaction.
+
+**Widening from Only me (M4-SEC-17).** Milestone 4c's rewrite of a hidden name left only-me pages as they were, since only their owner reads them. So the first write that widens an owned page or a note from **Only me** first sets, under its hold, every attached link row's label in it to its target's page row title, the name every reader of the target reads, and every detached row's label to null, so an undo that brings one back removes its mention under milestone 5's label rule rather than show an old name (followups OPUS-41). An attached row whose target was deleted for good refuses the widening with `409 link_refused` and its handles until the writer removes that link, since no safe name for it can be found. The hold relabels the documents in a loaded room, and the stored JSON, as milestone 5's hide relabels them (its section 5.7), before any new reader opens them. From then on milestone 4c's rewrite reaches the item, through its definer step, while it is not only me (D-261222-228). A mention of the owner's own only-me page keeps that page's title, which the owner wrote and sees in what they share.
+
+### 5.3 Notes
+
+Every page gains a **Notes** tab after its others, shown on every page to every DM and Player who reads it, so the tab tells no one that a note exists, and to a Viewer only when they read a note there, as milestone 4's labels around hidden content ask. It lists the notes the viewer reads, oldest first, 50 at a time, each a card with its author ("By Bree", "By you" or "By a former member"), its audience chip, its time and its text. **Add a note** at the end makes an empty note in the audience the member last gave one in this campaign, **Only me** the first time, opens its editor, and shows the chip beside it so the audience is never a surprise. The tab's subscription follows the notes on screen, the newest 20 when it opens and those scrolled to after, and a note in edit stays followed, so a note's text changes live for everyone reading it (section 5.7). `@` and `[[` work in a note as in a body, matching pages its author reads, and a stub made there takes its maker's own audience. Each link in a note is a row with `source_note`, so **Linked from** lists a note's sentence, "Note on Mira Vell", to readers of the note alone.
+
+A note keeps its own time and moves no page's time (D-261222-206). **Duplicate** copies no notes and never party editing, so a copy starts narrow as milestone 4 has it. Its author moves it to the trash from its menu, where it waits 30 days in their **Trash** beside their pages, with **Restore** and **Delete now**, and the hourly purge deletes it after. A note stays its author's whatever happens to its page (D-261222-205). When the page is hidden from its author, moved to the trash or deleted for good, the note shows in their Journal under "On a page you cannot open now", read only, with its text, **Copy** and **Move to trash**, and its other readers keep reading it exactly while they read the page. Deleting a page for good leaves its notes on no page, read by their authors alone, so an author sees the same whether a page was hidden from them or deleted, and a DM's **Delete now** never destroys a player's writing they could not see. A note on no page counts against its author as before, holds no party editing, and goes when its author's seat does.
+
+### 5.4 The Journal and party pages
+
+**Journal** in the sidebar, and the phone's **Journal** tab, open the Journal entries' list. It groups the entries the viewer reads under the Session each names, the highest Number first, then "Not tied to a session", the viewer's own first in each group, with **Yours** and **Everyone's** to filter, and ends with "Your notes", the asker's own notes, newest first, each under its page's title as they read it. **New entry** opens **New page** with the type set to Journal entry and the Session field set to the highest-numbered Session page the writer reads, which they may change to any other, one already played included. A Player's entry starts as only me and a DM's as only you, as every new page does.
+
+**Party notes** in the sidebar and on the phone's bar lists the pages the party can edit that the viewer reads, by their last change. **New party page**, for DMs and Players, makes a page of the type picked, Journal entry first, that the party reads and edits, in one transaction under the page's hold, so it is the one new page that does not start narrow, by the request's own words (D-261222-210). A party editor writes the body: the title, Other names, fields, cover, type, audience, party editing and trash stay with the page's writers, the editor shows them read only, and **Duplicate** stays a writer's. A party editor adds no image, since an image belongs to one budget and the page's is not theirs, and pastes only images the page already uses (D-261222-212). On a DM's party page the body holds secrets its party editors cannot read: their edits around a secret leave it in place, as milestone 4c promised for any reader, and their typing is guarded as section 5.7 says. A page in the trash stops letting the party edit it, so the party's budget only ever holds what every Player reads.
+
+### 5.5 A player's Character page
+
+A Player makes their Character page with **New page**, as any page, so it starts as only me and is theirs, and the home lists it under "Your character". Its fields are milestone 3's, with **Played by** showing its owner, and **D&D Beyond**, where a pasted character address keeps the character's number alone and anything else answers "Paste the address of a D&D Beyond character, such as https://www.dndbeyond.com/characters/123456." **Open in D&D Beyond** opens the sheet in a new tab with `rel="noopener noreferrer"` and no referrer. The server never fetches it: importing a public character's numbers is v1's.
+
+While its owner shares it with the DMs in any audience, the DMs hold S on it. A DM places an empty secret between two of its blocks with **Add a secret**, writes in it, reveals it and hides it again, deletes it, and gives a field a DM-only value, through milestone 4c's routes and milestone 5's documents, but never changes its body, title or fields and never sets an alias, since the title is its owner's (D-261222-218). So **Make secret** is not offered there, and the DM's editor keeps the owner's text read only around the secrets it writes, with the body's mode read and each secret's edit. Its owner reads none of it unless revealed to them, and their edits around a secret leave it in place. When its owner makes it only me again, or moves it to their trash, the DMs' parts are read by no one until it comes back, and leave the DMs' budget meanwhile, so that budget moves only when the DMs see the page go or come back, and never tells them whether it was later deleted. A Character page with no owner is a DM page, written as milestone 4c has it.
+
+### 5.6 The projection, Preview as and Who knows what
+
+`project.ts` stays the one module that builds every answer with content, under the viewer's policies:
+
+- **The page** gains `owner`, the owner's display name, for a reader of an owned page who is not its owner, shown as "By Bree", and `partyEdits`. `canEdit` stays W with no preview, and `canEditBody` and `canEditSecrets` give B and S, all false in a preview. Its `audience` takes milestone 4's shape, with the readers by name for its owner too, who chose them.
+- **Notes**, per note: its ID, `author` (`"you"`, a display name, or null for a former member), its audience in the same shape, the chosen readers by name for its author and the DMs, `you` for a chosen reader and the kind for anyone else, `partyEdits`, `canEdit` (NW), `canChange` (NA), its stored text and its time.
+- **Lists, counts, matches, Linked from and the trash** follow R, NR and O as milestone 4's do, so an owned page joins its readers' lists and counts, a Journal entry's row carries the Session it names as its reader reads it, and the trash holds the asker's own notes.
+- **Preview as Bree** reads through the same predicates, so it shows Bree's own pages and notes that are not only me, never her only-me pages or notes, never her favorites, her `onlyMePages` stays 0, and her home is built as hers is, from what the preview reads.
+- **History and Who knows what** list the DMs' own items alone: DM pages and their parts, and the DMs' parts of Character pages, and a row of a page the DM no longer reads, such as a Character page made only me again, drops out of both. No owned page's or note's audience is recorded, so the DMs never learn when something was only me, and a Player cannot fill the campaign's history allowance to trim the DMs' (D-261222-208).
+- **Only me against every DM path.** No DM reads another member's only-me page or note: the policies hold it for the page, its fields, links, uses, bytes and history rows and for the note and its links, so `project.ts` and every query under it, the socket's `projectLive()`, its rechecks and the 60-second check never see one. **Preview as** reads no only-me item, history and **Who knows what** hold no owned item, **Duplicate** copies no notes and opens no page its maker cannot read, presence shows the body's mode alone, the held seats show a name and a date, never what the seat holds, and milestone 10's export of a campaign takes none (Appendix I).
+- **New for you** (6b) reads `reveals` for the viewer alone through a definer function that returns, for each item whose change widened it to the viewer, its key and the time, never another reader, then keeps only what the viewer reads now (section 5.11).
+
+### 5.7 Live documents with writers who do not read every document
+
+Milestone 5 had every writer of a page read all of it. Party editors, the owner of a Character page that holds the DMs' secrets, and note writers on pages they cannot write end that, as its Appendix I foresaw, and these rules keep what such a writer sees, and every answer they get, the same whatever they cannot read.
+
+- **Modes per document.** The access table keeps, for each subscription, each document it holds with its own mode: the body in edit mode under B, each secret it reads in edit mode under S, and each note it follows in edit mode under NW, each in read mode otherwise, a preview's all read. `opened` and `update` say each document's mode, a hold's recheck sends `mode` naming the document whose mode changed, and an edit that names a document in read mode answers `read_only`, as milestone 5's mode number does for a page.
+- **Rooms.** A room holds the body and each document that one of its subscriptions holds, loading a document at the first open or follow that reads it, under that reader's scope through `projectLive()`, and a store writes only documents the room holds. So a room that Players opened holds no secret until a DM opens the page. A room's estimated heap counts against an account only by the documents that account's subscriptions hold, and its other documents against the DMs' pages' share for a DM page or the owners' reserve for an owned page, never a Player's share or floor, so no Player's `busy` follows the size of something they cannot read (D-261222-216).
+- **Notes in edits.** An `edit` that names a note's document names no other document and no secret change, else `invalid`, so a note never takes part in a secret action. A note's corrections are a body's: labels under its editor's scope, refused targets to text, and no image.
+- **The guard for anyone but a DM (D-261222-213).** Milestone 5's merge-loss guard refuses an edit that names an item of a block a secret action took, and lets one meet a plain deletion. A Player who could tell the two apart would learn that a block went into a secret. So for an edit by anyone but a DM, the guard reads every relay that removed a top-level block of the body as it reads a secret action: an edit whose `seen` predates one and that names an item of the removed block answers `stale`, and a copy's edit is checked against the body's `cut_rev` where a DM's is checked against `secret_rev`. Every edit that removes a top-level block is stored before it is relayed (milestone 5's D-261222-24), so `cut_rev` is exact. The rule follows the writer's role, never whether the page holds a secret now, so the guard's answers never change when a secret comes or goes. The cost is a `stale` where a DM's edit would merge, which the tab meets as milestone 5's "the page changed" line.
+- **Places a writer cannot see.** A Player's Enter at the end of the block before a hidden secret leaves the secret's anchor where it was, after that block, as milestone 4c's fallback has it, and the server writes no correction a Player could see. A handle that two documents hold after a merge is renewed in the secret when one side is a secret, and in the note when the other is the body, never in the body, so a writer never sees a handle change for something hidden. A Player's new mention of a page they cannot read is refused for them alone, and a handle brought back whose row they cannot label, its stored label possibly a name hidden from them, is removed with milestone 4c's line and **Copy my text**, never labeled from a title they cannot read (M4C1-OPUS-10).
+- **Who a store runs as.** Each store writes one writer's kind of documents: the body with its link rows, uses and the secrets' places through the definer steps of section 2, a page's secrets, or one note. It runs as the newest accepted editor of those documents who may still write them, else a writer of them with a subscription in edit mode, else any current DM for a DM page's body or secrets, the owner for an owned page's body, and the author for a note, or any DM once it passed to them. With none, the room unloads and logs the loss, milestone 5's D-261222-19, which now also names a note whose author left.
+- **Presence and cursors (D-261222-215).** Presence's mode is the body's, "editing" under B and "reading" otherwise, so writing a note shows no one anything, and milestone 5's D-261222-12 still decides who sees whom. A cursor reaches only subscriptions in edit mode on its document: party editors see each other's and the DMs see theirs, a DM's cursor in a body never reaches a Player, since one that left the body where a secret sits would show where it is (milestone 5's D-261222-122), and in a note every editor sees every other's, the DMs' too, since a note holds no secret.
+
+The holds of milestone 5's section 5.9 grow:
+
+| Write | Hold | What the recheck does |
+| --- | --- | --- |
+| An owned page's audience changed, or **The party can edit** on or off | The page | as milestone 5's audience rows, and each party editor's body turns to edit or to read |
+| A note made, its audience or party editing changed, trashed, restored or deleted | The page | each socket that gains the note and follows it gets it in `update.notes.add`, each that loses it gets `update.notes.remove`, and each whose mode on it changed gets `mode` |
+| A departure's content passing to the DMs | The campaign, inside the purge's or the deletion's | the owner's sockets are already closed, and each item's DM writers gain edit mode at their next open |
+
+### 5.8 Revisions, stores and Keep my version
+
+Milestone 5 sends each writer the page's `body_rev`, `actionRev` and the documents' `secret_rev`, which move with a store of any document, so a party editor watching them would see a secret stored. From milestone 6 every revision a tab sees is a document's own (D-261222-214): `body_store_rev`, each secret's and each note's `store_rev`, raised by each store that writes that document. `opened` and `stored` carry each document's `rev`, a copy keeps a `rev` for each document it holds, a document's `secret_rev` counts its own stores, a deleted secret's `deleted_rev` counts the body's and still reaches the DMs alone, who hold every secret, and `actionRev` is per document: `secret_rev` for a DM, and `cut_rev` for anyone else, matching the guard. **Keep my version** writes nothing into a document whose `actionRev` passed the copy's `rev`, as milestone 5's D-261222-27 has it, so a party editor's offline copy meets the same words after a DM's **Make secret** as after a deletion. `body_rev` stays the room's guard on its stores and leaves every message. Device copies of milestone 5's format meet its conflict words once, since the protocol's version rises.
+
+### 5.9 Departures, hand-overs and account deletion
+
+- **Leaving and removal.** The member keeps their seat for 30 days as milestone 3 has it. Their only-me pages and notes are read by no one, and everything they shared is still read by its audience, written by no one but the party where the party edits it. A rejoin within the 30 days finds it all theirs again. When the 30 days end, or a DM or the member frees the seat, the hourly purge runs `hoard_pass_to_dms()`: the only-me pages and notes go, and every other page and note of theirs becomes the DMs', in the audience it had, read and written as a DM page or a DM note, "By a former member" (D-261222-219). Leave's box says "Your 12 only-me pages and notes here are deleted 30 days after you leave, unless you rejoin. What you shared stays with the campaign's DMs.", counting only the member's own rows.
+- **Account deletion** does the same at once, in each campaign, under the campaigns' locks milestone 2's deletion already takes, before the account's row goes, so the foreign keys' cascade meets only what it should delete, as mvp.md section 1 asks.
+- **Role changes.** A Player made a Viewer keeps owning their pages and notes, reads them all and writes none. A Player made a DM keeps them too, as milestone 4's promoted DM does. A DM made a Player or Viewer keeps their own notes, which they wrote, those on pages they can no longer open listed in their Journal, and the DM pages they wrote stay the DMs'.
+- **Handing a campaign on** changes no owner and no author. The member who becomes a DM keeps their own pages, and the DM who leaves departs as above.
+
+### 5.10 Pin, Favorite and the sidebar (6b)
+
+**Pin** in a DM page's menu, for DMs, puts the page at the end of the campaign's pinned list, and **Unpin** takes it off. A pin is only ever on a page with no owner, so every DM reads every pin and a pin's count depends on nothing hidden from them (D-261222-220). The sidebar's **Pinned** rows give a DM **Move up** and **Move down** in each row's menu, by touch and keyboard alike, which the route writes as the whole new order. Each member sees, in the DMs' order, the pinned pages they read outside the trash, with no place numbers, so nothing says a pinned page sits between two they read. **Favorite** in every page's menu, for every member, Viewers and archived campaigns included, since it writes only the member's own list, adds the page to their **Favorites**, sorted by the title they read. A favorite of a page later hidden from them stays, counts for nothing and comes back if the page is shared again, so the cap of 100 counts only favorites of pages they read and a full list says nothing about hidden pages. A preview shows no favorites, which are Bree's own as her only-me pages are.
+
+The sidebar opens with **Pinned** and **Favorites**, each left out when empty, then **Party notes** with its count, then the types with **Journal** among them, then milestone 4's rows. On a phone the same rows lead the **Browse** tab.
+
+### 5.11 The homes and the phone's bar (6b)
+
+`GET .../home` builds the viewer's home in one read-only transaction through `project.ts`, so every row is one the viewer reads, titled and marked as they read it, and a preview builds Bree's home as Bree's own reads would ([Appendix C](#appendix-c-screen-states-and-words) gives each section's words).
+
+- **A DM's home**, below Day one while it shows: **Pinned**, **Recent changes**, the 10 newest changes the DM reads, pages by their time for the DM and notes as rows of their own ("Note on Mira Vell, by Bree"), merged by time, and **Open quests**, Quest pages whose Status the DM reads as Rumor or Active, by last change. Milestone 7 adds the next session with **Start session** at the top.
+- **A Player's home:** **Your character**, their own Character pages outside the trash, or **Make your character's page** when there is none. **New for you**, up to 20 items the DMs revealed or shared to them in the last 30 days, newest first, each "Mira Vell · Shared with you · Dec 4" or "A secret on The Docks · Revealed to the party · Dec 2" with **Open**: a definer function returns, from `reveals`, the key and time of each change that widened an item to the viewer and nothing else, and `project.ts` keeps those the viewer reads now (D-261222-221). Then **People you've met** and **Places you've been**, the Person and Place pages they read, 12 each by last change, with **See all**, **Active quests**, Quest pages whose Status they read as Active, and **Pinned**. Milestone 7 adds the last recap, and starts **New for you** at the viewer's last session.
+- **A Viewer's home** is a Player's without **Your character**.
+
+A home is read when it opens and when its tab is shown again, as the lists are, and milestone 5b's `revealed` puts its item at the top of **New for you** at once. Titles, fields and true values changing live, and a feed of changes, stay out, as milestone 5 left them.
+
+On a phone, Players get a bar at the foot of every campaign screen with **Home**, **Browse**, **Party notes** and **Journal**, and Viewers the first three, each a 44 px target with an icon over its label, above the home bar's inset. **Browse** opens the index as a screen. DMs keep the **Menu** button until milestone 7 gives them a bar with their session tabs (D-261222-222).
+
+### 5.12 Interface size and the easy-read font (6b)
+
+Account settings gain **Look**: **Interface size**, four radio buttons, 85%, 100%, 115% and 130%, and **Easy-read font**, a switch with a sample line drawn in that font. A change applies at once and is saved to the account by `POST /api/account/look`. When that fails the change stays on this device, with "Not saved to your account." and **Try again**. The account's answer carries `look`, so every device the person signs in on draws their look from the first screen after sign-in, and the device keeps the last look it applied in `localStorage` as `hoard.look`, so the first paint before the account answers, and the signed-out screens, draw in it too. Sign-out leaves it, as it leaves the theme, since it is a reading preference and holds no campaign content (D-261222-223).
+
+- **Size** is CSS `zoom` on the app's root with `--hoard-ui` set to the scale, as RaccoonVTT zooms its chrome: layout widths read the window over the scale, so the narrow layout and the index move with it, a size in viewport units divides by `--hoard-ui`, and a field that would draw under 16 px at 85% takes 16 px over the scale, so iOS never zooms into it. Every size up to 130% shows as chosen, so no fitting is needed, and every screen must lay out in 246 px, a 320 px phone at 130%. The editor's caret, selection, menus, tooltips and previews read their positions through the zoom, which the browser tests check by clicking into text at 85% and 130%.
+- **The easy-read font** is Atkinson Hyperlegible Next (D-261222-224), subset to Inter's ranges and served from the app's origin as two variable WOFF2 files, upright and italic, weights 200 to 800, under the SIL Open Font License 1.1 with its license beside them, credited in CREDITS.md and on the About page. When on, a root attribute swaps it for Inter in the interface and in page text, and times, counts and modifiers keep the monospace. A browser fetches its files only once some text uses it, so no one else pays for them.
+
+### 5.13 Same answers
+
+Each of these answers alike whatever the asker cannot read, and section 12's twin test holds each ([Appendix J](#appendix-j-same-answers)):
+
+- A note that is missing, in another campaign, or one the asker cannot read answers one `404 not_found`, and `follow` ignores each alike.
+- The Notes tab shows to every DM and Player on every page they read, and its count is of the notes the viewer reads.
+- A budget refusal comes from a budget whose contents its asker reads whole or wrote and alone can change: the party's for party editing, the member's own for their pages and notes, the DMs' for DM pages and the DMs' parts. A cap counts only the asker's own rows, the pins of DM pages, or the favorites of pages they read.
+- A party editor's `stale`, `read_only` and every other answer of the socket follow their role and what they read, never whether a block went into a secret (section 5.7).
+- A chosen reader of an owned page or a note learns that it is shared with them, never who else reads it.
+- A note's author sees it in the Journal alike whether its page was hidden from them, moved to the trash or deleted for good, and their budget counts it alike.
+- **New for you** and both homes list only what their viewer reads now.
+
+## 6. Locks and races
+
+1. **Order.** Milestone 5's, with a note's row after its page's row, notes in ID order, and `page_bytes` rows in the order the DMs', the party's, then each member's by account ID, which `hoard_count_page()`, `hoard_count_note()` and the bytes triggers keep. The pins of a campaign are locked in place order under the campaign's lock in shared mode, and their unique place is checked at commit, so a reorder swaps places in one statement.
+2. **Audiences.** An owned page's and a note's audience change goes through `server/audiences/`, under the campaign's lock in shared mode and the page's row lock, then the note's, as a DM page's does, so two tabs of one owner changing it at once serialize and the later wins. A narrowing of a page from the party that turns off its notes' party editing takes their rows in ID order in the same transaction.
+3. **Departures.** `hoard_pass_to_dms()` runs where the purge and the account's deletion already hold the campaign's lock exclusively, so no write to an item it passes runs beside it, and milestone 5's hold of the campaign covers its sockets.
+4. **Stores and definer steps.** A body store run as a party editor takes the page's row, then its secrets' rows through `hoard_place_secrets()` in ID order, as a DM's store takes them, so it waits for a DM's secret write or the write waits for it.
+5. **The randomized test.** Milestone 5's Races test grows to party editors, note writers, owners, DMs writing the DMs' parts of a Character page, follows, notes made, shared, trashed and restored, party editing turned on and off, owned pages shared and hidden, and departures passing content, over random delays. After every step it checks milestone 5's invariants and these: no socket holds a note or secret its viewer could not read when it was sent, no Player's answer differs between two runs that differ only in documents that Player cannot read, each page's `text_bytes` and `dm_bytes` and each note's `text_bytes` equal what the counting steps return, and each budget's row equals the sum of what it counts.
+
+## 7. Limits
+
+| Bound | Value | When reached |
+| --- | --- | --- |
+| A member's notes in a campaign | `NOTES_PER_MEMBER`, 1,000, the trash included | `409 note_limit` with `max` and `cap: "member"` |
+| A member's notes on one page | 100, the trash included | `409 note_limit` with `cap: "page"` |
+| New notes | `NEW_NOTES_PER_DAY`, 500 an account a day | `429` with `limit: "notes:new"` |
+| A note | 64 KiB of JSON, 2,000 nodes, 50 handles, and milestone 5's history bound | `refused` with `too_big` or `invalid` |
+| Notes a subscription follows | 20 | the oldest follow drops |
+| A member's own pages | `PAGES_PER_PLAYER`, 300, Journal entries included | `409 page_limit` with `cap: "player"` |
+| Page text | the DMs' `PAGE_BYTES_DMS`, 224 MiB, each member's `PAGE_BYTES_PER_PLAYER`, 2 MiB, and the party's `PAGE_BYTES_PARTY`, 32 MiB | `409 page_space` with `max` and `cap`, and `unstored` with `page_space` for a live store |
+| Pins | 20 a campaign | `409 pin_limit` |
+| Favorites | 100 a member, over the pages they read | `409 favorite_limit` |
+| The home | 10 recent changes, 10 open or active quests, 12 people, 12 places, 20 new items, 20 pins | the list ends with **See all** where a list exists |
+| Writes | notes, audiences and pins count in `page:writes`, favorites and the look in the everyday limiter | milestone 3's `429` |
+
+**Budgets (D-261222-211).** Each part of a page or note counts against one budget, and each budget holds only what its writers read whole or wrote and alone can change: the DMs' budget the own parts of DM pages and the DMs' parts of every page they read, each member's budget their own pages' and notes' own parts, and the party's budget the own parts of every page and note the party can edit, all of which every DM and Player reads. So no budget refusal tells anyone of a page, note or secret they cannot read, the side channel milestone 3's D-261202-29 rules out, and a party editor's refusal never says how much a fellow player keeps only for themselves. At the defaults a campaign's page text is at most 224 MiB, 32 MiB and 2 MiB for each of the 100 seats `MEMBERS_PER_CAMPAIGN`'s 50 members and their held seats allow, 456 MiB as before, so with history's 32 MiB and the images' 536 MiB a campaign still holds 1 GiB. A narrowing, an end of party editing or a page passed to the DMs can leave a budget past its limit, which then refuses only growth, as milestone 4's recount does.
+
+## 8. Screens
+
+They follow ux-pass.md section 2 and milestones 3 to 5: phones first, 44 px targets, labels that never wrap, and color never alone. [Appendix C](#appendix-c-screen-states-and-words) gives each state's words.
+
+- **The audience picker** for an owner's page and for a note, with the four choices and **The party can edit**, and the chips: amber with a lock for **Only me**, no tint with an eye for **The party**, blue with an eye for chosen players and for **Me and the DM**, named in words beside the color, and "Shared with you" for a chosen reader.
+- **The Notes tab** with its cards, **Add a note**, each card's chip, menu and live editor, and on a phone the cards stack full width with the chip on its own line.
+- **The Journal** with its session groups, **Yours** and **Everyone's**, "Your notes" and "On a page you cannot open now", and **Party notes** with **New party page**.
+- **A Character page** with **Played by**, **Open in D&D Beyond**, and for a DM the secrets and DM-only values placed in its owner's text.
+- **Pinned** and **Favorites** in the sidebar, **Pin**, **Unpin**, **Move up**, **Move down** and **Favorite** in the menus.
+- **The homes**, each section with its empty words, and the phone's bar.
+- **Look** in account settings.
+
+The browser tests take each new state at 320, 360, 390, 768 and 1,280 px, each at 100% and at 130%, the phone widths at 85% too, with the easy-read font on and off, a 40-character display name and five notes on a page, and fail on sideways overflow and a wrapped label.
+
+## 9. Logs
+
+One info line each, with IDs and kinds only: `note made` (campaign, page, note, audience kind), `note audience changed`, `note trashed`, `note restored`, `note deleted`, `party editing changed` (page or note, on or off), `content passed to the DMs` (campaign, departure, counts of pages and notes passed and deleted), `pin changed` and `favorite limit reached`. Milestone 5's lines name a note's document as `note`. No note text, title, display name, label or look is ever logged, and the log canaries send a note's text, a note's mention label, an owned page's title and a display name through every new route and message and find none of them in any line.
+
+## 10. Where the code comes from
+
+- **RaccoonVTT at `8f2aff5f790f`, as a model, copying no file:** the interface size's sizes, its CSS `zoom` with a custom property for viewport units, and its rule for fields under 16 px (`client/features/device/settings.ts`, `fit.ts` and `layout.ts`).
+- **Atkinson Hyperlegible Next** from the `googlefonts/atkinson-hyperlegible-next` repository at a pinned release, checked against a pinned SHA-256 and subset with fonttools by a script beside the one that made Inter's files, under the SIL Open Font License 1.1. No dependency joins the app.
+- **Hoard:** milestone 4's audience module and picker, `hoard_forget_reader()`, the purge and departures, milestone 4c's secret and true value routes, milestone 5's access table, rooms, holds, guard, stores and device copies, and milestone 3's lists, trash and New page.
+
+## 11. Hooks for later milestones
+
+[Appendix I](#appendix-i-hooks-for-later-milestones) says where sessions, search, maps, export and the v1 features hook into this milestone, and the **Assumes from other milestones** list at its end says what this note takes from milestones 7 and 8 as they are designed beside it.
+
+## 12. Tests
+
+Milestones 3 to 5's suites and file names. The property tests use fast-check with milestone 4's model of who reads what grown to owned pages, notes, party editing, pins and favorites, and every route and message test runs as a DM, a Player, a chosen Player, a Viewer, a DM previewing each, a member of another campaign and a stranger.
+
+| Requirement | Test | Suite |
+| --- | --- | --- |
+| Schema | Applies twice to a fresh database and once to milestone 5's, the format stays 1, the new tables' and columns' grants and policies and no others, each check (party editing only on the party outside the trash, no owner or author among its readers, only me only with an owner, the journal type), the party's `page_bytes` row, and the catalog and no-scope tests over every new table, definer function and trigger, each refusing a missing actor, campaign or argument first | `server/pages/notesSchema.itest.ts`, `rls.itest.ts`, `catalog.itest.ts` |
+| Only me, by every path | A property test over random campaigns with owned pages and notes in every audience, run for every DM and every DM preview, finds no other member's only-me page or note, nor its ID, title, text, link row, count, byte count, time or existence, in any answer of any route, any socket message, the history, **Who knows what**, **New for you**, the homes, the sidebar, the trash, the counts, the matches, **Linked from**, a **Duplicate** of any page they can open, and the departures and held seats a DM reads. A DM's direct queries under the policies read none of their rows, and a DM made a Player then a DM again reads none | `server/pages/onlyMe.prop.itest.ts`, `server/http/twins.prop.itest.ts` |
+| Access | R, W, B, S, NR, NW and NA held to their predicates for every role and preview, each write refused by the database whatever a route checks: a party editor changing a title, field, cover, type, audience, party editing, trash, secret or true value, a DM writing an owned page's body or a DMs' part of an owned page that is only me or no Character page, a Player writing a DMs' part, a reader or editor of a note changing its audience or readers, a DM widening a Player's note, a Viewer writing a note, and a favorite or pin of a page the asker cannot read. OPUS-11's cap test: a Player who reads other owners' pages finds only their own counted | `server/pages/access.itest.ts`, `access.prop.itest.ts`, `server/notes/access.itest.ts` |
+| Projection | `project.prop.itest.ts` compares every answer, notes, owned pages' audiences and bylines, `canEditBody` and `canEditSecrets`, Journal rows with their sessions, the sidebar, the homes and **New for you**, with the model for every viewer, and finds that a change to rows a viewer cannot read changes none of that viewer's answers | `server/pages/project.prop.itest.ts` |
+| Twins and catalogs | Every new route and message for every viewer against twin campaigns that differ only in rows the viewer cannot read (another member's only-me notes, notes on pages hidden from the viewer, a Character page's DMs' secrets, other members' favorites, pins of pages hidden from the viewer, budgets filled by only-me pages), with the same status, body, headers and rate-limit spend. The route, message and source catalogs fail a new route, message or table left out | `server/http/twins.prop.itest.ts`, `server/live/twins.prop.itest.ts`, `routes.itest.ts`, `projectSource.test.ts` |
+| Preview as | A preview of Bree answers as Bree's own reads do, field by field, without her only-me pages and notes and her favorites, on every route and over the socket, home included | `server/http/preview.prop.itest.ts` |
+| Owners' audiences | The four audiences on an owned page and a note, each reader a current Player and never its owner, `partyEdits` only on the party's, `from`, Undo, no history row, the hold's recheck, and a narrowing from the party ending the page's and its notes' party editing in one transaction. The first widening from only me relabels every attached row to its target's page row title and nulls every detached row's label, refuses an attached dead row with `409 link_refused`, and after an alias and its target's deletion shares the private source safely (M4-SEC-17, OPUS-41), in a loaded room and in stored JSON alike | `server/http/ownerAudiences.itest.ts` |
+| Notes | The tab's rule, **Add a note** in the remembered audience, follows of 20 and the oldest dropped, live edits by author and party editors, the trash, **Restore**, **Delete now** and the purge, every note on a page hidden from its author, in the trash or deleted for good listed alike in their Journal and counted alike, a deleted page's notes left on no page and read by their authors alone, a note's links in **Linked from**, each cap, and `my-notes` | `server/http/notes.itest.ts`, `e2e/notes.e2e.ts` |
+| Journal and party pages | The type and its Session field, the list's groups and filters, **New entry**'s session, **New party page** in one transaction, a party editor's pasted foreign image removed by milestone 5's correction, the trash ending party editing, and the party's budget | `server/http/journal.itest.ts`, `e2e/journal.e2e.ts` |
+| Character pages | **D&D Beyond** takes each address form and keeps the number alone, and refuses other hosts, `http:`, user info, a port, a path past the number, non-ASCII digits, `javascript:` and a number past 12 digits. The link's `rel`, target and referrer, **Played by** from the owner, S only while the page is shared with the DMs, no alias and no **Make secret** for a DM, and `dm_bytes` in the DMs' budget | `shared/pageTypes.test.ts`, `server/http/characters.itest.ts` |
+| Budgets | Each part counted in its budget by `hoard_count_page()` and `hoard_count_note()` as exactly under a Player's scope as under a DM's, each refusal from the asker's own budget alone (twins), a narrowing never refused and a budget past its limit refusing only growth, and docs/operations.md's sum | `server/pages/caps.itest.ts`, `server/notes/bytes.itest.ts` |
+| Live writers | Modes per document, rooms that load a document at its first reader, heap charged by readable documents, an edit naming a note and anything else refused `invalid`, per-document revisions and `actionRev`, **Keep my version** for a party editor after a deletion and after a **Make secret** alike, stores run as the newest writer of their documents, handles renewed only in a secret or note, cursors and presence by mode, and the protocol's new version | `server/live/writers.itest.ts`, `e2e/partyPages.e2e.ts` |
+| The guard for anyone but a DM | A property test drives a party editor's edits and resyncs against a DM's deletions and **Make secret** of the same blocks over random interleavings, and finds every answer and message the editor receives equal between the two | `server/live/blindGuard.prop.itest.ts` |
+| Races | Section 6's randomized test with its invariants | `server/live/races.prop.itest.ts` |
+| Departures | A leave and a removal keeping the seat, a rejoin finding everything, the purge and a freed seat passing shared pages and notes to the DMs and deleting only-me ones, an account's deletion doing so at once, Leave's count, and each role change | `server/pages/departures.itest.ts`, `server/http/seats.itest.ts` |
+| Pins and favorites | DMs alone pin, only pages with no owner, 20, the order and its swaps, each member's list under R with no place numbers, favorites for Viewers and in archived campaigns, the cap over readable pages, none in a preview | `server/http/pins.itest.ts`, `e2e/sidebar.e2e.ts` |
+| Homes | Each role's sections from the projection, **New for you**'s definer returning only the viewer's own widenings and nothing of other readers, an item hidden again dropping out, the 30 days, each empty state, and the phone's bar | `server/http/home.itest.ts`, `e2e/home.e2e.ts` |
+| Look | The route's bounds, the account's answer, every screen drawn at each size with the font on and off, the device's copy used before the account answers and on signed-out screens, a click into page text placing the caret at 85% and 130%, fields at 16 px at 85%, the font files fetched only when used, CREDITS.md's entries, and the Content Security Policy unchanged | `server/http/account.itest.ts`, `client/lib/look.test.ts`, `e2e/look.e2e.ts` |
+| Screens | Section 8's states at each width, size and font, with no overflow and no wrapped label | `e2e/*.e2e.ts` |
+| Logs | Each new line, and the canaries finding no note text, label, title or display name in any line | `server/log.test.ts`, `server/http/logCanaries.itest.ts` |
+
+## 13. Build plan
+
+One commit per creation point, each with its tests, FEATURES.md, docs/operations.md, `.env.example`, the `hoard` service's environment in `docker-compose.server.yml` and the assurance case's claims it makes true, from "must" to "does", with links. The milestone is nine commits, two of them reworking milestone 5's live core, too much for one review, so it is two stacks, each its own reviewed pull request, as milestone 5 was (D-261222-201): 6a of six commits, then 6b of three, built on 6a.
+
+**Milestone 6a:**
+
+1. `feat(db): keep notes, party editing and players' audiences under row-level security`, with section 1's tables, columns and checks, R's two clauses, B, S, NR, NW and NA, the column triggers, the counting and placing definer steps, `hoard_forget_reader()` over notes and `note_choices`, `hoard_pass_to_dms()` in the purge, `reveals` read only for pages the viewer reads, and the Schema and Access rows.
+2. `feat(audiences): let players share their own pages and keep what they shared after they go`, with the owner's picker, the first widening's relabel, no history for owned pages, **Preview as** reading Bree's shared pages, **Who knows what** of the DMs' items alone, departures passing to the DMs, account deletion's step, Leave's box, `PAGES_PER_PLAYER` at 300, and the Only me, Projection, Twins, Preview as, Owners' audiences and Departures rows for pages.
+3. `feat(notes): write notes on any page you can read, each with its own audience`, with the note routes, the Notes tab, the picker's memory, notes as live documents with modes per document, `follow`, rooms that load each document for its first reader and heap charged by what an account reads, note stores, links in notes, the trash, `my-notes`, `NOTES_PER_MEMBER` and `NEW_NOTES_PER_DAY`, and the Notes row and the other rows grown to notes.
+4. `feat(live): let the party edit a page's text with secrets it cannot see`, with **The party can edit** on pages and notes, **New party page**, the party's budget and the DMs' new default, the guard's rule for anyone but a DM with `cut_rev`, per-document revisions and the protocol's version, stores run as each document's newest writer, the definer steps in the store, handle renewal, cursors and presence by mode, and the Budgets, Live writers, guard and Races rows.
+5. `feat(pages): keep a journal of entries tied to the sessions they tell`, with the type, its Session field, the Journal's list and "Your notes", **New entry**, and the Journal and party pages row.
+6. `feat(pages): give each player a character page the DMs can keep secrets on`, with S on owned Character pages, `dm_bytes`, the **D&D Beyond** field, **Played by**, and the Character pages row, and the As built section's 6a part.
+
+**Milestone 6b:**
+
+7. `feat(pages): pin pages for everyone and keep favorites of your own`, with the pins, favorites, the sidebar's rows and the Pins and favorites row.
+8. `feat(home): open each campaign on a home built for your role`, with both homes, **New for you**, the phone's bar and the Homes row.
+9. `feat(account): choose an interface size and an easy-read font`, with the look's columns and route, the zoom, the font's files, script, license and credits, and the Look row, and the As built section's 6b part.
+
+## 14. Choices the sources leave open
+
+Where the sources leave room and no owner decision was needed, the design chooses in these places, each explained where it is made: the notes' caps, 1,000 a member, 100 a page and 500 a day, and their 64 KiB (3, 7), notes oldest first in the tab and newest first in the Journal (5.3, 5.4), 20 follows a subscription (5.3), the Journal's mark `#f2c46d` with an open book, its groups and **New entry**'s session (1, 5.4), **Me and the DM** drawn blue with an eye, as the audience other named people read, since amber means its author alone (8), the home's list sizes and **New for you**'s 30 days (5.11), 20 pins and 100 favorites (7), favorites by title and pins in the DMs' order (5.10), the bar's icons over labels (5.11), and the look's sample line (5.12).
+
+## 15. Decisions
+
+Decided as the owner would, from the sources and earlier decisions, on 2026-12-22. Each names what it rejected and why.
+
+- **D-261222-201. Milestone 6 is two reviewed stacks, 6a (what players write) and 6b (homes and settings), in one design note.** Rejected: one stack of nine commits. Why: four of 6a's commits change milestone 5's live core and the projection's rules for a new kind of writer, which deserve a review of their own, and 6b's pins, homes and look are reviewed best apart, as milestone 5's split into 5a and 5b was (D-261222-101).
+- **D-261222-202. A note is a row of its own with its own document, listed in the page's Notes tab, never placed in the body.** Rejected: a note as a page of its own, which would put notes in every list, count and cap meant for pages, and a note anchored in the body as a secret is, which would give its writers a place in a document they may not write and a position in a body that other readers share. Why: mvp.md section 3 gives a page a Notes tab, m3-pages.md Appendix H says notes join as a tab, and the assurance case makes each note its own Yjs document.
+- **D-261222-203. Every author's notes take the same four audiences, start as only me, and the picker remembers each member's last choice in each campaign on the server. The DMs read every audience but only me, chosen players included, and the picker says so.** For a DM, **Me and the DM** reads as **The DMs**, and **Only me** hides a note from the other DMs too. Rejected: giving DM notes only a DM page's three audiences, and chosen players that leave the DMs out. Why: mvp.md gives DMs "the same audiences", ux-pass.md rule 2 starts everything at its narrowest and has the picker remember each person's choice, mvp.md section 1 lets the DMs read everything but only-me content, and milestone 4's R already gives them every audience but `author`, so the words must say it.
+- **D-261222-204. Only a note's author sets its audience, its readers and whether the party edits it, and only its author trashes or deletes it. A note stays its author's whatever their role.** A note passed to the DMs at its author's departure is the DMs'. Rejected: per-person editor lists, and letting a DM delete a Player's note. Why: the assurance case says nobody else who reads or edits a note, a DM included, may add or remove a reader or an editor, the party is the one wider set of editors mvp.md names, and a DM who must remove a note can hide or delete its page.
+- **D-261222-205. A note stays its author's whatever happens to its page: hidden from them, in the trash or deleted for good, it shows in their Journal, and deleting a page leaves its notes on no page, read by their authors alone.** Rejected: notes that vanish with their page's access, which loses a player's writing without a word, and notes deleted with their page, under which an author who saw a note leave their Journal would learn that a page hidden from them was deleted rather than hidden, and their budget would tell the same. Why: a page a player cannot read must answer as a missing one does, and a note is its author's own text, which shows nothing of the page's content.
+- **D-261222-206. A note keeps its own time and moves no page's time, and Recent changes lists notes as rows of their own.** Rejected: a note's change moving its page's time for its readers. Why: the probe measured the DM's ten most recent pages at 12 ms and 290 buffers as milestone 4c reads them, and at 53 ms and 69,722 buffers once each page's time also read its newest readable note, a cost every list and count sorted by change would pay (Appendix F), while a row of its own also says what changed.
+- **D-261222-207. An owned page takes Me and the DM, The party and chosen players, set by its owner alone. The DMs read it outside its owner's trash only, and a DM's preview of its owner reads it when it is not only me.** Rejected: owned pages fixed at only me, and the previews that leave out a player's shared pages. Why: mvp.md section 6 gives a player's pages their own audiences, m4-audiences.md Appendix H planned the check's change, D-261206-32 keeps the trash to those who write a page by role, and **Preview as** must show what Bree's device receives, apart from her only-me content.
+- **D-261222-208. Owned pages and notes keep no history in `reveals`, and history, Who knows what and New for you cover the DMs' items alone.** Rejected: history rows for every audience change. Why: a history the DMs read would tell them when a page was only me, which the assurance case's item 2 forbids, and a Player who could write rows into the campaign's 32 MiB would trim the DMs' own history. A player's share is the player's, not a reveal of the DMs' story.
+- **D-261222-209. A Journal entry is a twelfth page type with a Session field, and the Journal is that type's list with the asker's notes below it.** Rejected: a page-level session on every owned page, and a journal table apart from pages. Why: "everything is a page with a type", a type adds fields and a place in the index, never a new kind of screen, and a pages field to a Session page reuses links, audiences and Linked from, so milestone 7 lists a session's entries from link rows.
+- **D-261222-210. The party can edit is a setting of a page or note the party reads: every DM and Player then writes its text and nothing else, the database refusing anything more, and New party page makes one shared from the start. The trash, or a narrowing from the party, ends it.** Rejected: party editors who write titles and fields, where a Player renaming a DM's page would change the alias the party sees. Why: mvp.md section 5 says a player who edits a party page changes its text, never its audience, secrets or DM-only fields, the assurance case asks the database to hold that, and mvp.md section 6's **The party can edit** is the explicit act that shares it.
+- **D-261222-211. Three budgets: the DMs' (224 MiB) for DM pages and the DMs' parts of the pages they read, each member's own (2 MiB) for their pages and notes, and the party's (32 MiB) for what the party edits.** Rejected: counting a party page against its owner's budget, which would let a fellow player's refusal tell how much the owner keeps only for themselves, and leaving shared items in no budget, which leaves a campaign's storage unbounded. Why: D-261202-29 rules out a refusal that depends on what its asker cannot read, and the defaults still sum to 1 GiB a campaign.
+- **D-261222-212. A party editor adds no image to a page they do not own.** Rejected: milestone 4b's option of the editor's own image budget on party pages. Why: a use joining two budgets breaks milestone 4b's rule that no use joins two budgets, and a departed editor's purge would then remove pictures from a page the party keeps. Milestone 5's correction already removes an image the page's budget cannot use.
+- **D-261222-213. For an edit by anyone but a DM, the merge-loss guard reads every removal of a top-level block as a secret action.** Rejected: milestone 5's guard for every writer, under which a party editor's `stale` after a **Make secret** and merge after a deletion would show that a block went into a secret. Why: mvp.md promises a reader no gap, marker or count of a secret, and a role-based rule is the same on a page with no secret, so no answer changes when one is added.
+- **D-261222-214. Every revision a tab sees counts one document's own stores, and `body_rev` leaves every message.** Rejected: hiding the page's revisions from writers who do not read every document, which would leave their device copies without a base. Why: milestone 5's Appendix I says `rev`, `actionRev`, `storedSv` and `secret_rev` must not tell a Player writer when a secret action happened or a secret was stored, and per-document numbers keep one protocol for every writer.
+- **D-261222-215. Presence shows the body's mode, a Player's cursor reaches every other editor of its document, a DM's cursor in a body never reaches a Player, and every editor of a note sees every other's cursor in it.** Rejected: DM cursors shown to party editors. Why: D-261222-122 keeps a DM's cursor from showing where a secret sits, a note holds no secret, and showing note writing as editing would tell co-readers that a note they cannot read is being written.
+- **D-261222-216. A room loads each document for its first reader and charges an account only for the documents it holds, and a subscription follows at most 20 notes.** Rejected: rooms that always load every document, and following every note of a page. Why: a Player's open must never read or be charged for a secret, and a busy page's notes would otherwise make a reader load hundreds of documents.
+- **D-261222-217. Counting a page's bytes and placing its secrets run through definer steps that refuse anyone but the page's writers and return numbers and positions alone.** Rejected: counting under the policies as milestone 3 did, which miscounts for a writer who reads part of a page, and stores run as a DM for party editors, which would put a DM's scope on a Player's edit. Why: milestone 5's store runs as the newest writer, who may now be a Player, and byte counts and anchors must be exact whoever runs it.
+- **D-261222-218. On an owned Character page shared with the DMs, the DMs add secrets and DM-only values and never change its body, title or fields. D&D Beyond stores the character's number alone, and Played by is the page's owner.** Rejected: letting DMs make a player's own text secret, a free address field, and a member field kind for Played by. Why: mvp.md section 6 lets a DM add secrets and DM-only fields that the player never sees, not change the player's writing, a number cannot carry a hostile address, and an owner is already the page's player.
+- **D-261222-219. When a departed member's seat ends, or their account is deleted, their only-me pages and notes are deleted and everything else they wrote becomes the DMs', in the audience it had.** Rejected: deleting shared content with its author, and passing it at once when they leave. Why: mvp.md section 1 keeps campaign content they wrote "for the campaign's DMs to keep or delete" and deletes only-me notes and the Journal, and the 30-day seat already lets a returning player find their work.
+- **D-261222-220. Pins are DMs' and only on DM pages, 20 a campaign, shown in the DMs' order to each member who reads them. Favorites are every member's own, Viewers' too, 100 counted over the pages they read, sorted by title, never in a preview.** Rejected: pins on players' pages, and favorites only for those who write. Why: mvp.md section 3 makes Pin the DMs' start page for players, a pin on a page its owner can make only me would let its cap tell the DMs it still exists, and a favorite writes nothing anyone else reads.
+- **D-261222-221. A home is built per role from the projection. New for you lists, from `reveals`, the DMs' widenings to the viewer in the last 30 days that the viewer still reads, through a definer that returns keys and times alone.** Milestone 7 moves its start to the viewer's last session. Rejected: a stored read state per member, and listing other members' shares. Why: the assurance case builds every such view from the projection, `reveals` holds other readers' IDs that a player must never receive, and owned items keep no history (D-261222-208).
+- **D-261222-222. A phone's bar comes for Players and Viewers now, and for DMs with milestone 7's session tabs.** Rejected: a DM's bar of guessed tabs now. Why: mvp.md section 19 gives the bar the tabs of sections 6 and 7, and the DMs' are section 7's.
+- **D-261222-223. The interface size and the easy-read font are the account's, kept on the device too for the first paint and the signed-out screens.** Rejected: RaccoonVTT's per-device setting. Why: a person who needs larger or easier text needs it on every device and from the first screen of a new one, and a look holds no campaign content, so keeping it after sign-out costs nothing a shared device would expose but that preference.
+- **D-261222-224. The easy-read font is Atkinson Hyperlegible Next, from its googlefonts repository under the SIL Open Font License 1.1.** Rejected: OpenDyslexic, and the 2020 Atkinson Hyperlegible. Why: Atkinson Hyperlegible Next keeps the original's letterforms made to be told apart for low vision, adds weights from 200 to 800 in one variable file and Latin Extended for over 150 languages, so Inter's subset and every weight the look uses carry over, while studies of readers with dyslexia found OpenDyslexic no faster or more accurate to read. The Braille Institute's own download asks for its own agreement, so the files come from the repository's OFL release.
+- **D-261222-225. A note's document is the body's schema without images or secrets, at most 64 KiB, 2,000 nodes and 50 handles.** Rejected: the full body schema. Why: a secret inside a note would need a second audience inside an audience, images in notes need a budget rule of their own, and 64 KiB is a secret's bound, enough for a long note.
+- **D-261222-226. Viewers write no notes. The Notes tab shows on every page to every DM and Player, and to a Viewer only where they read a note.** Rejected: a tab shown only when a note exists. Why: a Viewer writes nothing, as mvp.md section 1 says, and a tab whose presence followed hidden notes would tell its reader they exist, as the assurance case's labels around hidden content forbid.
+- **D-261222-227. A note moved to the trash waits 30 days in its author's Trash, as a page does.** Rejected: deleting a note at once with a short undo. Why: ux-pass.md rule 8's forgiving trash applies to everything a person writes.
+- **D-261222-228. The first widening of an owned page or a note from only me relabels its links to their targets' page row titles and nulls its detached labels, and refuses a link to a page deleted for good.** Rejected: widening with the labels as stored, and refusing for detached dead rows. Why: M4-SEC-17 requires the relabel since milestone 4c's rewrite skipped only-me pages, and OPUS-41 found that a detached row cannot be removed, while a null label makes its undo remove the mention.
+- **D-261222-229. `PAGES_PER_PLAYER` rises to 300, and each member's 2 MiB of page text and 2 MiB of images stay.** Rejected: raising the bytes too. Why: m3-pages.md's OPUS-25 asked to revisit both once the Journal adds an entry a session, 100 sessions of entries and a player's stubs pass 100 pages, and 2 MiB holds hundreds of entries while keeping the 1 GiB a campaign. Notes hold no images, so `IMAGE_BYTES_PER_PLAYER`, which milestone 4b asked to revisit with them, needs no change.
+- **D-261222-230. The interface size zooms every screen, the signed-out ones included, at 85%, 100%, 115% or 130% only, with no fitting.** Rejected: RaccoonVTT's unzoomed home and join pages and its larger fitted sizes. Why: Hoard has no map that stops a pinch, so every screen can honor the size, mvp.md names exactly these four, and 130% on a 320 px phone leaves a 246 px layout that the browser tests hold.
+- **D-261222-231. A DM made a Player keeps the notes they wrote, a Player made a DM keeps their pages, and handing a campaign on changes no owner or author.** Rejected: passing a demoted DM's notes to the DMs. Why: a note is its author's (D-261222-204), and what a demoted DM wrote they already know, while their reading follows NR like anyone's.
+- **D-261222-232. An owned page shows its owner as "By Bree" to its readers.** Rejected: an owned page with no byline. Why: a player's shared page is their writing, a reader needs to know whose view it gives, and its readers are those its owner chose.
+
+## Appendix A. Routes and messages
+
+Bodies are checked by strict zod objects in `shared/notes.ts`, `shared/pages.ts`, `shared/home.ts` and `shared/accounts.ts`. IDs are lowercase version 4 UUIDs, every string is `storable()`, and a note's audience is `{kind, readers?}` with `kind` one of `author`, `dms`, `party` and `chosen`.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST .../pages/:pageId/audience` | milestone 4's, an owned page's `audience` any of the four, and `partyEdits?` | `200 {audience, partyEdits}`, or `400 invalid_body`, `403 read_only`, `404 not_found`, `409 audience_changed`, `readers_changed`, `link_refused` (with `handles`) or `page_space` (`cap: "party"`) |
+| `GET .../pages/:pageId/notes?after=` | | `200 {notes: [{id, author, audience, partyEdits, canEdit, canChange, body, createdAt, updatedAt}], after}`, 50 at a time, oldest first, `after` a note ID whose place is read under NR |
+| `POST .../pages/:pageId/notes` | `{audience?}`, the member's remembered one when absent | `201 {note}`, or `409 note_limit`, `429` (`notes:new`), `403 read_only` for a Viewer, `404 not_found` |
+| `POST .../notes/:noteId/audience` | `{audience, partyEdits, from?}` | as the page's route, for NA |
+| `POST .../notes/:noteId/trash`, `.../restore` | | `200 {note}` or `204`, `409 note_limit` on a restore past a cap |
+| `DELETE .../notes/:noteId` | | `204`, from the trash only, else `409 not_in_trash` |
+| `GET .../my-notes?after=` | | `200 {notes: [{id, page: {id, title, type} or null, audience, body, updatedAt}], after}`, newest first, `page` null for a page the asker cannot open |
+| `PUT .../pins/:pageId`, `DELETE .../pins/:pageId` | | `204`, or `409 pin_limit`, `403 dm_only`, `404 not_found` |
+| `POST .../pins/order` | `{pages: [id]}`, the whole order, at most 20 | `204`, or `409 pins_changed` when the set differs |
+| `PUT .../favorites/:pageId`, `DELETE .../favorites/:pageId` | | `204`, or `409 favorite_limit`, `404 not_found` |
+| `GET .../home` | | `200 {role, sections}`, each section the rows of section 5.11 with each page's ID, viewer's title, type, Status mark and cover |
+| `GET /api/campaigns/:id` | | gains `sidebar: {pinned: [page], favorites: [page], partyPages: n}` |
+| `POST /api/account/look` | `{scale: 85 or 100 or 115 or 130, easyFont: boolean}` | `200 {look}` |
+
+**Socket messages.** Milestone 5's Appendix A, with these changes, and the protocol version one higher:
+
+| `t` | From | Change |
+| --- | --- | --- |
+| `follow` | client | new: `page`, `notes` (at most 20 note IDs). Replaces the subscription's followed notes, counted as an `open` against its rates and budget. An ID the viewer cannot read is ignored as a missing one is |
+| `edit` | client | `parts[].doc` may be `note:<id>`, and such an edit names one note and no `secrets`. A copy's edit carries `rev` per document |
+| `opened` | server | each document carries its `mode` and, in edit mode, its `rev` and `actionRev`, and the page-wide `rev` and `actionRev` go |
+| `update` | server | gains `notes?`: `add` (`id`, `history`, `state`, `mode`) and `remove` (IDs) |
+| `stored` | server | each document carries its own `rev`, and the page-wide `rev` goes |
+| `mode` | server | gains `doc?`, the one document whose mode changed |
+| `presence` (5b) | server | a person's mode is their body's |
+
+## Appendix B. Log lines
+
+| Line | Level | Fields |
+| --- | --- | --- |
+| `note made` | info | `campaign`, `page`, `note`, `audience` (the kind) |
+| `note audience changed` | info | `campaign`, `page`, `note`, `from`, `to` (kinds), `partyEdits` |
+| `note trashed`, `note restored`, `note deleted` | info | `campaign`, `page`, `note` |
+| `party editing changed` | info | `campaign`, `page`, `note?`, `on` |
+| `content passed to the DMs` | info | `campaign`, `departure` or `deletion`, `pagesPassed`, `notesPassed`, `pagesDeleted`, `notesDeleted` |
+| `pin changed` | info | `campaign`, `page`, `pinned` |
+| `favorite limit reached` | info | `campaign`, `account` |
+
+Milestone 5's lines name a note's document as `note` with its ID. No line carries a note's text, a title, a label, a display name, a reader's ID or the look.
+
+## Appendix C. Screen states and words
+
+| Where | State | Words |
+| --- | --- | --- |
+| The picker, an owner's | **Only me** | "Only me. Not even the DM sees this." |
+| | **Me and the DM** | "You and the DMs." For a DM's note: **The DMs**, "Every DM of this campaign." |
+| | **The party** | "Every player and viewer, and the DMs." with **The party can edit**: "Players can change its text. Only you choose who sees it." |
+| | Chosen players | "The players you tick, and the DMs." and with none to tick, "No players yet." |
+| | a note on a page the party does not read | "Only those who can open this page read it." under every choice |
+| | A widening | "Corin sees it right away. You can hide it again, but anyone who read it will remember." |
+| | A narrowing | "Hide it from Corin? Anyone who already read it may remember it." |
+| | A refused widening | "A link here points to a page that was deleted. Remove that link, then share again." |
+| The chips | an owner's or author's | **Only me**, **Me and the DM**, **The party sees this**, **Shared with Corin**, **The party can edit** |
+| | a chosen reader's | **Shared with you** |
+| The Notes tab | empty, for a writer | "No notes yet. Notes are yours: pick who reads each one." with **Add a note** |
+| | a card | "By Bree", "By you", "By a former member", and the time |
+| | trash | "Note moved to the trash." with **Undo** |
+| | at a cap | "You have 100 notes on this page. Move some to the trash to add more." |
+| The Journal | empty | "No journal entries yet. Write what happened, tied to the session it happened in." with **New entry** |
+| | groups | "Session 12: The Sunken Temple", "Not tied to a session", "Your notes", "On a page you cannot open now" |
+| Party notes | empty | "No party pages yet. Make one the whole party can write in, such as a list of leads." with **New party page** |
+| | a party editor's properties | "Only Bree and the DMs change this page's name and fields." or "Only the DMs change ..." |
+| A Character page | **Played by** | "Bree" |
+| | **D&D Beyond** | **Open in D&D Beyond**, and for a bad paste "Paste the address of a D&D Beyond character, such as https://www.dndbeyond.com/characters/123456." |
+| Pin and Favorite | menus | **Pin**, **Unpin**, **Move up**, **Move down**, **Favorite**, **Remove from favorites** |
+| | at a cap | "20 pages are pinned. Unpin one first." and "You have 100 favorites. Remove one first." |
+| A DM's home | sections | **Pinned**, **Recent changes**, **Open quests**, and "Nothing changed yet." and "No open quests." |
+| A Player's home | sections | **Your character** or **Make your character's page**, **New for you** ("Nothing new in the last 30 days."), **People you've met**, **Places you've been**, **Active quests**, **Pinned**, each empty one "Nothing here yet." |
+| The phone's bar | tabs | **Home**, **Browse**, **Party notes**, **Journal**, at 246 px too |
+| Look | settings | **Interface size**: **85%**, **100%**, **115%**, **130%**. **Easy-read font**, "Atkinson Hyperlegible Next: easier to tell apart, as in Il1 and O0." A failed save: "Not saved to your account." with **Try again** |
+| Leave | the box | "Your 12 only-me pages and notes here are deleted 30 days after you leave, unless you rejoin. What you shared stays with the campaign's DMs." |
+| **Delete now** | on a page | milestone 3's words and "Notes written on it stay with their authors." |
+
+## Appendix D. Error codes
+
+| Code | Status | When |
+| --- | --- | --- |
+| `note_limit` | 409 | A new or restored note past `NOTES_PER_MEMBER` (`cap: "member"`) or 100 on the page (`cap: "page"`), with `max` |
+| `pin_limit` | 409 | A 21st pin |
+| `pins_changed` | 409 | An order whose set is not the campaign's pins now |
+| `favorite_limit` | 409 | A 101st favorite of pages the member reads |
+| `not_in_trash` | 409 | **Delete now** of a note outside the trash |
+| `page_space` | 409 | gains `cap: "party"` |
+| `link_refused` | 409 | gains the first widening's dead links, with `handles` |
+
+## Appendix E. The schema's security SQL
+
+The policies keep milestone 4's `(select ...)` form, and every definer function and trigger keeps the template's settings, refuses a missing actor, campaign or argument first, refuses a table not its own, and acts only when its checks are true, never null.
+
+```sql
+-- Checks, each added by name once (pages_check is milestone 3's unnamed check).
+alter table pages drop constraint if exists pages_check;
+alter table pages add constraint pages_owner_check check (audience <> 'author' or owner_id is not null);
+alter table pages add constraint pages_party_edits_check check (not party_edits or (audience = 'party' and trashed_at is null));
+alter table pages add constraint pages_owner_reader_check check (owner_id is null or not (owner_id = any(readers)));
+alter table page_notes add constraint page_notes_author_reader_check check (author_id is null or not (author_id = any(readers)));
+
+-- R.
+create policy pages_read on pages for select using (
+  campaign_id = (select hoard_campaign_id())
+  and ((owner_id = (select hoard_account_id()) and (select hoard_preview()) = '' and (select hoard_role(hoard_campaign_id())) is not null)
+    or (audience <> 'author' and (select hoard_viewer_role()) = 'dm' and (owner_id is null or trashed_at is null))
+    or (trashed_at is null
+        and ((owner_id = (select hoard_viewer_id()) and (select hoard_preview()) <> '' and audience <> 'author')
+          or (audience = 'party' and (select hoard_viewer_role()) in ('player', 'viewer'))
+          or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))))));
+
+-- B beside W's pages_change: permissive policies add, so an update passes W or B, and the trigger below keeps B to the body.
+create policy pages_party_body on pages for update
+  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+         and party_edits and audience = 'party' and trashed_at is null
+         and (select hoard_role(hoard_campaign_id())) in ('dm', 'player'))
+  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+              and party_edits and audience = 'party' and trashed_at is null
+              and (select hoard_role(hoard_campaign_id())) in ('dm', 'player'));
+
+-- Only W changes a page's properties. A row W writes passes, and anyone else, who came through B, changes the body alone.
+create or replace function hoard_page_columns() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.pages'::regclass then
+    raise exception 'hoard_page_columns() runs only as the trigger on pages' using errcode = 'insufficient_privilege';
+  end if;
+  if (old.owner_id is null and public.hoard_role(old.campaign_id) = 'dm') or old.owner_id = public.hoard_account_id() then
+    return new;
+  end if;
+  if (new.type, new.title, new.title_keys, new.audience, new.readers, new.party_edits, new.trashed_at, new.trashed_by)
+     is distinct from (old.type, old.title, old.title_keys, old.audience, old.readers, old.party_edits, old.trashed_at, old.trashed_by) then
+    raise exception 'only the page''s writers change this' using errcode = 'insufficient_privilege';
+  end if;
+  return new;
+end $$;
+create trigger pages_columns before update on pages for each row execute function hoard_page_columns();
+
+-- S, over a page p read through the pages policies, in every policy of page_secrets, page_true_values,
+-- secret_order_changes, secret_stamps, page_deleted_secrets, and page_links' and asset_uses' rows of a secret or value.
+--   (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+--   and (p.owner_id is null or (p.type = 'character' and p.audience <> 'author' and p.trashed_at is null))
+
+-- NR.
+create policy notes_read on page_notes for select using (
+  campaign_id = (select hoard_campaign_id())
+  and ((author_id = (select hoard_account_id()) and (select hoard_preview()) = '' and (select hoard_role(hoard_campaign_id())) is not null)
+    or (trashed_at is null and audience <> 'author'
+        and exists (select 1 from pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id)
+        and ((select hoard_viewer_role()) = 'dm'
+          or (audience = 'party' and (select hoard_viewer_role()) in ('player', 'viewer'))
+          or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(readers))
+          or (author_id = (select hoard_viewer_id()) and (select hoard_preview()) <> '')))
+    or (author_id is null and (select hoard_viewer_role()) = 'dm'
+        and exists (select 1 from pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id))));
+
+-- A note's author makes it, on a page they read outside the trash, with no preview.
+create policy notes_make on page_notes for insert with check (
+  campaign_id = (select hoard_campaign_id()) and author_id = (select hoard_account_id()) and (select hoard_preview()) = ''
+  and (select hoard_can_write()) and trashed_at is null
+  and exists (select 1 from pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id and p.trashed_at is null));
+
+-- NA for every granted column, and the party's NW for the body's columns alone (hoard_note_columns(), as hoard_page_columns()).
+create policy notes_change on page_notes for update
+  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+         and (author_id = (select hoard_account_id()) or (author_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')))
+  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+              and (author_id = (select hoard_account_id()) or (author_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')));
+create policy notes_party_body on page_notes for update
+  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and party_edits and trashed_at is null
+         and (select hoard_role(hoard_campaign_id())) in ('dm', 'player')
+         and exists (select 1 from pages p where p.campaign_id = page_notes.campaign_id and p.id = page_notes.page_id))
+  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and party_edits and trashed_at is null
+              and (select hoard_role(hoard_campaign_id())) in ('dm', 'player'));
+create policy notes_delete on page_notes for delete using (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and trashed_at is not null
+  and (author_id = (select hoard_account_id()) or (author_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')));
+
+-- Pins, favorites and the picker's memory.
+create policy pins_read on page_pins for select using (
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id));
+create policy pins_write on page_pins for all
+  using (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+         and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id and p.owner_id is null))
+  with check (campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_role(hoard_campaign_id())) = 'dm'
+              and exists (select 1 from pages p where p.campaign_id = page_pins.campaign_id and p.id = page_pins.page_id and p.owner_id is null));
+create policy favorites_read on page_favorites for select using (
+  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = ''
+  and exists (select 1 from pages p where p.campaign_id = page_favorites.campaign_id and p.id = page_favorites.page_id));
+create policy favorites_make on page_favorites for insert with check (
+  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = ''
+  and exists (select 1 from pages p where p.campaign_id = page_favorites.campaign_id and p.id = page_favorites.page_id));
+create policy favorites_delete on page_favorites for delete using (
+  campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '');
+create policy note_choices_own on note_choices for all
+  using (campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '')
+  with check (campaign_id = (select hoard_campaign_id()) and account_id = (select hoard_account_id()) and (select hoard_preview()) = '');
+
+-- History reads only for a page its reader reads, so a Character page made only me again drops out of the DMs' view.
+create policy reveals_read on reveals for select using (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_viewer_role()) = 'dm'
+  and exists (select 1 from pages p where p.campaign_id = reveals.campaign_id and p.id = reveals.page_id));
+```
+
+**Definer functions.**
+
+- `hoard_count_page(page uuid) returns table (own int, dms int)` refuses an actor who is neither W, B nor S of the page, read with no policy, then counts milestone 4c's and 5's parts with no policy, the page's own (its body, state, page-wide fields, and the link rows and uses with no secret or value) apart from its DMs' (secrets and their states, true values, their link rows and uses, order changes, stamps and deleted secrets' rows), writes `text_bytes` and `dm_bytes`, and returns them. `hoard_count_note(note uuid) returns int` does the same for a note's body, state and link rows for an actor in its NW.
+- `hoard_page_bytes_moved()` moves `text_bytes` into the party's row when `party_edits`, else the owner's or the DMs', and `dm_bytes` into the DMs' while the DMs read the page, so an owned page's go out of their row when it turns only me or goes to its owner's trash and come back with it, at an insert, a delete, and an update of `text_bytes`, `dm_bytes`, `party_edits`, `owner_id`, `audience` or `trashed_at`, and `hoard_note_bytes_moved()` moves a note's into the party's row when `party_edits`, else its author's or, once passed, the DMs'.
+- `hoard_secret_anchors(page uuid) returns table (id uuid, anchor bytea, at int, place int)` and `hoard_place_secrets(page uuid, ids uuid[], ats int[], places int[]) returns int` refuse an actor who is not B of the page, and write only `at`, `place` and, when either moved, `updated_at`, as a DM's store does.
+- `hoard_pass_to_dms(c uuid, account uuid) returns table (pages_passed int, notes_passed int, pages_deleted int, notes_deleted int)` runs only inside `hoard_purge_campaign()` and the account's deletion, deletes the account's `author` pages and notes and its notes on no page in the campaign, sets `owner_id` and `author_id` to null on the rest, and folds each passed page's `dm_bytes` into its `text_bytes`, since a DM page's parts are all the DMs'.
+- `hoard_new_for_you(since timestamptz) returns table (page_id uuid, item text, secret_id uuid, value_id uuid, field_key text, at timestamptz)` reads the viewer's role and ID once, then each item's newest change since `since` whose audience widened to admit that viewer, the party for a Player or Viewer, or a chosen list naming a Player, and returns no reader, audience or actor.
+
+The app's role gains `select, insert, update (audience, readers, party_edits, body, ydoc, ydoc_id, ydoc_structs, ydoc_build_structs, store_rev, updated_at, trashed_at), delete` on `page_notes`, `update (party_edits, body_store_rev, cut_rev)` on `pages`, `update (store_rev)` on `page_secrets`, `source_note` in its `insert` on `page_links`, `select, insert, update (place), delete` on `page_pins`, `select, insert, delete` on `page_favorites`, `select, insert, update` on `note_choices`, `update (ui_scale, easy_font)` on `users`, and `execute` on the definer functions above but `hoard_pass_to_dms()`, and loses `update (text_bytes)` on `pages`.
+
+## Appendix F. Measured numbers
+
+Probed on 2026-12-23 against `db/schema.sql` at `1dec2e22` in the dev container's Postgres 17, as the app's role under the policies, with a `probe_notes` table holding section 2's note read policy and a `probe_new_for_you()` holding `hoard_new_for_you()`'s body. The campaign: one DM, six Players and a Viewer, 5,000 DM pages (3,000 the party's, 1,000 only you, 1,000 shared with two Players), 600 owned pages, all only me, 20,000 notes on party pages by the DM and the six Players (6,858 only me, 5,142 the DMs', 6,000 the party's, 2,000 shared with one Player, at most 7 on a page), and 50,000 history rows over 180 days, 8,333 of them in the last 30. Times are the median of six warm runs of `explain (analyze, buffers)`, taken on the shared 24 GB machine with a load average near 50 from other lanes, so they are upper bounds, and the buffer counts are exact.
+
+| Query | DM | Player | Viewer | DM previewing a Player |
+| --- | --- | --- | --- | --- |
+| The ten pages changed last, by milestone 4c's viewer time | 12.2 ms, 290 buffers | 10.9 ms, 310 | | |
+| The same, with each page's time also taking its newest readable note | 53.1 ms, 69,722 buffers | 55.5 ms, 67,946 | | |
+| The Notes tab of the busiest page | 0.94 ms | 1.15 ms | 0.95 ms | |
+| The ten newest notes the viewer reads | 3.8 ms | 4.9 ms | 2.6 ms | 4.3 ms |
+| **New for you**: the 20 newest widenings to the viewer in 30 days, kept to pages they read | | 10.1 ms | 9.9 ms | 10.8 ms |
+
+- So a note keeps its own time (D-261222-206): the DM's **Recent changes** of ten pages and ten notes reads in about 16 ms, while folding notes into every page's time would multiply the buffers of every list sorted by change by 240.
+- `hoard_new_for_you()` must read the viewer's role and ID once, in a materialized first step: the first probe, which called the viewer functions for each history row, took 0.7 to 11 seconds over the same 8,333 rows, under a heavier load. Its scan is a range of milestone 4's `reveals_campaign` index, 400 buffers, and the build keeps that shape.
+- The first runs, at a load average near 70 and before the database's virtual machine was given more memory, measured every query 10 to 30 times slower. The build measures again on the CI machine.
+
+## Appendix G. Departures from RaccoonVTT
+
+| RaccoonVTT | Hoard | Why |
+| --- | --- | --- |
+| The interface size is the device's, in `rvtt.uiScale` | the account's, with the device keeping the last look for its first paint | D-261222-223 |
+| Six sizes, those past 130% fitted to the window | the four mvp.md names, always shown as chosen | D-261222-230 |
+| Only the room's chrome and dialogs zoom, and Home and Join take a pinch | every screen zooms, since no Hoard screen stops a pinch | D-261222-230 |
+| No easy-read font | Atkinson Hyperlegible Next as a choice of the account | D-261222-224 |
+
+## Appendix H. The assurance case's requirements
+
+| Requirement | Where this note builds it |
+| --- | --- |
+| What you can expect 1: each person sees only what their audience allows, notes included, and nothing that points at it | Sections 2 and 5.6, and section 12's Only me, Projection and Twins rows |
+| What you can expect 2: an only-me note is for its author alone, no DM, member or admin view | R and NR (section 2), no history for owned items (D-261222-208), previews (5.6), departures (5.9), and the admin page's hook (Appendix I) |
+| What you can expect 3: every read and change checked against membership, role and audience, and a removed member losing access at once | Section 2's predicates and column triggers, and milestone 5's holds grown in section 5.7 |
+| What you can expect 6 and Uploads and quotas: every collection bounded | Section 7: notes, pins, favorites, owned pages and the three budgets |
+| What you can expect 10 and Personal data: deleting an account deletes its only-me notes and Journal at once | Section 5.9 and `hoard_pass_to_dms()`. Export is milestone 10's (Appendix I) |
+| What you cannot expect: the DMs read all but only-me notes and journals, and a member who leaves loses only-me pages 30 days later | Sections 5.1 and 5.9. The claim gains that shared content passes to the DMs |
+| Threat model: a Player writes notes, edits party pages and picks their notes' audiences | Sections 2, 5.2 and 5.4 |
+| Authorization: a player who edits a party page never changes its audience, secrets or DM-only fields | B, S and `hoard_page_columns()` (section 2), and the Access row |
+| Authorization: every audience change goes through one module, with its history | Section 5.2. The claim gains that owned items keep no history (D-261222-208) |
+| Authorization: reader lists hold only current Players and follow the members | `hoard_forget_reader()` over notes and `note_choices` (section 2) |
+| Authorization: an image's use stays in its page's budget | Party editors add no images (D-261222-212) |
+| Projection: Preview as without the Player's only-me notes and journal | Section 5.6 and the Preview as row |
+| Projection: views built from other content, both homes and New for you | Sections 5.6 and 5.11 |
+| Projection: groupings, a pinned list or sidebar section never stands in for an audience | Section 5.10 |
+| Projection: labels around hidden content | The Notes tab's rule (5.3, D-261222-226) |
+| Projection: things that point at a page | Pins and favorites under R (5.10) |
+| Projection: timestamps | Notes keep their own time (D-261222-206) |
+| Projection: who else reads a page | The audience shapes of section 5.6 |
+| Projection: errors, limits and timing | Section 7's budgets and caps, and section 5.13 |
+| Projection: presence per document | Section 5.7 |
+| Edits, copies and audiences: only a note's author changes its audiences | NA (section 2) and section 5.2 |
+| Edits, copies and audiences: copies start narrow, with no notes | Section 5.3 |
+| Live co-editing: each page body, secret and note its own document | Sections 1, 5.3 and 5.7 |
+| The owner's access: the admin page never shows only-me notes or journals | v1's hook (Appendix I) |
+| Logs: never note text | Section 9 |
+
+## Appendix I. Hooks for later milestones
+
+| Later work | Where it hooks in |
+| --- | --- |
+| Sessions (milestone 7) | A Journal entry names a Session page in its `session` field, so a session lists its entries from `page_links` rows with `source_part = 'session'`, each under its entry's audience. The DM's home gains the next session and **Start session** above **Pinned**, a player's home the last recap and **What you missed**, and **New for you** starts at the viewer's last session, which `hoard_new_for_you(since)` takes. The DMs' phone bar takes their session tabs. `reveals` gains its session as milestone 4 planned |
+| Maps (milestone 7b) | A player's own pin takes a note's four audiences and its owner's budget, and a pin reaches a viewer only when they read its page, as pins and favorites do here |
+| Search (milestone 8) | Indexes owned pages under R and notes as items of their own under NR, with each note's page, so an only-me note matches for its author alone, Journal entries as pages, and `my-notes` for the asker's own notes |
+| Export (milestone 10) | A member's export is their projection plus every page and note they own, only-me ones and notes on pages they cannot open included. A DM's export holds no only-me page or note. An import makes notes and owned pages its placeholders' |
+| v1 | **Ask the DM** as a note-like thread whose audience is one player and the DMs. Character goals and hooks as the player's notes and the DMs' secrets on the Character page. **Save to my Journal** copies a revealed handout into a new Journal entry that starts as only me. Version history of owned and party pages for their writers. In-app notifications from **New for you**'s widenings. The D&D Beyond import from the stored number through the egress proxy. The admin page, which never shows an only-me page or note. Images in notes |
+
+**Assumes from other milestones.**
+
+- Milestone 5 is built as its note says, 5a and 5b, so this note's per-document modes, revisions and the guard's rule change its protocol and checks rather than designing them.
+- Milestone 7 keeps each session a page of type Session, with its lane, states and plan beside it, so a pages field can name one and its Number orders the Journal. If milestone 7 gives sessions a table of their own, its first commit moves the `session` field's target and the Journal's grouping to it.
+- Milestone 7 gives **New for you** its start, the viewer's last session, and the homes their session cards.
+- Milestone 8 indexes notes and owned pages under NR and R, so search never matches an only-me note or page for anyone but its author.
+
+## Appendix J. Same answers
+
+| Pair | Answers alike |
+| --- | --- |
+| A note that is missing, of another campaign, or one the asker cannot read, at any note route | one `404 not_found`, same body and headers |
+| A `follow` naming such a note | ignored, no message either way |
+| A page with only-me notes of others, and one with none | the same Notes tab, count and answers to every DM and Player but their authors |
+| A Player's write to a party page while a DM's secret sits in it, and with none | the same answers, budgets and guard results (section 5.7) |
+| A budget filled by a member's only-me pages, and one empty | the same answers to every other member |
+| A DM page pinned and hidden from a Player, and none | the same pinned list for that Player, with no place numbers |
+| A favorite of a page hidden from its member, and none | the same favorites, and the same cap |
+| A Character page made only me, and one deleted for good | the same history, **Who knows what**, lists, counts and budget for the DMs |
+| A chosen reader of a note with one other reader, and with five | the same **Shared with you** |
