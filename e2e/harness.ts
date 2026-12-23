@@ -189,8 +189,25 @@ export async function holdClock(page: Page): Promise<void> {
   await hurried(page);
 }
 
-/** Moves the held clock past a double tap, so the next press counts as one of its own. */
+/**
+ * Moves the held clock past a double tap, so the next press counts as one
+ * of its own. The browser draws first, since a guard that measures learns
+ * of a move only then, and would otherwise take it for one made at the
+ * later time.
+ */
 export async function pastDoubleTap(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    type Drawn = new (run: () => void) => { observe(el: object): void; disconnect(): void };
+    const { ResizeObserver, document } = globalThis as unknown as { ResizeObserver: Drawn; document: { documentElement: object } };
+    // Not `requestAnimationFrame()`, which waits for the clock held.
+    return new Promise<void>((drawn) => {
+      const next = new ResizeObserver(() => {
+        next.disconnect();
+        drawn();
+      });
+      next.observe(document.documentElement);
+    });
+  });
   await page.clock.runFor(PRESS_AGAIN_MS);
 }
 

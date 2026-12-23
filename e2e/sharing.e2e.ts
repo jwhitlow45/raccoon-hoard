@@ -349,6 +349,34 @@ describe("the audience picker holds still", () => {
     }
   });
 
+  test("Space pressed twice on the chip opens the picker and changes no choice in it, on a wide window", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    assert.equal((await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: "party" })).status, 200);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const picker = page.getByRole("dialog", { name: "Who sees Ledger" });
+      const party = picker.getByRole("radio", { name: /^The party/ });
+      const onlyYou = picker.getByRole("radio", { name: /^Only you/ });
+      const chip = chipButton(page, "The party sees this page");
+      await chip.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await holdClock(page);
+      await page.keyboard.press("Space");
+      // The focus goes to the picker's first choice, which a second Space would take.
+      await waitFor("the first choice with the focus", async () => (await onlyYou.count()) === 1 && (await onlyYou.evaluate((el: { ownerDocument: { activeElement: unknown } }) => el === el.ownerDocument.activeElement)) || null);
+      await page.keyboard.press("Space");
+      await sleep(200);
+      assert.equal(await party.isChecked(), true);
+      await pastDoubleTap(page);
+      await page.keyboard.press("Space");
+      await waitFor("a press that counts", () => onlyYou.isChecked());
+    } finally {
+      await done(context);
+    }
+  });
+
   for (const size of [SIZES[0]!, PHONE, LAPTOP]) {
     test(`every row and button of the picker keeps its place on each choice, from each audience, with a name of 40 characters, at ${size.width} px`, async () => {
       const w = await campaignWithCast();
@@ -367,6 +395,9 @@ describe("the audience picker holds still", () => {
           const picker = await openPicker(page, size, chip, title);
           const box = (name: string) => picker.getByRole("checkbox", { name, exact: true });
           const at = await places(picker);
+          // A change of it would stop the next tap for a moment, as a move does.
+          const height = () => picker.evaluate((el: { firstElementChild: { offsetHeight: number } }) => el.firstElementChild.offsetHeight);
+          const tall = await height();
           const choices: Array<[string, Locator]> = [
             ["the party", picker.getByRole("radio", { name: /^The party/ })],
             ["chosen players", picker.getByRole("radio", { name: "Chosen players" })],
@@ -380,6 +411,7 @@ describe("the audience picker holds still", () => {
             // The list scrolls on a small phone, so each place is read from its top.
             await picker.evaluate((el: { scrollTop: number }) => (el.scrollTop = 0));
             assert.deepEqual(await places(picker), at, `from ${chip}, after ${name}`);
+            assert.equal(await height(), tall, `the content's height, from ${chip}, after ${name}`);
           }
           assert.equal(Object.keys(at).length, 3 + PLAYER_NAMES.length + 2, "every Player shows from the start");
           assert.deepEqual(await Promise.all(PLAYER_NAMES.map((name) => box(name).isChecked())), PLAYER_NAMES.map((name) => name === "Corin"));
@@ -423,6 +455,86 @@ describe("a history that comes in late", () => {
       await pastDoubleTap(page);
       await pressSpot(page, PHONE, spot);
       await waitFor("a tap that counts", () => picker.getByRole("checkbox", { name: "Dana", exact: true }).isChecked());
+    } finally {
+      await done(context);
+    }
+  });
+});
+
+describe("what comes in while the audience picker is open", () => {
+  /** A page of a DM of their own with three Players, few enough that a phone's picker stands under its greatest height and grows upward. */
+  async function smallTable(): Promise<{ id: string; dm: TestAccount; players: Record<string, string>; made: PageAnswer }> {
+    await clearLoopbackLimits();
+    const dm = await signedUpAccount(server, { displayName: "Ash" });
+    const { id } = await newCampaign(server, dm, longCampaignName());
+    const players: Record<string, string> = {};
+    for (const displayName of ["Bree", "Corin", "Dana"]) {
+      const { email } = await signedUpAccount(server, { displayName });
+      await addMember(id, email, "player");
+      players[displayName] = (await db.query<{ id: string }>("select id from users where email = $1", [email])).rows[0]!.id;
+    }
+    return { id, dm, players, made: await newPage(dm, id, "lore", "Ledger") };
+  }
+
+  const names = async (picker: Locator, which: string): Promise<string[]> => picker.locator(`input[type=checkbox]${which}`).evaluateAll((boxes: Array<{ labels: ArrayLike<{ textContent: string }> }>) => boxes.map((box) => box.labels[0]!.textContent));
+
+  /** Taps `spot`, where the first named Player's box stood and the second one's stands now, which picks nobody, and then once more, which counts. */
+  async function picksNobody(page: Page, picker: Locator, spot: { x: number; y: number }, now: string): Promise<void> {
+    const box = (await picker.getByRole("checkbox", { name: now, exact: true }).boundingBox())!;
+    assert.ok(spot.y > box.y && spot.y < box.y + box.height, `${now}'s box came up to the spot (${JSON.stringify({ spot, box })})`);
+    const before = await names(picker, ":checked");
+    await pressSpot(page, PHONE, spot);
+    await sleep(200);
+    assert.deepEqual(await names(picker, ":checked"), before);
+    await pastDoubleTap(page);
+    await pressSpot(page, PHONE, spot);
+    await waitFor("a tap that counts", async () => (await names(picker, ":checked")).includes(now) !== before.includes(now) || null);
+  }
+
+  test("another DM's change moves the rows as the tab shows again, and a tap where a Player stood picks nobody, on a phone", async () => {
+    const w = await smallTable();
+    const other = await signedUpAccount(server, { displayName: "Wren" });
+    await addMember(w.id, other.email, "dm");
+    const share = async (by: TestAccount, ...to: string[]) => assert.equal((await api(by, "POST", `/api/campaigns/${w.id}/pages/${w.made.id}/audience`, { audience: "chosen", readers: to.map((name) => w.players[name]) })).status, 200);
+    await share(w.dm, "Bree");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${w.made.id}`, w.dm);
+    try {
+      const picker = await openPicker(page, PHONE, "Shared with Bree", "Ledger");
+      await press(PHONE, picker.getByRole("checkbox", { name: "Dana", exact: true }));
+      const corin = (await picker.getByRole("checkbox", { name: "Corin", exact: true }).boundingBox())!;
+      await holdClock(page);
+      await share(other, "Bree", "Corin");
+      await page.evaluate(() => {
+        const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor("the change in the history", async () => (await picker.getByRole("list", { name: "History" }).getByRole("listitem").count()) === 2 || null);
+      // Corin, whom the other DM added, joins the tick this one made.
+      await waitFor("Corin ticked too", async () => (await names(picker, ":checked")).join() === "Bree,Corin,Dana" || null);
+      await picksNobody(page, picker, { x: corin.x + corin.width / 2, y: corin.y + corin.height - 3 }, "Dana");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a Player whose name sorts last comes late and lifts the rows, and a tap where another stood picks nobody, on a phone", async () => {
+    const w = await smallTable();
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${w.made.id}`, w.dm);
+    try {
+      // Read once, so the picker opens at once with the Players it knows and reads them again under that.
+      const picker = await openPicker(page, PHONE, "Only you", "Ledger");
+      await press(PHONE, picker.getByRole("button", { name: "Cancel" }));
+      await picker.waitFor({ state: "hidden" });
+      await addMember(w.id, (await signedUpAccount(server, { displayName: "Zora" })).email, "player");
+      const held: Route[] = [];
+      await context.route(`**/api/campaigns/${w.id}/members`, (route) => void held.push(route));
+      await openPicker(page, PHONE, "Only you", "Ledger");
+      const spot = await middleOf(picker.getByRole("checkbox", { name: "Bree", exact: true }));
+      await holdClock(page);
+      await waitFor("the Players asked for", () => held.length > 0 || null);
+      for (const route of held) await route.continue();
+      await picker.getByRole("checkbox", { name: "Zora", exact: true }).waitFor();
+      await picksNobody(page, picker, spot, "Corin");
     } finally {
       await done(context);
     }

@@ -224,8 +224,9 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  * shows whatever is picked, a tap on one picks **Chosen players** too, and
  * the lines and the button hold the room of the longest a choice can
  * bring. After what does move them, the picker opening, a refusal, a
- * Player who left, no press counts for a moment, on the backdrop either,
- * nor on the page behind once it has closed (`useSheetGuard()`).
+ * Player who comes or leaves, a longer history, no press counts for a
+ * moment, on the backdrop either, nor on the page behind once it has closed
+ * (`useSheetGuard()`).
  */
 export function AudiencePicker({
   shown,
@@ -344,7 +345,9 @@ export function AudiencePicker({
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
   const notYetHeld = page === null ? [] : notYetRoom(page, ids, names);
-  const guard = useSheetGuard(opens, [ready ? "ready" : "loading", told ? "history" : "", state.error ?? "", ...ids]);
+  // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
+  // the meaning of a button or the order of the Players at one height: the audience it builds on, and the Players.
+  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, ...ids], content);
 
   const tick = (id: string, on: boolean) => {
     // The boxes stand unticked under another choice, so the first tick there starts from none.
