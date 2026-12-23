@@ -961,16 +961,15 @@ The bound is a fixed sum with no rate. New bytes come only from a write that its
 
 | Part | How it is bounded | At the defaults |
 | --- | --- | --- |
-| A member's set page | only writes its owner's 2 MiB of party text in force holds | 2 MiB |
-| A member's set note | 64 KiB of JSON, a state of 4 times that plus 16 KiB, and 50 link rows with their labels and the marks of up to 255 other mentions a sentence | about 1 MiB |
+| A member's set page | 2 MiB that only its owner's row of party text in force lets writes reach, and then an alias's longer names on its 2,912 mentions and 500 link rows | about 3.9 MiB |
+| A member's set note | its own bounds, 64 KiB of JSON, a state of 4 times that plus 16 KiB and 50 link rows with the marks of up to 255 other mentions a sentence, about 1 MiB, and once an alias has grown its 727 mentions, a state of 4 times the longer JSON up to its owner's 2 MiB | 2 MiB |
+| A seat's own text | 2 MiB, and about 3.6 times that more by aliases | about 9.2 MiB |
 | A member alone | 2 MiB of their party notes hidden into their own budget, 2 MiB more in force, the first shown again, then 2 MiB of their own, after which both their rows stand at or past their limits | about 6 MiB, 27 MiB with aliases |
-| A seat with a helper | its own 2 MiB, and its 20 set pages and 50 set notes each filled in force by another member and hidden in turn | about 92 MiB |
-| Aliases on a seat | 2,912 mentions and 500 rows a page, 727 and 50 a note, and about 3.6 times the seat's own 2 MiB | 1.9 MiB a page, 0.46 MiB a note, 69 MiB a seat |
-| A seat in all | | about 161 MiB, 15.7 GiB for 100 seats |
-| The DMs' text | at most twice 224 MiB at the last join, the party's 32 MiB narrowed back once, after which the DMs set nothing, their set pages, which share the party's 32 MiB in force and grow by aliases to about 147 MiB, and their other set items as passed notes at their largest, about 198 MiB | about 825 MiB |
-| Text in all | the seats and the DMs, what the seats pass already counted in the seats | about 16.5 GiB |
+| A seat with a helper | its own text, and its 20 set pages and 50 set notes each filled in force by another member and hidden in turn | about 92 MiB before aliases, 188 MiB with them, 18.3 GiB for 100 seats |
+| The DMs' text | at most twice 224 MiB at the last join, the party's 32 MiB narrowed back once, after which the DMs set nothing, their set pages, which share the party's 32 MiB in force and grow by aliases to about 155 MiB, and the rest of their 200 set items as passed notes at 2 MiB each | about 907 MiB |
+| Text in all | the seats and the DMs, what the seats pass already counted in the seats | about 19.2 GiB |
 | Images | the DMs' at most twice 336 MiB at the last join, and 2 MiB a seat | 872 MiB |
 | History | milestone 4's 32 MiB of `reveals` and its trim, the DMs' alone | 32 MiB |
-| A campaign | | about 17.4 GiB |
+| A campaign | | about 20.1 GiB |
 
 A member alone reaches about 6 MiB before names grow. The whole sum takes an owner and a helper filling 70 items on purpose, with a DM's aliases on top, and the caps stay at 20 and 50 since a party that keeps shared notes for years needs the room. The 30-day charges hold bytes already counted in the DMs' text and add none, the passed images keep their bytes, and a new holder joins only while the DMs stand under twice their limits. The tests run each sequence of section 12's Budgets row against a recount after every step and find every budget and the campaign within these numbers.
