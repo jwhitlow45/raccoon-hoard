@@ -405,7 +405,7 @@ The owner's decisions on this note, logged on 2026-11-29. The body cites each by
 - **D-261129-21.** There is no 7-day deletion of unconfirmed accounts. Accounts made before a server had SMTP are kept and asked to confirm (section 4.5).
 - **D-261129-22.** Admin command actions log one scrubbed line each to stderr, and a lasting record waits for the admin page (section 8).
 - **D-261129-23.** J was told of D-261129-20 and 21 with D-261129-17, so nothing more is owed.
-- **D-261129-24.** After a password reset, the person is sent to **Sign in** with the new password, not signed in, as OWASP's reset guidance advises (section 4.5).
+- **D-261129-24.** After a password reset, the person is sent to **Sign in** with the new password, not signed in, as OWASP's reset guidance advises (section 4.5). The one exception is a server with password sign-in turned off ([D-261223-505](sso.md#12-decisions)).
 - **D-261129-25.** The admin command keeps `delete-account` in this milestone, with an owner exception in the assurance case's "The owner's access" (section 4.7).
 - **D-261129-26.** Trusted Types never gives way on the app's pages. If Cloudflare's script fails under it, the widget moves to a same-origin iframe page (section 6).
 - **D-261129-27.** Mail a signed-in account asks for itself has its own allowance keyed by account (sections 4.5, 4.6 and 6).
@@ -786,7 +786,7 @@ The account words, beside ux-pass.md's glossary:
 | Deleting an account in campaigns (milestones 2, 3 and 6) | `deleteAccount()` gains the only-DM refusal, the membership removal, and deleting "only me" notes and the Journal |
 | WebSockets (milestone 5) | `endSessions()` closes the ended sessions' sockets after commit |
 | Download my data and backups (milestone 10) | The account part is `/api/account` and the devices list. `deleteAccount()` is where the deletion record beside the backups is written |
-| Single sign-on ([sso.md](sso.md)) | A sign-in and an account the provider makes call `startSession()`. `users.password_hash` allows null, and `checkCurrentPassword()` then takes a fresh sign-in at the provider instead. The trip to the provider needs no `SameSite=Lax` cookie, since the page it returns to finishes it with a request of its own |
+| Single sign-on ([sso.md](sso.md)) | A sign-in and an account made with the provider call `startSession()`. `users.password_hash` allows null, and `checkCurrentPassword()` then takes a fresh sign-in at the provider instead. A reset removes the account's link. With `OIDC_PASSWORD_LOGIN=false` every route that takes or sets a password to get in is off but the reset, which signs its browser in. The trip to the provider needs no `SameSite=Lax` cookie, since the page it returns to finishes it with a request of its own |
 | Discord and passkeys (v1) | A sign-in by either calls `startSession()`. `checkCurrentPassword()` is the one place a second way to confirm a sensitive change goes. Discord's state cookie is the only `SameSite=Lax` cookie, and a Discord identity links only from a signed-in session |
 | Demo mode (v1) | A setting that forces sign-up closed and email off. Its temporary accounts need `users.email` and `password_hash` to allow null, which `alter table ... alter column ... drop not null` does idempotently |
 | The admin page and suspension (later) | `users.suspended_at` arrives there, and suspension calls `endSessions()` |

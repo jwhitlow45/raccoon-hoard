@@ -507,12 +507,14 @@ The app follows the classic principles of Saltzer and Schroeder:
 - **Single sign-on** ([design](design/sso.md)) will use OpenID Connect's
   authorization code flow with PKCE, a `state` and a `nonce` that work once
   in the browser that began the trip. A person is known by the provider's
-  issuer and subject, never by an email address or a name, and an identity
-  links to an account only after its current password. An account with no
-  password must confirm each sensitive change with a sign-in at the
-  provider made after the change was asked for. The return from the
-  provider does nothing by itself: the page it opens finishes with a
-  same-origin request, so every cookie stays `SameSite=Strict`.
+  issuer and subject, never by an email address or a name. An identity will
+  link to an existing account only after its current password and a question
+  that names whom the provider sent back, and a password reset will remove
+  the link. An account with no password must confirm each sensitive change
+  with a sign-in at the provider made after the change was asked for, which
+  one browser can use once, within 5 minutes. The return from the provider
+  does nothing by itself: the page it opens finishes with a same-origin
+  request, so every cookie stays `SameSite=Strict`.
 - **Sign in with Discord** (v1) will use OAuth 2 with the authorization
   code flow, PKCE and a single-use `state`. Its 10-minute state cookie is
   the only `SameSite=Lax` cookie, since the return from Discord is a
@@ -1911,6 +1913,12 @@ network that the two stacks share.
   [tests](../server/egress.test.ts), and one email, Cloudflare's hosts
   and the range API's through the pinned squid image in
   [egress.itest.ts](../server/egress.itest.ts)).
+  With single sign-on it will allow the provider's hosts, which the owner
+  names, on port 443, and let one private address past that refusal, the one
+  the owner gives for the issuer's host
+  ([design](design/sso.md#6-reaching-the-provider)). An app container that
+  was taken over could then ask whatever answers at that address, usually a
+  reverse proxy, for any site it serves.
 - The public-image port takes a `CONNECT` to an IPv4 address on port 443
   alone, for images fetched by their address, never a name, so squid never
   resolves one there, and refuses every private, loopback, link-local,
@@ -2169,6 +2177,10 @@ network that the two stacks share.
   for the check, and the operator docs say that Cloudflare sees those
   visitors ([operations.md](operations.md#turnstile),
   [browser tests](../e2e/turnstile.e2e.ts)).
+- An account linked to a sign-in provider will also hold the provider's
+  issuer, its identifier for the person and the name or address it calls
+  them by, which only that account and the server's operator see
+  ([design](design/sso.md#2-data-model)).
 - An email address is shown only to its account and to the server's
   operator. Other members, DMs included, see display names.
 - A display name that other members see has a character they can see. It

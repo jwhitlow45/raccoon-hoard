@@ -27,10 +27,10 @@ Tiers:
 - Without SMTP, the owner resets a forgotten password with an admin command.
 - The owner can add one OpenID Connect provider, such as Authelia, Pocket ID, authentik, Keycloak or Google, and people then sign in with it beside the password or in place of it ([sso.md](sso.md)).
   - An account links to the provider in account settings, after its current password, never by matching email addresses.
-  - A new person gets an account on their first sign-in only when the owner turns that on, and only with an address the provider confirmed.
+  - An invite makes an account with the provider as it does with a password. A person with no invite can make one only when the owner turns that on. Either needs an address the provider verified.
 - **Signed-in devices** in account settings lists each signed-in device with its last use and signs any of them out. **Sign out all other devices** and a password change sign out every other device at once ([D-261129-17](m1-accounts.md#14-decisions)).
 - **Download my data** gives a zip of the account and of every campaign it belongs to (section 17).
-- **Delete account** needs the current password.
+- **Delete account** needs the current password, or a fresh sign-in at the provider for an account that has none.
   - The server's owner can also delete an account with an admin command, for a spam or abandoned account ([D-261129-25](m1-accounts.md#14-decisions)).
   - It deletes the person's "only me" notes and their Journal at once. A Journal entry the party can edit stays with the campaign's DMs, since others wrote in it.
   - Campaign content they wrote stays for the campaign's DMs to keep or delete.
