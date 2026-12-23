@@ -1158,7 +1158,7 @@ describe("the panel's saves", () => {
 
 describe("the bin beside another name", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`asks on its own spot, goes back to a bin on Escape, a tap beside it and after 4 seconds, and gives the focus to the next one, at ${size.width} px`, async () => {
+    test(`asks on its own spot, goes back to a bin on Escape, a tap beside it and after 10 seconds, waits for the keyboard, and gives the focus to the next one, at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });
       const campaign = await newCampaign(server, dm, "Lanterns of Vel");
       const corin = await newPage(dm, campaign.id, "person", "Corin Ash");
@@ -1193,19 +1193,51 @@ describe("the bin beside another name", () => {
         await asked.waitFor({ state: "detached" });
         await press(size, bin);
         await asked.waitFor();
-        await page.clock.runFor(4_100);
+        await page.clock.runFor(9_000);
+        await asked.waitFor();
+        await page.clock.runFor(1_100);
         await asked.waitFor({ state: "detached" });
         assert.deepEqual((await storedPage(corin.id))?.fields?.other_names, names, "all three still stored");
         // From the keyboard, the bin that comes in its place has the focus next.
         await bin.focus();
         await page.keyboard.press("Enter");
         await asked.waitFor();
-        await page.clock.runFor(600);
+        await page.clock.runFor(60_000);
+        await asked.waitFor();
         await page.keyboard.press("Enter");
         await page.clock.resume();
         await waitForStored(corin.id, (p) => JSON.stringify(p?.fields?.other_names) === JSON.stringify([names[0], names[2]]));
         const focused = await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label"));
         assert.equal(focused, `Remove ${names[2]} from Other names`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+describe("the bin beside the one page a field holds", () => {
+  for (const size of [{ width: 320, height: 640, phone: true }, PHONE, LAPTOP]) {
+    test(`asks beside Change and never over it, and moves nothing, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const corin = await newPage(dm, campaign.id, "person", "Corin Ash");
+      const docks = await newPage(dm, campaign.id, "place", "Saltmere Docks under the Lantern Hill");
+      assert.equal((await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/properties`, { fields: { location: [{ pageId: docks.id }] } })).status, 200);
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        const change = panel.getByRole("button", { name: "Change Location", exact: true });
+        const bin = panel.getByRole("button", { name: `Remove ${docks.title} from Location`, exact: true });
+        await bin.scrollIntoViewIfNeeded();
+        const places = () => Promise.all([change.boundingBox(), panel.getByRole("link", { name: docks.title }).boundingBox()]);
+        const before = await places();
+        await press(size, bin);
+        await bin.filter({ hasText: "Remove?" }).waitFor();
+        assert.deepEqual(await places(), before, "nothing moved");
+        const [asks, kept] = [(await bin.boundingBox())!, before[0]!];
+        assert.ok(asks.x >= kept.x + kept.width + 4, `the question starts at ${asks.x}, past Change's end at ${kept.x + kept.width}`);
+        await layoutOk(page, size, "one-page-asks");
       } finally {
         await context.close();
       }

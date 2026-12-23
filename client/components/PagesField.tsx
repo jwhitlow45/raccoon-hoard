@@ -222,6 +222,7 @@ export function PagesField({
                       label={`Remove ${shown} from ${field.label}`}
                       of={shown}
                       disabled={busy}
+                      keepsRoom={single && !adding}
                       onAct={() => {
                         // The last one takes the whole list with it, and what adds one comes in its place.
                         if (named.length === 1) outcomeReplacesControl();

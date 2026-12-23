@@ -7,8 +7,13 @@ export type TapClock = { set(run: () => void, ms: number): unknown; clear(handle
 
 /** A double tap is one slip, so the second tap counts only after this long. */
 export const COUNTS_AFTER_MS = 500;
-/** A question nobody answers goes back to rest, so a tap much later asks again. */
-export const RESTS_AFTER_MS = 4000;
+/**
+ * A question a finger or a mouse opened and nobody answers goes back to
+ * rest, so a tap much later asks again. Long enough to look up from the
+ * phone and back. One the keyboard or a screen reader opened has no clock,
+ * since the question may take longer to be heard than any time given it.
+ */
+export const RESTS_AFTER_MS = 10_000;
 
 export class SecondTap {
   #armed = false;
@@ -17,17 +22,22 @@ export class SecondTap {
   readonly #clock: TapClock;
   readonly #act: () => void;
   readonly #changed: (armed: boolean) => void;
+  readonly #keyboardOn: () => boolean;
 
-  constructor(clock: TapClock, act: () => void, changed: (armed: boolean) => void) {
+  /** `keyboardOn` says whether the keyboard's focus is on the control now, which keeps its question up however long it takes. */
+  constructor(clock: TapClock, act: () => void, changed: (armed: boolean) => void, keyboardOn: () => boolean = () => false) {
     this.#clock = clock;
     this.#act = act;
     this.#changed = changed;
+    this.#keyboardOn = keyboardOn;
   }
 
-  tap(): void {
+  /** `byHand` is a finger's tap or a mouse's click, and not a key's or a screen reader's. */
+  tap(byHand = true): void {
     if (!this.#armed) {
       this.#armed = true;
-      this.#timers = [this.#clock.set(() => (this.#counts = true), COUNTS_AFTER_MS), this.#clock.set(() => this.rest(), RESTS_AFTER_MS)];
+      this.#timers = [this.#clock.set(() => (this.#counts = true), COUNTS_AFTER_MS)];
+      if (byHand) this.#timers.push(this.#clock.set(() => this.#keyboardOn() || this.rest(), RESTS_AFTER_MS));
       this.#changed(true);
       return;
     }

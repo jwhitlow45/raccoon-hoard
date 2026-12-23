@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { ICON_ALONE, kinds } from "../lib/kinds.ts";
 import { askWords, SecondTap, type TapClock } from "../lib/secondTap.ts";
 import { color, space, touch } from "../lib/theme.ts";
@@ -13,12 +13,12 @@ const BROWSER_CLOCK: TapClock = { set: (run, ms) => setTimeout(run, ms), clear: 
  * and the focus leaving put it back to rest. A press elsewhere is heard on
  * the window, since a tap gives a button no focus to lose in Safari.
  */
-function useSecondTap(act: () => void): { armed: boolean; button: RefObject<HTMLButtonElement | null>; on: { onClick: () => void; onBlur: () => void; onKeyDown: (e: KeyboardEvent) => void } } {
+function useSecondTap(act: () => void): { armed: boolean; button: RefObject<HTMLButtonElement | null>; on: { onClick: (e: MouseEvent) => void; onBlur: () => void; onKeyDown: (e: KeyboardEvent) => void } } {
   const button = useRef<HTMLButtonElement>(null);
   const [armed, setArmed] = useState(false);
   const latest = useRef(act);
   latest.current = act;
-  const spot = useMemo(() => new SecondTap(BROWSER_CLOCK, () => latest.current(), setArmed), []);
+  const spot = useMemo(() => new SecondTap(BROWSER_CLOCK, () => latest.current(), setArmed, () => button.current?.matches(":focus-visible") === true), []);
   useEffect(() => () => spot.dispose(), [spot]);
   useEffect(() => {
     if (!armed) return;
@@ -43,7 +43,8 @@ function useSecondTap(act: () => void): { armed: boolean; button: RefObject<HTML
     armed,
     button,
     on: {
-      onClick: () => spot.tap(),
+      // A click with no presses to count comes from a key or a screen reader.
+      onClick: (e) => spot.tap(e.detail !== 0),
       onBlur: () => spot.rest(),
       onKeyDown: (e) => {
         // Enter held down clicks again and again, which must not answer the question it asked.
@@ -83,13 +84,22 @@ export function AskTwiceButton({ word, of, onAct, lost, sign = "trash-2", ...res
  * The same as a bin alone, at the end of a line in a list. Its question is
  * in words, "Remove?", which open over the line's end, so the line keeps
  * its height and the second tap finds the button under the same finger.
+ *
+ * `keepsRoom` holds the question's width free at rest, for a line with
+ * something else to tap right before the bin, which the question would lie
+ * over.
  */
-export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled }: { label: string; word?: string; of: string; onAct: () => void; disabled?: boolean }) {
+export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled, keepsRoom = false }: { label: string; word?: string; of: string; onAct: () => void; disabled?: boolean; keepsRoom?: boolean }) {
   const { armed, button, on } = useSecondTap(onAct);
   const past = kinds.removeIcon.hang + ((EMPTY["trash-2"] ?? 0) / 24) * ICON_ALONE;
   return (
-    <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, marginRight: -past }}>
-      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
+    <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", minWidth: touch, height: touch, marginRight: -past }}>
+      {keepsRoom && (
+        <span aria-hidden="true" style={{ ...kinds.removeIcon.box, ...asked, visibility: "hidden", display: "block", marginRight: past }}>
+          {`${word}?`}
+        </span>
+      )}
+      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : keepsRoom ? { position: "absolute", top: 0, right: 0 } : {}}>
         {/* The words end on the column's edge, and the finger that found the bin may be past it. */}
         {armed && <span data-hangs="" style={{ position: "absolute", top: 0, bottom: 0, left: "100%", width: past }} />}
       </IconButton>
@@ -98,5 +108,6 @@ export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled }: { 
   );
 }
 
+const asked: CSSProperties = { width: "auto", paddingInline: space(3), whiteSpace: "nowrap" };
 /** Over the end of its line, on the ground's own color, since the tint alone would show the words below it. */
-const asking: CSSProperties = { position: "absolute", top: 0, width: "auto", paddingInline: space(3), zIndex: 1, backgroundColor: color.bg, backgroundImage: `linear-gradient(${color.dangerTint}, ${color.dangerTint})` };
+const asking: CSSProperties = { ...asked, position: "absolute", top: 0, zIndex: 1, backgroundColor: color.bg, backgroundImage: `linear-gradient(${color.dangerTint}, ${color.dangerTint})` };

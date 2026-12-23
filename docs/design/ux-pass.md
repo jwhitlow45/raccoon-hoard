@@ -278,11 +278,14 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   that acts, and **Cancel** gives it back to the button that asked. A step
   that opens past the window's edge scrolls into view, as far as leaves none
   of its controls where the finger was (`client/lib/stepScroll.ts`).
-- **A Remove that asks on its own spot** says "Revoke?" for 4 seconds with a
-  red edge, as wide as before. The next tap acts, though not within the first
-  half second, so a double tap never answers its own question. A tap
-  elsewhere, Escape and the focus leaving put it back. Rule 8 says which ones
-  open a step instead.
+- **A Remove that asks on its own spot** says "Revoke?" with a red edge, as
+  wide as before. The next tap acts, though not within the first half second,
+  so a double tap never answers its own question. A tap elsewhere, Escape and
+  the focus leaving put it back. After a finger's tap or a mouse's click so do
+  10 seconds without an answer. One the keyboard or a screen reader opened has
+  no clock, and none ends while the keyboard is on it, since hearing the
+  question may take longer than any time given it (D-261223-48). Rule 8 says
+  which ones open a step instead.
 - **In forced colors,** as Windows has them in high contrast, the browser
   drops every fill and every shadow and draws every edge. The end of
   `client/globals.css` brings back what only those say, in the system's own

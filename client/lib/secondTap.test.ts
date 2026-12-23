@@ -28,12 +28,14 @@ describe("a second tap on the same spot", () => {
   let clock: FakeClock;
   let acted: number;
   let states: boolean[];
+  let keyboardOn: boolean;
   let spot: SecondTap;
   beforeEach(() => {
     clock = new FakeClock();
     acted = 0;
     states = [];
-    spot = new SecondTap(clock, () => acted++, (armed) => states.push(armed));
+    keyboardOn = false;
+    spot = new SecondTap(clock, () => acted++, (armed) => states.push(armed), () => keyboardOn);
   });
 
   test("the first tap only asks, and the second acts once and rests", () => {
@@ -59,15 +61,36 @@ describe("a second tap on the same spot", () => {
     assert.equal(acted, 1);
   });
 
-  test("a question nobody answers rests, and the next tap asks again", () => {
+  test("a question nobody answers rests after 10 seconds, and the next tap asks again", () => {
+    assert.equal(RESTS_AFTER_MS, 10_000);
     spot.tap();
-    clock.pass(RESTS_AFTER_MS);
+    clock.pass(RESTS_AFTER_MS - 1);
+    assert.deepEqual(states, [true]);
+    clock.pass(1);
     assert.deepEqual(states, [true, false]);
     spot.tap();
     assert.equal(acted, 0);
     clock.pass(COUNTS_AFTER_MS);
     spot.tap();
     assert.equal(acted, 1);
+  });
+
+  test("a question a key or a screen reader opened waits for its answer, however long that takes", () => {
+    spot.tap(false);
+    clock.pass(60 * 60_000);
+    assert.deepEqual([acted, states], [0, [true]]);
+    spot.tap(false);
+    assert.deepEqual([acted, states], [1, [true, false]]);
+  });
+
+  test("a question a finger opened waits too once the keyboard is on it, and ends as the keyboard leaves", () => {
+    spot.tap();
+    keyboardOn = true;
+    clock.pass(60 * 60_000);
+    assert.deepEqual(states, [true]);
+    // The control calls this as it loses the focus.
+    spot.rest();
+    assert.deepEqual([acted, states], [0, [true, false]]);
   });
 
   test("put to rest, it asks again however long the first tap is ago", () => {
