@@ -214,6 +214,7 @@ served("with passwords on", {}, () => {
       await button(sso, "Unlink").click();
       await said(sso, "Unlinked. Sign in with your password from now on.");
       await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
+      assert.equal(await focused(page), "Unlinked. Sign in with your password from now on.");
       assert.equal(await stillSignedIn(server, other), false, "unlinking ends every other session");
       assert.deepEqual(await linksOf(account.email), []);
     });
@@ -290,8 +291,10 @@ served("with passwords on", {}, () => {
       await linked(account.email, person());
       await sso.getByLabel("Current password").fill(account.password);
       await button(sso, "Link Example ID").tap();
-      await said(sso, "This account is already linked. Unlink it first.");
+      // The words outlast the form they answered, which the linked card replaces.
       await button(sso, "Unlink").waitFor();
+      await said(sso, "This account is already linked. Unlink it first.");
+      assert.equal(await focused(page), "This account is already linked. Unlink it first.");
     });
   });
 

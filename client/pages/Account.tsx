@@ -11,7 +11,7 @@ import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords,
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getAccountSso, getSessions, signOutOthers, unlinkSso } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
-import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
 import { accountNotice, clearAccountNotice, confirmAtProvider, linkAtProvider, type AccountNotice } from "../lib/ssoTrip.ts";
@@ -511,6 +511,13 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
   useEffect(() => {
     if (notice !== null && ready) focusInCard(notice.outcome === "back" ? titleRef.current : statusRef.current);
   }, [ready]);
+  useOutcomeFocus(statusRef, ready, link.sso);
+
+  /** Reads the link again. When that turns one form into the other, the words of what was just done stay on the card and take the focus. */
+  function reread() {
+    outcomeReplacesControl();
+    link.reload();
+  }
 
   /** Whether the password was typed, which both forms ask for. */
   function typed(): boolean {
@@ -527,8 +534,12 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
       () => linkAtProvider(password),
       (err) => {
         if (signedOutHere(err, since)) return true;
-        // Linked from another tab or device since the page read it.
-        if (err instanceof ApiError && err.code === "sso_linked") link.reload();
+        // Linked from another tab or device since the page read it. The trip's own line goes with the form.
+        if (err instanceof ApiError && err.code === "sso_linked") {
+          setError({ field: null, text: tripError(err, { kind: "link" }, name, ways) });
+          reread();
+          return true;
+        }
         const words = reauthError(err, "ssoPassword", ways.forgot);
         const own = err instanceof ApiError && (err.code === "wrong_password" || err.code === "rate_limited" || err.code === "invalid_body");
         if (own) setError(words);
@@ -547,13 +558,13 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
       if (sessionGeneration() !== since) return;
       setPassword("");
       setDone(SSO_WORDS.unlinked);
-      link.reload();
+      reread();
       onUnlinked();
     } catch (err) {
       if (signedOutHere(err, since)) return;
       if (err instanceof ApiError && err.code === "sso_only_way_in") {
         setError({ field: null, text: SSO_WORDS.onlyWayIn });
-        link.reload();
+        reread();
       } else setError(reauthError(err, "ssoPassword", ways.forgot));
     } finally {
       setBusy(false);
