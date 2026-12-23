@@ -12,9 +12,10 @@ import type { TripSecrets } from "./oidc.ts";
  * A trip to the sign-in provider and back (docs/design/sso.md, section 3).
  * The browser that begins one holds its token in a cookie, and the database
  * only the token's hash. `state`, the nonce and the PKCE verifier are all
- * made from the token when they are needed, so no table, backup or page
- * holds any of them, and only that browser can end the trip or answer the
- * question it ends on.
+ * made from the token when they are needed, so no table or backup holds any
+ * of them, and only that browser can end the trip or answer the question it
+ * ends on. The page holds `state` alone, which the provider sent back to it,
+ * to say which question it answers.
  */
 
 /** How long a trip lasts, by the database's clock and the cookie's own. */

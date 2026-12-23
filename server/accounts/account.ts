@@ -11,8 +11,9 @@ const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at, password_h
 
 /**
  * An account as its own sessions see it. `email` is whether the server
- * sends email: a server without it never confirms an address, so it says
- * nothing either way, even for an address confirmed while it had SMTP.
+ * sends email: a server without it asks nobody to confirm an address, so it
+ * says nothing either way, even for one the sign-in provider confirmed, or
+ * a link did while it had SMTP.
  */
 function accountOf(row: AccountRow, email: boolean): Account {
   return { id: row.id, email: row.email, displayName: row.display_name, emailConfirmed: email ? row.email_confirmed_at !== null : null, hasPassword: row.has_password };

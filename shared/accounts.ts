@@ -13,7 +13,7 @@ export type Account = {
   /** Shown only to the account itself and to the person who runs the server. */
   email: string;
   displayName: string;
-  /** Whether the address is confirmed. Null on a server without email, which never confirms one. */
+  /** Whether the address is confirmed. Null on a server without email, which asks nobody to confirm one. */
   emailConfirmed: boolean | null;
   /** Whether it has a password. An account made with the sign-in provider has none until it sets one (docs/design/sso.md). */
   hasPassword: boolean;
