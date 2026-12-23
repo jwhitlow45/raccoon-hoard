@@ -34,7 +34,7 @@ Tiers:
   - The only DM of a campaign hands it to another DM or deletes it first.
 - A new campaign asks only for a name. Its DMs rename it, archive it (read only for everyone until a DM reopens it), or delete it after typing its name.
 - Roles:
-  - **DM**: reads everything in the campaign except players' "only me" pages and notes, and changes everything except what players wrote. A DM adds secrets and DM-only fields to a player's Character page, and can take a player's shared page or note down into its owner's trash, never editing it or changing who reads it. A campaign can have several DMs (co-DMs) with the same rights, so each DM reads the others' secrets.
+  - **DM**: reads everything in the campaign except players' "only me" pages and notes, and changes everything except what players wrote. Of what players wrote, a DM writes the text of a page or note the party can edit, as every party editor does, renames a page in it through an alias, adds secrets and DM-only fields to a player's Character page, and can take a player's shared page or note down into its owner's trash, never otherwise editing it, changing who reads it or deleting it. A campaign can have several DMs (co-DMs) with the same rights, so each DM reads the others' secrets.
   - **Player**: reads what their audiences allow, writes notes and Journal pages, and edits party pages and their own Character page.
   - **Viewer**: reads what the party reads and writes nothing, for someone who follows along.
 - Invites:
@@ -99,7 +99,7 @@ Tiers:
 - **Pin** (DMs only) puts a page in the pinned list on the home of everyone who can read it, as a start page for new players (World Anvil's Primer). **Favorite** adds a page to your own list.
 - **Duplicate** copies a page's text and fields into a new page that starts as only you, with no reveals and no notes.
 - **Delete** moves a page to the trash for 30 days, and **Restore** brings it back with its links. Links to a page in the trash read as plain text meanwhile.
-  - A DM deletes any page the DMs own. A DM takes a player's page or note down instead: it goes to its owner's trash, where only its owner and the DMs see it, and its owner restores it as "only me" or deletes it. A player deletes their own notes and Journal pages, and party pages they made.
+  - A DM deletes any page the DMs own. A DM takes a player's page or note down instead: it goes to its owner's trash, where only its owner and the DMs see it. Its owner restores it as "only me" or deletes it, a DM can restore it, and otherwise it goes with the trash after 30 days. A player deletes their own notes and Journal pages, and party pages they made.
 
 **v1**
 
