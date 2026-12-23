@@ -755,6 +755,7 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_files_moved: ["campaigns/catalog.itest.ts"],
     hoard_image_rows: ["campaigns/catalog.itest.ts"],
     hoard_campaign_rows: ["campaigns/catalog.itest.ts"],
+    hoard_secrets_within_cap: ["http/secretCap.itest.ts"],
   };
 
   test("the trigger functions and the definers the app's role executes are exactly the ones listed with a test of their guard, so a new one fails here until its guard is tested", async () => {

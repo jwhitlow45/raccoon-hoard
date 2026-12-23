@@ -328,9 +328,10 @@ const SECRETS_CAP = "page_secrets_per_campaign";
  * audience every secret starts at, a copied one included (D-261206-17),
  * each with the write's content time `at`, or the transaction's for a new
  * page's copies, which no one read before. Every path that adds a secret
- * comes here, so each meets the campaign's cap, which the insert's trigger
- * counts under its own lock (`hoard_secrets_capped()`), as `409
- * secret_limit`.
+ * comes here, so each meets the database's bound of 50,100, which the
+ * insert's trigger counts under the campaign's secrets lock
+ * (`hoard_secrets_capped()`), as `409 secret_limit`. Each caller then asks
+ * `holdSecretsCap()` once its deletions are done (server/source.test.ts).
  */
 export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>, at: string | null = null): Promise<void> {
   if (secrets.length === 0) return;
@@ -348,6 +349,22 @@ export async function insertSecrets(tx: Queryable, campaignId: string, pageId: s
     throw err;
   }
   if (rowCount !== secrets.length) throw new Error("a page's new secrets were not all stored");
+}
+
+/**
+ * The route's bound on a campaign's secrets, 50,000 (D-261223-43): a
+ * write that added more secrets than it deleted, once its deletions are
+ * done, counts the campaign's secrets under the lock its insert's trigger
+ * took and still holds, and is refused past the cap as `409
+ * secret_limit`. So a save that swaps secrets at the cap, or deletes more
+ * than it adds, passes, and a refused one rolls back whole. A write that
+ * adds no more than it deletes asks nothing, since it leaves the campaign
+ * no larger. Anything but a clear yes refuses.
+ */
+export async function holdSecretsCap(tx: Queryable, added: number, deleted: number): Promise<void> {
+  if (added <= deleted) return;
+  const { rows } = await tx.query<{ within: boolean | null }>("select hoard_secrets_within_cap() as within");
+  if (rows[0]?.within !== true) throw new HttpError(409, "secret_limit", { extra: { max: SECRETS_PER_CAMPAIGN_MAX } });
 }
 
 /**

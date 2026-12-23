@@ -36,10 +36,12 @@ export const BODY_MAX_BYTES = 256 * 1024;
 export const SECRETS_MAX = 100;
 /**
  * The most secrets a campaign holds, those of its pages in the trash
- * included (section 7, D-261223-22), as `hoard_secrets_capped()` in
- * db/schema.sql counts them, so a member's leave stays well inside the
- * pool's 30 seconds. Past it a write that adds one answers `409
- * secret_limit`.
+ * included (section 7, D-261223-22), as `hoard_secrets_within_cap()` in
+ * db/schema.sql counts them once a write's deletions are done, so a
+ * member's leave stays well inside the pool's 30 seconds. Past it a write
+ * that adds more than it deletes answers `409 secret_limit`. The insert's
+ * trigger holds this and one page's `SECRETS_MAX` against any writer
+ * (D-261223-43).
  */
 export const SECRETS_PER_CAMPAIGN_MAX = 50_000;
 /** A secret's own body's most bytes of JSON (section 7). */

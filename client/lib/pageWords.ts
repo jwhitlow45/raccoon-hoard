@@ -177,12 +177,15 @@ export function pageSpaceWords(err: ApiError, change: boolean): string {
 /**
  * The campaign's secrets at their cap (`409 secret_limit`,
  * docs/design/m4-audiences.md, section 7), as a save says it and as
- * Duplicate says it without "so this change isn't saved". Only a DM adds a
- * secret and every DM reads them all, so the count tells them nothing new.
+ * Duplicate says it. Only a DM adds a secret and every DM reads them all,
+ * so the cap tells them nothing new. Neither says the campaign holds that
+ * many: a change can reach the cap from below with several secrets, and a
+ * campaign from before the cap can be past it (D-261223-43).
  */
 export function secretLimitWords(err: ApiError, change: boolean): string {
-  const saved = change ? ", so this change isn't saved" : "";
-  return `This campaign has ${maxOf(err, 50_000).toLocaleString("en-US")} secrets, the most this server allows${saved}. Delete secrets you no longer need. Secrets on pages in the trash count until you delete those pages for good.`;
+  const max = maxOf(err, 50_000).toLocaleString("en-US");
+  const what = change ? `This change would take the campaign past ${max} secrets, the most this server allows, so it isn't saved.` : `A copy of this page would take the campaign past ${max} secrets, the most this server allows.`;
+  return `${what} Delete secrets you no longer need. Secrets on pages in the trash count until you delete those pages for good.`;
 }
 
 /** What a page or a list says of a read that failed: another sign-in's words for `409 session_changed`, else the shared words. */

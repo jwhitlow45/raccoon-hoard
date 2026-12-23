@@ -507,7 +507,8 @@ create table if not exists page_secrets (
 -- hoard_forget_reader() finds a departing Player's lists by campaign, and only a list with readers can hold one, so
 -- each member's removal or role change reads its campaign's few chosen rows rather than every campaign's.
 create index if not exists page_secrets_readers on page_secrets (campaign_id) where cardinality(readers) > 0;
--- With the index above, every secret of a campaign by campaign, which hoard_secrets_capped() counts at each insert. Two
+-- With the index above, every secret of a campaign by campaign, which hoard_secrets_capped() counts at each insert and
+-- hoard_secrets_within_cap() once a write's deletions are done. Two
 -- partial indexes rather than one of every row, so a leave's rewrite of a list still writes one index entry beside
 -- the key's (LEAVE-AT-CAPS).
 create index if not exists page_secrets_unshared on page_secrets (campaign_id) where cardinality(readers) = 0;
@@ -1529,17 +1530,21 @@ create trigger page_true_values_readers_players before insert or update of reade
 
 -- A campaign holds at most 50,000 secrets, those of its pages in the trash included (D-261223-22, LEAVE-AT-CAPS), so a
 -- member's leave, removal or deletion, which rewrites every reader list that names them in one transaction, ends well
--- inside the pool's 30 seconds (docs/design/m4-audiences.md, section 7). After each insert into page_secrets it counts
--- each campaign the statement added to, under that campaign's secrets lock held to the transaction's end, so two adds
--- at once count one after the other, the second seeing the first's rows once it commits, as every transaction reads
--- committed. Only an insert takes the lock and only an insert is refused, so a deletion never waits for it, and a
--- campaign past the cap, which a database from before it may hold, can only shrink. The lock comes after the page's
--- row and before images, history_bytes and page_bytes (section 6 of the same note): a save inserts its secrets before
--- it locks an image or deletes a secret, Duplicate before it locks an image, and no path inserts a secret after taking
--- any of those. It counts the secrets with readers and those without through their two partial indexes. Past the cap
--- it raises check_violation under its own constraint name, which insertSecrets() answers as
--- `409 secret_limit`. It runs as the owner, so it counts every secret whatever the policies show, refuses any table
--- but page_secrets, and the app's role may not execute it.
+-- inside the pool's 30 seconds (docs/design/m4-audiences.md, section 7). Two bounds hold it (D-261223-43). This
+-- trigger is the database's, against any writer: after each insert into page_secrets it counts each campaign the
+-- statement added to, under that campaign's secrets lock held to the transaction's end, and refuses past 50,100, the
+-- cap and one page's 100 secrets. A save inserts before it deletes, so a save that swaps secrets at the cap passes
+-- here. The route's bound is the cap itself: once its deletions are done, a write that adds more secrets than it
+-- deletes asks hoard_secrets_within_cap() under the lock it still holds, and is refused past 50,000. Two adds at once
+-- count one after the other, the second seeing the first's rows once it commits, as every transaction reads
+-- committed. Only an insert takes the lock, so a deletion never waits for it. Two adds are still refused: any in a
+-- campaign past 50,100, which only a database from before the cap can hold, and one that counts another save's
+-- deletion not yet committed. The lock comes after the page's row and before images, history_bytes and page_bytes
+-- (section 6 of the same note): a save inserts its secrets before it locks an image or deletes a secret, Duplicate
+-- before it locks an image, and no path inserts a secret after taking any of those. It counts the secrets with
+-- readers and those without through their two partial indexes. Past its bound it raises check_violation under its
+-- own constraint name, which insertSecrets() answers as `409 secret_limit`. It runs as the owner, so it counts every
+-- secret whatever the policies show, refuses any table but page_secrets, and the app's role may not execute it.
 create or replace function hoard_secrets_capped() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -1552,8 +1557,8 @@ begin
     perform pg_advisory_xact_lock(('x' || encode(substr(sha256(convert_to('raccoon-hoard secrets ' || c::text, 'UTF8')), 1, 8),
                                                  'hex'))::bit(64)::bigint);
     if (select count(*) from public.page_secrets s where s.campaign_id = c and cardinality(s.readers) > 0)
-       + (select count(*) from public.page_secrets s where s.campaign_id = c and cardinality(s.readers) = 0) > 50000 then
-      raise exception 'a campaign holds at most 50000 secrets'
+       + (select count(*) from public.page_secrets s where s.campaign_id = c and cardinality(s.readers) = 0) > 50100 then
+      raise exception 'a campaign holds at most 50000 secrets, and no write takes it past 50100'
         using errcode = 'check_violation', constraint = 'page_secrets_per_campaign';
     end if;
   end loop;
@@ -1562,6 +1567,18 @@ end $$;
 drop trigger if exists secrets_capped on page_secrets;
 create trigger secrets_capped after insert on page_secrets referencing new table as added
   for each statement execute function hoard_secrets_capped();
+-- The route's bound (above): whether the scope's campaign holds at most 50,000 secrets, asked by a write that added
+-- more than it deleted, once its deletions are done, under the secrets lock its insert's trigger took. It is stable,
+-- so it reads in the snapshot of the statement that calls it, which began after that lock was granted and so sees
+-- every write that held the lock before. It answers for the scope's campaign alone, and false with no campaign in
+-- scope, so the route refuses on anything but a clear yes. It runs as the owner, so it counts every secret whatever
+-- the policies show, and tells the app's role nothing but the one answer.
+create or replace function hoard_secrets_within_cap() returns boolean language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select public.hoard_campaign_id() is not null
+           and (select count(*) from public.page_secrets s where s.campaign_id = public.hoard_campaign_id() and cardinality(s.readers) > 0)
+             + (select count(*) from public.page_secrets s where s.campaign_id = public.hoard_campaign_id() and cardinality(s.readers) = 0)
+               <= 50000 $$;
 
 -- Secrets' and true values' row-level security (docs/design/m4-audiences.md, section 2 and Appendix B). A secret or
 -- a true value reads under its page's R and then its own audience, read as R reads a page's, so neither reaches past
@@ -2304,7 +2321,8 @@ begin
                            'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_preview()', 'hoard_no_preview()', 'hoard_viewer_id()',
                            'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_history_trimmed()', 'hoard_image_in_budget(uuid, uuid)',
                            'hoard_lock_images(uuid[])', 'hoard_keep_image(uuid)', 'hoard_sweep_images(uuid)', 'hoard_files_gone(uuid)',
-                           'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])'] loop
+                           'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])',
+                           'hoard_secrets_within_cap()'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;

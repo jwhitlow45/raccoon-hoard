@@ -12,7 +12,7 @@ import { relabelDoc } from "./labels.ts";
 import { documentSentences, LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
-import { buildAnchors, checkState, documentSources, insertSecrets } from "./secrets.ts";
+import { buildAnchors, checkState, documentSources, holdSecretsCap, insertSecrets } from "./secrets.ts";
 import { fieldSentences, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
 
@@ -273,6 +273,7 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
     const kept = await tx.query("update pages set body_ydoc = $3 where campaign_id = $1 and id = $2", [actor.campaign, copyId, Buffer.from(anchors.state)]);
     if (kept.rowCount !== 1) throw new Error("a copy's Yjs state was not stored");
     await insertSecrets(tx, actor.campaign, copyId, copy.secrets, anchors.anchors);
+    await holdSecretsCap(tx, copy.secrets.length, 0);
   }
   await insertCopiedLinks(tx, actor.campaign, copyId, copy.links);
   const uses: SourceUse[] = [...source.images.map((id) => ({ secret: null, id })), ...copy.secrets.flatMap((s) => s.images.map((id) => ({ secret: s.id, id })))];

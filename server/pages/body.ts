@@ -8,7 +8,7 @@ import { relabelDoc } from "./labels.ts";
 import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTargets, renameHandles, sharedWithKept, type LinkPlan, type LinkRow, type LinkSource } from "./links.ts";
 import { bodyRowTargets, projectConflict, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
-import { buildAnchors, checkState, deleteSecrets, documentSources, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
+import { buildAnchors, checkState, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type Anchors, type SecretPlan } from "./secrets.ts";
 import { contentTime } from "./time.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
@@ -189,6 +189,8 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors.anchors, at);
   await applyLinks(tx, actor.campaign, pageId, plan);
   await applyImages(tx, actor.campaign, pageId, images, () => deleteSecrets(tx, actor.campaign, pageId, secrets.removed));
+  // The campaign's count once the save's deletions are done, so a swap at the cap passes (D-261223-43).
+  await holdSecretsCap(tx, secrets.added.length, secrets.removed.length);
   // A save that deletes secrets is never refused for the stamps it writes (the owner's decision, B4-FABLE-18), so the
   // budget leaves out those it newly wrote, while they still count in the page's bytes and any other growth meets it.
   const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, actor.campaign, pageId, stamps, at);

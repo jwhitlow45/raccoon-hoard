@@ -13,7 +13,7 @@ import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { runSchemaOn } from "../db.ts";
 import { freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
-import { insertSecrets } from "../pages/secrets.ts";
+import { holdSecretsCap, insertSecrets } from "../pages/secrets.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -23,7 +23,9 @@ import { LogCapture } from "../testing.ts";
  * it, and **Duplicate** of a page that holds one, answer `409 secret_limit`
  * and store nothing, a deletion at the cap passes, another campaign's
  * secrets count apart, and two adds at once are held to the cap by the
- * trigger's lock. A leave's removals pass the reader check without its
+ * trigger's lock. The route counts once a save's deletions are done, so a
+ * swap at the cap passes, and the trigger holds 50,100 against any writer
+ * (D-261223-43). A leave's removals pass the reader check without its
  * queries, which a session's own setting cannot turn into a way to add a
  * reader. Every request runs as the app's own role, and the campaign's
  * other rows are seeded as the owner.
@@ -140,7 +142,7 @@ describe("a campaign's secrets at their cap", () => {
     assert.deepEqual(copy.json(), { error: "secret_limit", max: 50_000 });
     assert.equal((await owner.query("select 1 from pages where campaign_id = $1 and title like '%(copy)%'", [campaign])).rowCount, 0, "no copy made");
 
-    // A deletion at the cap is never refused, and frees room for the next.
+    // A save that only deletes asks no count, and frees room for the next.
     const freed = await save(dm, campaign, page.id, rev, doc(paragraph("Docks.")), [first]);
     assert.equal(freed.statusCode, 200, freed.body);
     assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX - 1);
@@ -156,14 +158,16 @@ describe("a campaign's secrets at their cap", () => {
     assert.equal(await secretsIn(other), 2);
   });
 
-  test("two adds at once, one secret short of the cap: the second waits for the first's lock and is refused once the first commits", async () => {
+  test("two adds at once, one secret short of the cap: the second waits for the first's lock and is refused by the route's count once the first commits", async () => {
     const dm = await member();
     const campaign = await campaignWith(dm, SECRETS_PER_CAMPAIGN_MAX - 1);
     const [a, b] = [await made(dm, campaign), await made(dm, campaign)];
     const scope = { account: dm.id, campaign };
-    const add = (tx: pg.PoolClient, page: string) => {
+    // As a save adds one: the insert, whose trigger's bound is 50,100, and then the route's count under its lock.
+    const add = async (tx: pg.PoolClient, page: string) => {
       const id = randomUUID();
-      return insertSecrets(tx, campaign, page, [{ id, at: 0, place: 0, body: doc(paragraph("A secret.")) }], new Map([[id, new Uint8Array([1])]]));
+      await insertSecrets(tx, campaign, page, [{ id, at: 0, place: 0, body: doc(paragraph("A secret.")) }], new Map([[id, new Uint8Array([1])]]));
+      await holdSecretsCap(tx, 1, 0);
     };
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -200,6 +204,106 @@ describe("a campaign's secrets at their cap", () => {
     const refused = await second;
     assert.ok(refused instanceof HttpError && refused.status === 409 && refused.code === "secret_limit" && refused.extra?.max === 50_000, String(refused));
     assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX);
+  });
+
+  test("at the cap a save that swaps secrets or deletes more than it adds passes, even in a campaign already past the cap, and one that grows the campaign is refused and stores nothing", async () => {
+    const dm = await member();
+    const campaign = await campaignWith(dm, SECRETS_PER_CAMPAIGN_MAX - 2);
+    const page = await made(dm, campaign);
+    const [s1, s2, s3, s4, s5, s6] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const body = (...ids: string[]) => doc(paragraph("Docks."), ...ids.map((id) => secret(id, `Secret ${id}.`)));
+    const stored = async () => (await owner.query<{ id: string }>("select id from page_secrets where page_id = $1 order by id", [page.id])).rows.map((r) => r.id);
+    const two = await save(dm, campaign, page.id, page.bodyRev!, body(s1, s2));
+    assert.equal(two.statusCode, 200, two.body);
+    // One more, as a database from before the cap may hold, which the trigger's bound of 50,100 lets the owner add.
+    await owner.query(
+      `insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place)
+       select $1, id, gen_random_uuid(), 'dms', '{"type":"doc","content":[{"type":"paragraph"}]}', '\\x01', 0, 100 from pages where campaign_id = $1 and title = 'Seeded' limit 1`,
+      [campaign],
+    );
+    assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX + 1);
+
+    const swap = await save(dm, campaign, page.id, await bodyRevOf(page.id), body(s2, s3), [s1]);
+    assert.equal(swap.statusCode, 200, `one for one leaves the campaign no larger: ${swap.body}`);
+    assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX + 1);
+    const shrink = await save(dm, campaign, page.id, await bodyRevOf(page.id), body(s4), [s2, s3]);
+    assert.equal(shrink.statusCode, 200, `two deleted for one added: ${shrink.body}`);
+    assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX);
+
+    const rev = await bodyRevOf(page.id);
+    const grow = await save(dm, campaign, page.id, rev, body(s5, s6), [s4]);
+    assert.equal(grow.statusCode, 409, grow.body);
+    assert.deepEqual(grow.json(), { error: "secret_limit", max: 50_000 });
+    assert.equal(await bodyRevOf(page.id), rev, "the save rolled back whole");
+    assert.deepEqual(await stored(), [s4], "its deletion with it");
+    assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX);
+
+    // The trigger's bound, which holds against a write that never asks the route's count: one page's 100 secrets past
+    // the cap pass it, and the 101st is refused.
+    const scope = { account: dm.id, campaign };
+    const some = (n: number) => {
+      const rows = Array.from({ length: n }, (_, place) => ({ id: randomUUID(), at: 0, place, body: doc(paragraph("A secret.")) }));
+      return { rows, anchors: new Map(rows.map((r) => [r.id, new Uint8Array([1])])) };
+    };
+    const undone = new Error("rolled back");
+    const past = await withScope(pool, scope, async (tx) => {
+      const { rows, anchors } = some(100);
+      await insertSecrets(tx, campaign, page.id, rows, anchors);
+      const within = (await tx.query<{ within: boolean }>("select hoard_secrets_within_cap() as within")).rows[0]!.within;
+      throw Object.assign(undone, { within });
+    }).catch((err: unknown) => err);
+    assert.equal(past, undone);
+    assert.equal((past as { within?: boolean }).within, false, "the route's count refuses 50,100");
+    const over = await withScope(pool, scope, (tx) => {
+      const { rows, anchors } = some(101);
+      return insertSecrets(tx, campaign, page.id, rows, anchors);
+    }).catch((err: unknown) => err);
+    assert.ok(over instanceof HttpError && over.status === 409 && over.code === "secret_limit", String(over));
+    assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX);
+
+    // The count answers yes at the cap for the scope's campaign, and no with no campaign in scope.
+    const ask = (scope: { account: string; campaign?: string }) => withScope(pool, scope, async (tx) => (await tx.query<{ within: boolean }>("select hoard_secrets_within_cap() as within")).rows[0]!.within);
+    assert.equal(await ask(scope), true);
+    assert.equal(await ask({ account: dm.id }), false);
+  });
+
+  test("three savers and a duplicator at once, ten secrets short of the cap, adding and deleting: the campaign ends within the cap, and each refused save stored nothing", async () => {
+    const dm = await member();
+    const campaign = await campaignWith(dm, SECRETS_PER_CAMPAIGN_MAX - 14);
+    const source = await made(dm, campaign);
+    const four = await save(dm, campaign, source.id, source.bodyRev!, doc(...Array.from({ length: 4 }, (_, i) => secret(randomUUID(), `Copied ${i}.`))));
+    assert.equal(four.statusCode, 200, four.body);
+    const pages = [await made(dm, campaign), await made(dm, campaign), await made(dm, campaign)];
+    const answers: string[] = [];
+    // Each saver adds three and deletes one, then adds one and deletes two, six times, so each save grows or shrinks.
+    const saver = async (page: Page): Promise<string[]> => {
+      let rev = page.bodyRev!;
+      let held: string[] = [];
+      for (let round = 0; round < 6; round++) {
+        const deleting = held.slice(0, round % 2 === 0 ? 1 : 2);
+        const next = [...held.filter((id) => !deleting.includes(id)), ...Array.from({ length: round % 2 === 0 ? 3 : 1 }, () => randomUUID())];
+        const res = await save(dm, campaign, page.id, rev, doc(paragraph("Race."), ...next.map((id) => secret(id, "A secret."))), deleting);
+        answers.push(res.statusCode === 200 ? "stored" : `${res.statusCode} ${res.json<{ error: string }>().error}`);
+        if (res.statusCode === 200) {
+          held = next;
+          rev = res.json<{ bodyRev: number }>().bodyRev;
+        }
+      }
+      return held;
+    };
+    const duplicator = async () => {
+      for (let round = 0; round < 4; round++) {
+        const res = await call("POST", `/api/campaigns/${campaign}/pages/${source.id}/duplicate`, dm, {});
+        answers.push(res.statusCode === 201 ? "stored" : `${res.statusCode} ${res.json<{ error: string }>().error}`);
+      }
+    };
+    const [held] = await Promise.all([Promise.all(pages.map(saver)), duplicator()]);
+    assert.ok(await secretsIn(campaign) <= SECRETS_PER_CAMPAIGN_MAX, `${await secretsIn(campaign)} secrets`);
+    assert.deepEqual([...new Set(answers)].sort(), ["409 secret_limit", "stored"], answers.join(", "));
+    for (const [i, page] of pages.entries()) {
+      const stored = (await owner.query<{ id: string }>("select id from page_secrets where page_id = $1", [page.id])).rows.map((r) => r.id);
+      assert.deepEqual(stored.sort(), [...held[i]!].sort(), `saver ${i} holds what its last stored save left`);
+    }
   });
 
   test("the app's role cannot attach hoard_secrets_capped() to a table of its own, and attached to another table by the owner it refuses before it counts anything", async () => {
