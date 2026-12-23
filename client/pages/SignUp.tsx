@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { InviteSignUpBody, SignUpBody, type Account, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, emailInput, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, emailInput, linkAlone, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
@@ -349,7 +349,7 @@ function CampaignSignUp({ config, joining, onSent, onGone }: { config: ServerCon
   const [closed, setClosed] = useState(false);
   const signIn = (
     <NoticeActions>
-      <Link href={signInPath("/join")} style={linkTarget}>
+      <Link href={signInPath("/join")} style={linkAlone}>
         Sign in to join
       </Link>
     </NoticeActions>

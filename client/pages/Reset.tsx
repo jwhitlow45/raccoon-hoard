@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { ResetBody, type Account, type LinkInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, linkAlone, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { commonWords, passwordSavedElsewhere, passwordWords, PASSWORD_REASONS, WORDS } from "../lib/accountWords.ts";
@@ -61,7 +61,7 @@ export function Reset({ account }: { account: Account | null }) {
       return (
         <Notice title={TITLE} text={WORDS.resetLinkGone}>
           <NoticeActions>
-            <Link href="/forgot" style={linkTarget}>
+            <Link href="/forgot" style={linkAlone}>
               Send a new link
             </Link>
           </NoticeActions>

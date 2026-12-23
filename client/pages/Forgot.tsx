@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { ForgotBody, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, emailInput, linkTarget, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { card, emailInput, linkAlone, linkTarget, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
@@ -26,7 +26,7 @@ export function Forgot({ config }: { config: ServerConfig }) {
     return (
       <Notice title={TITLE} text={WORDS.forgotSent} tone="info">
         <NoticeActions>
-          <Link href="/signin" style={linkTarget}>
+          <Link href="/signin" style={linkAlone}>
             Back to Sign in
           </Link>
         </NoticeActions>

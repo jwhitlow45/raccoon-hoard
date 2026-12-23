@@ -17,7 +17,7 @@ import { color, font, gap, leading, radius, space, weight } from "../lib/theme.t
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle, selectStyle } from "./Field.tsx";
-import { breaksAnywhere, card, type FormError, formFields, linkTarget, linkTargetPull, StatusLine, TextField } from "./Form.tsx";
+import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine, TextField } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
 import { Link } from "./Link.tsx";
@@ -158,7 +158,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
       <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
       {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
       <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
-      <Link href={sectionPath(campaign.id, MEMBERS)} style={{ ...linkTarget, alignSelf: "flex-start", marginBlock: linkTargetPull }}>
+      <Link href={sectionPath(campaign.id, MEMBERS)} style={linkAlone}>
         {INVITE_WORDS.moreChoices}
       </Link>
     </div>
@@ -262,7 +262,7 @@ function AddPageStep({ campaign, dmCount, retry }: { campaign: Pick<Campaign, "i
         {error !== null && error.field === null ? error.text : added !== null ? `${added.title} is added.` : ""}
       </p>
       {added !== null && error === null && (
-        <Link href={pagePath(campaign.id, added.id)} style={{ ...linkTarget, alignSelf: "flex-start", marginBlock: linkTargetPull }}>
+        <Link href={pagePath(campaign.id, added.id)} style={linkAlone}>
           Open
         </Link>
       )}

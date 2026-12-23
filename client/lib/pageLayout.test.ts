@@ -61,6 +61,27 @@ test("every page a signed-in person opens stands in the shared column", () => {
   assert.match(read("App.tsx"), /<PageColumn [^>]*>\s*<Join /);
 });
 
+/** The links with a button's height that stand alone in a notice's row without `linkAlone`, which would leave 12 px more over and under their words than any other line has. */
+function unpulledLinks(name: string, source: string): string[] {
+  const nameOf = (node: Node) => String((node.openingElement as { name: { name?: string } }).name.name);
+  return nodesIn(parseSync(name, source).program as unknown as Node).flatMap((node) => {
+    if (node.type !== "JSXElement" || nameOf(node) !== "NoticeActions") return [];
+    const inside = (node.children as Node[]).filter((child) => child.type !== "JSXText" || String(child.value).trim() !== "");
+    const only = inside[0];
+    if (inside.length !== 1 || only === undefined || only.type !== "JSXElement" || nameOf(only) !== "Link") return [];
+    const opening = source.slice(only.start, (only.openingElement as { end: number }).end);
+    return opening.includes("linkAlone") ? [] : [`${name}:${source.slice(0, only.start).split("\n").length}: ${opening}`];
+  });
+}
+
+test("a link alone in a notice's row stands as far from the words over it as any other line", () => {
+  const files = readdirSync(path.join(CLIENT, "pages")).filter((f) => f.endsWith(".tsx")).map((f) => `pages/${f}`);
+  assert.deepEqual([...files, ...PAGE_PARTS, "components/Notice.tsx"].flatMap((f) => unpulledLinks(f, read(f))), []);
+  assert.ok(files.filter((f) => read(f).includes("linkAlone}")).length >= 5, "the scan's pages hold such links");
+  const probe = ["const a = <NoticeActions><Link href=\"/a\" style={linkTarget}>One</Link></NoticeActions>;", "const b = <NoticeActions><Button>Two</Button><Link href=\"/b\" style={linkTarget}>Three</Link></NoticeActions>;"].join("\n");
+  assert.deepEqual(unpulledLinks("probe.tsx", probe), ['probe.tsx:1: <Link href="/a" style={linkTarget}>']);
+});
+
 test("the line of an ended preview takes its place from the shared column", () => {
   const source = read("components/Preview.tsx");
   assert.match(source.slice(source.indexOf("export function PreviewEnded")), /<PageNews /);

@@ -53,6 +53,9 @@ export const linkTarget: CSSProperties = { display: "inline-flex", alignItems: "
 /** What a line of its own of such links takes back, so its words stand as far from their neighbors, and from a card's edge, as any other line. */
 export const linkTargetPull = (20 - touch) / 2;
 
+/** Such a link alone on its line. */
+export const linkAlone: CSSProperties = { ...linkTarget, alignSelf: "flex-start", marginBlock: linkTargetPull };
+
 /** Addresses, names and device labels break anywhere on a narrow screen rather than overflow it (section 7). */
 export const breaksAnywhere: CSSProperties = { overflowWrap: "anywhere", minWidth: 0 };
 

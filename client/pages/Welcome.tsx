@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { FinishSignUpBody, type Account, type LinkInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { breaksAnywhere, card, linkAlone, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, signUpToJoinWords, WORDS } from "../lib/accountWords.ts";
@@ -58,7 +58,7 @@ function LinkPage({ state, retry, settle }: { state: LinkState; retry: () => voi
       ) : (
         <Notice title={TITLE} text={WORDS.signupLinkGone}>
           <NoticeActions>
-            <Link href="/signup" style={linkTarget}>
+            <Link href="/signup" style={linkAlone}>
               Start again
             </Link>
           </NoticeActions>

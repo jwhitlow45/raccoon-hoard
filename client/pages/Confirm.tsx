@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { Account, LinkInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, linkTarget, pageHeading, StatusLine } from "../components/Form.tsx";
+import { breaksAnywhere, card, linkAlone, pageHeading, StatusLine } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
@@ -36,7 +36,7 @@ export function Confirm({ account }: { account: Account | null }) {
     return (
       <Notice title={TITLE} text={OUTCOME_WORDS[outcome]} tone={outcome === "taken" ? "muted" : "info"}>
         <NoticeActions>
-          <Link href={account ? "/" : "/signin"} style={linkTarget}>
+          <Link href={account ? "/" : "/signin"} style={linkAlone}>
             {account ? "Back to Home" : "Sign in"}
           </Link>
         </NoticeActions>

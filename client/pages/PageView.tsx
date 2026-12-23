@@ -6,6 +6,7 @@ import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts"
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
 import { selectStyle } from "../components/Field.tsx";
+import { linkAlone } from "../components/Form.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
@@ -275,7 +276,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   if (state.view === "gone" || !page) {
     return (
       <CampaignLoadingColumn narrow={narrow} words={state.view === "gone" && copyDeleted ? PAGE_WORDS.notAvailableCopyDeleted : PAGE_WORDS.notAvailable}>
-        <Link href={`/c/${campaignId}`} style={{ alignSelf: "flex-start", display: "inline-flex", alignItems: "center", minHeight: touch }}>
+        <Link href={`/c/${campaignId}`} style={linkAlone}>
           Back to the campaign
         </Link>
       </CampaignLoadingColumn>
