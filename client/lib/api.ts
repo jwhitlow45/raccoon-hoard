@@ -68,7 +68,54 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, code, parseRetryAfter(res.headers.get("retry-after")), detail);
 }
 
-async function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
+/** Requests out that may change something on the server: every one but a `GET`. */
+let changesOut = 0;
+const changesListeners = new Set<() => void>();
+
+/**
+ * Counts `send` while it is out, for **Reload**'s check
+ * (client/live/reload.ts): a save, an upload or an invite on its way may
+ * still land, and its answer may hold what can't be had again, as a new
+ * invite's link. The count goes down a task after the answer, so whatever
+ * the caller does with it in that answer's own microtasks, as keeping the
+ * invite's link, is in place before a check sees the request gone.
+ */
+async function counted<T>(send: () => Promise<T>): Promise<T> {
+  changesOut++;
+  try {
+    return await send();
+  } finally {
+    setTimeout(() => {
+      changesOut--;
+      for (const listener of [...changesListeners]) listener();
+    }, 0);
+  }
+}
+
+/** How many requests that may change something are out now. */
+export function changesOutNow(): number {
+  return changesOut;
+}
+
+/** Settles once no request that may change something is out. */
+export function changesLanded(): Promise<void> {
+  if (changesOut === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const listener = () => {
+      if (changesOut !== 0) return;
+      changesListeners.delete(listener);
+      resolve();
+    };
+    changesListeners.add(listener);
+  });
+}
+
+function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
+  const send = () => sent<T>(method, path, json, extra, signal);
+  return method === "GET" ? send() : counted(send);
+}
+
+async function sent<T>(method: string, path: string, json: unknown, extra: Record<string, string>, signal: AbortSignal | undefined): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json", ...extra };
   if (json !== undefined) headers["content-type"] = "application/json";
   let res: Response;
@@ -470,7 +517,11 @@ export function savePageBody(session: string, campaignId: string, pageId: string
  * image's facts. A request that ends with no answer, as when the
  * connection drops or `signal` aborts it, throws as `network`.
  */
-export async function uploadImage(session: string, campaignId: string, pageId: string, picture: Blob, signal?: AbortSignal): Promise<ImageFacts> {
+export function uploadImage(session: string, campaignId: string, pageId: string, picture: Blob, signal?: AbortSignal): Promise<ImageFacts> {
+  return counted(() => sentImage(session, campaignId, pageId, picture, signal));
+}
+
+async function sentImage(session: string, campaignId: string, pageId: string, picture: Blob, signal: AbortSignal | undefined): Promise<ImageFacts> {
   let res: Response;
   try {
     res = await fetch(`/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/images`, {

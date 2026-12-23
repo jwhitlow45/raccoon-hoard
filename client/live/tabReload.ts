@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { changesLanded, changesOutNow } from "../lib/api.ts";
 import { keptUnsaved } from "../lib/keptText.ts";
 import { closedUnsaved } from "../lib/pageStore.ts";
 import { FieldChanges, ReloadPress, SAVES_ITSELF_SELECTOR, settleSources, sourcesUnsaved, type FieldReader, type PressDeps, type PressView } from "./reload.ts";
@@ -67,10 +68,17 @@ export function watchFields(doc: Document): void {
  * store, its editor, its values only the DMs see, its images and its cover
  * hold (`useUnsaved()`), a closed page's writes still out and its held
  * name, the text and the deletions this tab keeps for a page's next
- * editor, and any other field the person changed.
+ * editor, any other field the person changed, and any request still out
+ * that may change something (client/lib/api.ts).
  */
 export function tabUnsaved(): boolean {
-  return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any();
+  return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any() || changesOutNow() > 0;
+}
+
+/** Sends what the page's parts hold at once, then waits for every request that may change something to be answered. */
+async function settleTab(): Promise<void> {
+  await settleSources();
+  await changesLanded();
 }
 
 /**
@@ -85,7 +93,7 @@ export async function indexAnswers(signal: AbortSignal, fetcher: typeof fetch = 
 }
 
 const browser: PressDeps = {
-  settle: settleSources,
+  settle: settleTab,
   unsaved: tabUnsaved,
   reachable: (signal) => indexAnswers(signal),
   reload: () => location.reload(),
