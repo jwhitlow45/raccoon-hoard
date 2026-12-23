@@ -98,6 +98,17 @@ const content = (words: string) => `${words}|t0|-`;
 type Stored = { rev: number; form: Form; contentRev: number; contentBy: string | null; contentSeq: number; writer: "A" | "B"; widenedBy: "A" | "B" | null };
 type Server = Map<string, Stored | "deleted">;
 type View = { rev: number; form: Form };
+/**
+ * The later of two forms read. At one revision only a departure changes readers, and only by taking them out, so of two
+ * forms read at the same revision the narrower readers are the later, whichever came last: an answer can arrive after a
+ * `log` that a departure sent since.
+ */
+const later = (old: View | null, v: View): View =>
+  old === null || v.rev > old.rev || (v.rev === old.rev && MUTATE === "same-rev-takes-last")
+    ? { rev: v.rev, form: { ...v.form } }
+    : v.rev < old.rev
+      ? old
+      : { rev: v.rev, form: { text: v.form.text, audience: narrower(old.form.audience, v.form.audience) } };
 
 // `who`, `seen`, `shown`, `tap`, `tappedAt` and `chosenFor` are the model's own or the device's alone,
 // never sent. `by` is the queue's ID, which is sent.
@@ -172,7 +183,9 @@ function serve(server: Server, req: Req, ctx: Ctx): Answer {
     // page never held can be refused with nothing stored too.
     if (now !== "deleted" && ctx.refuseState()) return { kind: "refusedNothing" };
     if (now === undefined || now === "deleted") {
-      // The page records an ID it never held, so a late add of it stores nothing. A repeat names no audience.
+      // The page records an ID it never held, so a late add of it stores nothing. A repeat names no audience. The model
+      // logs the record as the deletion of whoever sent it, so check 4 knows the device's own deletion.
+      if (now === undefined) ctx.log(`${req.who} records ${req.id} as deleted, never held`, req);
       server.set(req.id, "deleted");
       return { kind: "deleted" };
     }
@@ -246,6 +259,10 @@ type Entry = {
   // The words last sent while their answer is missing. A change with no words leaves none: a late copy of it stores
   // no words, so a newer form read once nothing waits must not count as words waiting against it.
   open: Form | null;
+  // The words of every send of the entry still with no answer, any of which may be stored. Until an answer of the
+  // entry comes, the copy's words still go whenever they differ from one of them: a change back after a send with no
+  // answer, sent and lost in its turn, must not count as stored.
+  unanswered: string[];
   panel: Panel | null; // a panel open in the first tab
   panel2: Panel | null; // a panel open in the second tab
   view2: Form; // the store as the second tab last drew it
@@ -301,7 +318,7 @@ class Device {
 
   add(id: string, form: Form) {
     this.entries.set(id, {
-      id, final: { ...form }, state: "new", known: 0, base: null, open: null, panel: null, panel2: null, view2: { ...form },
+      id, final: { ...form }, state: "new", known: 0, base: null, open: null, unanswered: [], panel: null, panel2: null, view2: { ...form },
       shareRev: null, shareOut: false, shareSettle: false, shareHides: 0, newest: null, narrowed: false, narrowTap: 0, deleteRev: 0, textSeq: ++this.seq, deleteSeq: 0, deletedAt: 0, deleteShownAt: 0, deleteShownText: "",
       deletedFrom: null, deleteSent: false, deleteAnswer: null, undone: false, laterLog: null, record: form.audience, guard: form.audience,
       guardKept: 0, removedLater: false, kept: [], typedAt: new Map([[form.text, this.now]]), prov: new Map(), fault: false, dropped: 0, refused: false, saveRefused: 0, told: false,
@@ -353,7 +370,7 @@ class Device {
     if (e.final === null || e.base === null) return false;
     // A change back to the words held still goes when a `log` read meanwhile showed others.
     const later = e.laterLog !== null && e.laterLog.rev > e.known && e.final.text !== e.laterLog.form.text && MUTATE !== "change-back-stays";
-    return e.final.text !== e.base.text || (e.open !== null && e.final.text !== e.open.text) || later;
+    return e.final.text !== e.base.text || (e.open !== null && e.final.text !== e.open.text) || e.unanswered.some((t) => t !== e.final!.text) || later;
   }
 
   pending(e: Entry): boolean {
@@ -386,7 +403,7 @@ class Device {
 
   /** Keeps the newest form read. */
   noteRead(e: Entry, v: View) {
-    if (e.newest === null || v.rev >= e.newest.rev) e.newest = { rev: v.rev, form: { ...v.form } };
+    e.newest = later(e.newest, v);
   }
 
   /**
@@ -413,7 +430,10 @@ class Device {
       e.known = Math.max(e.known, 1);
       e.deleteRev = Math.max(e.deleteRev, 1);
       if (e.base === null) e.base = { ...req.form };
-    } else if (req.kind === "change") e.open = req.text === undefined ? null : { text: req.text, audience: req.audience ?? e.base!.audience };
+    } else if (req.kind === "change") {
+      e.open = req.text === undefined ? null : { text: req.text, audience: req.audience ?? e.base!.audience };
+      if (req.text !== undefined && MUTATE !== "lost-change-back-stored") e.unanswered.push(req.text);
+    }
     else e.deleteSent = true;
   }
 
@@ -460,7 +480,7 @@ class Device {
       else {
         if (v.rev >= e.known) this.noteRead(e, v);
         this.showReaders(e);
-        if (e.state !== "done" && (e.laterLog === null || v.rev >= e.laterLog.rev) && MUTATE !== "refused-deletion-shows-old") e.laterLog = v;
+        if (e.state !== "done" && MUTATE !== "refused-deletion-shows-old") e.laterLog = later(e.laterLog, v);
       }
       return;
     }
@@ -474,7 +494,7 @@ class Device {
     if (v.rev < e.known && MUTATE !== "log-goes-back") return;
     if (this.waits(e) && MUTATE !== "log-moves-while-waiting") {
       // Something waits: the readers shown move, never the revision held, the words or their record and guard.
-      if (e.laterLog === null || v.rev >= e.laterLog.rev) e.laterLog = v;
+      e.laterLog = later(e.laterLog, v);
       this.noteRead(e, v);
       if (MUTATE !== "log-leaves-readers") this.showReaders(e);
       return;
@@ -666,6 +686,7 @@ class Device {
     const e = this.entries.get(req.id)!;
     this.answering = req.kind === "add" ? req.form : e.open;
     e.open = null;
+    e.unanswered = [];
     if ("form" in a) this.settleShare(e, a);
     else if (a.kind === "deleted") this.settleShare(e, null);
     try {
@@ -830,7 +851,7 @@ class Device {
         this.showReaders(e);
         // Once nothing waits, the device takes the stored form as it takes a newer `log`: an answer is a form read like
         // any other.
-        if (e.laterLog === null || a.rev >= e.laterLog.rev) e.laterLog = { rev: a.rev, form: { ...a.form } };
+        e.laterLog = later(e.laterLog, a);
       }
       return this.settled(e);
     }
@@ -939,14 +960,25 @@ class World {
         const now = this.server.get(req.id);
         if (now === undefined || now === "deleted" || now.writer !== "B") return;
         const read = this.dev.saw.get(`${req.id}@${now.form.text}`) ?? Infinity;
+        const e = this.dev.entries.get(req.id)!;
         if (text === undefined) {
-          // A deletion takes B's words when the device read them before its screen showed the form it was tapped on, or
-          // when that form was those very words.
-          if (!(req.kind === "delete" && (read <= req.tappedAt || req.shownText === now.form.text))) this.check(`B's words on ${req.id} vanished: ${s}`);
+          // A deletion takes B's words when the device read them before its screen showed the form it was tapped on,
+          // when that form was those very words, or when each of its words, time and mark that differs from B's is
+          // A's own, typed in a panel that showed B's value or after the device read B's form.
+          if (req.kind !== "delete") return this.check(`B's words on ${req.id} vanished: ${s}`);
+          if (read <= req.tappedAt || req.shownText === now.form.text) return;
+          const from = now.form.text.split("|");
+          const shown = req.shownText.split("|");
+          for (let i = 0; i < 3; i++) {
+            if (from[i] === shown[i]) continue;
+            const pv = e.prov.get(req.shownText)?.[i] ?? null;
+            if (pv !== null && pv.shown === from[i]) continue;
+            if (read <= (pv?.at ?? e.typedAt.get(req.shownText) ?? Infinity)) continue;
+            this.check(`B's words on ${req.id} vanished: ${s}`);
+          }
           return;
         }
         // Each of words, time and mark that changes: its panel showed B's value, or the device read B's form before.
-        const e = this.dev.entries.get(req.id)!;
         const from = now.form.text.split("|");
         const to = text.split("|");
         for (let i = 0; i < 3; i++) {
@@ -2654,6 +2686,65 @@ const fixed: [string, () => Result][] = [
         w.step();
         w.drain();
         if (words(w, "e1")?.words !== "T0") w.check(`opus 75 c: the server holds ${JSON.stringify(words(w, "e1"))}, not the entry the refusal brought back`);
+      });
+    },
+  ],
+  [
+    // A co-DM chooses two Players, the add's resend is answered late with that form, and a departure's `log` comes
+    // before the answer at the same revision. The device keeps the narrower readers, and a refused deletion shows them.
+    "departure before a late answer",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.bAct("e1", "choose", { fresh: true });
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("slow");
+        w.step();
+        w.depart("e1");
+        w.step();
+        w.deliverLogs();
+        w.step();
+        w.resolve("answer");
+        w.step();
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "delete");
+        w.send();
+        w.refuseNext = "nothing";
+        w.resolve("answer");
+        w.step();
+        w.drain();
+      });
+    },
+  ],
+  [
+    // A change stored with its answer lost, then a change back to the words held, lost on its way. Words sent with no
+    // answer may be stored, so the change back still waits and goes, and the entry ends with the words chosen last.
+    "lost change back",
+    () => {
+      const w = new World();
+      return attempt(w, () => {
+        w.addEntry("e1", "dms", "T0");
+        w.send();
+        w.resolve("answer");
+        w.step();
+        w.aAct("e1", "edit", "T1");
+        w.send();
+        w.resolve("lost");
+        w.step();
+        w.aAct("e1", "edit", "T0");
+        w.send();
+        w.resolve("drop");
+        w.step();
+        w.drain();
+        if (words(w, "e1")?.words !== "T0") w.check(`lost change back: the server holds ${JSON.stringify(words(w, "e1"))}, not the words chosen last`);
       });
     },
   ],

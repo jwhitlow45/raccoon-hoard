@@ -17,7 +17,7 @@ Round 5 took eight rules out:
 - the number of each tap of **Make DM only**, which only the queued share needed, since the menu offers no second one while one waits,
 - an add's answer kept as a form of its own, which the newest form read covers, and which no order failed without.
 
-"A share never moves up on a conflict" became "a share is never sent again". Sixteen rules came in with the round's rulings. So 54 rules became 62.
+"A share never moves up on a conflict" became "a share is never sent again". Sixteen rules came in with the round's rulings, and two with orders the model found: words sent with no answer may be stored, a change back lost on its way included, and of two forms read at one revision the device keeps the narrower readers. So 54 rules became 64.
 
 | Rule taken out | `MUTATE` | Orders failed | Fixed orders failed | Checks failed |
 | --- | --- | --- | --- | --- |
@@ -44,6 +44,7 @@ Round 5 took eight rules out:
 | a `log` moves the readers shown while something waits | `log-leaves-readers` | pending | pending | pending |
 | nothing moves the revision while a request waits | `log-moves-while-waiting` | pending | pending | pending |
 | the end of a refused lone hide ends the words that waited under it | `lone-hide-end-keeps-words` | pending | pending | pending |
+| words sent with no answer may be stored, so a change back sent and lost in its turn still waits | `lost-change-back-stored` | pending | pending | pending |
 | a change at the current revision raises `rev` even when it alters nothing | `no-bump` | pending | pending | pending |
 | every tab says "Players may already read this." while a share is in doubt | `no-doubt-shown` | pending | pending | pending |
 | a share's `from` is checked | `no-from-check` | pending | pending | pending |
@@ -61,6 +62,7 @@ Round 5 took eight rules out:
 | a refused deletion shows the newest form read meanwhile | `refused-deletion-shows-old` | pending | pending | pending |
 | a refused deletion shows the entry again | `refused-deletion-stays-gone` | pending | pending | pending |
 | a removal applies once nothing waits and no panel is open | `removal-forgotten` | pending | pending | pending |
+| of two forms read at one revision, the device keeps the narrower readers | `same-rev-takes-last` | pending | pending | pending |
 | **Save** compares the audience | `save-ignores-audience` | pending | pending | pending |
 | **Save** compares the words, time and mark | `save-ignores-content` | pending | pending | pending |
 | **Save** compares with the store | `save-skips-compare` | pending | pending | pending |
