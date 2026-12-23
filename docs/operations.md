@@ -1634,17 +1634,26 @@ of them in 10 seconds, beside the 30 sign-ins an hour under
   the old issuer.
 - **A provider whose people got new IDs**, as after it was rebuilt, needs
   every link removed, or an ID used again would open somebody else's
-  account. This ends the sign-ins under way at the old provider, then
-  removes every link, and can't be undone but by a restore:
+  account. Stop the app first, so that no sign-in under way at the old
+  provider can end after this. Then end those sign-ins and remove every
+  link, which can't be undone but by a restore:
 
   ```bash
+  docker compose -f docker-compose.server.yml stop hoard
   docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from sso_flows' -c 'delete from sso_identities'
   ```
 
-  It prints `DELETE` with a number for each. People then get in and link
-  again as with another provider, so turn passwords on first here too. It
-  signs nobody out, since the old provider let the right people in. To
-  sign out every device of everybody as well:
+  Start the app again once the rebuilt provider is there:
+
+  ```bash
+  docker compose -f docker-compose.server.yml up -d
+  ```
+
+  The second command prints `DELETE` with a number for each. People then
+  get in and link again as with another provider, so turn passwords on
+  before you start the app here too. None of this signs anybody out, since
+  the old provider let the right people in. To sign out every device of
+  everybody as well:
 
   ```bash
   docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from auth_sessions'
