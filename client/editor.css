@@ -80,16 +80,6 @@ img.ProseMirror-separator {
   display: block;
 }
 
-/* The cursor is an element of the text while it shows, so the block at the text's edge beside it is no longer the
-   first or the last one (body.css), and keeps from moving here. */
-.hoard-editor > .ProseMirror-gapcursor:first-child + * {
-  margin-top: 0;
-}
-
-.hoard-editor > :has(+ .ProseMirror-gapcursor:last-child) {
-  margin-bottom: 0;
-}
-
 /* A selected cell, from prosemirror-tables' style/tables.css. The tables' look is body.css's. */
 .ProseMirror .selectedCell::after {
   content: "";

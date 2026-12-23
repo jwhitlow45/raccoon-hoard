@@ -2087,6 +2087,56 @@ describe("the body without the editor", () => {
   });
 });
 
+describe("the cursor beside an image", () => {
+  test("the cursor before or after an image at either end of a text, or of a secret, moves nothing on the page (PS-03, SPACING-OPUS-2)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Two pictures");
+    const image = { type: "image", attrs: { asset: await uploadedImage(dm, campaign.id, made.id), alt: "The harbor at dusk" } };
+    const between = { type: "paragraph", content: [{ type: "text", text: "Between the two." }] };
+    const secret = { type: "secret", attrs: { id: crypto.randomUUID() }, content: [image] };
+    await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc: { type: "doc", content: [image, between, secret] }, newLinks: {} });
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      const pictures = editorOf(page).locator(".hoard-image img");
+      await pictures.nth(1).waitFor();
+      await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+      // The text itself, each image, the secret, and what stands under the text, down the page.
+      const places = async () => {
+        const boxes = await Promise.all([editorOf(page), ...(await editorOf(page).locator(".hoard-image, .hoard-secret").all()), page.getByRole("button", { name: "Add text" })].map((l) => l.boundingBox()));
+        const scrolled = await page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
+        return boxes.map((b) => [Math.round(b!.y + scrolled), Math.round(b!.height)]);
+      };
+      const cursor = page.locator(".ProseMirror-gapcursor");
+      // With the cursor in the words, so no image is selected and shows its controls.
+      await editorOf(page).getByText("Between the two.").click();
+      await editorOf(page).locator(".ProseMirror-selectednode").waitFor({ state: "detached" });
+      const still = await places();
+      assert.equal(still.length, 5);
+      for (const [at, picture, key] of [
+        ["before the first image", 0, "ArrowLeft"],
+        ["before the secret's image", 1, "ArrowLeft"],
+        ["after the secret's image", 1, "ArrowRight"],
+      ] as const) {
+        // From the words each time, since two clicks on one image in a row are a double click, which selects nothing.
+        await editorOf(page).getByText("Between the two.").click();
+        await cursor.waitFor({ state: "detached" });
+        await pictures.nth(picture).click();
+        await editorOf(page).locator(".ProseMirror-selectednode").waitFor();
+        await page.keyboard.press(key);
+        await cursor.waitFor({ state: "attached" });
+        assert.deepEqual(await places(), still, at);
+      }
+      await page.keyboard.press("ArrowRight");
+      await waitFor("the cursor after the secret", async () => (await editorOf(page).locator(":scope > .ProseMirror-gapcursor:last-child").count()) === 1 || null);
+      assert.deepEqual(await places(), still, "after the secret, at the text's end");
+      await clean(page);
+    } finally {
+      await done(context);
+    }
+  });
+});
+
 describe("narrow screens", () => {
   test("the editor with a body of every node lays out at every width with the table's menu open, and on a phone the bar rides above the keyboard clear of the cursor", async () => {
     const dm = await signedUpAccount(server, { displayName: "B".repeat(40) });

@@ -69,18 +69,20 @@
 /* No space of its own where a text, a quote, a list's item, a table's cell or a secret's frame starts and ends. The
    text can also start and end with a secret that reads as ordinary text, whose first and last blocks are then its own.
    In the editor an image and a secret stand in an element of TipTap's, named for React, and a secret's blocks in
-   another. A checklist's label keeps the margins that let it take no more height than its line. */
+   another. The editor's cursor beside an image or a secret is an element of the text while it shows, so the first and
+   the last block are counted without it, and nothing moves as it comes and goes. A checklist's label keeps the
+   margins that let it take no more height than its line. */
 :is(
     .hoard-editor,
     .hoard-body,
-    .hoard-editor > .node-secret:first-child > .hoard-secret-plain [data-node-view-content-react],
+    .hoard-editor > .node-secret:nth-child(1 of :not(.ProseMirror-gapcursor)) > .hoard-secret-plain [data-node-view-content-react],
     .hoard-body > .hoard-secret-plain:first-child,
     .hoard-editor .hoard-secret-content > [data-node-view-content-react],
     .hoard-body .hoard-secret-content,
     :is(.hoard-editor, .hoard-body) :is(blockquote, li, li > div, td, th)
   ) {
-  > :first-child:not(label),
-  > .react-renderer:first-child > * {
+  > :nth-child(1 of :not(.ProseMirror-gapcursor)):not(label),
+  > .react-renderer:nth-child(1 of :not(.ProseMirror-gapcursor)) > * {
     margin-top: 0;
   }
 }
@@ -88,14 +90,14 @@
 :is(
     .hoard-editor,
     .hoard-body,
-    .hoard-editor > .node-secret:last-child > .hoard-secret-plain [data-node-view-content-react],
+    .hoard-editor > .node-secret:nth-last-child(1 of :not(.ProseMirror-gapcursor)) > .hoard-secret-plain [data-node-view-content-react],
     .hoard-body > .hoard-secret-plain:last-child,
     .hoard-editor .hoard-secret-content > [data-node-view-content-react],
     .hoard-body .hoard-secret-content,
     :is(.hoard-editor, .hoard-body) :is(blockquote, li, li > div, td, th)
   ) {
-  > :last-child,
-  > .react-renderer:last-child > * {
+  > :nth-last-child(1 of :not(.ProseMirror-gapcursor)),
+  > .react-renderer:nth-last-child(1 of :not(.ProseMirror-gapcursor)) > * {
     margin-bottom: 0;
   }
 }
