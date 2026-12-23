@@ -32,13 +32,18 @@ export const fieldStyle: CSSProperties = {
  */
 const ARROW = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color.text}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`)}")`;
 
+/** A select's ground and its arrow, `size` px wide and `edge` px from the border. */
+export function selectGround(edge: number, size: number): string {
+  return `${color.bg} ${ARROW} no-repeat right ${edge}px center / ${size}px ${size}px`;
+}
+
 /** A select, a field with room for its arrow. */
 export const selectStyle: CSSProperties = {
   ...fieldStyle,
   appearance: "none",
   WebkitAppearance: "none",
   padding: `0 ${space(7)}px 0 ${space(3)}px`,
-  background: `${color.bg} ${ARROW} no-repeat right ${space(2)}px center / 18px 18px`,
+  background: selectGround(space(2), 18),
 };
 
 /** A label above its control. */

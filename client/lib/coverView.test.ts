@@ -53,8 +53,8 @@ describe("the header's picture", () => {
   test("a banner's sizes follow the column's width, widened by the crop, and a whole picture's the column's", () => {
     const banner = headerImage(C, { ...photo, width: 2_048, height: 256 }, "place", true, null);
     assert.equal(widenOf({ width: 2_048, height: 256 }, 4), 2);
-    assert.match(banner.sizes, /^\(max-width: 639px\) calc\(\(100vw - 32px\) \* 2\), .* 1344px$/);
-    assert.match(headerImage(C, photo, "map", true, null).sizes, /\* 1\), .* 672px$/);
+    assert.match(banner.sizes, /^\(max-width: 639px\) calc\(\(100vw - 32px\) \* 2\), .* 1360px$/);
+    assert.match(headerImage(C, photo, "map", true, null).sizes, /\* 1\), .* 680px$/);
     assert.equal(headerImage(C, photo, "map", true, null).objectPosition, null, "a map shows whole, so it has no position");
   });
 

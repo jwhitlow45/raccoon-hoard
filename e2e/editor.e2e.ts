@@ -2324,7 +2324,7 @@ describe("the bar in view", () => {
 });
 
 /** The bar's buttons, by their names, in Appendix G's words and order. */
-const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Table", "Image", "Divider"];
+const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Make secret", "Table", "Image", "Divider"];
 
 type Rect = { x: number; y: number; width: number; height: number };
 
@@ -2444,6 +2444,46 @@ describe("the bar's icons and their names", () => {
       await done(context);
     }
   });
+
+  for (const [size, rows] of [
+    [{ width: 1440, height: 900, phone: false }, 1],
+    [PHONE, 2],
+  ] as const) {
+    test(`a DM's bar takes ${rows === 1 ? "one row" : "two rows"} at ${size.width} px, and selecting text changes neither its buttons nor where the text stands (SPACING-OPUS-1)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "Saltmere");
+      await seedBody(made.id, EVERY_NODE);
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
+        const text = editorOf(page).getByText("The end.");
+        // The buttons in the bar's rows, top to bottom, and the text's place down the page.
+        const read = async () => {
+          const boxes = await Promise.all((await page.locator('[role="toolbar"][aria-label="Formatting"] > div:last-child > :is(button, select)').all()).map((l) => l.boundingBox()));
+          const scrolled = await page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
+          const tops = boxes.map((b) => Math.round(b!.y));
+          return { rows: new Set(tops).size, buttons: boxes.length, text: Math.round((await text.boundingBox())!.y + scrolled) };
+        };
+        assert.equal((await read()).rows, rows, "at rest");
+        const secret = page.getByRole("button", { name: "Make secret", exact: true });
+        // The cursor alone first: on a phone the bar then leaves its place in the page and rides at the bottom.
+        if (size.phone) await text.tap();
+        else await text.click();
+        await waitFor("the editor to take the focus", async () => (await editorFocused(page)) || null);
+        assert.equal(await secret.getAttribute("aria-disabled"), "true", "nothing is selected");
+        const still = await read();
+        assert.deepEqual({ rows: still.rows, buttons: still.buttons }, { rows, buttons: BAR_NAMES.length + 1 });
+        for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+ArrowLeft");
+        await waitFor("Make secret for the selected text", async () => (await secret.getAttribute("aria-disabled")) !== "true" || null);
+        assert.deepEqual(await read(), still);
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    });
+  }
 
   test("on a phone a long press shows a button's name level with it inside the bar, never over the text being written, and is not a tap, while a tap still runs the button and the text keeps the focus", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });

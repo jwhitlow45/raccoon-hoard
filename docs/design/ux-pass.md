@@ -116,10 +116,13 @@ release.
   Join a campaign and a page not found. Nothing stands on its left, so at
   the edge it would leave the window lopsided. Its title stays at the
   column's left edge.
-- A page is up to 672 px wide, a list and a campaign's Home up to 760 px,
+- A page is up to 680 px wide, a list and a campaign's Home up to 760 px,
   and Settings, Members, Account and every form up to 560 px.
 - A page's title, chips, formatting bar and pictures end where its text
   ends, so the page has one right edge.
+- Selecting text moves nothing. The formatting bar shows the same buttons
+  whatever is selected, one that has nothing to do turned off, and all of
+  them fit one row of the page's whole width.
 
 **The space between two things says how much they belong together.** The
 steps are `gap` in `client/lib/theme.ts`, and no other size stands between

@@ -7,7 +7,7 @@ import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
-import { fieldStyle, selectStyle } from "../components/Field.tsx";
+import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
 import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
@@ -40,10 +40,10 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
  * Appendix G): **Undo**, **Redo**, the text style, bold, italic, the three
- * lists, quote, link, **Make secret** in a DM's page while text is
- * selected (docs/design/m4-audiences.md, section 5.9), table, image
- * (docs/design/m4b-images.md, section 5.6) and divider, each button an icon with its
- * words as its name and in a tooltip (D-261207-1). It sits above
+ * lists, quote, link, **Make secret** in a DM's page
+ * (docs/design/m4-audiences.md, section 5.9), table, image
+ * (docs/design/m4b-images.md, section 5.6) and divider, each button an icon
+ * with its words as its name and in a tooltip (D-261207-1). It sits above
  * the body on a laptop, where it sticks to the window's top as the page
  * scrolls, and above the keyboard on a phone, following the visual
  * viewport. Its buttons wrap onto another row when they do not fit, so
@@ -84,12 +84,14 @@ export type BarCover = { top: number; bottom: number };
 
 /**
  * **Make secret** (docs/design/m4-audiences.md, section 5.9, Appendix C):
- * in a DM's page alone, shown while text is selected outside every secret,
- * which moves the top-level blocks the selection touches into a new one.
+ * in a DM's page alone, for text selected outside every secret, which moves
+ * the top-level blocks the selection touches into a new one. It stands in
+ * the bar with nothing selected too, off, since a button that came with the
+ * selection could wrap the bar and move the text under the pointer.
  */
 export type BarSecret = { make: () => void };
 
-export function FormattingBar({ editor, narrow, focused, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
+export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
   const inset = useKeyboardInset();
   const bar = useRef<HTMLDivElement>(null);
   // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
@@ -154,7 +156,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, se
         {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} />}
         {image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />}
         {state.table && <TableRow editor={editor} />}
-        <div style={iconRow}>
+        <div style={iconRow(narrow)}>
           <BarButton icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
           <BarButton icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
           <select
@@ -164,7 +166,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, se
               const item = TEXT_STYLES.find((b) => b.key === e.target.value);
               if (item) makeBlock(editor, item);
             }}
-            style={{ ...selectStyle, width: "auto", flex: "0 0 auto", minHeight: touch, marginInline: space(1) }}
+            style={textStyle(finger)}
           >
             {TEXT_STYLES.map((b) => (
               <option key={b.key} value={b.key}>
@@ -180,7 +182,7 @@ export function FormattingBar({ editor, narrow, focused, links, image = null, se
               <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} pressed={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
             ))}
           <BarButton icon="link" label="Link" beside={narrow} pressed={state.link || state.pageLink || linkOpen} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-          {secret !== null && state.makesSecret && <BarButton icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} onMouseDown={keep} onClick={secret.make} />}
+          {secret !== null && <BarButton icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={!state.makesSecret} onMouseDown={keep} onClick={secret.make} />}
           {BLOCKS.filter(hasIcon)
             .filter((b) => b.key === "table")
             .map((b) => (
@@ -205,12 +207,28 @@ const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
 
 /**
  * The bar's own row of icons, with no gap between their 44 px targets,
- * since each icon already stands in room of its own, so the whole bar
- * takes as few rows as it can, at 320 px and beside the page's panel
- * alike. Since **Image** joined it, the column beside the panel at 1,280
- * px is too narrow for one row, and Divider wraps to a second.
+ * since each icon already stands in room of its own, so the whole bar takes
+ * as few rows as it can: one in a page's whole column (`layout.textWidth`),
+ * and two in the column beside the panel at 1,280 px. For the same reason
+ * it has no room at its sides, but for the 3 px a phone of 390 px has left
+ * beside the 8 icons of its second row.
  */
-const iconRow: CSSProperties = { ...buttonRow, gap: 0 };
+function iconRow(narrow: boolean): CSSProperties {
+  return { ...buttonRow, gap: 0, padding: narrow ? `${space(1)}px 3px` : `${space(1)}px 0` };
+}
+
+/**
+ * The text style's select, as narrow as "Heading 3" allows, so the whole
+ * row fits. A finger's keeps the 16 px letters under which iOS zooms the
+ * page, in a little less room. Its width is set, so the bar wraps the same
+ * before the page's font arrives.
+ */
+function textStyle(finger: boolean): CSSProperties {
+  const own: CSSProperties = finger
+    ? { width: 107, padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
+    : { width: 102, padding: `0 ${space(6)}px 0 ${space(2)}px`, background: selectGround(space(1.5), 16), fontSize: font.body14, marginInline: 2 };
+  return { ...selectStyle, flex: "0 0 auto", minHeight: touch, ...own };
+}
 
 /** The blocks the bar has a button for, each with its icon. The text styles are the select's. */
 const BLOCK_ICONS = { bulletList: "list", orderedList: "list-ordered", taskList: "list-todo", blockquote: "quote", table: "table", divider: "minus" } as const satisfies Partial<Record<BlockKey, BarIconName>>;
@@ -223,11 +241,12 @@ function hasIcon(block: BlockItem): block is IconBlock {
 
 /**
  * One of the bar's buttons: its icon alone, with its words as its name and
- * in a tooltip (D-261207-1). Undo and Redo with nothing to take back stay
- * focusable and named, `aria-disabled` rather than `disabled`, so their
- * names still show on hover, focus and a long press, and a click does
- * nothing, or `whenOff`, as Image offline says why. A long press is for the
- * name, so it neither selects nor calls up the system's menu.
+ * in a tooltip (D-261207-1). Undo and Redo with nothing to take back, and
+ * Make secret with nothing it can move, stay focusable and named,
+ * `aria-disabled` rather than `disabled`, so their names still show on
+ * hover, focus and a long press, and a click does nothing, or `whenOff`, as
+ * Image offline says why. A long press is for the name, so it neither
+ * selects nor calls up the system's menu.
  */
 function BarButton({ icon, label, beside, pressed, disabled = false, whenOff, onClick, onMouseDown }: { icon: BarIconName; label: string; beside: boolean; pressed?: boolean; disabled?: boolean; whenOff?: () => void; onClick: () => void; onMouseDown: (e: { preventDefault: () => void }) => void }) {
   const tooltip = useTooltip(label, beside);

@@ -1467,7 +1467,7 @@ function EditorSurface({
           {SECRET_WORDS.deleted}
         </Line>
       )}
-      {editable && <FormattingBar editor={editor} narrow={narrow} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
+      {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
       <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
         <EditorContent editor={editor} />
       </div>

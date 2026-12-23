@@ -82,8 +82,8 @@ export const layout = {
   sidebarWidth: 256,
   /** A list and a campaign's Home. */
   listWidth: 760,
-  /** A page: about 85 of its text's letters to a line (client/body.css), past which the eye loses its place on the way back. The formatting bar still fits one row. */
-  textWidth: 672,
+  /** A page: about 85 of its text's letters to a line (client/body.css), past which the eye loses its place on the way back, and as narrow as the formatting bar's one row of buttons allows. */
+  textWidth: 680,
   /** Settings, forms and the campaign list. */
   formWidth: 560,
   /** What stands beside a page's text, as its details do. */

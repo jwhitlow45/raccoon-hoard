@@ -267,7 +267,7 @@ describe("secrets in a DM's page", () => {
 
         // Make secret on part of a list moves the whole list. Each step waits for the state the next one needs, the
         // cursor in a new line outside every secret and then the list typed whole, since a busy machine can land a key
-        // before the editor has moved the cursor there, and Make secret shows only for text selected outside a secret.
+        // before the editor has moved the cursor there, and Make secret is on only for text selected outside a secret.
         await press(size, page.getByRole("button", { name: "Add text", exact: true }));
         await waitFor("the cursor in a new line after the secrets", async () => (await cursorIn(page)) === "body" || null);
         await page.keyboard.type("- first item");
@@ -276,12 +276,12 @@ describe("secrets in a DM's page", () => {
         const second = editorOf(page).locator(":scope > ul > li", { hasText: "second item" });
         await second.waitFor();
         for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
-        // Make secret shows while text is selected outside every secret. A full run of this file once left the four keys
+        // Make secret is on while text is selected outside every secret. A full run of this file once left the four keys
         // with no such selection, so the step selects the item's last word again, from the end of its line, until the
-        // button shows, rather than waiting on one try.
+        // button is on, rather than waiting on one try.
         const make = page.getByRole("button", { name: "Make secret", exact: true });
         await waitFor("Make secret for the selected item", async () => {
-          if (await make.isVisible()) return true;
+          if (await isOn(make)) return true;
           const selected = await page.evaluate(() => (globalThis as unknown as { getSelection(): { toString(): string } | null }).getSelection()?.toString() ?? "");
           if (selected !== "item") {
             await second.locator("p").click();
@@ -589,17 +589,22 @@ async function selectText(page: Page, target: Locator, from = 0, to: number | nu
   );
 }
 
-/** Selects a public block's text and presses **Make secret** once it shows for it. */
+/** Whether a button of the bar has something to do. One that has nothing stays in its place, `aria-disabled`. */
+async function isOn(button: Locator): Promise<boolean> {
+  return (await button.getAttribute("aria-disabled")) !== "true";
+}
+
+/** Selects a public block's text and presses **Make secret** once it is on for it. */
 async function makeSecretOf(size: Size, page: Page, text: string): Promise<void> {
   const make = page.getByRole("button", { name: "Make secret", exact: true });
   const block = editorOf(page).locator(":scope > p", { hasText: text });
-  // Make secret may show already for a selection an earlier step left, or the editor may put that one back as it takes
+  // Make secret may be on already for a selection an earlier step left, or the editor may put that one back as it takes
   // the focus again, so the button goes only once the browser's selection is this block's text.
   await selectText(page, block);
   await waitFor(`Make secret for "${text}"`, async () => {
     await sleep(100);
     const selected = await page.evaluate(() => (globalThis as unknown as { getSelection(): { toString(): string } | null }).getSelection()?.toString() ?? "");
-    if (selected.trim() === text.trim() && (await make.isVisible())) return true;
+    if (selected.trim() === text.trim() && (await isOn(make))) return true;
     await selectText(page, block);
     return null;
   });
