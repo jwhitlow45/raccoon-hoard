@@ -181,7 +181,7 @@ describe("db/schema.sql on a fresh database", () => {
     assert.deepEqual(await signupMode(pool), [{ signup_mode: "invite" }], "one settings row, invite only by default");
   });
 
-  test("the app's role updates only the columns of users the server changes, never an account's ID, also once a run takes back the right to every column", async () => {
+  test("the app's role updates only the columns of users the server changes, never an account's ID, also once a run takes back the right to every column, after a grant by hand or the record of another file", async () => {
     await runSchema(pool);
     const granted = async () =>
       (
@@ -194,11 +194,21 @@ describe("db/schema.sql on a fresh database", () => {
       .sort()
       .map((column) => ({ column, update: Object.hasOwn(USERS_UPDATED, column) }));
     assert.deepEqual(await granted(), expected, "each column of users on one list, and the role's right to it");
-    // As every database from before the secrets limit's review had it.
+    // As every database from before the secrets limit's review had it, and as an older build's start gives it back
+    // (CSL-SOL-14). The grant changes the catalog's state, so this build's next run finds it unlike its record and runs
+    // the file whole, with no record to forget.
     await pool.query(`grant update on users to ${TEST_APP_ROLE}`);
     assert.ok((await granted()).every((c) => c.update));
     await runSchema(pool);
     assert.deepEqual(await granted(), expected, "the run takes the whole-table right back");
+
+    // A database from before the grant by column, whose last run recorded another file's key over the catalog as it
+    // stands now, the whole-table right included: the key alone runs the file whole.
+    await pool.query(`grant update on users to ${TEST_APP_ROLE}`);
+    const recorded = await pool.query("update schema_last_run set file_key = 'an older file', state = hoard_schema_state($1)", [TEST_APP_ROLE]);
+    assert.equal(recorded.rowCount, 1, "the last run left its record");
+    await runSchema(pool);
+    assert.deepEqual(await granted(), expected, "the run of another file's key takes the whole-table right back");
   });
 
   test("refuses a database a newer build set up, and never lowers its format", async () => {

@@ -207,8 +207,10 @@ describe("the schema's checks of the app's role", () => {
         (await c.query("select member::regrole::text as member, admin_option, inherit_option, set_option from pg_auth_members where roleid = $1::regrole", [app])).rows,
       );
       assert.deepEqual(grants, [{ member: creator.name, admin_option: true, inherit_option: false, set_option: false }]);
-      // The creator's next boot finds the role it made and changes nothing.
+      // The creator's next boot finds the role it made and changes nothing. The record of the first run would skip
+      // the second's, whose role checks this test means to run (server/schemaRun.ts).
       const stored = await storedPassword(app);
+      await asOwner(db.url, (c) => forgetSchemaRun(c));
       await prepareDatabase(settings, { warn: () => undefined });
       assert.equal(await storedPassword(app), stored);
     } finally {
@@ -416,6 +418,8 @@ describe("what the app's login cannot do", () => {
       assert.equal(await stored(), 0);
       const line: { fields: Record<string, unknown>; msg: string } = { fields: { warning: `Removed the settings stored for the database role ${app}.` }, msg: "schema warning" };
       assert.deepEqual(warnings, [line, line]);
+      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+      await asOwner(db.url, (c) => forgetSchemaRun(c));
       await prepareDatabase(settings, { warn: (fields, msg) => warnings.push({ fields, msg }) });
       assert.equal(warnings.length, 2, "a normal boot finds none");
     } finally {

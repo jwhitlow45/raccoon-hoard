@@ -420,6 +420,8 @@ describe("milestone 4c's tables and checks", () => {
       const shape = await shapeOf(pool);
       assert.ok(shape.constraints.includes("reveals reveals_value_fkey FOREIGN KEY (page_id, field_key, value_id) REFERENCES page_true_values(page_id, part, id) ON DELETE CASCADE"));
       assert.ok(shape.constraints.includes("page_true_values page_true_values_part_id_key UNIQUE (page_id, part, id)"));
+      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+      await forgetSchemaRun(pool);
       await runSchemaOn(pool, TEST_APP_ROLE);
       assert.deepEqual((await shapeOf(pool)).oids, shape.oids, "the second run rebuilds no key");
       const mark = await pool.query<{ trimmed: boolean }>("select trimmed from history_bytes where campaign_id = $1", [w.campaign]);
@@ -458,6 +460,8 @@ describe("milestone 4c's tables and checks", () => {
       assert.deepEqual(await marks(), marked);
       // The 500th change trims nothing, and a later run marks nothing whatever a page holds: only the trim marks.
       await changes(short, shortPage, 500, 500);
+      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+      await forgetSchemaRun(pool);
       await runSchemaOn(pool, TEST_APP_ROLE);
       assert.deepEqual(await marks(), marked);
     } finally {
@@ -629,6 +633,8 @@ describe("milestone 4b's database under milestone 4c's schema", () => {
       assert.equal((await owner.query("select labels_set from server_facts")).rows[0].labels_set, true);
       // The run is keyed on its mark: a second one finds it and changes nothing, labels a save cleared included.
       await owner.query("update page_links set label = null where id = $1", [entry]);
+      // The record of the last run would skip this run, which this test means to make (server/schemaRun.ts).
+      await forgetSchemaRun(owner);
       await runSchemaOn(owner, TEST_APP_ROLE);
       assert.equal((await owner.query("select label from page_links where id = $1", [entry])).rows[0].label, null);
       await owner.query("update page_links set label = 'The Docks' where id = $1", [entry]);
