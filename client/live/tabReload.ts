@@ -73,14 +73,21 @@ export function tabUnsaved(): boolean {
   return sourcesUnsaved() || closedUnsaved() || keptUnsaved() || fields.any();
 }
 
+/**
+ * Whether the index answers `200`, asked past every cache. Only a `200`
+ * says the reload would bring Hoard back: a front end's error page or an
+ * empty answer would replace the page with something that is not Hoard.
+ */
+export async function indexAnswers(signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<boolean> {
+  const res = await fetcher("/", { cache: "no-store", signal });
+  void res.body?.cancel().catch(() => undefined);
+  return res.status === 200;
+}
+
 const browser: PressDeps = {
   settle: settleSources,
   unsaved: tabUnsaved,
-  async reachable(signal) {
-    const res = await fetch("/", { cache: "no-store", signal });
-    void res.body?.cancel().catch(() => undefined);
-    return res.status === 200;
-  },
+  reachable: (signal) => indexAnswers(signal),
   reload: () => location.reload(),
   schedule(run, ms) {
     const timer = setTimeout(run, ms);
