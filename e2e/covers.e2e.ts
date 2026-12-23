@@ -1263,7 +1263,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
     }
   });
 
-  test("a Map's cover smaller than a touch target is a 44 px button with the picture whole in its middle, and Move gives a thin picture a frame a finger reaches (COV2-ASTRA-03, COV2-OPUS-12)", async () => {
+  test("a Map's cover smaller than a touch target is a 44 px button that holds the picture whole with its pencil clear of it, and Move gives a thin picture a frame a finger reaches (COV2-ASTRA-03, COV2-OPUS-12)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Mira" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const pictures: Array<{ id: string; width: number; height: number }> = [];
@@ -1286,6 +1286,9 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
         assert.ok(outer.width >= 43.5 && outer.height >= 43.5, `${p.width} × ${p.height}: the button is ${outer.width} × ${outer.height}`);
         assert.ok(Math.abs(img.width / img.height - p.width / p.height) / (p.width / p.height) < 0.05, `and the picture keeps its shape: ${img.width} × ${img.height}`);
         assert.ok(img.x >= outer.x - 0.5 && img.x + img.width <= outer.x + outer.width + 0.5 && img.y >= outer.y - 0.5 && img.y + img.height <= outer.y + outer.height + 0.5, "inside it");
+        const pencil = (await button.locator("span:has(> svg)").boundingBox())!;
+        assert.ok(pencil.x >= outer.x - 0.5 && pencil.x + pencil.width <= outer.x + outer.width + 0.5 && pencil.y >= outer.y - 0.5 && pencil.y + pencil.height <= outer.y + outer.height + 0.5, "the pencil inside it too");
+        if (p.width < 44) assert.ok(pencil.x >= img.x + img.width, "beside a picture it would hide");
         await layoutOk(page, PHONE, `header-map-${p.width}x${p.height}`);
         await button.tap();
         await page.getByRole("group", { name: "Cover", exact: true }).getByRole("button", { name: "Remove cover" }).waitFor();

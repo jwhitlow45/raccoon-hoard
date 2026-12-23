@@ -96,7 +96,7 @@ function noState(): null {
  * its menu, with a pencil on its corner and a light ring while open, named
  * "Cover" and described by the cover's description, and a
  * picture whole that is smaller than a touch target sits in the middle of
- * a button that is not. A picture that cannot load shows the type's mark
+ * a button that is not, its pencil beside it when there is no room for both. A picture that cannot load shows the type's mark
  * in the frame and says so.
  */
 export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: string; page: Page; wide: boolean; menu: { open: boolean; toggle: () => void; button: Ref<HTMLButtonElement> } | null }): ReactNode {
@@ -113,7 +113,8 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
       : frame.kind === "across"
         ? { width: "100%", aspectRatio: String(frame.aspect) }
         : { maxWidth: "100%", maxHeight: steadyHeight(WHOLE_MAX_VH), aspectRatio: `${cover.width} / ${cover.height}`, width: wholeWidth };
-  const frameStyle: CSSProperties = { ...box, boxSizing: "border-box", position: "relative", borderRadius: corners, background: color.surfaceRaised, display: "block" };
+  // `minHeight` or a banner grows to its picture's own shape, since a box of a set aspect is never smaller than what it holds.
+  const frameStyle: CSSProperties = { ...box, minHeight: 0, boxSizing: "border-box", position: "relative", borderRadius: corners, background: color.surfaceRaised, display: "block" };
   const img = headerImage(campaignId, cover, page.type, wide, previewQuery(campaignId));
   const lost = failed === cover.id;
   const picture = lost ? (
@@ -138,7 +139,8 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   const button: CSSProperties = { padding: 0, border: 0, cursor: "pointer", font: "inherit", color: "inherit" };
   // A picture whole is its own size, so the button around it is at least a touch target on each side, and as wide as
   // the picture when it is wider, the picture kept whole in its middle.
-  const touchFrame: CSSProperties = { ...button, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", width: `max(${touch}px, ${wholeWidth})`, maxWidth: "100%", minHeight: touch, borderRadius: corners, background: "transparent" };
+  const beside = cover.width < touch;
+  const touchFrame: CSSProperties = { ...button, boxSizing: "border-box", position: "relative", display: "flex", alignItems: "center", justifyContent: "center", gap: space(1), width: `max(${touch}px, ${beside ? `calc(${wholeWidth} + ${space(1) + PENCIL}px)` : wholeWidth})`, maxWidth: "100%", minHeight: touch, borderRadius: corners, background: "transparent" };
   // Hidden, so browse mode reads it once, as the button's description, and not again as words beside the button (COV2-OPUS-14).
   const description = cover.description === "" ? null : (
     <span id={described} hidden>
@@ -155,10 +157,10 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
         {/* The name says what the button opens. The picture inside a button is not read, so the description describes it. */}
         <button ref={menu.button} type="button" aria-label={COVER_WORDS.cover} aria-describedby={description === null ? undefined : described} aria-expanded={menu.open} aria-controls="cover-actions" data-cover-frame={frame.kind} onClick={menu.toggle} style={frame.kind === "whole" ? touchFrame : { ...frameStyle, ...button, ...ring }}>
           {frame.kind === "whole" ? (
-            <span style={{ ...frameStyle, ...ring, flex: "0 0 auto" }}>
-              {picture}
-              <PencilBadge inset={space(1)} />
-            </span>
+            <>
+              <span style={{ ...frameStyle, ...ring, flex: "0 0 auto" }}>{picture}</span>
+              <PencilBadge inset={beside ? null : space(1)} />
+            </>
           ) : (
             <>
               {picture}
@@ -181,10 +183,12 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   );
 }
 
-/** The pencil on a cover's corner, `inset` px from its edges, which says that the picture opens its menu. It is drawn whole, over the picture's edge. */
-function PencilBadge({ inset }: { inset: number }) {
+const PENCIL = 28;
+
+/** The pencil on a cover's corner, `inset` px from the edges of its button, or beside a picture too small to carry it. It says that the picture opens its menu, and is drawn whole, over the picture's edge. */
+function PencilBadge({ inset }: { inset: number | null }) {
   return (
-    <span style={{ position: "absolute", right: inset, bottom: inset, width: 28, height: 28, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: radius.pill, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised, color: color.text }}>
+    <span style={{ ...(inset === null ? {} : { position: "absolute", right: inset, bottom: inset }), flex: "0 0 auto", width: PENCIL, height: PENCIL, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: radius.pill, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised, color: color.text }}>
       <Icon name="pencil" size={14} />
     </span>
   );
