@@ -22,9 +22,10 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * on saving and never reloads by itself. Then **Reload**: in a preview,
  * with nothing open, right after a keystroke, with a save that can't land,
  * a changed form field or a refused title, an invite on screen or its role
- * chosen, a dialog opened while it runs, while Hoard can't be reached, with
- * its question closed while the index is asked again, and with a reload
- * that never finishes. Then the question after tries that never opened: no
+ * chosen, an invite still on its way, a dialog opened while it runs, while
+ * Hoard can't be reached, with its question closed while the index is
+ * asked again, with its banner leaving the screen, and with a reload that
+ * never finishes. Then the question after tries that never opened: no
  * preview's header, even while the tab previews, and the banner naming
  * whose cap refuses the tab's sockets.
  */
@@ -492,6 +493,42 @@ describe("Reload's question and the reload itself", () => {
     }
   });
 
+  test("an invite still on its way when Reload is pressed is waited for, and one that never answers asks", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const stand = standIn(() => ({ welcome: true }));
+    const invites = `${server.origin}/api/campaigns/${campaign.id}/invites`;
+    for (const late of ["slow", "never"] as const) {
+      const { context, page } = await open(PHONE, dm, stand.route);
+      try {
+        const before = stand.hellos();
+        await go(page, `/c/${campaign.id}`);
+        await waitFor("the socket", () => stand.hellos() > before);
+        let answer = (): void => undefined;
+        await page.route(invites, (route) => {
+          if (route.request().method() !== "POST") return void route.continue();
+          answer = () => void route.continue().catch(() => undefined);
+        });
+        await page.getByRole("button", { name: "Make invite link" }).tap();
+        stand.latest()!.close({ code: CLOSE.version });
+        await banner(page).getByRole("button", { name: "Reload" }).tap();
+        if (late === "slow") {
+          // It answers within the press's moment for saves, so the press waits for it and then shows its link's sentence.
+          await page.waitForTimeout(1_000);
+          answer();
+          const shown = page.getByRole("dialog", { name: `${LIVE_WORDS.inviteShown} ${LIVE_WORDS.reloadAnyway}`, exact: true });
+          await shown.waitFor({ timeout: 15_000 });
+        } else {
+          const out = page.getByRole("dialog", { name: LIVE_WORDS.unsaved, exact: true });
+          await out.waitFor({ timeout: 15_000 });
+        }
+        assert.equal(stand.hellos(), before + 1, `${late}: no reload`);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test("a dialog opened while a press runs counts at the check, so the press asks", async () => {
     const { context, page, stand, campaign, made } = await updatingPage(PHONE);
     try {
@@ -546,6 +583,36 @@ describe("Reload's question and the reload itself", () => {
       assert.equal(watch.reloadedAt(), null, "the cancelled press reloads nothing");
       assert.equal(stand.hellos(), 1);
       await page.getByRole("textbox", { name: "Page text" }).getByText("Not stored yet.").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a press is cancelled as its banner leaves the screen, so the index's later answer reloads nothing", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      let index = (): void => undefined;
+      await page.route(`${server.origin}/`, (route) => {
+        index = () => void route.continue().catch(() => undefined);
+      });
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.reloading}`, { exact: true }).waitFor({ timeout: 10_000 });
+      const watch = reloadWatch(page);
+      // The app's own move, as back would make it, to a screen outside the campaign.
+      await page.evaluate(() => {
+        const w = globalThis as unknown as { history: { pushState: (s: null, t: string, u: string) => void }; dispatchEvent: (e: unknown) => void; PopStateEvent: new (type: string) => unknown };
+        w.history.pushState(null, "", "/campaigns");
+        w.dispatchEvent(new w.PopStateEvent("popstate"));
+      });
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
+      index();
+      await page.waitForTimeout(1_500);
+      assert.equal(watch.reloadedAt(), null, "the press left with its banner");
+      assert.equal(new URL(page.url()).pathname, "/campaigns");
     } finally {
       await context.close();
     }
