@@ -1276,7 +1276,11 @@ shows. Then, in this order:
 
    While a server still runs on the database it refuses at once with "Another
    Raccoon Hoard server is running on this database.", changing nothing:
-   stop `hoard` first. Until it is done, no server starts.
+   stop `hoard` first. Until it is done, no server starts. If it loses the
+   database connection that keeps a server from starting, it stops at once
+   with "finish-restore lost the database connection that keeps a server
+   from starting, so it stopped before it was done." Run it again: what it
+   had not committed was undone, and the restore still waits for it.
 
    It applies the whole schema, even where a start would skip it, then in
    one transaction signs out every device, deletes every unused email link,
