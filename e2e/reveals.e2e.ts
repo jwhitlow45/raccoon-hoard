@@ -206,7 +206,11 @@ describe("revealing and hiding again", () => {
         await picker.waitFor({ state: "hidden" });
         const notice = dm.page.getByRole("status").filter({ hasText: `Shared with ${LONG_NAME}.` });
         await notice.getByRole("button", { name: "Undo", exact: true }).waitFor();
-        await dm.page.getByRole("group", { name: `Secret: Shared with ${LONG_NAME}` }).waitFor();
+        const shared = dm.page.getByRole("group", { name: `Secret: Shared with ${LONG_NAME}` });
+        await shared.waitFor();
+        // The menu stands beside a label too long for a phone's row, never under it.
+        const [label, menu] = await Promise.all([shared.getByText(`Shared with ${LONG_NAME}`, { exact: true }).boundingBox(), shared.getByRole("button", { name: SECRET_WORDS.menu, exact: true }).boundingBox()]);
+        assert.ok(label && menu && Math.abs(label.y + label.height / 2 - (menu.y + menu.height / 2)) <= 1 && label.x + label.width <= menu.x, `the menu is beside the label (${JSON.stringify([label, menu])})`);
         await dm.page.getByText(`1 shared with ${LONG_NAME}`, { exact: true }).first().waitFor();
         await layoutOk(dm.page, size, "reveal-secret-done");
 

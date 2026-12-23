@@ -112,6 +112,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
 
 /** The secret's menu button: its icon alone, named for a screen reader, at the label's end. */
 const menuButton: CSSProperties = {
+  flex: "0 0 auto",
   marginInlineStart: "auto",
   display: "inline-flex",
   alignItems: "center",

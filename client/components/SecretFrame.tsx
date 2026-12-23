@@ -20,11 +20,13 @@ import { AudienceChip } from "./AudienceChip.tsx";
  * The frame's top row, which the editor never edits: the label, then what
  * the reader may do with the secret. It stands as tall as the editor's menu
  * button whether or not the button is there, so a DM's page drawn before
- * the editor arrives does not move when the editor adds it.
+ * the editor arrives does not move when the editor adds it. The button
+ * keeps its place beside a label too long for the row, which ends in an
+ * ellipsis.
  */
 export function SecretHead({ label, children }: { label: SecretLabel; children?: ReactNode }) {
   return (
-    <div contentEditable={false} suppressContentEditableWarning style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch, userSelect: "none" }}>
+    <div contentEditable={false} suppressContentEditableWarning style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch, userSelect: "none" }}>
       <AudienceChip kind={label.look}>{label.words}</AudienceChip>
       {children}
     </div>
