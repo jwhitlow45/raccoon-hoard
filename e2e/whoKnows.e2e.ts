@@ -392,6 +392,37 @@ describe("Share again asks first (D-261223-41)", () => {
     }
   });
 
+  test("no choice among ten Players moves a row or a button of its picker, though the widest names have the fewest letters", async () => {
+    await clearLoopbackLimits();
+    const dm = await signedUpAccount(server, { displayName: "Ash" });
+    const { id } = await newCampaign(server, dm, longCampaignName());
+    const wide = ["MWMW", "WMWM"];
+    for (const displayName of [...[..."bcdefghk"].map((letter) => `${"i".repeat(11)}${letter}`), ...wide]) await addMember(id, (await signedUpAccount(server, { displayName })).email, "player");
+    const ledger = await newPage(dm, id, "lore", "Ledger");
+    await share(dm, id, ledger.id, { audience: "party" });
+    await share(dm, id, ledger.id, { audience: "dms" });
+    const { context, page } = await open(LAPTOP, `/c/${id}/who-knows-what`, dm);
+    try {
+      await press(LAPTOP, page.getByRole("button", { name: "The party · every player and Viewer", exact: true }));
+      const picker = await openAgain(page, LAPTOP, "Ledger");
+      const boxes = async () => {
+        // The list may scroll, so each place is read from its top.
+        await picker.evaluate((el: { scrollTop: number }) => (el.scrollTop = 0));
+        const at: string[] = [];
+        for (const control of await picker.locator("input, button").all()) at.push(Object.values((await control.boundingBox())!).map((n) => n.toFixed(2)).join(" "));
+        return at;
+      };
+      const before = await boxes();
+      for (const name of wide) {
+        await press(LAPTOP, picker.getByRole("checkbox", { name, exact: true }));
+        assert.deepEqual(await boxes(), before, `after ${name}`);
+      }
+      await picker.getByRole("button", { name: /^Share with (MWMW and WMWM|WMWM and MWMW)$/ }).waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
   test("its picker opens with the member picked beside those who read the entry now, for a page, a secret and a value, and with the party on the party's list", async () => {
     const w = await campaignWithCast();
     const [bree, corin] = await Promise.all(w.players.map(accountId));

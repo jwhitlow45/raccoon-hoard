@@ -184,39 +184,41 @@ const NAMES_PAIRED_BOTH = 4;
 /**
  * The groups of Players whose words can be the longest a choice brings:
  * each alone, each two, and all of them as "5 players". Of more than eight
- * it takes the eight longest names, since the pairs of a large group
- * would be hundreds and a shorter name needs no more lines.
+ * it takes the eight widest names, which come first in `ids`, since the
+ * pairs of a large group would be hundreds and a narrower name needs no
+ * more room.
  */
-function eachFew(ids: readonly string[], names: Names, most = NAMES_PAIRED): string[][] {
-  const longest = [...ids].sort((a, b) => nameOf(names, b).length - nameOf(names, a).length).slice(0, most);
+function eachFew(ids: readonly string[], most = NAMES_PAIRED): string[][] {
   // In the order a choice sends them, since two names the other way around may break into other lines.
-  longest.sort();
-  const pairs = longest.flatMap((a, i) => longest.slice(i + 1).map((b) => [a, b]));
-  return [...longest.map((id) => [id]), ...pairs, ...(ids.length > 2 ? [[...ids]] : [])];
+  const widest = ids.slice(0, most).sort();
+  const pairs = widest.flatMap((a, i) => widest.slice(i + 1).map((b) => [a, b]));
+  return [...widest.map((id) => [id]), ...pairs, ...(ids.length > 2 ? [[...ids]] : [])];
 }
 
 /**
  * Everything a choice in the picker can make a part of it say, by `say`,
  * with the longest there is among it, so the picker holds that room from
  * the start (section 8) and a tick never moves the Players under the
- * finger that makes the next one.
+ * finger that makes the next one. `listed` is every Player the picker
+ * lists, the one with the widest name first.
  */
-export function choiceRoom(from: AudienceIds, listed: readonly string[], names: Names, say: (to: AudienceIds) => string | null): string[] {
+export function choiceRoom(from: AudienceIds, listed: readonly string[], say: (to: AudienceIds) => string | null): string[] {
   const chosen = (readers: string[]): AudienceIds => ({ kind: "chosen", readers: readers.sort() });
   const others = listed.filter((id) => !from.readers.includes(id));
+  const readers = listed.filter((id) => from.readers.includes(id));
   const choices: AudienceIds[] = [
     { kind: "dms", readers: [] },
     { kind: "party", readers: [] },
-    ...eachFew(others, names).map((ids) => chosen([...from.readers, ...ids])),
-    ...eachFew(from.readers, names).map((ids) => chosen(from.readers.filter((id) => !ids.includes(id)))),
-    ...eachFew(others, names, NAMES_PAIRED_BOTH).flatMap((get) => eachFew(from.readers, names, NAMES_PAIRED_BOTH).map((lose) => chosen([...from.readers.filter((id) => !lose.includes(id)), ...get]))),
+    ...eachFew(others).map((ids) => chosen([...from.readers, ...ids])),
+    ...eachFew(readers).map((ids) => chosen(from.readers.filter((id) => !ids.includes(id)))),
+    ...eachFew(others, NAMES_PAIRED_BOTH).flatMap((get) => eachFew(readers, NAMES_PAIRED_BOTH).map((lose) => chosen([...from.readers.filter((id) => !lose.includes(id)), ...get]))),
   ];
   return choices.map((to) => (to.kind === "chosen" && to.readers.length === 0 ? null : say(to))).filter((words) => words !== null);
 }
 
-/** Every audience of one, of two and of all the Players listed, for `notYetRoom()` in client/lib/revealWords.ts. */
-export function fewChosen(listed: readonly string[], names: Names): AudienceIds[] {
-  return eachFew(listed, names).map((readers) => ({ kind: "chosen", readers }));
+/** Every audience of one, of two and of all the Players listed, the one with the widest name first, for `notYetRoom()` in client/lib/revealWords.ts. */
+export function fewChosen(listed: readonly string[]): AudienceIds[] {
+  return eachFew(listed).map((readers) => ({ kind: "chosen", readers }));
 }
 
 /** The primary action where the button itself names who gets it (D-261223-41): "Share with the party", "Share with Tamsin". **Share and hide** for a change that does both, **Hide again** for a narrowing, and **Share** while nothing changes. */

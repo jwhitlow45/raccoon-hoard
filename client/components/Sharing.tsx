@@ -13,6 +13,7 @@ import { color, font, gap, leading, radius, space, touch, weight } from "../lib/
 import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
+import { drawnWidth } from "./drawnWidth.ts";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 
@@ -338,12 +339,15 @@ export function AudiencePicker({
   const to: AudienceIds = { kind, readers: kind === "chosen" ? [...stillPicked].sort() : [] };
   const what = kind === "chosen" && stillPicked.length === 0 ? null : changeKind(from, to);
   const ids = listed.map((p) => p.accountId);
+  // The lines and the button hold the room of the widest names.
+  const widths = new Map(listed.map((p) => [p.accountId, drawnWidth(p.displayName)]));
+  const widestFirst = [...ids].sort((a, b) => (widths.get(b) ?? 0) - (widths.get(a) ?? 0));
   const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
   const labelFor = (choice: AudienceIds) => (naming ? shareWithWords(from, choice, names) : changesBoth(from, choice) ? AUDIENCE_WORDS.shareAndHide : changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
   const line = what === null ? null : lineFor(to);
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
-  const notYetHeld = page === null ? [] : notYetRoom(page, ids, names);
+  const notYetHeld = page === null ? [] : notYetRoom(page, widestFirst, names);
   // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
   // the meaning of a button or the order of the Players at one height: the audience it builds on, and the Players.
   const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, ...ids], content);
@@ -444,7 +448,7 @@ export function AudiencePicker({
             background: color.surface,
           }}
         >
-          <HeldRoom room={ready ? choiceRoom(from, ids, names, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
+          <HeldRoom room={ready ? choiceRoom(from, widestFirst, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
             {!ready ? AUDIENCE_WORDS.loadingPlayers : (line ?? (kind === "chosen" && stillPicked.length === 0 ? AUDIENCE_WORDS.pickOne : AUDIENCE_WORDS.nothingChanged))}
           </HeldRoom>
           {ready && notYetHeld.length > 0 && (
@@ -459,7 +463,7 @@ export function AudiencePicker({
           )}
           <div style={{ display: "flex", flexWrap: "wrap", gap: gap.within }}>
             <Button kind="primary" disabled={what === null || !ready} aria-busy={state.busy || undefined} onClick={() => void share()} style={{ maxWidth: "100%" }}>
-              <HeldRoom inline room={ready ? [primary, ...choiceRoom(from, ids, names, labelFor)] : [primary]} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              <HeldRoom inline room={ready ? [primary, ...choiceRoom(from, widestFirst, labelFor)] : [primary]} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
                 {what === null ? primary : labelFor(to)}
               </HeldRoom>
             </Button>

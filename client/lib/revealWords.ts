@@ -82,7 +82,7 @@ export function notYetWords(page: PageAudience, to: AudienceIds, names: Names): 
 
 /** Every line `notYetWords()` can bring as the picker's choice changes, for the room the picker holds for it. None while the party reads the page. */
 export function notYetRoom(page: PageAudience, listed: readonly string[], names: Names): string[] {
-  return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed, names)].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
+  return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed)].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
 }
 
 /** A value's audience in a row's label: "only you", "shared with Bree", "the party sees it". */

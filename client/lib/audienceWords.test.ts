@@ -133,7 +133,7 @@ test("the picker's room holds the line and the button of every choice from every
   for (const from of audiences) {
     for (const say of [(to: AudienceIds) => changeLine(from, to, five, "Ledger"), (to: AudienceIds) => shareWithWords(from, to, five)]) {
       // The picker holds the button's words while nothing changes beside these.
-      const held = new Set([...choiceRoom(from, ids, five, say), "Share"].map(uncounted));
+      const held = new Set([...choiceRoom(from, ids, say), "Share"].map(uncounted));
       for (const to of audiences) {
         const words = say(to);
         assert.ok(words === null || held.has(uncounted(words)), `${from.kind} ${from.readers} to ${to.kind} ${to.readers}: ${words}`);
@@ -141,7 +141,7 @@ test("the picker's room holds the line and the button of every choice from every
     }
   }
   const many = new Map(Array.from({ length: 40 }, (_, i) => [`p${i}`, `Player ${"x".repeat(i % 7)}`]));
-  assert.ok(choiceRoom(dms, [...many.keys()], many, (to) => changeLine(dms, to, many, "Ledger")).length < 50, "a large campaign holds the room of its longest names alone");
+  assert.ok(choiceRoom(dms, [...many.keys()], (to) => changeLine(dms, to, many, "Ledger")).length < 50, "a large campaign holds the room of its longest names alone");
 });
 
 test("a button that names who gets it: the party, the Players a change adds, and Hide again for a narrowing", () => {
