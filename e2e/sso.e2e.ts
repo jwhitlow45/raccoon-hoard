@@ -188,6 +188,7 @@ served("with passwords on", {}, () => {
       await atProvider(page);
 
       await page.getByRole("heading", { name: `Link ${who.label} to this account?` }).waitFor();
+      assert.equal(await focused(page), `Link ${who.label} to this account?`, "the question takes the focus after the return");
       assert.equal(new URL(page.url()).hash, "", "nothing of the return stays in the address");
       for (const text of [account.email, who.email!, "Someone else? Sign out at Example ID first."]) await said(page, text);
       assert.deepEqual(await linksOf(account.email), [], "nothing is linked before the answer");
@@ -399,6 +400,7 @@ served("with passwords on", {}, () => {
       await button(page, "Sign in with Example ID").tap();
       await atProvider(page, "cancel");
       await said(page, "Signing in with Example ID was cancelled.");
+      assert.equal(await focused(page), "Signing in with Example ID was cancelled.", "a failure takes the focus after the return");
       await layoutOk(page, PHONE, "cancelled");
       await button(page, "Try again").tap();
       await atProvider(page);
@@ -418,6 +420,7 @@ served("with passwords on", {}, () => {
       assert.equal(new URL(page.url()).searchParams.get("prompt"), "select_account");
       await page.locator("#agree").click();
       await said(page, `Still ${who.label}. Sign out of Example ID in this browser, or wait a minute, then try again.`);
+      assert.equal(await focused(page), "Sign in with Example ID", "the question's heading takes the focus after the return");
       await layoutOk(page, PHONE, "question-new-still");
       await button(page, "Use another Example ID account").tap();
       await page.getByRole("heading", { name: "Test provider" }).waitFor();

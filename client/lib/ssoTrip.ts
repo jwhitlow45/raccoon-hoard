@@ -171,6 +171,8 @@ export function openTrip(loc: Address, replace: (url: string) => void): void {
     forget();
     const own = trip !== null && trip.state === returned.state ? trip : null;
     giveBack(own?.invite ?? null);
+    // The press that began the trip was on a page the browser left, so what the trip ends in takes the focus here.
+    outcomeReplacesControl();
     show({ status: "returned", returned, trip: own ?? { ...UNKNOWN, at: Date.now() } });
   } else if (trip?.question) {
     if (!here) return;
