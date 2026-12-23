@@ -27,7 +27,8 @@ import { liveOf } from "./socket.ts";
  * then the oldest request of the address holding the most, at any age,
  * and with every address holding one the new connection is refused until
  * the oldest request is past the patience. Existing WebSockets stay
- * untouched, an answer under its speed floor closes, a request sent before
+ * untouched, an answer under its speed floor closes and one read steadily
+ * never does, a request sent before
  * the previous answer waits for it and a second one never runs, an image's
  * next request sent the moment its last byte arrives runs, and answers
  * waiting on slow readers past the cap close the connection holding the
@@ -329,6 +330,36 @@ describe("an answer's speed", () => {
     assert.ok(closedInTime, "the stuck answer's connection closed");
     assert.ok(received < BIG, "and its answer was cut short");
     assert.ok(log.entries().some((e) => e.msg === "slow answers closed" && e.cap === "speed"));
+  });
+});
+
+describe("a steady reader of a large answer", () => {
+  test("taking one large JSON answer steadily, well above the floor, is never cut, though the answer is one write that ends only at its last byte", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    const cutBefore = log.entries().filter((e) => e.msg === "slow answers closed").length;
+    const c = await connect();
+    let read = 0;
+    let thisTick = 0;
+    // 64 KiB each 250 ms, 256 KiB a second, eight times the floor's 32 KiB a window, so the answer takes several windows.
+    c.socket.on("data", (b: Buffer) => {
+      read += b.length;
+      thisTick += b.length;
+      if (thisTick >= 64 * 1024) c.socket.pause();
+    });
+    const pace = setInterval(() => {
+      thisTick = 0;
+      c.socket.resume();
+    }, 250);
+    try {
+      c.socket.write(`GET /api/test-big HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+      await until("the whole answer", () => read > BIG || c.isClosed(), 60_000);
+      assert.equal(c.isClosed(), false, "the steady reader's connection was not cut");
+      assert.ok(read > BIG);
+      assert.equal(log.entries().filter((e) => e.msg === "slow answers closed").length, cutBefore);
+    } finally {
+      clearInterval(pace);
+      c.socket.destroy();
+    }
   });
 });
 

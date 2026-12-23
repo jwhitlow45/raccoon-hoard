@@ -94,6 +94,24 @@ export function lineOf(ip: string): string {
   return `${a.toString(16)}:${b.toString(16)}:${c.toString(16)}:${(d & 0xff00).toString(16)}::/56`;
 }
 
+/** The fields of a socket's libuv handle that say what left the process: what was handed to libuv, and what libuv still holds. */
+type WriteHandle = { bytesWritten?: unknown; writeQueueSize?: unknown };
+
+/**
+ * What of a connection's answers has reached the kernel. The socket's own
+ * `bytesWritten - writableLength` moves only when a whole write is done,
+ * and a JSON answer is one write, so it would read 0 for a reader taking a
+ * large answer steadily (M5A1-OPUS-18). The handle is Node's own, the one
+ * its socket timeout reads, and not public: `server/live/connections.test.ts`
+ * fails if a Node release drops either field, and the socket's count stands
+ * in until then.
+ */
+export function flushedOf(socket: Socket): number {
+  const handle = (socket as unknown as { _handle?: WriteHandle | null })._handle;
+  if (handle && typeof handle.bytesWritten === "number" && typeof handle.writeQueueSize === "number") return handle.bytesWritten - handle.writeQueueSize;
+  return socket.bytesWritten - socket.writableLength;
+}
+
 export class HttpConnections {
   readonly cap: number;
   readonly answerCap: number;
@@ -339,10 +357,9 @@ export class HttpConnections {
 
   /**
    * Closes each answer that moved less than the floor in a window while
-   * bytes waited. Moved is what reached the kernel, `bytesWritten` less
-   * what Node still holds, and a mark starts only once bytes wait, so a
-   * route still working, or an upload's body still arriving, is never
-   * judged.
+   * bytes waited. Moved is what reached the kernel (`flushedOf()`), and a
+   * mark starts only once bytes wait, so a route still working, or an
+   * upload's body still arriving, is never judged.
    */
   #checkSpeeds(): void {
     const now = this.#now();
@@ -352,7 +369,7 @@ export class HttpConnections {
         state.mark = null;
         continue;
       }
-      const flushed = socket.bytesWritten - socket.writableLength;
+      const flushed = flushedOf(socket);
       if (!state.mark) {
         state.mark = { at: now, flushed };
         continue;

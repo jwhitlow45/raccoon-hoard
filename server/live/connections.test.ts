@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import type { IncomingMessage, Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { connect as connectTcp, type AddressInfo, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
-import { HttpConnections } from "./connections.ts";
+import { flushedOf, HttpConnections } from "./connections.ts";
 
 /**
  * The HTTP class's rule at its cap (docs/design/m5-coediting.md, section 7,
@@ -23,6 +24,8 @@ class FakeSocket extends EventEmitter {
   destroyed = false;
   writableLength = 0;
   bytesWritten = 0;
+  /** Node's libuv handle, or none, as for a socket whose handle has gone. */
+  _handle: { bytesWritten: number; writeQueueSize: number } | null = null;
   remoteAddress = "127.0.0.1";
   destroy(): this {
     if (this.destroyed) return this;
@@ -270,6 +273,46 @@ describe("an answer's speed", () => {
     assert.ok(!moving.socket.destroyed);
     assert.ok(!waiting.socket.destroyed, "a request whose route has not answered yet is no slow reader");
     assert.ok(lines.some((l) => l.fields.cap === "speed"));
+  });
+
+  test("a steady reader of one large write is judged by what left the process, and one that stops is closed", async () => {
+    const steady = connect();
+    steady.ask("203.0.113.1");
+    const stopped = connect();
+    stopped.ask("203.0.113.2");
+    // One write of 3 MiB still in flight: the socket's own count stays put until it is done.
+    for (const c of [steady, stopped]) {
+      c.socket.writableLength = 3 * 1024 * KIB;
+      c.socket.bytesWritten = 3 * 1024 * KIB;
+      c.socket._handle = { bytesWritten: 3 * 1024 * KIB, writeQueueSize: 3 * 1024 * KIB };
+    }
+    for (let t = 0; t < WINDOW_MS * 2; t += 1_000) {
+      await advance(1_000);
+      steady.socket._handle!.writeQueueSize -= 2 * KIB;
+    }
+    assert.ok(!steady.socket.destroyed, "2 KiB a second into the kernel is past the floor");
+    assert.ok(stopped.socket.destroyed);
+  });
+
+  test("Node's socket handle still holds the fields that say what left the process", async () => {
+    // If this fails, a Node release renamed or dropped them: the speed floor then falls back to the count that cuts a steady reader of a large answer.
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const accepted = new Promise<Socket>((resolve) => server.once("connection", resolve));
+    const client = connectTcp((server.address() as AddressInfo).port, "127.0.0.1");
+    try {
+      const socket = await accepted;
+      const handle = (socket as unknown as { _handle?: { bytesWritten?: unknown; writeQueueSize?: unknown } })._handle;
+      assert.equal(typeof handle?.bytesWritten, "number");
+      assert.equal(typeof handle?.writeQueueSize, "number");
+      socket.write(Buffer.alloc(1024));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(flushedOf(socket), 1024);
+    } finally {
+      client.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
