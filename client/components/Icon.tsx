@@ -10,13 +10,24 @@ import { MARK_SHAPES, type Shape } from "./markIcons.ts";
  * as one. Each takes the color of the text around it, and none is the only
  * way a meaning is shown: each sits beside its words.
  *
- * The formatting bar is the exception (D-261207-1): its buttons show their
- * icons alone, with their words on hover, which keeps the bar short above
- * a phone's keyboard. The words are not gone. Each is its button's
- * accessible name, and shows in a tooltip on hover, on keyboard focus and
- * on a long press (editor/useTooltip.tsx), since a phone has no hover.
+ * Two places are the exception: the formatting bar (D-261207-1), which stays
+ * short above a phone's keyboard that way, and an icon that is a control by
+ * itself where its meaning is known to everyone (IconButton.tsx). The words
+ * are not gone. Each is its button's accessible name, and shows in a tooltip
+ * on hover, on keyboard focus and on a long press (editor/useTooltip.tsx),
+ * since a phone has no hover.
  */
-export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | BarIconName;
+export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | "loader-circle" | SignName | BarIconName;
+
+/**
+ * The signs that say what a control does before it is tapped
+ * (docs/design/ux-pass.md, section 6). Each has one meaning wherever it
+ * stands: a plus puts in an empty place, a bin deletes, a door is where a
+ * person or a device leaves, a person is "as one person sees it", a mask is
+ * the name players see in place of the real one, and an arrow points down at
+ * what opens here, right at what goes elsewhere and left at the way back.
+ */
+export type SignName = "plus" | "trash-2" | "log-out" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "arrow-left";
 
 /** The formatting bar's icons, one for each of its buttons. */
 export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus" | "lock";
@@ -62,6 +73,52 @@ const PATHS: Record<IconName, ReactNode> = {
       <circle cx="5" cy="12" r="1" />
     </>
   ),
+  plus: (
+    <>
+      <path d="M5 12h14" />
+      <path d="M12 5v14" />
+    </>
+  ),
+  "trash-2": (
+    <>
+      <path d="M3 6h18" />
+      <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+      <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+      <line x1="10" x2="10" y1="11" y2="17" />
+      <line x1="14" x2="14" y1="11" y2="17" />
+    </>
+  ),
+  "log-out": (
+    <>
+      <path d="m16 17 5-5-5-5" />
+      <path d="M21 12H9" />
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    </>
+  ),
+  user: (
+    <>
+      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </>
+  ),
+  "venetian-mask": (
+    <>
+      <path d="M18 11c-1.5 0-2.5.5-3 2" />
+      <path d="M4 6a2 2 0 0 0-2 2v4a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V8a2 2 0 0 0-2-2h-3a8 8 0 0 0-5 2 8 8 0 0 0-5-2z" />
+      <path d="M6 11c1.5 0 2.5.5 3 2" />
+    </>
+  ),
+  "chevron-down": <path d="m6 9 6 6 6-6" />,
+  "chevron-up": <path d="m18 15-6-6-6 6" />,
+  "chevron-right": <path d="m9 18 6-6-6-6" />,
+  "arrow-left": (
+    <>
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </>
+  ),
+  // Before the words of what is on its way (Button.tsx).
+  "loader-circle": <path d="M21 12a9 9 0 1 1-6.219-8.56" />,
   // The formatting bar's buttons (docs/design/m3-pages.md, Appendix G), each named in its tooltip.
   "undo-2": (
     <>

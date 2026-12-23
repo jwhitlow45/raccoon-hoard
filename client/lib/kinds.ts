@@ -1,0 +1,92 @@
+import type { CSSProperties } from "react";
+import { KIND_SIZES, type KindColors, type KindLook, type KindName, type KindState, kindLooks } from "./kindLooks.ts";
+import { color, space } from "./theme.ts";
+
+/*
+ * The app's own kinds of control (docs/design/ux-pass.md, section 6): the
+ * looks of kindLooks.ts in the theme's colors, and what turns one into an
+ * inline style. A component asks for a kind by what a tap does and takes
+ * the whole look, so no page has colors of its own for a control.
+ */
+
+/** The theme's colors by the part they play in a control's look. */
+export const KIND_COLORS: KindColors = {
+  ground: color.bg,
+  fill: color.surfaceRaised,
+  patch: color.patch,
+  edge: color.controlBorder,
+  words: color.text,
+  wordsQuiet: color.textMuted,
+  link: color.link,
+  off: { words: color.textDisabled, edge: color.border },
+  accent: { fill: color.crest, words: color.ink, tint: color.crestTint },
+  danger: { words: color.dangerText, edge: color.danger, tint: color.dangerTint },
+};
+
+/** The 12 px that words without a box reach past their letters. The first of them in a line stands that far past the column's edge, so its letters stand on it. */
+export const HANG = KIND_SIZES.hang;
+
+/** A plus is painted this far inside its own 16 px box, so what starts with one hangs by it as well. */
+export const PLUS_INSET = 3;
+
+/** An icon that is a control by itself is drawn this large. */
+export const ICON_ALONE = 18;
+
+const looks = kindLooks(KIND_COLORS, { side: space(4), sign: ICON_ALONE });
+// An Open's arrow stands as far from its box's end as a field's own arrow does.
+const { open } = kindLooks(KIND_COLORS, { side: space(3) });
+
+export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open };
+
+/** The state a control is drawn in. Busy comes before off, since what is on its way is still the step that was tapped, and off before armed. */
+export function stateOf(now: { off?: boolean; busy?: boolean; armed?: boolean; chosen?: boolean }): KindState {
+  if (now.busy) return "busy";
+  if (now.off) return now.chosen ? "offChosen" : "off";
+  if (now.armed) return "armed";
+  return now.chosen ? "chosen" : "rest";
+}
+
+type PointerVar = `--kind-${"hover" | "press"}-${"fill" | "edge" | "shadow"}`;
+
+/** What a pointer changes, as the custom properties client/globals.css reads, since an inline style cannot say "under the mouse". */
+function pointerVars({ hover, pressed }: KindLook): Record<PointerVar, string> {
+  return {
+    "--kind-hover-fill": hover.backgroundColor,
+    "--kind-hover-edge": hover.borderColor,
+    "--kind-hover-shadow": hover.boxShadow ?? "none",
+    "--kind-press-fill": pressed.backgroundColor,
+    "--kind-press-edge": pressed.borderColor,
+    "--kind-press-shadow": pressed.boxShadow ?? "none",
+  };
+}
+
+/**
+ * What a button or a link of a kind takes to be drawn in a state, with the
+ * place's own `style` over it. `data-at-rest` is what globals.css draws
+ * under a pointer: only a control at rest changes there, so one that is
+ * open, chosen, armed or off keeps saying so. The ring is the look's
+ * `outlineColor`, which globals.css draws on keyboard focus alone.
+ */
+export function drawn(look: KindLook, state: KindState = "rest", style: CSSProperties = {}): { style: CSSProperties; "data-at-rest"?: "" } {
+  const { backgroundColor, borderColor, color: words, outlineColor, boxShadow } = look[state];
+  const own: CSSProperties = {
+    cursor: state === "off" || state === "offChosen" ? "default" : state === "busy" ? "progress" : "pointer",
+    flex: "0 0 auto",
+    boxSizing: "border-box",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space(2),
+    whiteSpace: "nowrap",
+    textDecorationLine: "none",
+    ...look.box,
+    backgroundColor,
+    borderColor,
+    color: words,
+    outlineColor,
+    outlineOffset: look.focus.outlineOffset ?? 0,
+    boxShadow: boxShadow ?? "none",
+  };
+  if (state !== "rest") return { style: { ...own, ...style } };
+  return { "data-at-rest": "", style: { ...pointerVars(look), ...own, ...style } };
+}

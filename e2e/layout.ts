@@ -26,6 +26,7 @@ type El = {
   hasAttribute(name: string): boolean;
   getAttribute(name: string): string | null;
   closest(selector: string): El | null;
+  querySelectorAll(selector: string): ArrayLike<El>;
 };
 type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; getPropertyValue(name: string): string };
 type Doc = {
@@ -41,7 +42,10 @@ type Win = { document: Doc; getComputedStyle(el: El): Style; HTMLElement: abstra
  * than its own box, or when its box reaches past its parent's. Two shapes
  * are allowed, because they are the tidy answer to a narrow screen: a row
  * marked `data-scrolls-sideways` (tab rows, chip rows), and a box that
- * clips its text with an ellipsis.
+ * clips its text with an ellipsis. A control without a box, marked
+ * `data-hangs`, may also reach 16 px past its column, since its letters or
+ * its drawing stand on the column's edge and its target around them
+ * (docs/design/ux-pass.md, section 6). The window itself never gives.
  */
 export function sidewaysOverflow(): string[] {
   const w = globalThis as unknown as Win;
@@ -57,6 +61,16 @@ export function sidewaysOverflow(): string[] {
     return r.width > 0 || r.height > 0;
   };
   const scale = Number(w.getComputedStyle(doc.querySelectorAll("#root")[0]!).getPropertyValue("--hoard-ui")) || 1;
+  /** How far a control without a box reaches past the letters or the drawing that stand on its column's edge. */
+  const HANGS = 16;
+  /** What `el` holds past its end once the controls that hang past it are left out. */
+  const heldPast = (el: El) => {
+    const over = el.scrollWidth - el.clientWidth;
+    if (over > HANGS + 1) return over;
+    const end = el.getBoundingClientRect().right;
+    const hanging = Array.from(el.querySelectorAll("[data-hangs]")).map((h) => h.getBoundingClientRect().right - end);
+    return hanging.some((past) => Math.abs(past - over) <= 2) ? 0 : over;
+  };
   const truncates = (style: Style) => style.overflowX !== "visible" && style.textOverflow === "ellipsis";
 
   const view = doc.documentElement.clientWidth;
@@ -72,7 +86,7 @@ export function sidewaysOverflow(): string[] {
 
     // A text field scrolls its own text, so a long address in one is no overflow.
     const field = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
-    if (el instanceof w.HTMLElement && style.display !== "inline" && !sideways && !field && !truncates(style) && el.scrollWidth > el.clientWidth + 1) {
+    if (el instanceof w.HTMLElement && style.display !== "inline" && !sideways && !field && !truncates(style) && heldPast(el) > 1) {
       problems.push(`${name(el)} holds ${el.scrollWidth} px of content in ${el.clientWidth} px`);
     }
 
@@ -87,7 +101,8 @@ export function sidewaysOverflow(): string[] {
     const parentStyle = w.getComputedStyle(parent);
     if (parent.hasAttribute("data-scrolls-sideways") || truncates(parentStyle)) continue;
     const outer = parent.getBoundingClientRect();
-    if (box.left < outer.left - 1 || box.right > outer.right + 1) {
+    const give = el.hasAttribute("data-hangs") ? HANGS + 1 : 1;
+    if (box.left < outer.left - give || box.right > outer.right + give) {
       problems.push(`${name(el)} reaches past its container ${name(parent)}: ${Math.round(box.left)} to ${Math.round(box.right)} in ${Math.round(outer.left)} to ${Math.round(outer.right)}`);
     }
   }

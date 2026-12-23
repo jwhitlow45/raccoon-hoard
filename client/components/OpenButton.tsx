@@ -1,0 +1,51 @@
+import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
+import { drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
+import { color } from "../lib/theme.ts";
+import { Icon } from "./Icon.tsx";
+
+/** The arrow of what opens right here: down while shut, up while open. It comes last, after the words and any value or count. */
+export function OpenArrow({ open = false, size = 16, own = false }: { open?: boolean; size?: number; /** In the color of the words before it, as on an audience, rather than one step back. */ own?: boolean }) {
+  return (
+    <span data-arrow={open ? "up" : "down"} style={{ flex: "0 0 auto", display: "inline-flex", color: own ? "inherit" : color.textMuted }}>
+      <Icon name={open ? "chevron-up" : "chevron-down"} size={size} />
+    </span>
+  );
+}
+
+/**
+ * Shows or hides more right here: a menu, a picker, a form. A box with an
+ * arrow after its words, turned up with a light edge while open, and never
+ * yellow, since open is not "on". `controls` is the id of what it opens.
+ * `words` leaves the box away, for a line of its own such as **Show more**,
+ * whose letters then stand on the column's edge.
+ */
+export function OpenButton({
+  open,
+  controls,
+  words = false,
+  disabled = false,
+  onClick,
+  style,
+  children,
+  ...rest
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-expanded" | "aria-controls"> & { open: boolean; controls?: string; words?: boolean; ref?: Ref<HTMLButtonElement> }) {
+  const state = stateOf({ off: disabled, busy: rest["aria-busy"] === true, chosen: open && !words });
+  const place: CSSProperties = words ? { marginLeft: -HANG, ...style } : { ...style };
+  return (
+    <button
+      type="button"
+      {...(words ? { "data-hangs": "" } : {})}
+      {...rest}
+      aria-expanded={open}
+      aria-controls={controls}
+      aria-disabled={disabled || undefined}
+      onClick={(e) => {
+        if (!disabled) onClick?.(e);
+      }}
+      {...drawn(words ? kinds.leave : kinds.open, state, place)}
+    >
+      {children}
+      <OpenArrow open={open} />
+    </button>
+  );
+}

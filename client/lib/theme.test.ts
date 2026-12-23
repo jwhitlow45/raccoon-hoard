@@ -1,21 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { contrast, over } from "./contrastTesting.ts";
 import { HOME, PAGE_TYPES } from "./sections.ts";
 import { audience, color, lineHeight } from "./theme.ts";
-
-/** WCAG 2's contrast ratio between two #rrggbb colors. */
-function contrast(a: string, b: string): number {
-  const luminance = (hex: string) => {
-    const [r, g, b] = [1, 3, 5].map((i) => {
-      const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
-      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-  };
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (hi! + 0.05) / (lo! + 0.05);
-}
 
 const GROUNDS = { bg: color.bg, surface: color.surface, surfaceRaised: color.surfaceRaised };
 
@@ -48,13 +36,7 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
   });
 
   test("a destructive button's red label reads at 4.5:1 on its armed tint, over every ground", () => {
-    const [r, g, b, a] = color.dangerTint.match(/[\d.]+/g)!.map(Number) as [number, number, number, number];
-    const over = (ground: string) =>
-      `#${[r, g, b]
-        .map((c, i) => Math.round(c * a + Number.parseInt(ground.slice(1 + 2 * i, 3 + 2 * i), 16) * (1 - a)))
-        .map((c) => c.toString(16).padStart(2, "0"))
-        .join("")}`;
-    for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(color.dangerText, over(ground)) >= 4.5, `dangerText on the tint over ${name}: ${contrast(color.dangerText, over(ground)).toFixed(2)}`);
+    for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(color.dangerText, over(color.dangerTint, ground)) >= 4.5, `dangerText on the tint over ${name}: ${contrast(color.dangerText, over(color.dangerTint, ground)).toFixed(2)}`);
   });
 
   test("ink reads on crest yellow, the primary button", () => {

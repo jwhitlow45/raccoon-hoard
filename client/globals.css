@@ -151,6 +151,24 @@ a:hover {
   outline: 2px solid #f7df00;
 }
 
+/* What a control changes under a pointer, in the values its kind gives it
+   (lib/kinds.ts). A touch screen would keep the look of a mouse over the
+   control after a tap, so that look is for a mouse alone. !important, since
+   the control's own look is inline. */
+@media (hover: hover) and (pointer: fine) {
+  [data-at-rest]:hover {
+    background-color: var(--kind-hover-fill) !important;
+    border-color: var(--kind-hover-edge) !important;
+    box-shadow: var(--kind-hover-shadow) !important;
+  }
+}
+
+[data-at-rest]:active {
+  background-color: var(--kind-press-fill) !important;
+  border-color: var(--kind-press-edge) !important;
+  box-shadow: var(--kind-press-shadow) !important;
+}
+
 /* theme.ts textMuted, 7.4:1 on a field's bg fill. RaccoonVTT's #7c7a84
    reads at only 4.3:1, and it keeps that gray for a field that is off. */
 ::placeholder {

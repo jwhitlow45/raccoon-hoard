@@ -34,6 +34,8 @@ export const color = {
   crestTint: ACCENT.accentTint,
   /** Text and icons on crest yellow. */
   ink: ACCENT.onAccent,
+  /** The flat patch of a ready value, in the text's own color so it is seen on every ground, a raised one too. */
+  patch: "rgba(241, 239, 233, 0.09)",
   /** Links. */
   link: dark.accentSoft,
   /** Saved, and other good news. */

@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
 import { useLayoutFrom } from "../lib/scale.ts";
 import { color, font, layout, radius, space, touch, weight } from "../lib/theme.ts";
+import { Icon, type IconName } from "./Icon.tsx";
 
 /**
  * A button. `primary` is crest yellow and there is one per area
@@ -12,14 +13,17 @@ import { color, font, layout, radius, space, touch, weight } from "../lib/theme.
  * a label that does not fit gets a shorter word, never a second line
  * (rule 11). Only where a larger interface size lays a small phone out
  * under 320 px, which a word like "password" fills half of, does a label
- * wider than its whole row take one.
+ * wider than its whole row take one. `sign` is an icon before the label
+ * that says what the tap does, one meaning to each (Icon.tsx, `SignName`).
  */
 export function Button({
   kind = "secondary",
   armed = false,
+  sign,
   style,
+  children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "secondary" | "danger"; armed?: boolean; ref?: Ref<HTMLButtonElement> }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: "primary" | "secondary" | "danger"; armed?: boolean; sign?: IconName; ref?: Ref<HTMLButtonElement> }) {
   const look: CSSProperties =
     kind === "primary"
       ? { background: color.crest, color: color.ink, border: 0, fontWeight: weight.bold }
@@ -39,9 +43,13 @@ export function Button({
         fontSize: font.body14,
         flex: "0 0 auto",
         ...(roomy ? { whiteSpace: "nowrap" } : { maxWidth: "100%" }),
+        ...(sign === undefined ? {} : { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: space(2) }),
         ...look,
         ...style,
       }}
-    />
+    >
+      {sign !== undefined && <Icon name={sign} size={16} />}
+      {children}
+    </button>
   );
 }

@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { createElement } from "react";
+import { color } from "../lib/theme.ts";
+import { html, loadTsx, tags } from "./componentTesting.ts";
+
+/*
+ * The parts a control is drawn from (docs/design/ux-pass.md, section 6):
+ * what each says to a screen reader and to the keyboard, its sign, and
+ * where it stands. How a tap and a key work on them is in the e2e suites of
+ * the places that use them.
+ */
+
+const here = (file: string) => new URL(file, import.meta.url);
+const { Add, AddLine } = await loadTsx<typeof import("./Add.tsx")>(here("./Add.tsx"));
+const { Button } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
+const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
+const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
+const { GoRow } = await loadTsx<typeof import("./GoRow.tsx")>(here("./GoRow.tsx"));
+const { IconButton } = await loadTsx<typeof import("./IconButton.tsx")>(here("./IconButton.tsx"));
+const { OpenButton } = await loadTsx<typeof import("./OpenButton.tsx")>(here("./OpenButton.tsx"));
+
+/** A part of each sign's drawing (Icon.tsx). */
+const PLUS = "M5 12h14";
+const DOWN = "m6 9 6 6 6-6";
+const UP = "m18 15-6-6-6 6";
+const RIGHT = "m9 18 6-6-6-6";
+const BIN = "M3 6h18";
+
+describe("Add", () => {
+  test("is a plus before quiet words, with no box, and its plus stands on the column's edge", () => {
+    const markup = html(Add, { children: "Add a name" });
+    const [button] = tags(markup, "button");
+    assert.equal(button?.words, "Add a name");
+    assert.equal(button.attributes.type, "button");
+    assert.ok(markup.indexOf(PLUS) < markup.indexOf("Add a name"));
+    assert.equal(button.style["border-color"], "transparent");
+    assert.equal(button.style.color, color.textMuted);
+    // The room inside the target, its clear edge, and the 3 px a plus is painted inside its own box.
+    assert.deepEqual([button.style["padding-inline"], button.style["border-width"]], ["11px", "1px"]);
+    assert.equal(button.style["margin-left"], "-15px");
+  });
+
+  test("two on a line leave 4 px between what a finger hits", () => {
+    const line = tags(html(AddLine, { under: "words", children: null }), "div")[0]!;
+    assert.equal(Number.parseInt(line.style["column-gap"]!, 10) - 15, 4);
+    assert.equal(line.style["margin-top"], "-12px");
+    assert.equal(tags(html(AddLine, { under: "control", children: null }), "div")[0]!.style["margin-top"], "0", "it keeps off a control above it");
+  });
+});
+
+describe("OpenButton", () => {
+  test("says whether it is open and what it opens, and turns its arrow", () => {
+    const shut = html(OpenButton, { open: false, controls: "menu", children: "Wren" });
+    const [button] = tags(shut, "button");
+    assert.equal(button?.attributes["aria-expanded"], "false");
+    assert.equal(button.attributes["aria-controls"], "menu");
+    assert.ok(shut.indexOf(DOWN) > shut.indexOf("Wren") && !shut.includes(UP), "an arrow down after the words");
+    const open = html(OpenButton, { open: true, controls: "menu", children: "Wren" });
+    assert.equal(tags(open, "button")[0]!.attributes["aria-expanded"], "true");
+    assert.ok(open.includes(UP) && !open.includes(DOWN));
+  });
+
+  test("open is not on: a light edge and nothing yellow", () => {
+    const { style } = tags(html(OpenButton, { open: true, children: "Wren" }), "button")[0]!;
+    assert.equal(style["border-color"], color.text);
+    for (const part of ["background-color", "border-color", "color", "box-shadow"]) assert.ok(!style[part]!.includes(color.crest), part);
+  });
+
+  test("words alone keep their letters on the column's edge", () => {
+    const { style } = tags(html(OpenButton, { open: false, words: true, children: "Show more" }), "button")[0]!;
+    assert.equal(style["margin-left"], "-12px");
+    assert.equal(style["border-color"], "transparent");
+  });
+
+  test("off keeps the keyboard's focus", () => {
+    const { attributes, style } = tags(html(OpenButton, { open: false, disabled: true, children: "Wren" }), "button")[0]!;
+    assert.equal(attributes["aria-disabled"], "true");
+    assert.ok(!("disabled" in attributes));
+    assert.equal(style.color, color.textDisabled);
+  });
+});
+
+describe("Choose", () => {
+  const choices = [{ value: "name", label: "Name" }, { value: "changed", label: "Last changed" }];
+  const order = (value: string) => html(Choose, { value, choices, onPick: () => {}, label: "Order" });
+
+  test("is a radio group with one tab stop, on the picked one", () => {
+    const markup = order("changed");
+    assert.match(markup, /^<div role="radiogroup" aria-label="Order"/);
+    const radios = tags(markup, "button");
+    assert.deepEqual(radios.map((r) => [r.attributes.role, r.words, r.attributes["aria-checked"], r.attributes.tabindex]), [["radio", "Name", "false", "-1"], ["radio", "Last changed", "true", "0"]]);
+  });
+
+  test("the picked one has a ring as well as its color, and every choice the same weight", () => {
+    const [name, changed] = tags(order("name"), "button");
+    assert.match(name!.style["box-shadow"]!, /inset/);
+    assert.equal(name!.style["border-color"], color.crest);
+    assert.equal(changed!.style["border-color"], "transparent");
+    assert.equal(name!.style["font-weight"], changed!.style["font-weight"]);
+  });
+
+  test("a value none of them has leaves the first as the tab stop", () => {
+    assert.deepEqual(tags(order("other"), "button").map((r) => [r.attributes["aria-checked"], r.attributes.tabindex]), [["false", "0"], ["false", "-1"]]);
+  });
+});
+
+describe("IconButton", () => {
+  test("has its words as its name, 44 px to tap, and its drawing on the column's edge", () => {
+    const markup = html(IconButton, { icon: "trash-2", label: "Remove Ash from Other names", kind: "remove" });
+    const [button] = tags(markup, "button");
+    assert.equal(button?.attributes["aria-label"], "Remove Ash from Other names");
+    assert.ok(markup.includes(BIN));
+    assert.equal(button.style.width, "44px");
+    assert.equal(button.style["min-height"], "44px");
+    // 13 px of target beside the drawing, and the 2.25 px a bin is painted inside its own square.
+    assert.equal(button.style["margin-right"], "-15.25px");
+    assert.equal(button.style.color, color.dangerText);
+    assert.equal(button.style["border-color"], "transparent");
+    assert.equal(tags(html(IconButton, { icon: "close", label: "Close", hangs: false }), "button")[0]!.style["margin-right"], "0");
+  });
+});
+
+describe("GoRow", () => {
+  test("is one link with an arrow right at its end", () => {
+    const markup = html(GoRow, { href: "/c/1", children: "Lanterns of Vel" });
+    const [link] = tags(markup, "a");
+    assert.equal(link?.attributes.href, "/c/1");
+    assert.equal(link.words, "Lanterns of Vel");
+    assert.ok(markup.indexOf(RIGHT) > markup.indexOf("Lanterns of Vel"));
+    assert.equal(link.style["text-decoration-line"], "none");
+  });
+});
+
+describe("Foot", () => {
+  const foot = (props: { phone?: boolean; over?: boolean; far?: string }) => {
+    const markup = html(FootOn, { phone: false, ...props, leave: createElement("i", null, "Cancel"), children: createElement("b", null, "Save") });
+    return { markup, order: [...markup.matchAll(/<(?:i|b)>(\w+)</g)].map((m) => m[1]), line: tags(markup, "div")[0]!.style };
+  };
+
+  test("in the page it ends at the left with the main step first", () => {
+    const { order, line, markup } = foot({});
+    assert.deepEqual(order, ["Save", "Cancel"]);
+    assert.equal(line["justify-content"], "flex-start");
+    assert.match(markup, /margin-right:-12px/);
+  });
+
+  test("over the page it ends at the right with the main step last", () => {
+    const { order, line } = foot({ over: true });
+    assert.deepEqual(order, ["Cancel", "Save"]);
+    assert.equal(line["justify-content"], "flex-end");
+  });
+
+  test("over the page on a phone the main step fills what the way out leaves, whose letters stand on the edge", () => {
+    const { order, markup } = foot({ over: true, phone: true });
+    assert.deepEqual(order, ["Cancel", "Save"]);
+    assert.match(markup, /margin-left:-12px/);
+    assert.match(markup, /display:grid[^"]*flex:1 1 auto/);
+    assert.doesNotMatch(foot({ over: true }).markup, /display:grid/);
+    assert.doesNotMatch(foot({ phone: true }).markup, /display:grid/, "in the page a button is as wide as its words");
+  });
+
+  test("what takes something away stands at the other end", () => {
+    assert.match(foot({ far: "Delete" }).markup, /margin-left:auto[^>]*>Delete/);
+  });
+});
+
+describe("Button", () => {
+  test("wears a sign before its words, which adds nothing to its name", () => {
+    const markup = html(Button, { sign: "trash-2", children: "Revoke" });
+    assert.ok(markup.indexOf(BIN) > 0 && markup.indexOf(BIN) < markup.indexOf("Revoke"));
+    assert.match(markup, /<svg[^>]*aria-hidden="true"/);
+    assert.ok(!html(Button, { children: "Revoke" }).includes("<svg"));
+  });
+});

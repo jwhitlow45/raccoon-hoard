@@ -241,7 +241,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The icons in `client/components/Icon.tsx` are path data copied from [Lucide](https://github.com/lucide-icons/lucide) ([lucide.dev](https://lucide.dev)), version 0.525.0, used under the ISC License. The app does not ship the Lucide package. The icons copied, by Lucide's names:
 
-`bold`, `circle-question-mark`, `ellipsis`, `eye`, `image`, `italic`, `link`, `list`, `list-ordered`, `list-todo`, `lock`, `menu`, `minus`, `pencil`, `quote`, `redo-2`, `shield-off`, `skull`, `table`, `undo-2`, `x`.
+`arrow-left`, `bold`, `chevron-down`, `chevron-right`, `chevron-up`, `circle-question-mark`, `ellipsis`, `eye`, `image`, `italic`, `link`, `list`, `list-ordered`, `list-todo`, `loader-circle`, `lock`, `log-out`, `menu`, `minus`, `pencil`, `plus`, `quote`, `redo-2`, `shield-off`, `skull`, `table`, `trash-2`, `undo-2`, `user`, `venetian-mask`, `x`.
 
 ```
 ISC License
@@ -261,7 +261,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `bold`, `circle-question-mark`, `ellipsis`, `image`, `italic`, `link`, `list`, `lock`, `minus`, `pencil`, `shield-off` and `x` are derived from Feather.
+Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `arrow-left`, `bold`, `chevron-down`, `chevron-right`, `chevron-up`, `circle-question-mark`, `ellipsis`, `image`, `italic`, `link`, `list`, `lock`, `log-out`, `minus`, `pencil`, `plus`, `shield-off`, `trash-2`, `user` and `x` are derived from Feather.
 
 ```
 The MIT License (MIT)
