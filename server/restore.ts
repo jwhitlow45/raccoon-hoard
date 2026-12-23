@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { SignupMode } from "#shared/accounts.ts";
 import { storedSignupMode } from "./accounts/signupMode.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
+import { SCHEMA_QUERY_MS } from "./db.ts";
 import type { ImageCleanup } from "./images/cleanup.ts";
 import { deletedAccountsFile, restorePendingFile } from "./images/paths.ts";
 
@@ -320,7 +321,7 @@ export async function finishRestore(opts: FinishRestoreOptions): Promise<Finishe
     if (lacking.length > 0) throw new ChoicesNeeded(lacking);
     // Step 3. Each account's cascade takes its own pages and images, whose triggers queue the files.
     await tx.query("delete from public.email_tokens t using public.users u, public.deleted_accounts d where u.id = d.id and t.email = u.email");
-    const accounts = (await tx.query<{ id: string }>("delete from public.users u using public.deleted_accounts d where u.id = d.id returning u.id")).rows.map((r) => r.id).sort();
+    const accounts = (await longQuery<{ id: string }>(tx, "delete from public.users u using public.deleted_accounts d where u.id = d.id returning u.id")).rows.map((r) => r.id).sort();
     // Step 4.
     await tx.query("delete from public.restore_pending");
     return { sessions, links, campaignInvites, signupInvites, accounts, deleted, handed, signupMode: await storedSignupMode(tx), torn: fromFile.torn, missingImages: null };
@@ -335,8 +336,21 @@ export async function finishRestore(opts: FinishRestoreOptions): Promise<Finishe
   return opts.imagesMissing ? { ...done, missingImages: await opts.cleanup.missingFiles() } : done;
 }
 
-async function deleteCampaign(tx: Queryable, id: string): Promise<void> {
-  await tx.query("delete from public.campaigns where id = $1", [id]);
+async function deleteCampaign(tx: pg.ClientBase, id: string): Promise<void> {
+  await longQuery(tx, "delete from public.campaigns where id = $1", [id]);
+}
+
+/**
+ * One of finish-restore's deletions, with the schema run's limit in place
+ * of the pool's 30 seconds a query: no server runs while a restore waits,
+ * and its accounts' delete takes them out of every campaign in one query,
+ * every reader list that names them rewritten, as a campaign's delete
+ * takes all its rows (LEAVE-AT-CAPS).
+ */
+function longQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(tx: pg.ClientBase, text: string, values: unknown[] = []): Promise<pg.QueryResult<R>> {
+  // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.
+  const run: pg.QueryConfig & { query_timeout: number } = { text, values, query_timeout: SCHEMA_QUERY_MS };
+  return tx.query<R>(run);
 }
 
 /**

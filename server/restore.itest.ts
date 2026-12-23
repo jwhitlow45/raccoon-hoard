@@ -465,6 +465,28 @@ describe("finish-restore (Appendix J)", () => {
     }
   });
 
+  test("deletes its accounts and campaigns with the schema run's limit, not the pool's limit a query, since one account's delete rewrites every campaign it was in (LEAVE-AT-CAPS)", async () => {
+    await clearRecords();
+    const gone = await insertAccount(owner);
+    const lone = await insertAccount(owner);
+    const alone = await seedCampaign(owner, [[lone, "dm"]], { name: "Lone" });
+    await owner.query("insert into deleted_accounts (id) values ($1), ($2)", [gone, lone]);
+    await markPending();
+    // Each delete outlasts the limit a query of the pool below, slowed by a trigger of the test's.
+    await owner.query(`create function restore_slowly() returns trigger language plpgsql as $$ begin perform pg_sleep(1.6); return old; end $$;
+                       create trigger restore_slowly before delete on users for each row execute function restore_slowly();
+                       create trigger restore_slowly before delete on campaigns for each row execute function restore_slowly();`);
+    const short = ownerPool(db.url, { query_timeout: 1_200 });
+    try {
+      const done = await finishRestore({ pool: short, dir, schema: async () => {}, choices: new Map(), ask: null, cleanup });
+      assert.deepEqual(done?.accounts, [gone, lone].sort());
+      assert.deepEqual(done?.deleted.map((c) => c.id), [alone]);
+    } finally {
+      await short.end();
+      await owner.query("drop function restore_slowly() cascade");
+    }
+  });
+
   test("deletes, without asking, a campaign whose only DMs those accounts were and that has no other member, and moves its files once it commits", async () => {
     await clearRecords();
     moved.length = 0;

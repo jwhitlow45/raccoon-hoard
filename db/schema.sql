@@ -2032,7 +2032,9 @@ create or replace function hoard_campaign_rows(ids uuid[]) returns setof uuid la
 -- Departures, held seats and the purge (docs/design/m3-pages.md, sections 5.10 and 5.11, Appendix D).
 
 -- Records a departure whenever a member row goes by a leave or a removal, never in the cascade of an account's
--- or a campaign's deletion, and renews one already there under a new ID with its freed mark cleared, so a stale
+-- or a campaign's deletion. An account's deletion takes its memberships one campaign at a time before its own row
+-- (deleteAccount()), so it records one for each, which the account's cascade then deletes with it. It renews one
+-- already there under a new ID with its freed mark cleared, so a stale
 -- row never cuts a later departure's 30 days short (D-261202-40), as hoard_keep_a_dm() tells them apart and takes
 -- the campaign's lock before it reads (D-261202-25, OPUS-21). The app's
 -- role cannot write the table, so no departure can be planted early. It runs as the owner, so it refuses any table
@@ -2187,6 +2189,33 @@ create or replace function hoard_named_campaigns(account uuid) returns setof uui
            and (a.owner_id = account or a.created_by = account)
         order by 1 $$;
 
+-- An account's deletion, one campaign at a time (deleteAccount(), CSL-SOL-05): what the account's own delete would
+-- do in the scope's campaign, done there first, for the scope's account. Its only-me pages go, and it stops being
+-- named as a page's maker or trasher, a change's author or an image's maker, in the order the account's cascade
+-- takes them. The pool gives each query 30 seconds, and a campaign's history alone can name the account 131,072
+-- times, so each campaign is a query of its own and the account's delete is left with what is its own. It acts only
+-- for an account with no session and no membership in the campaign, which only its deletion leaves, after
+-- endSessions() and the membership's delete in the same transaction, so no signed-in member can take their name off
+-- history. It runs as the owner, since the app's role may not update history or an image, and refuses a preview and
+-- a missing scope. The deletion holds the campaign's lock already.
+create or replace function hoard_forget_account() returns void language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  a uuid := public.hoard_account_id();
+  c uuid := public.hoard_campaign_id();
+begin
+  if a is null or c is null or not public.hoard_no_preview()
+     or exists (select 1 from public.auth_sessions where user_id = a)
+     or exists (select 1 from public.campaign_members where campaign_id = c and account_id = a) then
+    raise exception 'hoard_forget_account() runs only in the account''s deletion' using errcode = 'insufficient_privilege';
+  end if;
+  delete from public.pages where campaign_id = c and owner_id = a;
+  update public.pages set created_by = null where campaign_id = c and created_by = a;
+  update public.pages set trashed_by = null where campaign_id = c and trashed_by = a;
+  update public.reveals set by_id = null where campaign_id = c and by_id = a;
+  update public.assets set created_by = null where campaign_id = c and created_by = a;
+end $$;
+
 -- The run that sets milestone 4c's labels on the links stored before them, once, keyed on a mark of its own
 -- (docs/design/m4-audiences.md, section 5.11 and Appendix K, D-261206-46, D-261206-48, M4-SEC-16), not on adding
 -- `label`, which milestone 4c's first commit added. A run interrupted rolls back with the rest of the file, so the
@@ -2318,7 +2347,7 @@ begin
                            'hoard_redeem_signup_invite(bytea, int)', 'hoard_invite_live(uuid)', 'hoard_signup_invite_preview(bytea)',
                            'hoard_prune_campaign_invites()', 'hoard_can_write()', 'hoard_page_cap_lock(uuid, uuid)',
                            'hoard_page_bytes(uuid)', 'hoard_free_seat(uuid)', 'hoard_held_seats()', 'hoard_purge_due()',
-                           'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_preview()', 'hoard_no_preview()', 'hoard_viewer_id()',
+                           'hoard_purge_campaign(uuid)', 'hoard_named_campaigns(uuid)', 'hoard_forget_account()', 'hoard_preview()', 'hoard_no_preview()', 'hoard_viewer_id()',
                            'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_history_trimmed()', 'hoard_image_in_budget(uuid, uuid)',
                            'hoard_lock_images(uuid[])', 'hoard_keep_image(uuid)', 'hoard_sweep_images(uuid)', 'hoard_files_gone(uuid)',
                            'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])',

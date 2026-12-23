@@ -7,12 +7,13 @@ import { SECRETS_PER_CAMPAIGN_MAX } from "#shared/editor/check.ts";
 import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { HttpError } from "../auth/http.ts";
+import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { runSchemaOn } from "../db.ts";
-import { freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { holdSecretsCap, insertSecrets } from "../pages/secrets.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -422,5 +423,150 @@ describe("a secret's row, which a leave writes again", () => {
     await owner.query("alter table page_secrets reset (toast_tuple_target), alter column readers set storage extended, alter column anchor set storage extended");
     await runSchemaOn(owner, TEST_APP_ROLE);
     assert.deepEqual(await storage(), expected);
+  });
+});
+
+describe("an account's deletion, one campaign at a time", () => {
+  const PASSWORD = "otter-lantern-maple-harbor-kettle";
+
+  /**
+   * A Player who can sign in, a member of `count` campaigns, each of its own DM, each with one secret shared with
+   * them, and in each the maker of a page of their own, of an image, and of a change of history, and the maker and
+   * trasher of a DM page.
+   */
+  async function playerOfEach(count: number): Promise<{ player: Who & { email: string }; campaigns: { id: string; secret: string }[] }> {
+    const email = `cap-${randomUUID().slice(0, 8)}@example.com`;
+    const id = await accountWithPassword(pool, new TestHasher(), { email, password: PASSWORD });
+    const signedIn = await app.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email, password: PASSWORD }) });
+    assert.equal(signedIn.statusCode, 200, signedIn.body);
+    const player = { id, email, cookie: signedIn.cookies.find((c) => c.name === "hoard")!.value, session: "" };
+    const campaigns: { id: string; secret: string }[] = [];
+    for (let i = 0; i < count; i++) {
+      const campaign = await campaignWith(await member(), 1);
+      await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, id]);
+      const { id: secret } = (await owner.query<{ id: string }>("update page_secrets set audience = 'chosen', readers = array[$2::uuid] where campaign_id = $1 returning id", [campaign, id])).rows[0]!;
+      await names(campaign, id);
+      campaigns.push({ id: campaign, secret });
+    }
+    return { player, campaigns: campaigns.sort((a, b) => a.id.localeCompare(b.id)) };
+  }
+
+  /** Makes `account` the maker of a page of its own, an image and a change of history, and the maker and trasher of the campaign's DM pages. */
+  async function names(campaign: string, account: string): Promise<void> {
+    await owner.query(
+      `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body)
+       values (gen_random_uuid(), $1, 'person', 'Mine', '{mine}', 'author', $2, $2, '{"type":"doc","content":[{"type":"paragraph"}]}')`,
+      [campaign, account],
+    );
+    await owner.query("update pages set created_by = $2, trashed_by = $2, trashed_at = now() where campaign_id = $1 and owner_id is null", [campaign, account]);
+    await owner.query(
+      `insert into reveals (campaign_id, page_id, id, item, from_audience, to_audience, by_id, seq)
+       select $1, id, gen_random_uuid(), 'page', 'dms', 'party', $2, 1 from pages where campaign_id = $1 and owner_id is null`,
+      [campaign, account],
+    );
+    await insertImage(owner, { campaign, createdBy: account });
+  }
+
+  /** The rows that still name `account` in any campaign, by kind. */
+  const NAMING = `select (select count(*) from campaign_members where account_id = $1)::int as members,
+                         (select count(*) from page_secrets where $1 = any(readers))::int as lists,
+                         (select count(*) from pages where owner_id = $1 or created_by = $1 or trashed_by = $1)::int as pages,
+                         (select count(*) from reveals where by_id = $1)::int as changes,
+                         (select count(*) from assets where created_by = $1)::int as images`;
+
+  function deleteOwn(who: { cookie: string }): Promise<LightMyRequestResponse> {
+    return app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${who.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+  }
+
+  const named = async (secret: string, account: string) => (await owner.query("select 1 from page_secrets where id = $1 and $2 = any(readers)", [secret, account])).rowCount === 1;
+  const membershipsOf = async (account: string) => (await owner.query("select 1 from campaign_members where account_id = $1", [account])).rowCount;
+
+  /** `fn` with a trigger of the owner's that `sql` defines on `table`, dropped after whatever `fn` does. */
+  async function withWatch<T>(name: string, sql: string, fn: () => Promise<T>): Promise<T> {
+    await owner.query(sql);
+    try {
+      return await fn();
+    } finally {
+      await owner.query(`drop function ${name}() cascade`);
+    }
+  }
+
+  test("Delete account takes the account out of each campaign in a query of its own, as the app's role in that campaign's scope, so nothing in any campaign names it when its row goes", async () => {
+    const { player, campaigns } = await playerOfEach(2);
+    // A campaign the account left, whose pages, history and images still name it.
+    const left = await campaignWith(await member(), 1);
+    await names(left, player.id);
+    assert.deepEqual((await owner.query(NAMING, [player.id])).rows, [{ members: 2, lists: 2, pages: 6, changes: 3, images: 3 }]);
+    await owner.query("create table deletion_seen (account uuid, naming jsonb)");
+    try {
+      const res = await withWatch(
+        "deletion_seen_now",
+        `create function deletion_seen_now() returns trigger language plpgsql security definer set search_path = public as $$
+         begin
+           insert into deletion_seen select old.id, to_jsonb(n) from (${NAMING.replaceAll("$1", "old.id")}) n;
+           return old;
+         end $$;
+         create trigger deletion_seen_now before delete on users for each row execute function deletion_seen_now();`,
+        () => deleteOwn(player),
+      );
+      assert.equal(res.statusCode, 204, res.body);
+      assert.deepEqual((await owner.query("select account, naming from deletion_seen")).rows, [{ account: player.id, naming: { members: 0, lists: 0, pages: 0, changes: 0, images: 0 } }]);
+    } finally {
+      await owner.query("drop table deletion_seen");
+    }
+    for (const c of campaigns) assert.equal(await named(c.secret, player.id), false);
+    assert.equal((await owner.query("select 1 from users where id = $1", [player.id])).rowCount, 0);
+    assert.equal((await owner.query("select 1 from page_owner_departures where account_id = $1", [player.id])).rowCount, 0, "each departure it recorded went with the account");
+  });
+
+  test("a failure in the second campaign undoes the first's, leaving the account whole, a member of both and in both lists", async () => {
+    const { player, campaigns } = await playerOfEach(2);
+    const second = campaigns[1]!.id;
+    const res = await withWatch(
+      "deletion_fails_late",
+      `create function deletion_fails_late() returns trigger language plpgsql as $$
+       begin
+         if old.campaign_id = '${second}' then raise exception 'the second campaign fails'; end if;
+         return null;
+       end $$;
+       create trigger deletion_fails_late after delete on campaign_members for each row execute function deletion_fails_late();`,
+      () => deleteOwn(player),
+    );
+    assert.equal(res.statusCode, 500, res.body);
+    assert.equal((await owner.query("select 1 from users where id = $1", [player.id])).rowCount, 1);
+    assert.equal(await membershipsOf(player.id), 2);
+    for (const c of campaigns) assert.equal(await named(c.secret, player.id), true, c.id);
+  });
+
+  test("hoard_forget_account() refuses an account with a session or a membership in the scope's campaign, and a missing scope, so no signed-in member takes their name off history", async () => {
+    const { player, campaigns } = await playerOfEach(1);
+    const campaign = campaigns[0]!.id;
+    const forget = (scope: { account: string; campaign?: string }, first?: string) =>
+      withScope(pool, scope, async (tx) => {
+        if (first) await tx.query(first, [scope.account]);
+        await tx.query("select hoard_forget_account()");
+      }).then(
+        () => "done",
+        (err: { code?: string }) => err.code,
+      );
+    assert.equal(await forget({ account: player.id, campaign }), "42501", "a member with a session");
+    assert.equal(await forget({ account: player.id, campaign }, "delete from auth_sessions where user_id = $1"), "42501", "a member with no session");
+    const left = await campaignWith(await member(), 1);
+    await names(left, player.id);
+    assert.equal(await forget({ account: player.id, campaign: left }), "42501", "a former member with a session");
+    assert.equal(await forget({ account: player.id }, "delete from auth_sessions where user_id = $1"), "42501", "no campaign in scope");
+    assert.equal(await forget({ account: player.id, campaign: left }, "delete from auth_sessions where user_id = $1"), "done", "as the deletion leaves it");
+    assert.equal((await owner.query(NAMING, [player.id])).rows[0]!.changes, 1, "every transaction above rolled back but the last, which cleared its campaign alone");
+  });
+
+  test("the admin command's deletion, as the owner with no scope, takes the same path and leaves no scope behind", async () => {
+    const { player, campaigns } = await playerOfEach(2);
+    const after = await withTx(owner, async (tx) => {
+      assert.equal(await deleteAccount(tx, player.id, { by: "owner", log: { info: () => undefined } }), true);
+      return (await tx.query<{ account: string | null; campaign: string | null }>("select nullif(current_setting('hoard.account_id', true), '') as account, nullif(current_setting('hoard.campaign_id', true), '') as campaign")).rows[0];
+    });
+    assert.deepEqual(after, { account: null, campaign: null });
+    assert.equal(await membershipsOf(player.id), 0);
+    for (const c of campaigns) assert.equal(await named(c.secret, player.id), false);
   });
 });

@@ -1050,9 +1050,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   page shared with chosen Players. One who rejoins, or becomes a Player
   again, starts in no list. A restore's deleting again of an account
   deleted after its backup takes the same path. A campaign holds at most
-  50,000 secrets, so at the most a campaign holds the transaction ends
-  well inside the database pool's 30 seconds, and one that fails anyway is
-  undone whole and answers an error, never a leave that half happened
+  50,000 secrets, so at the default page cap a leave, a removal or a role
+  change ends well inside the 30 seconds the database pool gives a query,
+  and an account's deletion takes its campaigns one query at a time
+  ([operations.md](operations.md) says where a higher page cap takes a
+  leave past them). finish-restore's deletions, which take every account
+  deleted since the backup in one query, have the schema run's 10
+  minutes, since no server runs then. One that fails anyway is undone
+  whole and answers an error, never a leave that half happened
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/history.itest.ts),
   [the cap's tests](../server/http/secretCap.itest.ts),
