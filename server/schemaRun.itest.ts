@@ -336,7 +336,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
     });
   });
 
-  test("a database an older or newer file ran, one restored from a backup before the record, and one the file ran on by hand each run the file again", { timeout: 120_000 }, async () => {
+  test("a database an older or newer file ran, one restored from a backup before the record, one missing a table the state reads, and one the file ran on by hand each run the file again", { timeout: 120_000 }, async () => {
     await withDatabase(async (pool) => {
       const ran = async (what: string, change: () => Promise<unknown>) => {
         const before = await lastRun(pool);
@@ -352,6 +352,8 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
       await ran("a record of the same file with another state", () => pool.query("update schema_last_run set state = 'another state'"));
       await ran("no record table, as before the record", () => pool.query("drop table schema_last_run"));
       await ran("no state function", () => pool.query("drop function hoard_schema_state(text)"));
+      // The state function names server_facts only in its text, so it outlives the table and fails when called.
+      await ran("no server_facts, which the state reads", () => pool.query("drop table server_facts"));
       // The whole file by hand, as psql runs it, sets no key and leaves no record.
       await ran("the file run by hand", async () => {
         const client = await pool.connect();

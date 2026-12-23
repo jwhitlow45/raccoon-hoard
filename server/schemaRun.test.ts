@@ -83,6 +83,29 @@ describe("the start's check", () => {
     }
   });
 
+  test("finds a database missing something the state reads stale, a table, a function or a column, and lets the lock go, but passes any other failure on", async () => {
+    for (const [code, current] of [
+      ["42P01", false],
+      ["42883", false],
+      ["42703", false],
+      ["42501", null],
+      ["57014", null],
+    ] as const) {
+      const { client, asked } = ownerClient([{ free: true }], [{ present: true }]);
+      const query = (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query;
+      Object.assign(client, {
+        query: async (...args: unknown[]) => {
+          if (typeof args[0] === "string" && args[0].includes("hoard_schema_state($2)")) throw Object.assign(new Error("failed"), { code });
+          return query(...args);
+        },
+      });
+      const checked = schemaRunCurrent(client, "k", "hoard_app");
+      if (current === null) await assert.rejects(checked, { code }, code);
+      else assert.equal(await checked, current, code);
+      assert.deepEqual(asked.at(-1), [UNLOCK], code);
+    }
+  });
+
   test("lets the lock go when the check fails, and passes the failure on", async () => {
     const { client, asked } = ownerClient([{ free: true }]);
     const query = (client as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query;

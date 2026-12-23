@@ -44,12 +44,14 @@ export function schemaRunText(key: string, sql: string): string {
 /** The lock db/schema.sql's first statement takes, which a run holds until it commits. */
 const RUN_LOCK = "hashtext('raccoon-hoard schema')";
 
+/** SQLSTATEs of a table, a function or a column that is not there: undefined_table, undefined_function, undefined_column. */
+const MISSING = new Set(["42P01", "42883", "42703"]);
+
 /**
  * True when the last whole run recorded this key and the catalog is still as
  * that run left it. Reads only the record, server_facts, server_settings
- * and the catalog.
- * The record and the state are read in one statement, so they come from one
- * snapshot.
+ * and the catalog. The record and the state are read in one statement, so
+ * they come from one snapshot.
  *
  * A run that has yet to commit holds the run's lock, and a check beside it
  * would read the record and the catalog from before it, then skip while that
@@ -71,6 +73,12 @@ export async function schemaRunCurrent(owner: pg.ClientBase, key: string, appRol
       [key, appRole],
     );
     return rows[0]?.current === true;
+  } catch (err) {
+    // Something the check reads is gone, such as server_facts dropped by hand, which the state function names only in
+    // its text. The run puts it back.
+    const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+    if (typeof code === "string" && MISSING.has(code)) return false;
+    throw err;
   } finally {
     // A session's advisory lock outlives its transactions, so it is let go here, or every later run would wait on it.
     await owner.query(`select pg_advisory_unlock_shared(${RUN_LOCK})`);
