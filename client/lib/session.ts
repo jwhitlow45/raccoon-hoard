@@ -235,11 +235,20 @@ export function onSignInMoved(listener: () => void): () => void {
   return () => movedListeners.delete(listener);
 }
 
+const elsewhereListeners = new Set<() => void>();
+
+/** Calls `listener` each time another tab signed this device out or deleted its account, whether or not this tab showed one, just before this tab shows it. Answers how to stop. */
+export function onSignedOutElsewhere(listener: () => void): () => void {
+  elsewhereListeners.add(listener);
+  return () => elsewhereListeners.delete(listener);
+}
+
 let watching = false;
 
 /**
  * This tab follows the device's sign-in: once another tab signed out or
- * deleted the account, this one shows itself signed out, and once another
+ * deleted the account, this one shows itself signed out, and whether or
+ * not it showed an account it tells `onSignedOutElsewhere()`. Once another
  * tab's sign-in replaced the epoch, the sign-in this tab began under ends,
  * so nothing it queued is sent and its page screens stop (D-261202-34).
  * Its editors have stopped first, as they hear of it too.
@@ -248,7 +257,12 @@ function watchEpoch(): void {
   if (watching) return;
   watching = true;
   device().epochs.onLost(({ why, local }) => {
-    if (local || state.status !== "ready" || state.account === null) return;
+    if (local) return;
+    if (why === "gone") {
+      for (const listener of [...elsewhereListeners]) listener();
+    }
+    // A tab that shows no account has no sign-in to end, and what its page asked goes on, such as Join's check of an invite.
+    if (state.status !== "ready" || state.account === null) return;
     if (why === "gone") {
       signedOut(generation);
       return;

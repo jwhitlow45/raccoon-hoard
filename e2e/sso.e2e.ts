@@ -481,6 +481,51 @@ served("with passwords on", {}, () => {
     }
   });
 
+  test("a sign-out in another tab ends this one's question and its way to the provider, and says that the provider may still know the person", async () => {
+    const account = await signedUpAccount(server);
+    await linked(account.email, person());
+    const who = person();
+    await on(PHONE, (await makeInvite(server)).slice(server.origin.length), undefined, async (asking, context) => {
+      await button(asking, "Sign in with Example ID").tap();
+      await atProvider(asking);
+      await said(asking, `No account here is linked to ${who.label}.`);
+
+      const leaving = await context.newPage();
+      await leaving.goto(`${server.origin}/signin`);
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await leaving.route("**/api/sso/start", async (route) => {
+        await held;
+        await route.continue();
+      });
+      const provided = button(leaving, "Sign in with Example ID");
+      await provided.tap();
+      await leaving.locator('button[aria-busy="true"]').waitFor();
+
+      const other = await context.newPage();
+      await other.goto(`${server.origin}/signin`);
+      await other.getByLabel("Email").fill(account.email);
+      await other.getByLabel("Password").fill(account.password);
+      await button(other, "Sign in").tap();
+      await button(other, /^Account: /).tap();
+      await button(other, "Sign out").tap();
+      await other.waitForURL(`${server.origin}/signin`);
+
+      await said(asking, EXPIRED);
+      assert.equal(await asking.getByText(who.label).count(), 0);
+      await said(leaving, "You may still be signed in to Example ID.");
+      assert.equal(await leaving.locator('button[aria-busy="true"]').count(), 0, "its button is free again");
+      const started = leaving.waitForResponse("**/api/sso/start");
+      answer();
+      await started;
+      await leaving.waitForTimeout(300);
+      assert.equal(leaving.url(), `${server.origin}/signin`, "the start that answers late takes nobody anywhere");
+      await provided.tap();
+      await atProvider(leaving);
+      await said(leaving, `No account here is linked to ${who.label}.`);
+    });
+  });
+
   test("an older tab's question answers nothing once another tab began a trip", async () => {
     const invite = (await makeInvite(server)).slice(server.origin.length);
     const who = person();

@@ -289,6 +289,50 @@ test("a sign-out sends one request, whose own answer says whether the provider m
   assert.equal(maybeAtProvider(), true);
 });
 
+test("a sign-out in another tab, whether or not this one shows an account, and one whose answer was lost may leave the person at the provider", async () => {
+  let loads = 0;
+  /** The mark of a page that has just loaded. */
+  const fresh = async () => (await import(`./signOut.ts?load=${++loads}`)) as { maybeAtProvider: () => boolean; signOutDevice: () => Promise<void> };
+  const { store, epochs } = device();
+  let stored: string | null = null;
+  let ended = "end 0";
+  store.epochRaw = () => stored;
+  store.endedRaw = () => ended;
+  try {
+    for (const account of [BREE, null]) {
+      epochs.heard();
+      await ready(account);
+      const page = await fresh();
+      stored = JSON.stringify({ account: BREE.id, session: "11111111-1111-4111-8111-111111111111", mark: "m1" });
+      epochs.heard();
+      const since = sessionGeneration();
+      assert.equal(page.maybeAtProvider(), false, "a sign-in there says nothing");
+      [stored, ended] = [null, `end ${loads}`];
+      epochs.heard();
+      const now = snapshot();
+      // With no account there is no sign-in to end, so what the page asked goes on, such as Join's check of an invite.
+      const moved = since + Number(account !== null);
+      assert.deepEqual([page.maybeAtProvider(), now.status === "ready" && now.account, sessionGeneration()], [true, null, moved]);
+      // Said twice, by the channel and by storage, it is one sign-out.
+      epochs.heard();
+      assert.equal(sessionGeneration(), moved);
+    }
+  } finally {
+    delete (store as { epochRaw?: unknown }).epochRaw;
+    delete (store as { endedRaw?: unknown }).endedRaw;
+    epochs.heard();
+  }
+
+  await ready(BREE);
+  const page = await fresh();
+  globalThis.fetch = (() => Promise.reject(new TypeError("the answer was lost"))) as typeof fetch;
+  await assert.rejects(page.signOutDevice(), { code: "network" });
+  // The next finds no session, and has nothing to tell of.
+  globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
+  await page.signOutDevice();
+  assert.equal(page.maybeAtProvider(), true);
+});
+
 test("a tab signed in with no epoch of its own follows the stored one it last read: the same account's new session is no takeover, another account's is, and none stored signs it out (M4-HELD-CROSS-TAB, OPUS-1, OPUS-3)", async () => {
   // Outside a browser the tab adopts no epoch, as one whose binding failed. The epoch other tabs store is read through a stand-in.
   await ready(BREE);

@@ -4,6 +4,7 @@ import fc from "fast-check";
 import type { Account, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
 import type { InvitePreview } from "#shared/campaigns.ts";
 import type { ApiError } from "./api.ts";
+import { device } from "./device.ts";
 import { heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
 import { captureLinkFragment, forgetLinkSecret, linkSecret } from "./linkFragment.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
@@ -289,6 +290,44 @@ test("a press after its load was stopped begins a new trip, once the old load is
   const view = asked.ssoView();
   assert.ok(view.status === "failed" && (view.error as ApiError).code === "sso_expired");
   assert.deepEqual([stopped, asked.leftForProvider()], [1, false]);
+});
+
+test("a question ends with a sign-out in another tab, heard or not, and leaves its invite and its way", async () => {
+  const { store: kept, epochs } = device();
+  let ended: string | null = "before";
+  kept.endedRaw = () => ended;
+  const epoch = JSON.stringify({ account: BREE.id, session: "11111111-1111-4111-8111-111111111111", mark: "m1" });
+  let stored: string | null = null;
+  kept.epochRaw = () => stored;
+  try {
+    for (const heard of [true, false]) {
+      epochs.heard();
+      await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/campaigns");
+      let trips = await back(row!.state);
+      await trips.finishTrip();
+      assert.equal(trips.ssoView().status, "asking");
+      // Another tab signs in, which this one hears and which ends nothing here, then out.
+      stored = epoch;
+      epochs.heard();
+      assert.equal(trips.ssoView().status, "asking");
+      [stored, ended] = [null, `after ${heard}`];
+      row = null;
+      if (heard) {
+        epochs.heard();
+        assert.deepEqual([trips.ssoView().status, store.size, linkSecret()?.token], ["none", 0, TOKEN]);
+      } else {
+        // The phone had dropped the tab, and loads it anew.
+        trips = await load("/sso");
+        const view = trips.ssoView();
+        assert.ok(view.status === "failed" && view.email === null && (view.error as ApiError).code === "sso_expired");
+        assert.deepEqual([view.trip.from, view.trip.next, linkSecret()?.token, store.size], ["/signup", "/campaigns", TOKEN, 0]);
+      }
+    }
+  } finally {
+    delete (kept as { epochRaw?: unknown }).epochRaw;
+    delete (kept as { endedRaw?: unknown }).endedRaw;
+    epochs.heard();
+  }
 });
 
 test("Cancel works while the browser is on its way to the provider, and stops it", async () => {

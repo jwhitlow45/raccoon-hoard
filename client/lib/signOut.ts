@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
-import { signOut } from "./api.ts";
+import { ApiError, signOut } from "./api.ts";
 import { device } from "./device.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
-import { adoptAgain, sessionGeneration, signedOut } from "./session.ts";
+import { adoptAgain, onSignedOutElsewhere, sessionGeneration, signedOut } from "./session.ts";
 import { clearSignInHint, leaveSignInHint } from "./signInHint.ts";
 
 /*
@@ -28,7 +28,7 @@ export async function signOutDevice(beforeShown?: () => void): Promise<void> {
   const since = sessionGeneration();
   await device().epochs.retire();
   try {
-    if (await signOut()) stillThere();
+    await endSession();
   } catch (err) {
     void adoptAgain(since);
     throw err;
@@ -39,12 +39,14 @@ export async function signOutDevice(beforeShown?: () => void): Promise<void> {
 }
 
 /**
- * Whether a sign-out in this tab was of an account linked at the sign-in
- * provider. Hoard's sign-out leaves the provider's own session as it is,
- * so whoever presses its button next may come in as the last person, and
- * the words stand above the button wherever it shows (SsoButton.tsx,
- * docs/design/sso.md, section 9). They stay until the page loads anew:
- * nothing here can tell when that session ends.
+ * Whether a sign-out on this device, since the page loaded, may have been
+ * of an account linked at the sign-in provider: this tab's own says so,
+ * and another tab's, or one whose answer was lost, may have been. Hoard's
+ * sign-out leaves the provider's own session as it is, so whoever presses
+ * its button next may come in as the last person, and the words stand
+ * above the button wherever it shows (SsoButton.tsx, docs/design/sso.md,
+ * section 9). They stay until the page loads anew: nothing here can tell
+ * when that session ends.
  */
 let atProvider = false;
 const listeners = new Set<() => void>();
@@ -52,6 +54,18 @@ const listeners = new Set<() => void>();
 function stillThere(): void {
   atProvider = true;
   for (const listener of listeners) listener();
+}
+
+onSignedOutElsewhere(stillThere);
+
+/** The sign-out's one request. When no answer came the session may be over all the same, and the next request finds none to tell of. */
+async function endSession(): Promise<void> {
+  try {
+    if (await signOut()) stillThere();
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "network") stillThere();
+    throw err;
+  }
 }
 
 export function maybeAtProvider(): boolean {
@@ -92,7 +106,7 @@ export async function signOutRotated(): Promise<void> {
   const held = device().store.heldCopies() > 0;
   if (held) leaveSignInHint({ email: "", notice: PAGE_WORDS.copiesDeletedAtSignOut });
   try {
-    if (await signOut()) stillThere();
+    await endSession();
   } catch (err) {
     if (held) clearSignInHint();
     throw err;

@@ -638,8 +638,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/auth/sessions.itest.ts)). It also ends a trip to the
   sign-in provider that the browser is on, as deleting the account does,
   since its return in another tab would sign the last person in again
-  ([tests](../server/http/sso.itest.ts)), and the tab forgets the trip
-  and the address its question named
+  ([tests](../server/http/sso.itest.ts)), and every open tab forgets
+  the trip and the address its question named, as one that loads again
+  after the sign-out does
   ([ssoTrip.ts](../client/lib/ssoTrip.ts),
   [tests](../client/lib/ssoTrip.test.ts)).
 - Every `/api/` answer, a refusal included, is `Cache-Control: no-store`,

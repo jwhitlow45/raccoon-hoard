@@ -3,11 +3,12 @@ import { SSO_RETURNED, type SensitiveChange, type SsoFinished, type SsoFinishInp
 import type { InvitePreview } from "#shared/campaigns.ts";
 import { safeNext } from "#shared/safeNext.ts";
 import { answerSso, ApiError, finishSso, startSso } from "./api.ts";
+import { device } from "./device.ts";
 import { dropHeldInvite, heldInvite, holdCode, inviteFields, rememberPreview } from "./heldInvite.ts";
 import { forgetLinkSecret, linkSecret, restoreLink } from "./linkFragment.ts";
 import { navigate } from "./navigation.ts";
 import { outcomeReplacesControl } from "./outcomeFocus.ts";
-import { accountId, onNewSignIn, signedIn, signInTicket } from "./session.ts";
+import { accountId, onNewSignIn, onSignedOutElsewhere, signedIn, signInTicket } from "./session.ts";
 
 /**
  * A trip to the sign-in provider, as this tab makes it
@@ -41,8 +42,8 @@ type Trip = {
   invite: KeptInvite | null;
   /** Whom **Use another account** was pressed for, to say so when the provider names them again. */
   not: { label: string; email: string | null } | null;
-  /** The question that waits, with the account a link's asks about. */
-  question: { asks: Question; account: string | null } | null;
+  /** The question that waits, with the account a link's asks about, and the device's mark of its last sign-out as it was asked (deviceStore.ts). */
+  question: { asks: Question; account: string | null; ended: string | null } | null;
 };
 
 export type SsoView =
@@ -178,11 +179,12 @@ export function openTrip(loc: Address, replace: (url: string) => void): void {
     // The press that began the trip was on a page the browser left, so what the trip ends in takes the focus here.
     outcomeReplacesControl();
     show({ status: "returned", returned, trip: own ?? { ...UNKNOWN, at: Date.now() } });
-  } else if (trip?.question) {
+  } else if (trip?.question && trip.question.ended === device().store.endedRaw()) {
     if (!here) return;
     giveBack(trip.invite);
     show({ status: "asking", asks: trip.question.asks, trip });
   } else if (trip !== null) {
+    // A question that a sign-out in another tab ended, while this one was not loaded, goes too, since it can name whoever signed out.
     forget();
     giveBack(trip.invite);
     if (here) show({ status: "failed", error: new ApiError(400, "sso_expired", null), email: null, resend: null, trip });
@@ -258,17 +260,19 @@ export function leaveAccountNotice(next: AccountNotice): void {
 }
 
 /**
- * Whoever signs in or out in this tab may be somebody else, so a trip from
- * before it is over here, with the address its failure can name and the
- * question that waited. The server ends the browser's trip at a sign-out
- * itself.
+ * Whoever signs in here, or out in this tab or another, may be somebody
+ * else, so a trip from before it is over here, with the address its
+ * failure can name and the question that waited. The server ends the
+ * browser's trip at a sign-out itself.
  */
-onNewSignIn(() => {
+function tripOver(): void {
   stay();
   forget();
   clearAccountNotice();
   show({ status: "none" });
-});
+}
+onNewSignIn(tripOver);
+onSignedOutElsewhere(tripOver);
 
 /** The person left `/sso`. A trip that failed is over then, so Back never shows its words again, which can name an address. */
 export function pageLeft(): void {
@@ -329,7 +333,7 @@ export async function finishTrip(): Promise<void> {
   } else {
     const again = trip.not !== null && trip.not.label === finished.label && trip.not.email === finished.email;
     const asks: Question = { ...finished, state: returned.state ?? "", again };
-    const asking = { ...trip, question: { asks, account: finished.kind === "ask_link" ? accountId() : null } };
+    const asking = { ...trip, question: { asks, account: finished.kind === "ask_link" ? accountId() : null, ended: device().store.endedRaw() } };
     keep(asking);
     show({ status: "asking", asks, trip: asking });
   }
