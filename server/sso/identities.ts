@@ -1,4 +1,4 @@
-import { DisplayName, hasVisibleCharacter, normalizeEmail } from "#shared/accounts.ts";
+import { DisplayName, EMAIL_MAX, hasVisibleCharacter, normalizeEmail } from "#shared/accounts.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
 import type { Profile } from "./oidc.ts";
@@ -42,8 +42,9 @@ export async function unlink(tx: Queryable, accountId: string): Promise<boolean>
 
 /**
  * How many accounts have no way in: no link at this provider, and no
- * password or none that counts. Only a reset link of the owner's opens one
- * (docs/design/sso.md, section 3.4).
+ * password or none that counts. Only a reset link opens one: the owner's,
+ * or one from **Forgot password** while passwords are on and the server
+ * sends mail (docs/design/sso.md, sections 3.2 and 3.4).
  */
 export async function lockedOutAccounts(q: Queryable, { sso, passwordLogin }: Pick<Config, "sso" | "passwordLogin">): Promise<number> {
   const { rows } = await q.query<{ n: number }>(
@@ -71,10 +72,10 @@ export function labelOf(profile: Profile, subject: string): string {
   return "?";
 }
 
-/** The address the provider gives, verified or not, for its person alone to read beside the label before they link it. */
+/** The address the provider gives, verified or not, for its person alone to read beside the label before they link it. Whole or not at all, since a cut one names another domain. */
 export function shownAddress(profile: Profile): string | null {
-  const address = [...(profile.email ?? "").replace(UNSEEN, "").trim()].slice(0, LABEL_MAX).join("");
-  return hasVisibleCharacter(address) ? address : null;
+  const address = (profile.email ?? "").replace(UNSEEN, "").trim();
+  return hasVisibleCharacter(address) && address.length <= EMAIL_MAX ? address : null;
 }
 
 /** The address a new account gets: the provider's, when it calls it verified and it is one Hoard takes. */

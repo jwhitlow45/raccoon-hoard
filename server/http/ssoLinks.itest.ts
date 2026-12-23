@@ -117,6 +117,12 @@ describe("linking", () => {
     assert.equal((await question(browser)).ask.email, null);
     bench.someoneNew({ email: "bree\u202e@example.com" });
     assert.equal((await question(browser)).ask.email, "bree@example.com", "without characters that turn the text around them");
+    const longest = `${"b".repeat(64)}@${"c".repeat(63)}.${"d".repeat(63)}.${"e".repeat(57)}.org`;
+    assert.equal(longest.length, 254);
+    bench.someoneNew({ email: longest });
+    assert.equal((await question(browser)).ask.email, longest, "whole, as long as an address may be");
+    bench.someoneNew({ email: `b${longest}` });
+    assert.equal((await question(browser)).ask.email, null, "and none cut short");
   });
 
   test("starts only with a session and its account's password, which counts as any other try of it", async () => {
