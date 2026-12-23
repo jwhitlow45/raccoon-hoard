@@ -17,9 +17,10 @@ import type pg from "pg";
  * leaves the record of the last whole run, whose catalog its rollback put
  * back. A newer or older file, another app role, a database restored from
  * an older backup and anything changed by hand since, a policy, a grant, a
- * column's compression, a setting stored on the app's role or a flag in
- * server_facts, each run the file again. Two starts at once may both find no match and both run it,
- * one after the other behind the run's lock, as before.
+ * column's compression or storage, a setting stored on the app's role or a
+ * flag in server_facts, each run the file again. Two starts at once may
+ * both find no match and both run it, one after the other behind the run's
+ * lock, as before.
  */
 
 /** The key of a run: the app role's name, which the file's grants and checks name, and the file. */

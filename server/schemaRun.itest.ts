@@ -200,6 +200,17 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
     });
   });
 
+  test("a column's storage or compression changed by hand is a change the check sees, so a schema that sets one puts it back at the next start", async () => {
+    await withDatabase(async (pool) => {
+      for (const change of ["alter table pages alter column body set storage external", "alter table pages alter column body set compression pglz"]) {
+        assert.ok(await current(pool), `before: ${change}`);
+        await pool.query(change);
+        assert.equal(await current(pool), false, change);
+        await runSchemaOn(pool, TEST_APP_ROLE);
+      }
+    });
+  });
+
   test("a database an older or newer file ran, one restored from a backup before the record, and one the file ran on by hand each run the file again", { timeout: 120_000 }, async () => {
     await withDatabase(async (pool) => {
       const ran = async (what: string, change: () => Promise<unknown>) => {

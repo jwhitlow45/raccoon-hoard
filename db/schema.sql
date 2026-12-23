@@ -2046,9 +2046,9 @@ end $$;
 -- may not change an account's ID, so no decoy can take a renamed row's ID and its record (CSL-SOL-12). A transaction
 -- that makes its constraints immediate passes the check once the account is deleted, its cascade and its record with
 -- it, and a row it puts back under that ID afterwards brings back none of what the deletion took, as two transactions
--- could do anyway (CSL-SOL-13). It reads both tables at the commit, since the trigger is deferred there. It runs as the owner, so it refuses any table but users,
--- and the app's role may not execute it. Made once, as account_gone is: dropping it would lock users whole at every
--- run.
+-- could do anyway (CSL-SOL-13). It reads both tables at the commit, since the trigger is deferred there. It runs as
+-- the owner, so it refuses any table but users, and the app's role may not execute it. Made once, as account_gone
+-- is: dropping it would lock users whole at every run.
 create or replace function hoard_deleting_unkept() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -2460,8 +2460,9 @@ create or replace function hoard_schema_state(app_role text) returns text langua
                               c.relrowsecurity, c.relforcerowsecurity, c.relacl, c.reloptions), E'\n'
                        order by c.oid::regclass::text collate "C")
        from pg_class c where c.relnamespace = 'public'::regnamespace),
-    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L', a.attrelid::regclass, a.attname, format_type(a.atttypid, a.atttypmod),
-                              a.attnotnull, a.attidentity, a.attgenerated, a.attcollation, a.attcompression, a.attacl, d.adbin), E'\n'
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L', a.attrelid::regclass, a.attname, format_type(a.atttypid, a.atttypmod),
+                              a.attnotnull, a.attidentity, a.attgenerated, a.attcollation, a.attcompression, a.attstorage, a.attacl,
+                              d.adbin), E'\n'
                        order by a.attrelid::regclass::text collate "C", a.attname collate "C")
        from pg_attribute a join pg_class c on c.oid = a.attrelid
             left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
