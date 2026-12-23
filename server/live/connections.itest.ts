@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
+import { pbkdf2, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import WebSocket from "ws";
 import { buildApp } from "../app.ts";
+import { imagePath, type ReadableImage } from "../images/paths.ts";
+import { sendImage } from "../images/serve.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSocket } from "../fixtures/live.ts";
 import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
@@ -22,8 +28,10 @@ import { liveOf } from "./socket.ts";
  * and with every address holding one the new connection is refused until
  * the oldest request is past the patience. Existing WebSockets stay
  * untouched, an answer under its speed floor closes, a request sent before
- * the previous answer never runs, and answers waiting on slow readers past
- * the cap close the connection holding the most. The app's caps and times
+ * the previous answer waits for it and a second one never runs, an image's
+ * next request sent the moment its last byte arrives runs, and answers
+ * waiting on slow readers past the cap close the connection holding the
+ * most. The app's caps and times
  * here are small, so a few connections fill them. The rule's every case
  * is in connections.test.ts.
  */
@@ -36,6 +44,11 @@ const PATIENCE_MS = 1_500;
 // Long enough that the slow readers below, paused for a moment, are judged by the answers' cap alone.
 const SPEED_WINDOW_MS = 3_000;
 let counted = 0;
+let imageDir: string;
+/** Two images as a read under I would give them, one of 200 KiB and one empty, for the image route below. */
+const IMAGE = { campaignId: randomUUID(), id: randomUUID(), pipeline: 1, phone: false } as unknown as ReadableImage;
+const EMPTY = { campaignId: randomUUID(), id: randomUUID(), pipeline: 1, phone: false } as unknown as ReadableImage;
+const IMAGE_BYTES = 200 * 1024;
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
@@ -58,6 +71,18 @@ before(async () => {
     for (let i = 0; i < BIG / 65_536; i++) yield Buffer.alloc(65_536, 0x61);
   })())));
   app.post("/api/test-upload", async () => ({ ok: true }));
+  imageDir = mkdtempSync(join(tmpdir(), "hoard-connections-"));
+  for (const [image, bytes] of [[IMAGE, IMAGE_BYTES], [EMPTY, 0]] as const) {
+    const path = imagePath(imageDir, image, "full");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, Buffer.alloc(bytes, 0x61));
+  }
+  // The image route's own sending, from the file, as an image read answers.
+  app.get("/api/test-image/:which", async (req, reply) => sendImage(reply, imageDir, (req.params as { which: string }).which === "empty" ? EMPTY : IMAGE, "full", { previewed: false, head: false }));
+  app.post("/api/test-save", async () => {
+    counted++;
+    return { saved: true };
+  });
   app.get("/api/test-count", async () => {
     counted++;
     return { ok: true };
@@ -71,6 +96,7 @@ before(async () => {
 });
 
 after(async () => {
+  if (imageDir) rmSync(imageDir, { recursive: true, force: true });
   await app?.close();
   await pool?.end();
   await owner?.end();
@@ -140,6 +166,40 @@ async function healthz(address: string): Promise<number> {
   const answer = await status;
   c.socket.destroy();
   return answer;
+}
+
+/**
+ * The answers on a connection, one at a time, each whole as soon as its
+ * last byte by `content-length` arrives, so the next request can go at that
+ * very moment, as a browser's does.
+ */
+function reader(socket: net.Socket): { next(): Promise<{ status: number; body: Buffer }> } {
+  let buffered = Buffer.alloc(0);
+  let waiting: (() => void) | null = null;
+  socket.on("data", (b: Buffer) => {
+    buffered = Buffer.concat([buffered, b]);
+    waiting?.();
+  });
+  socket.once("close", () => waiting?.());
+  return {
+    async next() {
+      for (;;) {
+        const end = buffered.indexOf("\r\n\r\n");
+        if (end >= 0) {
+          const head = buffered.subarray(0, end).toString("latin1");
+          const length = Number(/content-length: (\d+)/i.exec(head)?.[1] ?? "0");
+          if (buffered.length >= end + 4 + length) {
+            const body = buffered.subarray(end + 4, end + 4 + length);
+            buffered = buffered.subarray(end + 4 + length);
+            return { status: Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1]), body };
+          }
+        }
+        if (socket.destroyed) throw new Error("the server closed the connection before the answer was whole");
+        await new Promise<void>((resolve) => (waiting = resolve));
+        waiting = null;
+      }
+    },
+  };
 }
 
 /** A moment for the server to read what was sent. */
@@ -273,16 +333,57 @@ describe("an answer's speed", () => {
 });
 
 describe("one request at a time on a connection", () => {
-  test("a second request sent before the first one's answer never runs, and the connection closes once the first answer is out", async () => {
+  test("a request sent before the first one's answer waits for it and runs, a third never does, and the connection closes once the second answer is out", async () => {
     await until("the class holds nothing", () => liveOf(app).connections.size === 0);
     const before = counted;
-    const c = await connect();
+    const two = await connect();
     let seen = "";
-    c.socket.on("data", (b: Buffer) => (seen += b.toString("latin1")));
-    c.socket.write(`GET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\nGET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
-    await c.closed;
-    assert.equal(counted - before, 1, "one handler ran");
-    assert.equal(seen.match(/HTTP\/1\.1 200/g)?.length, 1, "one answer");
+    two.socket.on("data", (b: Buffer) => (seen += b.toString("latin1")));
+    two.socket.write(`GET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\nGET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+    await until("both answers", () => seen.match(/HTTP\/1\.1 200/g)?.length === 2);
+    await settled();
+    assert.equal(counted - before, 2, "both handlers ran, one after the other");
+    assert.equal(two.isClosed(), false, "and the connection stays");
+    two.socket.destroy();
+
+    const three = await connect();
+    seen = "";
+    three.socket.on("data", (b: Buffer) => (seen += b.toString("latin1")));
+    three.socket.write(`GET /api/test-count HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`.repeat(3));
+    await three.closed;
+    assert.equal(counted - before, 4, "the third handler never ran");
+    assert.equal(seen.match(/HTTP\/1\.1 200/g)?.length, 2, "two answers");
+  });
+
+  test("an image's next request sent the moment its last byte arrives runs, with the thread pool busy, and so does a save after it", async () => {
+    await until("the class holds nothing", () => liveOf(app).connections.size === 0);
+    // Four long hashes at a time hold every thread of libuv's pool, which reads the image files.
+    let busy = true;
+    const hashes: Array<Promise<void>> = [];
+    const hash = (): Promise<void> => new Promise<void>((resolve) => pbkdf2("x", "y", 400_000, 32, "sha256", () => resolve())).then(() => (busy ? hash() : undefined));
+    for (let i = 0; i < 4; i++) hashes.push(hash());
+    try {
+      const c = await connect();
+      const answers = reader(c.socket);
+      for (let i = 0; i < 12; i++) {
+        const which = i % 4 === 3 ? "empty" : "full";
+        c.socket.write(`GET /api/test-image/${which} HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n`);
+        const answer = await answers.next();
+        assert.equal(answer.status, 200, `image ${i}`);
+        assert.equal(answer.body.length, which === "empty" ? 0 : IMAGE_BYTES);
+      }
+      const before = counted;
+      c.socket.write(`POST /api/test-save HTTP/1.1\r\nhost: 127.0.0.1\r\nsec-fetch-site: same-origin\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}`);
+      const saved = await answers.next();
+      assert.equal(saved.status, 200);
+      assert.deepEqual(JSON.parse(saved.body.toString()), { saved: true });
+      assert.equal(counted - before, 1);
+      assert.equal(c.isClosed(), false);
+      c.socket.destroy();
+    } finally {
+      busy = false;
+      await Promise.all(hashes);
+    }
   });
 
   test("a request whose connection is already gone never runs, nor one read with it", async () => {

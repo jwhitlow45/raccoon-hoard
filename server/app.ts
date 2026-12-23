@@ -236,10 +236,12 @@ export async function buildApp({
   const connections = new HttpConnections({ ...connectionCaps, addressOf: (req) => clientIp(req, trustCf), log: app.log });
   connections.attach(app.server);
   // The first hook: a request sent before its connection's previous answer
-  // was out, or whose connection is already gone, reaches no route and no
-  // other hook (D-261223-106). Its connection closes once the answer in
-  // flight is out, or is closed already.
+  // was out waits here until it is. A second such request, or one whose
+  // connection is gone, reaches no route and no other hook (D-261223-106,
+  // D-261223-120). Its connection closes once the waiting request's answer
+  // is out, or is closed already.
   app.addHook("onRequest", async (req, reply) => {
+    await connections.turn(req.raw);
     if (connections.drops(req.raw)) reply.hijack();
   });
   app.addHook("onSend", async (_req, reply, payload) => {

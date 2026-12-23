@@ -10,7 +10,7 @@ import { HttpConnections } from "./connections.ts";
  * connections with a clock the test moves: the attacks a review measured,
  * each from addresses that hold every slot, and what a new connection
  * closes or is refused. Then an answer's speed floor, the backstop on an
- * upgrade that never becomes a socket, and a request sent before the
+ * upgrade that never becomes a socket, and requests sent before the
  * previous one's answer.
  */
 
@@ -303,12 +303,54 @@ describe("an upgrade that never becomes a socket", () => {
 });
 
 describe("one request at a time on a connection", () => {
-  test("a request sent before the previous one's answer is dropped, and the connection closes once that answer is out", async () => {
+  test("a request sent before the previous one's answer waits for it and then runs, and the connection stays", async () => {
+    const c = connect();
+    const first = c.ask("203.0.113.1");
+    assert.equal(http.turn(first.req), undefined);
+    const second = c.ask("203.0.113.1");
+    let started = false;
+    void http.turn(second.req)!.then(() => (started = true));
+    await advance(1);
+    assert.equal(started, false, "its route waits for the answer in flight");
+    first.answer();
+    await advance(1);
+    assert.equal(started, true);
+    assert.ok(!http.drops(second.req));
+    second.answer();
+    await advance(1);
+    assert.ok(!c.socket.destroyed);
+  });
+
+  test("a second request sent before the answer is dropped, and the connection closes once the waiting one's answer is out", async () => {
     const c = connect();
     const first = c.ask("203.0.113.1");
     const second = c.ask("203.0.113.1");
-    assert.ok(!http.drops(first.req));
+    const third = c.ask("203.0.113.1");
+    assert.ok(http.drops(third.req));
+    first.answer();
+    await advance(1);
+    assert.ok(!c.socket.destroyed, "the waiting request is still served");
+    assert.ok(!http.drops(second.req));
+    second.answer();
+    await advance(1);
+    assert.ok(c.socket.destroyed);
+  });
+
+  test("a waiting request whose connection ends before the answer is out is dropped, not run", async () => {
+    const c = connect();
+    c.ask("203.0.113.1");
+    const second = c.ask("203.0.113.1");
+    const turn = http.turn(second.req)!;
+    c.socket.destroy();
+    await turn;
     assert.ok(http.drops(second.req));
+  });
+
+  test("an upgrade sent before the answer never waits", async () => {
+    const c = connect();
+    const first = c.ask("203.0.113.1");
+    const upgrade = c.upgrade("203.0.113.1");
+    assert.ok(http.drops(upgrade));
     first.answer();
     await advance(1);
     assert.ok(c.socket.destroyed);

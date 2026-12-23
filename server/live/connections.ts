@@ -26,9 +26,13 @@ import ipaddr from "ipaddr.js";
  *
  * An answer with bytes waiting that moved less than 32 KiB in 30 seconds
  * closes, so a reader that takes a byte now and then holds no slot. A
- * request sent before the previous one's answer never reaches a route,
- * and its connection closes once that answer is out, as one whose
- * connection is gone never reaches one: `drops()` tells the first hook.
+ * request sent before the previous one's answer was out waits for it in
+ * the first hook, its route not yet started (`turn()`), since a client
+ * that has the answer whole may send its next request a moment before the
+ * answer's stream knows it is done. A second such request never reaches a
+ * route, and its connection closes once the waiting one's answer is out.
+ * A request whose connection is gone, the waiting one's too, never
+ * reaches one: `drops()` tells the first hook.
  *
  * Image and static files stream with backpressure, and a connection's next
  * request waits for its answer, so only a JSON answer, written whole, can
@@ -48,8 +52,10 @@ type State = {
   /** The address of the request in flight, as the rule at the cap counts it, and when its headers were whole. */
   address: string;
   askedAt: number;
-  /** A request came before the answer in flight was out: the connection closes once it is. */
+  /** A second request came before the answer in flight was out: the connection closes once the waiting one's is. */
   closing: boolean;
+  /** The one request that came before the answer in flight was out, waiting to start once it is. */
+  early: { req: IncomingMessage; res: ServerResponse; start: () => void } | null;
   /** What the answer had moved when its speed was last marked, while bytes wait. */
   mark: { at: number; flushed: number } | null;
   /** Cuts an upgrade that has not become a socket in time, or whose client ended its side. */
@@ -100,8 +106,10 @@ export class HttpConnections {
   readonly #open = new Map<Socket, State>();
   /** Connections writing a JSON answer, until its last byte reaches the kernel. */
   readonly #answering = new Set<Socket>();
-  /** Requests that came before the answer in flight on their connection was out. */
+  /** Requests that came while another already waited for the answer in flight on their connection. */
   readonly #queued = new WeakSet<IncomingMessage>();
+  /** What each early request waits for: the answer in flight, out, or its connection gone. */
+  readonly #turns = new WeakMap<IncomingMessage, Promise<void>>();
   #refused = 0;
   #closedForRoom = 0;
   #lastLine = Number.NEGATIVE_INFINITY;
@@ -151,11 +159,16 @@ export class HttpConnections {
     return total;
   }
 
+  /** What the first hook waits for before `req` may start: the answer in flight on its connection, for the one request that came before it was out. */
+  turn(req: IncomingMessage): Promise<void> | undefined {
+    return this.#turns.get(req);
+  }
+
   /**
-   * Whether no route should run `req`: it came before the answer in flight
-   * on its connection was out, or its connection is gone. Node still hands
-   * over requests it read in the same bytes as one whose connection then
-   * closed.
+   * Whether no route should run `req`: it came while another request
+   * already waited for the answer in flight on its connection, or its
+   * connection is gone. Node still hands over requests it read in the same
+   * bytes as one whose connection then closed.
    */
   drops(req: IncomingMessage): boolean {
     // An injected request has a socket of its own making, and the plugin's injected upgrade none.
@@ -197,12 +210,15 @@ export class HttpConnections {
       }
     }
     const now = this.#now();
-    this.#open.set(socket, { accepted: now, busy: false, served: 0, idleSince: now, address: NO_REQUEST, askedAt: now, closing: false, mark: null, upgradeTimer: null, upgradeEnded: null });
+    const state: State = { accepted: now, busy: false, served: 0, idleSince: now, address: NO_REQUEST, askedAt: now, closing: false, early: null, mark: null, upgradeTimer: null, upgradeEnded: null };
+    this.#open.set(socket, state);
     socket.once("close", () => {
-      const state = this.#open.get(socket);
-      if (state?.upgradeTimer) clearTimeout(state.upgradeTimer);
+      if (state.upgradeTimer) clearTimeout(state.upgradeTimer);
       this.#open.delete(socket);
       this.#answering.delete(socket);
+      // A request still waiting goes on to the first hook, which drops it, its connection gone.
+      state.early?.start();
+      state.early = null;
     });
   }
 
@@ -219,39 +235,66 @@ export class HttpConnections {
     socket.destroy();
   }
 
-  /** Starts the connection's one request at a time, and answers its state, or null for a request that came early or a connection outside the class. */
-  #begin(req: IncomingMessage): State | null {
-    const state = this.#open.get(req.socket);
-    if (!state) return null;
-    if (state.busy) {
-      this.#queued.add(req);
-      state.closing = true;
-      return null;
-    }
+  /** Marks the connection's one request at a time as begun. */
+  #begin(state: State, req: IncomingMessage): void {
     state.busy = true;
     state.address = lineOf(this.#addressOf(req));
     state.askedAt = this.#now();
     state.mark = null;
-    return state;
+  }
+
+  /** Drops `req`, which came while the connection was busy and could not wait, and closes the connection once what it serves is out. */
+  #drop(state: State, req: IncomingMessage): void {
+    this.#queued.add(req);
+    state.closing = true;
   }
 
   #request(req: IncomingMessage, res: ServerResponse): void {
     const socket = req.socket;
-    const state = this.#begin(req);
+    const state = this.#open.get(socket);
     if (!state) return;
+    if (!state.busy) {
+      this.#serve(socket, state, req, res);
+      return;
+    }
+    if (state.early !== null || state.closing) {
+      this.#drop(state, req);
+      return;
+    }
+    let start = (): void => undefined;
+    this.#turns.set(req, new Promise<void>((resolve) => (start = resolve)));
+    state.early = { req, res, start };
+  }
+
+  #serve(socket: Socket, state: State, req: IncomingMessage, res: ServerResponse): void {
+    this.#begin(state, req);
     res.once("close", () => {
       state.busy = false;
       state.served++;
       state.idleSince = this.#now();
       state.mark = null;
+      const early = state.early;
+      state.early = null;
+      if (early && !socket.destroyed) {
+        this.#serve(socket, state, early.req, early.res);
+        early.start();
+        return;
+      }
+      early?.start();
       if (state.closing) socket.destroy();
     });
   }
 
   #upgrade(req: IncomingMessage): void {
     const socket = req.socket;
-    const state = this.#begin(req);
+    const state = this.#open.get(socket);
     if (!state) return;
+    // An upgrade never waits: a browser opens a connection of its own for a socket.
+    if (state.busy) {
+      this.#drop(state, req);
+      return;
+    }
+    this.#begin(state, req);
     // Every refused upgrade's connection is closed once its answer is out,
     // and an admitted one leaves the class, so these cut only one a route
     // neither answers nor upgrades, or one its client gave up on.

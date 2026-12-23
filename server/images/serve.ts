@@ -64,11 +64,12 @@ export async function sendImage(reply: FastifyReply, dir: string, image: Readabl
   try {
     const { size: bytes } = await handle.stat();
     reply.headers({ ...IMAGE_HEADERS, ...(opts.previewed ? { "cache-control": PREVIEWED_CACHE } : {}), "content-length": String(bytes) });
-    if (opts.head) {
+    if (opts.head || bytes === 0) {
       await handle.close();
-      return reply.send();
+      return reply.send(opts.head ? undefined : Buffer.alloc(0));
     }
-    return reply.send(handle.createReadStream({ autoClose: true }));
+    // The stream ends at the file's last byte, with no read past it to learn the file is over, so the answer closes as soon as the client has it whole and its next request finds the connection free (D-261223-120).
+    return reply.send(handle.createReadStream({ autoClose: true, end: bytes - 1 }));
   } catch (err) {
     await handle.close().catch(() => undefined);
     throw err;
