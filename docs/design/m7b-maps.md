@@ -162,8 +162,9 @@ Under `/api/campaigns/:id/`, with milestone 3's session check, CSRF hook and req
 
 - **The map.** `POST .../pages/:pageId/images?map=1` is 4b's upload with the map recipe and limits. `POST .../maps/:pageId/map` sets the page's map to an image of its budget, the cover's included, describes it or removes it. `GET .../images/:imageId/tiles/:level/:col/:row` serves one tile to a reader under I, previewable by the `preview` query as 4b's images are. The page answer gains `map`.
 - **Pins, paths and the scale.** `POST .../maps/:pageId/pins` places a pin, `POST .../maps/:pageId/pins/:pinId` moves or changes it, and `DELETE` deletes it. The same three for `paths`, and `POST .../maps/:pageId/scale`. A pin's or path's audience changes through milestone 4's audience route with the item `{kind: "pin", id}` or `{kind: "path", id}`, so one module writes every audience and its history.
-- **Over the socket.** `opened` for a page with a map carries `marks`, the viewer's pins, paths and scale, and the server sends `marks` with what changed to each socket holding the map after each write's commit, a subscription message of milestone 5's class, built for that socket's viewer or preview. The client sends nothing new over the socket.
-- **Lists.** **Linked from** gains a row for each pin its viewer reads that links the page ("Pin on World map"). The pages list's `type=map` filter feeds **Place on a map**'s picker.
+- **The marks.** `GET .../maps/:pageId/marks` reads the viewer's pins and paths in pages after a cursor (section 5.8).
+- **Over the socket.** `opened` for a page with a map carries the map's own facts, and the server sends `marks` with what changed, or `reset`, to each view the hold changed, a subscription message of milestone 5's class, built for that view. The client sends nothing new over the socket.
+- **Lists.** **Linked from** gains the first 50 pins its viewer reads that link the page ("Pin on World map"), with their count and a paged **Show all**. The pages list's `type=map` filter feeds **Place on a map**'s picker.
 
 ## 5. Flows
 
@@ -206,6 +207,7 @@ The viewer is Hoard's own, in the page's DOM, with no new dependency (D-261222-5
 - **Mouse and keyboard.** A drag pans and the wheel zooms. The stage is one tab stop, named "Map: World map" with its keys described: the arrow keys pan by a tenth of the view, with Shift by half, `+` and `-` zoom about the center by 1.25, `0` fits the map, `]` and `[` move to the next and previous pin in view, top to bottom and left to right, and Enter opens the pin's card. **Zoom in**, **Zoom out** and **Fit** are 44 px buttons at the stage's corner for everyone without a pinch or a wheel.
 - **Phones (D-261222-506).** On a coarse pointer the page shows its map as a still picture fitted to the column with its pins, which one tap opens in the full-screen viewer, where every gesture works and **Done** returns. So the page scrolls as any page does, and only the full-screen viewer takes a pinch. On a fine pointer the map pans and zooms in place, 70% of the window's height, with **Full screen** beside the zoom buttons. An **Open beside** column, laid out as on a phone, shows the still picture too.
 - **Interface size.** The stage cancels the root's zoom with `zoom: calc(1 / var(--hoard-ui))`, so its pointer math works in CSS pixels as RaccoonVTT's canvas does, and draws its pins, labels and buttons at their sizes times `--hoard-ui`, so 130% gives larger pins and labels. Milestone 6's D-261222-230 holds everywhere else.
+- **Many pins (D-261222-548).** At most 300 marks are in the page at once, drawn from those in view. Past that, pins that sit close together on screen show as one 44 px button with their count, "12 pins", which zooms in while that separates them. At the closest zoom, or for pins in one place, it opens their list instead. The chosen pin and a pin being moved never join a count button.
 - **Reduced motion** turns every animated zoom and fly-to into a jump. A screen reader hears "World map, zoom 50%, 12 pins in view" from a polite status after each change, at most once a second, and the **Pins** list (section 8) gives every pin the viewer reads in words.
 
 ### 5.4 Pins
@@ -222,7 +224,7 @@ Tapping a pin opens its card, a sheet on a phone and a popover from 640 px: the 
 
 ### 5.5 Place on a map
 
-Every page's menu has **Place on a map** for anyone who may place a pin on some map: a DM, and a Player on any map they read (D-261222-516). It opens a sheet of the maps the person can place on, by title with their small files, with a search field from 10 maps up, then opens the chosen map in placing mode with the pin linked to the page, its icon from the page's type, and the words "Place The Docks on World map. Move the map under the pin, then Place here." A DM's pin starts as **Only you**, a Player's as their last note choice. **Linked from** on the page then lists "Pin on World map" for each pin its viewer reads that links it, which opens the map centered on the pin, so a place leads to its map as its map leads to it.
+Every page's menu has **Place on a map** for anyone who may place a pin on some map: a DM, and a Player on any map they read (D-261222-516). It opens a sheet of the maps the person can place on, by title with their small files, with a search field from 10 maps up, then opens the chosen map in placing mode with the pin linked to the page, its icon from the page's type, and the words "Place The Docks on World map. Move the map under the pin, then Place here." A DM's pin starts as **Only you**, a Player's as their last note choice. **Linked from** on the page then lists "Pin on World map" for each pin its viewer reads that links it, which opens the map centered on the pin, so a place leads to its map as its map leads to it. It shows the first 50 such pins with the count of those its viewer reads, "Pins on maps (240)", and **Show all** reads the rest in pages (D-261222-549).
 
 ### 5.6 Players' own pins
 
@@ -244,9 +246,37 @@ A Player places their own pins, with **Add pin** on any map they read and **Plac
 
 ### 5.8 Live maps
 
-Pins, paths and the scale are rows, not live documents (D-261222-511). Each write is a hold of its map on the campaign's executor: the route reads its caller's role, then the hold runs the write's transaction, which reads the target under the writer's scope and checks the caps, and after its commit, still inside the hold, sends `marks` to each socket whose access table holds the map, built for that socket's viewer or preview with one query a viewer, so a socket receives a pin only when its viewer reads it, as milestone 7 sends its log entries. `opened` for a page with a map carries the viewer's whole `marks`, read in the open's own turn on the executor, so no write falls between the snapshot and the changes that follow it.
+Pins, paths and the scale are rows, not live documents (D-261222-511). Each write is a hold of its map on the campaign's executor: the route reads its caller's role, then the hold runs the write's transaction, which takes the map's lock, checks the caps and reads a new target under the writer's scope, and after its commit, still inside the hold, sends `marks` to the views that changed.
 
-**Rechecks (D-261222-512).** Every hold that may change who reads a pin also recomputes `marks` for each socket on a map holding one: a page's audience change, **Hide again**, a trash, **Restore** and **Delete now** of any page that pins link, a reveal of a pin or path, a role change, a removal, a leave and an archive, with the 60-second check covering every open map. Each socket receives the difference, `remove` for each pin or path its viewer no longer reads and `put` for each new or changed one, so a pin linked to a page hidden again leaves every player's map in the same hold that hides the page, before any other task of the campaign runs. A map closed under a reader by `gone` takes its pins with it.
+**Reading the set (D-261222-544).** `opened` for a page with a map carries only the map's own facts: its image and levels, its scale as section 5.7 shapes it for that viewer, and the viewer's right to place pins. The marks come over HTTP from `GET .../maps/:pageId/marks`, pins by ID and then paths by ID after a cursor (`id > cursor`), in pages of at most 500 marks and 256 KiB, so a cursor naming a mark the viewer cannot read and one deleted behave the same. The read follows milestone 7's rules for its live log ([m7-sessions.md section 5.6](m7-sessions.md#56-the-log-live)) by name. A tab with a socket sends its first read after `opened`. A removed ID leaves the screen at once, and no page of a read that was out brings it back. Other changes wait in a buffer of 500 until the whole set is in, then apply over it. A `reset`, a reconnect or a full buffer drops what was read and reads again. At every cap, 49,900 pins on one map, a DM reads 37,550 marks in 77 pages in at most 1.3 seconds and a Player 12,604 in 27 pages in at most 1 second, and at the default 50 members 3,875 and 1,317 marks in under 0.15 seconds ([Appendix F](#appendix-f-measured-numbers)).
+
+**Changes (D-261222-545).** `marks` carries changes and `reset`, nothing else. A **view** is an account with its preview on one map, shared by that account's sockets on the map. For a hold, `hoard_marks_affected()`, a definer read with no policy, returns the IDs of the pins and paths on open maps that the write can affect:
+- the pins and paths the write names,
+- every pin that links a page whose readers, trash or shown name the write changes,
+- every own pin on a map whose audience, readers or trash changed, since others read it only while its owner reads the map,
+- every own pin of an account that leaves or changes role, and every pin and path whose reader list names that account,
+- for the purge, read before it runs, every pin that links a page in the trash and the departed accounts' own pins.
+
+For each view with such a map open, the hold reads those IDs alone under the view's policies, before its transaction and after its commit, on up to 8 of the pool's 10 connections at once, and sends the difference, `put` for each mark new or changed in that view's form and `remove` for each gone, or nothing at all when there is none. `reset` goes only to a view whose own role, seat, reading of the map or right to write it changed, which reads the set again. A map closed under a reader by `gone` takes its marks with it.
+
+**One change with many marks (D-261222-546).** A member links a page from one own pin a map (D-261222-542), so one page's change touches at most a pin a member and the DMs' pins, at most 994 on a map. When a hold affects more than 500 IDs on a map, each view reads a count and a sum of the affected marks' forms instead of the marks, before and after, and only a view whose sum changed gets `reset`. Otherwise a message holds at most 500 changes and splits at milestone 5's 1 MiB frame. At every cap, 500 members with 400 sockets on one map, a pin's hold reads 400 views twice in 1.2 to 1.8 seconds, a page's reveal linked by 544 pins in about 2 seconds and a hold of 1,000 IDs in 2.0 to 2.4 seconds, while the campaign's other tasks wait. The worst is a map narrowed so that 400 views keep it while most owners lose it: its counts and sums of 49,400 own pins take 14.5 seconds a pass on 8 connections, so the hold lasts about 29 seconds. Sending every view `reset` instead was measured too and is no cheaper: 400 views reading their sets again took 45 seconds on 8 connections ([Appendix F](#appendix-f-measured-numbers)).
+
+| Write | Hold | What the marks recheck does |
+| --- | --- | --- |
+| A pin or path placed, changed, moved, deleted, taken down or put back, the scale set or removed | The map | Each view gets the mark's new form or its `remove`, and the scale in its own form |
+| A pin's or path's audience or link changed | The map | The same, and 5b's `revealed` for a widening |
+| A page's audience narrowed or widened, **Hide again**, **Reveal now**, a trash or **Restore** of a page that pins link | The page | Each view on a map with pins linking it gets the difference |
+| The same for a map | The map | Views that keep the map get the difference for its own pins, and views that lose it get `gone` |
+| **Delete now** of a page that pins link, the purge | The page, the campaign for the purge | Their writers' pins turn `{gone: true}`, and other views get `remove` |
+| A properties write that hides or shows a real name | The campaign | Each view gets the new form of the pins that show that name |
+| A role change, a removal, a leave, a handover | The campaign | The changed account's views get `reset` or close, and every other view gets the difference for that account's own pins and for the pins and paths whose lists named it |
+| An archive and a reopen | The campaign | `reset` to each view whose right to write changed |
+| An account deleted | Each of its campaigns | As a departure, then its pins pass |
+| **Preview as** started or ended | None | The tab reads the set again as the preview, or back |
+
+A title's, type's or cover's ordinary change moves no hold, as milestone 5 has it, and reaches open maps through the 60-second check.
+
+**The 60-second check (D-261222-547).** It never reads a whole set at once. A view's marks fall into 16 parts by their ID's last four bits, the stored column `part`, and the server keeps for each part a sum of the SHA-256 hashes of the marks' forms, added modulo 2^256: 32 bytes a part, 512 a view. A hold takes the old forms out of the sum and puts the new ones in. Each minute the check reads one part of each view under its viewer's policies, outside the executor, and compares the sum on the executor while no hold has changed that part since, so a view is covered in 16 minutes at a sixteenth of a set's cost. A view's first pass sets each part's sum as it reads it, since its open read the set over HTTP. A mismatch sends that view `reset`. At every cap its sums take about 0.5 MiB of heap for 400 views and a part reads in 20 to 44 ms, about 8 to 18 seconds of one connection each minute ([Appendix F](#appendix-f-measured-numbers)), and milestone 5's memory table gains the row.
 
 ### 5.9 History, sessions and previews
 
@@ -271,7 +301,7 @@ A cap counts only rows its asker reads, under the policies: a map's DM pins and 
 1. **Order.** Milestone 5's: the campaign's executor, then milestone 4's order, the budget locks, the campaign's lock, the cap's lock, then rows, the map page's first, then its pins or paths in ID order, then any target page read under the writer's scope, never locked. A pin's write takes its map page's row lock through `hoard_lock_page()`, which a Player placing their own pin takes too though they cannot update the page, so two writes on one map run one after the other even outside the executor. The cap of each member's own pins in a campaign takes `hoard_page_cap_lock()` with the owner as milestone 3's page cap does.
 2. **Two writers on one pin.** The last write wins, as a cover's does, and each writer's card follows the `marks` that arrive. A write to a pin deleted meanwhile answers `404`, and the card closes with "That pin isn't here anymore."
 3. **A pin written while its target is hidden.** Both are holds on the one executor, so the pin's write reads the target after the hide or before it, never between, and the hide's recheck finds the pin either way.
-4. **A map replaced while a reader pans.** The `marks` that follow carry the new image's facts, the viewer swaps levels at its next frame, and pins keep their fractions.
+4. **A map replaced while a reader pans.** The `marks` that follow carry the new image's facts in `map`, the viewer swaps levels at its next frame, and pins keep their fractions.
 5. **A take-down and its owner's change.** Both take the map's lock. **Undo** puts the audience back only while the pin's `updated_at` is still the take-down's, so a change by its owner in between ends **Undo**, and the owner's sharing after it clears the mark.
 6. **A leave and a pass.** The purge passes the leaver's pages, then their pins, in one transaction under the campaign's lock, and judges each pin's map after the pages have passed, so a pin on a map the leaver owned passes with it.
 7. **A map upload and the page's trash or a role change.** The upload holds its intake slot and checks the page's W again at its commit, as 4b's does, so a map set after its writer lost the page is refused `403 read_only`, and its image is swept 48 hours on.
@@ -292,7 +322,9 @@ The randomized test for section 12's Live maps row runs pin and path writes from
 | A label | 80 code points, one line, `storable()` | `400 invalid_body` |
 | Writes | pins, paths, the scale and the map count in `page:writes`, 120 a minute a session | milestone 3's `429` |
 | Tiles | `images:read`, 3,000 a minute a session, and 96 decoded on a device | the browser's cache keeps what it read |
-| `marks` | at most 1 MiB for a map at every cap, inside milestone 5's opens budget and send buffers | as milestone 5's |
+| The marks read | pages of 500 marks and 256 KiB, a buffer of 500 changes while it runs | the buffer full: drop and read again |
+| `marks` | 500 changes a message within milestone 5's 1 MiB frame, more than 500 affected IDs a count and a sum instead | `reset` |
+| The 60-second check | 512 bytes of sums a view, one part of 16 a minute | `reset` on a mismatch |
 
 ## 8. Screens
 
@@ -301,7 +333,7 @@ They follow ux-pass.md section 2 and milestones 3 to 6: phones first, 44 px targ
 - **A Map page with no map:** for its writers, **Add the map** with "A map up to 8,192 pixels across, as a JPEG, PNG, WebP or GIF up to 32 MB.", and **Use the cover as the map** when it has a cover. For readers, the cover as today, or "No map yet."
 - **The map in the page:** the still picture on a phone, the stage on a fine pointer, with the zoom buttons and **Full screen** at one corner and the toolbar above: **Add pin**, **Draw path** for DMs, **Measure** once a scale is set, **Pins**, and a menu with **Labels**, **Set scale**, **Replace map** and **Describe map**. On a phone the toolbar becomes the full-screen viewer's bottom bar, with **Done** at its top.
 - **While the pack is made:** "Making the map's tiles…" with the map's full file under it, which pans and zooms from the start.
-- **The pin's card**, **the path's card**, **Place on a map**'s sheet and placing mode, **Set scale**'s handles and field, and the **Pins** list: every pin the viewer reads on the map, by label or title, with its icon, its kind and, for its writers, its audience in words, sorted by label, a tap centering the map on it.
+- **The pin's card**, **the path's card**, **Place on a map**'s sheet and placing mode, **Set scale**'s handles and field, and the **Pins** list: every pin, path and the scale the viewer reads on the map, by label or title, with its icon, its kind and, for its writers, its audience in words, sorted by label, drawn as a window of rows with its count announced, "1,240 pins", each row opening that mark's card and centering the map on it.
 - **Refusals and changes under you:** a pin that leaves while its card is open closes it with "That pin isn't here anymore.", a map closed under a reader shows the words a missing page shows, and a write while offline says "Pins and paths need a connection." and keeps the card open.
 
 The browser tests take each new state at 320, 360, 390 and 768 px and at 1,280 px, at 85% and 130% interface size, with an 80-character label and a 40-character display name, and fail on sideways overflow, a wrapped label and a `securitypolicyviolation` event.
@@ -332,7 +364,7 @@ A map's processing is one info line with the image's ID, its sizes, the pack's t
 | Every route every role | Each new route and the audience route's new items under every role, as a member of another campaign, in an archived campaign and previewed | integration |
 | Pins in the projection | fast-check builds campaigns with maps, DM and own pins of every audience, targets of every audience in and out of the trash and deleted, roles, promotions, departures and previews, and checks that each viewer's marks are exactly section 5.1's rule, that a writer who cannot read a target gets `{gone: true}`, that every pin a preview reads is one the DM reads without it, that P's owner clause equals `hoard_member_reads_page()` and the owner's own session for every member and map, and that no answer or message carries a hidden pin's ID, label, position, icon, target, title or count | integration |
 | Twins | Twin campaigns that differ only in hidden pins, paths, targets and their audiences answer every map route, `opened`, `marks`, **Linked from**, **Place on a map**'s list, history, **Who knows what** and the caps byte for byte alike for each Player and Viewer and for their previews | integration |
-| Live maps | `marks` to every socket on the map after each write, the per-viewer build, the recheck of maps linking a page whose readers change, the 60-second check, and the randomized test of section 6 with its named invariants | integration |
+| Live maps | The marks read under every role and preview and in the twins, a hide, an insert and a move between every two pages of a read, the buffer's rules, each row of section 5.8's table with `hoard_marks_affected()` naming every mark whose form changed for a view that kept its map, `reset` only to the views it names, the count and sum above 500 IDs, the 60-second check's parts and its mismatch, and the randomized test of section 6 with its named invariants | integration |
 | Writers | A DM pin only by a DM on a DM map, an own pin only by a Player or the map's owner, never by a Viewer, in a preview, in an archived campaign or on a map in the trash, a new target only one the writer reads, a writer moving, relabelling, unlinking and deleting a pin whose page they cannot read, a promoted DM keeping their pins, a Player made a Viewer writing none, `hoard_lock_page()` for a Player's own pin, a DM never changing an own pin, the take-down and its **Undo**, and no take-down of an only-me pin or one whose page the DM cannot read | integration |
 | Players' own pins | The four audiences, NR's preview rule inside the target test, `note_choices`, the caps over the maps the member reads, one pin a map for each page, no history, a map hidden from its owner taking their pins off every other screen, a deleted map taking them, and the links and confirm of section 5.4 with its twin | integration |
 | Scale, paths and travel | Distance invariant under the map's size, the SRD table's numbers for every pace and mode, rounding up to the hour, feet in minutes, and a fast-check of segment sums | unit |
@@ -372,8 +404,8 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-508. A DM pin has its own audience, Only you, The party, chosen players or Whoever can open its page, starts as Only you, and reaches a viewer only when they read the map, its audience admits them and they read its linked page.** Rejected: a pin with no audience of its own, which would show where a place is the moment its page is shared. An audience with no `linked` choice, which makes every place a DM reveals a second reveal on the map. Why: mvp.md's "it starts as only you" and its rule, build-plan.md's "pin audiences that follow the linked page", and Foundry's and Saga20's rule.
 - **D-261222-509. A DM pin sits on a DM page and is every DM's. An own pin is a Player's, or an owned map's owner's, on any map they read, and stays theirs whatever their role becomes. DM pins and paths count in the map's bytes, and an own pin in no budget (D-261222-535).** Rejected: DMs' own pins with a note's audiences, which nothing asks for. Why: milestone 4's writers by role, and milestone 6's hook row, "a player's own pin takes a note's four audiences".
 - **D-261222-510. A pin whose linked page a viewer cannot read does not exist for them, unless they write it, who see it with `target: {gone: true}`, alike for a page hidden from them and one deleted for good. A page deleted for good leaves its pins with their writers alone.** Rejected: a marker with its label and no link for every reader, which tells a player a hidden place lies there. Deleting every pin with its target, which destroys a member's writing they could not see, as milestone 6 refuses for notes. Deleting only the pins left with nothing to show, which let a labelled pin on a hidden page reach the party when the purge deleted that page. Why: mvp.md's "hiding a page hides its pins" and milestone 6's notes on pages their author cannot open.
-- **D-261222-511. Pins, paths and the scale are rows written over HTTP as holds of their map, sent live as `marks` built per viewer, with `opened` carrying the whole set.** Rejected: one Yjs document a map, which would put a hidden pin's place in a document its readers sync, against the assurance case's rule for the shared document. A document a pin, thousands of documents against milestone 5's four pages a socket. Why: milestone 7's log entries take the same path, and one-tap writes need no merge.
-- **D-261222-512. Every hold that may change who reads a pin recomputes the marks of each socket on a map holding one, and sends the difference.** Rejected: recomputing only the changed page's sockets, which would leave a hidden place's pin on an open map. Why: the assurance case's "at once on every membership, role or audience change".
+- **D-261222-511. Pins, paths and the scale are rows written over HTTP as holds of their map, read over HTTP in pages after `opened`, and sent live as `marks` changes built per view.** Rejected: one Yjs document a map, which would put a hidden pin's place in a document its readers sync, against the assurance case's rule for the shared document. A document a pin, thousands of documents against milestone 5's four pages a socket. Why: milestone 7's log entries take the same path, and one-tap writes need no merge.
+- **D-261222-512. Every hold that may change who reads a pin reads, for each view on an affected map, the affected marks before and after, and sends the difference.** Rejected: recomputing only the changed page's sockets, which would leave a hidden place's pin on an open map. Recomputing every open map's whole set for every socket, about five seconds a hold at the caps. Why: the assurance case's "at once on every membership, role or audience change", at a cost bounded by what the write touches.
 - **D-261222-513. Paths are DMs', on DM pages, with Only you, The party or chosen players, starting as Only you.** Rejected: players' own paths and a path's link to a page. Why: mvp.md has "The DM draws a path", and a path reveals like a pin.
 - **D-261222-514. One scale a map, two points the DM marks and their distance in miles or feet, read by every reader of the map.** Rejected: kilometers, a grid's cell size, and a scale hidden from players. Why: mvp.md's "marking a known distance", the 2024 rules' miles and feet, and a scale tells no secret.
 - **D-261222-515. Travel times follow SRD 5.2.1: slow 18, normal 24 and fast 30 miles a day at 2, 3 and 4 miles an hour, on foot or by wagon alike, on horseback a day plus one hour at twice the pace, in days and hours rounded up, and feet in minutes.** Rejected: terrain's maximum pace and forced marches, which the DM decides at the table. Ships, whose own speeds the SRD gives, left for later. Why: mvp.md names slow, normal and fast, on horseback and by wagon, and the SRD has wagons choose a pace as normal and mounts move twice the distance for one hour before a rest.
@@ -385,7 +417,7 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-521. Measure, for every reader of a map with a scale, writes nothing.** Rejected: DMs only. Why: players plan routes, and RaccoonVTT's ruler is everyone's.
 - **D-261222-522. A DM pin's and a path's audience changes, a pin's change of link among them, are history rows, Who knows what entries, Save for Session items, `revealed` notices and New for you rows. Own pins keep no history and stay out of Who knows what and Save for Session.** Rejected: pins outside history. Why: milestone 4's "every change of an audience", milestone 7's "every Reveal… panel", and milestone 6's rule for owned items.
 - **D-261222-523. Duplicate copies the map, its DM pins and paths as Only you and its scale, keeping a link only where the copier reads the target, and copies no own pin.** Why: milestone 4's narrow copies (D-261206-48) and milestone 6's notes, which **Duplicate** never copies.
-- **D-261222-524. 500 DM pins a map, 100 own pins a member a map and 1,000 a campaign, 50 paths a map of at most 500 points, labels of 80 code points.** Rejected: RaccoonVTT's 200 a scene, small for a world map. Why: every collection needs a bound (the assurance case's Collections), the projection read a map at these caps in 12.6 ms (Appendix F), and `marks` stays under 1 MiB.
+- **D-261222-524. 500 DM pins a map, 100 own pins a member a map and 1,000 a campaign, 50 paths a map of at most 500 points, labels of 80 code points.** Rejected: RaccoonVTT's 200 a scene, small for a world map. Smaller caps sized to fit one message, needless now that nothing sends the whole set at once. Why: every collection needs a bound (the assurance case's Collections), and at every cap, 49,900 pins on one map, a DM reads the whole set in 77 pages in at most 1.3 seconds ([Appendix F](#appendix-f-measured-numbers)).
 - **D-261222-525. Tiles serve one request each under I with 4b's year-long private caching, from the pack through a checked index kept for 64 packs.** Rejected: signed tile addresses, which outlive a hide, and a grant a view. Why: 4b's serving, which already follows each reader's access at every request.
 - **D-261222-526. Pin and path writes need a connection, and no device copy keeps them.** Rejected: queuing writes offline. Why: they are rows behind holds, not documents that merge, and milestone 5's device copies hold documents.
 - **D-261222-527. Pin coordinates are millionths of the map's width and height.** Rejected: pixels of the deepest level. Why: a replaced map keeps every place, and no coordinate tells a map's pixels.
@@ -405,6 +437,12 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 - **D-261222-541. A DM pin or path is news through its own audience's change, and a shared own pin through milestone 6's shares table. A pin shown by its page or its map adds no entry of its own.** Rejected: entries for pins that appear with their page, which carried an older date that told a Player the pin had been there before. Why: the page is the news, and milestone 6's **New for you** reads each kind from where its audience lives.
 - **D-261222-542. A member links a page from at most one own pin a map.** Rejected: any number, which let one page's change touch thousands of pins on an open map. Why: one page's change then touches at most a pin a member and the DMs' own on each map, and two pins for one page help no one.
 - **D-261222-543. A map's pins and paths keep their own newest 500 history rows, trimmed by rank apart from the page's own 500.** Rejected: one 500 for the page, which revealing each of 550 pins once would empty of the page's own changes. Why: milestone 4's trim of 500 a page, kept for each group.
+- **D-261222-544. `opened` carries only the map's own facts, and the marks are read over HTTP in pages of 500 marks and 256 KiB after it, under milestone 7's rules for its log.** Rejected: the whole set in `opened`, 18.7 MB for a DM at every cap, far past milestone 5's 1 MiB frame. Pages read outside the executor with no rule, which could bring back a pin a `remove` took away. Why: a set of any size then travels in bounded pieces, and milestone 7 already settled how a read and live changes meet.
+- **D-261222-545. A hold reads, for each view on a map it can change, only the marks `hoard_marks_affected()` names, before and after, and sends the difference or nothing. `reset` goes only to a view whose own role, seat, reading or writing of the map changed.** Rejected: rebuilding every open map's whole set for every view in each hold, 0.4 to 1.3 seconds a view at every cap. A `reset` to every view on any change, which makes every reader read the set again. Why: a hold costs what its write touches: a pin's hold read 400 views twice in 1.2 to 1.8 seconds at every cap.
+- **D-261222-546. Above 500 affected IDs on a map, a view compares a count and a sum of their forms before and after, and only a view whose sum changed gets `reset`.** Rejected: sending the difference however large, past milestone 5's frame and a send buffer. A `reset` to every view above a size, whose reads cost more: 400 views reading their sets again took 45 seconds on 8 connections at every cap. Why: a page's reveal linked by 544 pins read 400 views twice in about 2 seconds and 1,000 IDs in 2.0 to 2.4 seconds, and the worst, a map narrowed under every cap, about 29 seconds, the bound [Appendix F](#appendix-f-measured-numbers) gives.
+- **D-261222-547. The 60-second check reads one part of 16 of each view a minute and compares a sum of SHA-256 forms the server keeps, 512 bytes a view.** Rejected: a digest of the whole set every minute, which reads every mark of every view. Why: the check still catches a change no hold reaches, at a sixteenth of the cost: a part reads in 20 to 44 ms at every cap, about 8 to 18 seconds of one connection a minute for 400 views.
+- **D-261222-548. A device draws at most 300 marks, those in view, and pins close together past that show as one count button that zooms in, or opens their list where zoom cannot separate them.** Rejected: drawing every mark, thousands of buttons on a phone. Why: the page stays light, and the **Pins** list keeps every mark in words.
+- **D-261222-549. Linked from shows the first 50 pins a viewer reads that link the page, with their count and a paged Show all.** Rejected: every pin, unbounded. Why: one page can be pinned by every member on every map.
 
 ## Appendix A. Routes and messages
 
@@ -426,12 +464,13 @@ Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whol
 | `POST .../pages/:pageId/audience` (milestone 4's) | a pin's or path's writers | `item` gains `{kind: "pin", id, target?}` and `{kind: "path", id}`, `target` a page ID or null to change or clear a pin's link (section 5.4), and `audience` gains `linked` for a DM pin with a link | `page:writes` |
 | `POST .../sessions/clues` (milestone 7's) | a DM | the item gains `pin` and `path` | as milestone 7's |
 | `GET .../pages/:pageId` (milestone 3's) | reader | gains `map: {image, width, height, phone, pack, description}` or null | |
-| `GET .../pages/:pageId/linked-from` (milestone 3's) | reader | gains `pins: [{map: {id, title}, pin}]`, the pins it reads that link the page | |
+| `GET .../maps/:pageId/marks` | a reader of the map, previewable | `?after=pin:<id>` or `?after=path:<id>`, then `200 {pins, paths, next}`, at most 500 marks and 256 KiB, pins by ID then paths by ID, `next` the cursor or null | `pages:read` |
+| `GET .../pages/:pageId/linked-from` (milestone 3's) | reader | gains `pins: [{map: {id, title}, pin}]` and `pinCount`, the first 50 pins it reads that link the page, and `?pins_after=<id>` for the rest in pages of 50 | |
 | `POST .../pages/:pageId/duplicate` (milestone 4's) | writer | the copy gains the map, its DM pins and paths as only you, and its scale | |
 
 **What a reader receives.** A pin is `{id, kind, x, y, icon, color, label, target, author?, audience?, canEdit}`: `kind` `"dm"` or `"own"`, `label` the writer's text or null, `target` `{id, type, title, cover}` as the viewer reads the page, `{gone: true}` for its writers when they cannot read it or it was deleted, or null with no link, `author` for an own pin `"you"`, a display name or null for a former member, `audience` milestone 4's `{kind, readers?, you?}` for a DM pin's writers and, for an own pin, as milestone 6 shapes a note's (readers named for its owner and the DMs, `you` for a chosen reader, the kind alone for anyone else), and `takenDown: true` for its owner while a DM's take-down holds. A path is `{id, points, color, line, label, audience?, canEdit}`, `audience` for its writers alone. The scale is `{a, b, distance, unit}` or null.
 
-**Messages.** `opened` (milestone 5's) gains `marks: {map, pins, paths, scale}` for a page with a map. `marks` is a subscription message, `{t: "marks", page, map?, pins?: {put, remove}, paths?: {put, remove}, scale?}`, sent after each commit that changes what a socket's viewer reads on the map and by every recheck of section 5.8, to each socket whose access table holds the map, built for its viewer or preview, never logged. The client sends no new message.
+**Messages.** `opened` (milestone 5's) gains `map: {image, width, height, levels, scale, canPlace}` for a page with a map, the map's own facts and no mark. `marks` is a subscription message, `{t: "marks", page, map?, pins?: {put, remove}, paths?: {put, remove}, scale?}` or `{t: "marks", page, reset: true}`, sent after each hold that changes what a view reads on the map and by the 60-second check, to each socket of that view, never logged. A message holds at most 500 changes. The client sends no new message.
 
 ## Appendix B. Error codes
 
@@ -483,7 +522,9 @@ Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whol
 | Set scale | handles | "Drag the two ends to a distance you know, then enter it.", **Distance**, **Miles** or **Feet**, **Save scale**, **Remove scale** |
 | Measure | | "Tap points to measure. Nothing is saved.", the length and times, **Done** |
 | Replace map | another shape | "This map has another shape. Pins and paths keep their places by fraction and may need moving." |
-| Linked from | a pin row | "Pin on World map" |
+| Linked from | a pin row | "Pin on World map", and past 50 "Pins on maps (240)" with **Show all** |
+| Map viewer | a count button | "12 pins", named "12 pins here. Zoom in to see them." |
+| Pins list | heading | "1,240 pins" |
 | History | a pin's change | "Pin The Docks shared with the party", "Path Old Road shown to Bree" |
 | New for you | a pin | "A pin on World map · Revealed to the party · Dec 4" |
 
@@ -842,6 +883,24 @@ begin
   return query select n_passed, n_deleted;
 end $$;
 
+-- The marks a hold can change on the maps open on sockets (section 5.8), read before the hold's transaction and
+-- after its commit with no policy. The hold names what its write touches: `pages` whose readers, trash or real name
+-- change (a map among them), `accounts` that leave, are removed or change role, and the pins and paths it writes.
+-- For the purge, `pages` are the pages it will delete and `accounts` the departures it will pass, read before it.
+create or replace function hoard_marks_affected(open_maps uuid[], pages uuid[], accounts uuid[], marks uuid[])
+  returns table (map uuid, kind text, id uuid) language sql stable security definer
+  set search_path = pg_catalog, public, pg_temp
+  as $$ select p.page_id, 'pin', p.id from public.map_pins p
+         where p.campaign_id = public.hoard_campaign_id() and p.page_id = any (open_maps)
+           and (p.id = any (marks) or p.target_id = any (pages)
+             or (p.owner_id is not null and (p.page_id = any (pages) or p.owner_id = any (accounts)))
+             or (cardinality(p.readers) > 0 and p.readers && accounts)
+             or (cardinality(p.down_readers) > 0 and p.down_readers && accounts))
+        union all
+        select a.page_id, 'path', a.id from public.map_paths a
+         where a.campaign_id = public.hoard_campaign_id() and a.page_id = any (open_maps)
+           and (a.id = any (marks) or (cardinality(a.readers) > 0 and a.readers && accounts)) $$;
+
 -- The app's grants, by the role's name as db/schema.sql gives them. Trigger functions take none.
 do $$
 declare
@@ -855,7 +914,7 @@ begin
   execute format('grant update (audience, readers, label, color, line, points, updated_at) on map_paths to %I', app);
   execute format('grant insert (pin_id, path_id, link_changed) on reveals to %I', app);
   foreach f in array array['hoard_lock_page(uuid, uuid)', 'hoard_take_down_pin(uuid)', 'hoard_undo_take_down_pin(uuid)',
-                           'hoard_map_dms()', 'hoard_map_party()'] loop
+                           'hoard_map_dms()', 'hoard_map_party()', 'hoard_marks_affected(uuid[], uuid[], uuid[], uuid[])'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
@@ -892,19 +951,31 @@ end $$;
 
 **A view's tiles.** A phone 390 × 844 CSS px at 3 device pixels a CSS pixel covers 1,170 × 2,532 device pixels: about 3 by 5 tiles at the base level, 15 to 30 with the ring around the view, about 1 MiB each decoded, so 30 MiB at most, under the 96-tile cap's 96 MiB. A desktop at 2,560 × 1,440 covers 5 by 3 tiles, 24 to 40 with the ring.
 
-**The policies** (Postgres 17, the app's role `hoard_test_app`, under RLS): a campaign of 5,000 pages (half the party's, a fifth chosen for one Player each, the rest DM only), 50 members (1 DM, 45 Players, 4 Viewers), one party map with 500 DM pins of every audience linking pages of every audience, 50 own pins of each Player (a quarter only me), and 100 paths of 500 points, seeded in batches under the shared lock.
+**The policies and the live marks** (2026-12-22): Postgres 17 with `jit = off` as the app's pool pins it, as the app's role `hoard_test_app` under RLS, on a machine shared with other work, so times are upper bounds. The campaign fills every cap, seeded in batches of at most 10,000 rows under the shared lock: 500 members (2 DMs, 494 Players, 4 Viewers), 5,000 DM pages (half the party's, a fifth chosen, the rest DM only) and 494 owned pages, a world map with 500 DM pins of every audience, 100 of them linking one page, and 100 own pins of each Player, a quarter only me, 49,900 in all, a second map with 500 DM pins and 4,500 own pins as the default 50 members fill it, and 50 paths of 500 points on each. Each time is the range over three runs unless its row says otherwise.
 
-| Read | Rows | Time (ms) |
+| Read | Marks | Time |
 | --- | --- | --- |
-| A Player's pins on the map | 988 of 2,750 | 12.6 |
-| A Player's paths on the map | 50 of 100 | 0.4 |
-| The pins a Player reads that link one page (**Linked from**) | 0 | 0.4 |
-| Which of 50 pins a Player still reads (a recheck) | 50 | 5.5 |
-| A DM's pins on the map | 2,210 | 3.2 |
-| A DM's preview of the Player | 980 | 7.4 |
-| A Viewer's pins on the map | 956 | 3.3 |
+| A DM's whole set at every cap, in pages of 500 marks and 256 KiB | 37,550 in 77 pages, 18.7 MB | 1.04 to 1.25 s, a page 12 to 13 ms at the median and 46 ms at most |
+| A Player's whole set at every cap | 12,604 in 27 pages, 4.8 MB | 0.61 to 1.00 s |
+| A Viewer's whole set at every cap | 12,513 in 27 pages | 0.42 to 0.67 s |
+| A DM's preview of that Player | 12,562 | 0.42 to 0.48 s |
+| A DM's whole set at 50 members | 3,875 in 9 pages | 105 to 131 ms |
+| A Player's whole set at 50 members | 1,317 in 4 pages | 43 to 56 ms |
+| A Player's paths | 17 of 50, 122 KB | 10 to 18 ms |
+| One part of 16 for the 60-second check, a Player | about 790 | 20 to 31 ms at the median |
+| One part of 16, a DM | about 2,350 | 28 to 44 ms at the median |
+| `hoard_marks_affected()` for a pin, a page's reveal, a map's hide and a leave | 1, 546, 49,400 and 212 IDs | 23 to 54 ms |
+| A pin's hold, one read of 400 views | 1 | 2.7 to 4.1 s on 1 connection, 0.58 to 0.91 s on 8 |
+| A page's reveal, one read of 400 views as a count and a sum | 544 | 3.7 to 4.2 s on 1 connection, 0.97 to 1.10 s on 8 |
+| 1,000 IDs, one read of 400 views as a count and a sum, two runs | 1,000 | 1.0 to 1.2 s on 8 connections |
+| A map's hide, one view that keeps the map, as a count and a sum | 49,400 | 0.18 to 0.37 s a DM, 0.06 to 0.16 s a Player |
+| The worst narrowing, 400 views that keep the map, a count and a sum of its own pins, one run | 49,400 | 14.5 s on 8 connections |
+| A `reset` to 400 views, each reading its whole set again in pages, one run | 5.09 million in all | 45 seconds on 8 connections |
 
-Postgres reads each pages policy once per statement as a hashed set, so a map's pins cost one pass over the campaign's pages whatever their number. A pin row takes 167 bytes and a path of 500 points 4,160 bytes. `marks` at these caps is under 1 MiB as JSON.
+- The largest page came to 254,530 bytes as JSON, under the route's 256 KiB, and the largest pin to 559 bytes.
+- A hold reads each view twice, before its transaction and after its commit, so it lasts twice a row's read, and the campaign's other tasks wait for it. A `reset`'s reads run over HTTP outside the executor, each page a request of its own, so the last row's reads hold no task of the campaign but share the pool with every other request.
+- The 60-second check reads one part of each view a minute, at 400 views about 8 to 18 seconds of one connection each minute. The sums of 400 views took 486 to 550 KB of heap, 512 bytes of sums a view and the rest its key and the objects, and a digest of 10,000 forms 13 to 17 ms. Milestone 5's memory table gains the row.
+- **JIT.** With Postgres's JIT on, a database's default, each page read spent about 30 ms compiling the policies, and a DM's whole set took 61 seconds in pages of 200. The app's pool pins `jit = off` (`server/db.ts`), so the rows above are what the app sees.
 
 ## Appendix G. Departures from RaccoonVTT
 
