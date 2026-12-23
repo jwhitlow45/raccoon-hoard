@@ -463,6 +463,18 @@ limit was lowered, or when an upgrade began counting more of each page,
 keeps what it holds and refuses only changes that grow it, so it can sit
 above this sum until its pages shrink.
 
+That sum counts what the limits hold, not all a campaign can put on the
+database's disk. Once players can edit pages and notes together, as a
+later release adds, an edit that adds no text, such as a deletion,
+always saves past a limit, and the copy each page and note keeps for
+live editing can grow to about four times its text plus 16 KiB before
+the server builds it again. So at the defaults one campaign's page text
+can count up to about 158 GiB, or about 209 GiB once a DM sets an alias
+on a page linked everywhere, though only when its DMs and thousands of
+invited members work at it on purpose. One member with no DM's help
+reaches about 93 MiB. Size the database's disk for the campaigns you
+host, and rely on the free-disk stop below, which holds every growth.
+
 Every change that would grow page text reads first how much the
 database's disk has free, once in 10 seconds, and under 2 GiB it is
 refused with "The server is short of space", while changes that keep or
