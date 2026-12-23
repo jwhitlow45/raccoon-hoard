@@ -233,8 +233,11 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const stopMembership = onMembershipChanged((campaign, accounts) => {
     // One campaign's rechecks run in order, each reading after the commit
     // that called it, so the last one applied reads the latest membership.
+    // `recheck` ends its seats on any failure it meets, so it never rejects
+    // today. Should it ever, the failure is logged and the chain goes on to
+    // the next one, which reads the latest membership (M5A1-FABLE-21).
     const before = rechecks.get(campaign) ?? Promise.resolve();
-    const next = before.then(() => recheck(campaign, new Set(accounts)));
+    const next = before.then(() => recheck(campaign, new Set(accounts))).catch((err: unknown) => app.log.error({ err, campaignId: campaign }, "membership recheck failed"));
     rechecks.set(campaign, next);
     void next.then(() => {
       if (rechecks.get(campaign) === next) rechecks.delete(campaign);
