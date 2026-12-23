@@ -337,6 +337,9 @@ export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;
 export type SignUpInput = z.input<typeof SignUpBody>;
 export type FinishSignUpInput = z.input<typeof FinishSignUpBody>;
+export type SsoStartInput = z.input<typeof SsoStartBody>;
+export type SsoFinishInput = z.input<typeof SsoFinishBody>;
+export type SsoAnswerInput = z.input<typeof SsoAnswerBody>;
 
 /** What `POST /api/email-links/check` answers for a link that still works. */
 export type LinkInfo = {

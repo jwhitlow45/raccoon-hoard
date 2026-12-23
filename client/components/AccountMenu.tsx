@@ -4,7 +4,7 @@ import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { useCopies } from "../lib/device.ts";
 import { navigate } from "../lib/navigation.ts";
-import { signOutDevice } from "../lib/signOut.ts";
+import { signOutDevice, thenSignIn } from "../lib/signOut.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { breaksAnywhere } from "./Form.tsx";
 import { Link } from "./Link.tsx";
@@ -125,7 +125,7 @@ export function AccountMenu({ account }: { account: Account }) {
     }
     setBusy(true);
     try {
-      await signOutDevice();
+      await signOutDevice(thenSignIn);
       setOpen(false);
       navigate("/signin", { replace: true });
     } catch (err) {

@@ -73,6 +73,14 @@ export function captureLinkFragment(loc: Pick<Location, "href" | "hash">, replac
   for (const listener of listeners) listener();
 }
 
+/** Puts back a link the tab held before a trip to the sign-in provider, whose full page load dropped it, unless a newer one opened (docs/design/sso.md, D-261223-509). */
+export function restoreLink(link: Pick<LinkSecret, "kind" | "token">): LinkSecret | null {
+  if (taken !== null) return null;
+  taken = { kind: link.kind, token: link.token, opened: ++opened };
+  for (const listener of listeners) listener();
+  return taken;
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

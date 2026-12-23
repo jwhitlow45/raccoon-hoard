@@ -1,4 +1,4 @@
-import type { Account, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput } from "#shared/accounts.ts";
+import type { Account, AccountSso, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedUp, SignInInput, SignUpInput, SsoAnswered, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
@@ -151,9 +151,9 @@ export function forgotPassword(email: string): Promise<void> {
   return request("POST", "/api/password/forgot", { email });
 }
 
-/** Sets a new password from a reset link. Every device is signed out, this one included. */
-export function resetPassword(token: string, password: string): Promise<void> {
-  return request("POST", "/api/password/reset", { token, password });
+/** Sets a new password from a reset link. Every device is signed out, this one included, but on a server with passwords off, where the owner's link signs this one in and this answers the account. */
+export async function resetPassword(token: string, password: string): Promise<Account | null> {
+  return (await request<{ account: Account } | undefined>("POST", "/api/password/reset", { token, password }))?.account ?? null;
 }
 
 /** Confirms the address a confirmation link went to. */
@@ -170,8 +170,11 @@ export async function changeName(displayName: string): Promise<Account> {
   return (await request<{ account: Account }>("POST", "/api/account/name", { displayName })).account;
 }
 
+/** What a sensitive change sends to prove who is here: the current password, or undefined for the fresh sign-in this browser holds a cookie for (docs/design/sso.md, section 3.3). */
+export type CurrentPassword = string | undefined;
+
 /** A new password. This device gets a new session token with it, and every other device is signed out. */
-export async function changePassword(password: string, newPassword: string): Promise<Account> {
+export async function changePassword(password: CurrentPassword, newPassword: string): Promise<Account> {
   return (await request<{ account: Account }>("POST", "/api/account/password", { password, newPassword })).account;
 }
 
@@ -180,12 +183,36 @@ export async function changePassword(password: string, newPassword: string): Pro
  * not the address has an account, and a link goes to it, so this answers
  * null. Without email the account moves at once, and this answers it.
  */
-export async function changeEmail(password: string, email: string): Promise<Account | null> {
+export async function changeEmail(password: CurrentPassword, email: string): Promise<Account | null> {
   return (await request<{ account?: Account }>("POST", "/api/account/email", { password, email })).account ?? null;
 }
 
-export function deleteAccount(password: string): Promise<void> {
+export function deleteAccount(password: CurrentPassword): Promise<void> {
   return request("DELETE", "/api/account", { password });
+}
+
+/** Begins a trip to the sign-in provider, whose address this answers (docs/design/sso.md, section 3). */
+export async function startSso(body: SsoStartInput): Promise<string> {
+  return (await request<{ url: string }>("POST", "/api/sso/start", body)).url;
+}
+
+/** Ends the trip this browser began, with what the provider sent back. */
+export function finishSso(returned: SsoFinishInput): Promise<SsoFinished> {
+  return request("POST", "/api/sso/finish", returned);
+}
+
+/** Answers the question a trip ended in. **Cancel** gets no body back. */
+export function answerSso(body: SsoAnswerInput): Promise<SsoAnswered | undefined> {
+  return request("POST", "/api/sso/answer", body);
+}
+
+export function getAccountSso(): Promise<AccountSso> {
+  return request("GET", "/api/account/sso");
+}
+
+/** Ends the account's link, and signs its other devices out. */
+export function unlinkSso(password: string): Promise<void> {
+  return request("DELETE", "/api/account/sso", { password });
 }
 
 export async function getSessions(): Promise<SessionInfo[]> {

@@ -24,6 +24,8 @@ export const WORDS = {
   emailPrivate: "Only you and the person who runs this server see this",
   wrongPassword: "That isn't your current password.",
   passwordChanged: "Password changed. Every other device is signed out.",
+  // The first password of an account made with the sign-in provider, which m1's words leave out.
+  passwordSet: "Password set. Every other device is signed out.",
   deleteWarning: "This deletes your account and signs out every device. It can't be undone.",
   // Outcomes Appendix F leaves out.
   nameSaved: "Name saved.",
@@ -55,6 +57,8 @@ export const WORDS = {
   // Words Appendix F leaves out.
   checkingLink: "Checking your link…",
   unconfirmed: "Your email address isn't confirmed yet.",
+  // Any page of passwords while the server takes none (docs/design/sso.md, section 9).
+  passwordLoginOff: "Signing in with a password is turned off on this server.",
   // An answer the screen has no words of its own for, which Appendix F leaves out.
   failed: "Something went wrong. Try again in a moment.",
 } as const;
@@ -136,6 +140,14 @@ export function passwordSavedElsewhere(saved: string, account: { displayName: st
   return `Password saved. Every device signed in as ${saved} is signed out. This device is still signed in as ${account.displayName} (${account.email}). To sign in as ${saved}, sign out first.`;
 }
 
+/**
+ * What Reset password says while passwords are off to a device signed in to
+ * another account, since that reset signs the device in.
+ */
+export function signOutToReset(email: string, account: { displayName: string; email: string }): string {
+  return `You're signed in as ${account.displayName} (${account.email}). To reset the password of ${email}, sign out first.`;
+}
+
 /** "Waiting for you to confirm new@example.com.", under the address while a change waits for its link. */
 export function changeWaiting(email: string): string {
   return `Waiting for you to confirm ${email}.`;
@@ -165,11 +177,11 @@ export function emailChangeSlowed(limit: unknown, seconds: number | null): { fie
 
 /**
  * The slowed words for a sensitive change (Appendix F). Their way out is
- * Forgot password only on a server with email: without it, Sign in has no
- * such link and the owner resets the password.
+ * Forgot password only where it sends a link, on a server with email and
+ * with passwords on. Elsewhere the owner resets the password.
  */
-export function reauthSlowedWords(email: boolean): string {
-  const way = email ? "use Forgot password" : "ask the person who runs this server to reset your password";
+export function reauthSlowedWords(forgot: boolean): string {
+  const way = forgot ? "use Forgot password" : "ask the person who runs this server to reset your password";
   return `Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or ${way}.`;
 }
 
@@ -208,6 +220,7 @@ export function commonWords(err: unknown): string {
   if (!(err instanceof ApiError)) return WORDS.failed;
   if (err.code === "network") return WORDS.network;
   if (err.code === "busy") return WORDS.busy;
+  if (err.code === "password_login_off") return WORDS.passwordLoginOff;
   if (err.status === 429) return slowedWords(err.retryAfter);
   return WORDS.failed;
 }

@@ -1,0 +1,499 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import fc from "fast-check";
+import type { Account, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
+import type { InvitePreview } from "#shared/campaigns.ts";
+import { heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
+import { captureLinkFragment, forgetLinkSecret, linkSecret } from "./linkFragment.ts";
+import { loadSession, sessionState, signedOut } from "./session.ts";
+import type * as Trips from "./ssoTrip.ts";
+
+/**
+ * A trip to the sign-in provider as one tab sees it (lib/ssoTrip.ts,
+ * docs/design/sso.md, sections 3 and 9), against a stand-in for the server
+ * that keeps one trip a browser. Each page load runs the module afresh, as
+ * a browser does, so only what the tab stored comes along.
+ */
+
+const ORIGIN = "https://hoard.example.com";
+const PROVIDER = "https://id.example.com/authorize";
+const KEY = "hoard.sso";
+const BREE: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: true, hasPassword: false };
+const CONFIG = { signup: "invite", email: false, turnstileSiteKey: null, sso: { name: "Example ID", newAccounts: false }, passwordLogin: true };
+const PREVIEW = { campaign: { id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", name: "Lanterns of Vel" }, role: "player" } as unknown as InvitePreview;
+const TOKEN = "A".repeat(43);
+
+type Person = { label: string; email: string | null };
+type Row = { state: string; kind: SsoStartInput["kind"]; asked: Person | null };
+/** Whether a request's answer arrives, and whether the server got it when it does not. `slowed` is a server whose limit refuses a finish. */
+type Line = "up" | "lost" | "down" | "slowed";
+
+/** The server's side of the browser's one trip. */
+let row: Row | null = null;
+let trips = 0;
+/** What the provider answers with when the browser returns, and what the next answer to a new person's question is. */
+let who: Person & { linked: boolean } = { label: "bree", email: "bree@example.com", linked: false };
+let refusal: string | null = null;
+let line: Line = "up";
+let signedInHere = false;
+/** Another tab made this person's account while the question waited, so the answer signs in and joins nothing. */
+let madeMeanwhile = false;
+let sent: Array<{ path: string; body: unknown }> = [];
+
+let now = 0;
+const store = new Map<string, string>();
+let page = new URL(ORIGIN);
+const realFetch = globalThis.fetch;
+const realNow = Date.now;
+const globals = globalThis as unknown as Record<string, unknown>;
+
+function json(status: number, body: unknown): Response {
+  return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+function answer(path: string, body: unknown): Response {
+  if (path === "/api/config") return json(200, CONFIG);
+  if (path === "/api/account") return signedInHere ? json(200, { account: BREE }) : json(401, { error: "no_session" });
+  if (path === "/api/sso/start") {
+    row = { state: `state-${++trips}`, kind: (body as SsoStartInput).kind, asked: null };
+    return json(200, { url: `${PROVIDER}?state=${row.state}` });
+  }
+  if (path === "/api/sso/finish") {
+    const returned = body as SsoFinishInput;
+    if (row === null || row.asked !== null || returned.state !== row.state) return json(400, { error: "sso_expired" });
+    if (returned.error !== undefined) {
+      row = null;
+      return json(400, { error: "sso_cancelled" });
+    }
+    if (row.kind === "link") row.asked = who;
+    else if (who.linked) {
+      row = null;
+      signedInHere = true;
+      return json(200, { kind: "sign_in", account: BREE } satisfies SsoFinished);
+    } else row.asked = who;
+    return json(200, row.kind === "link" ? { kind: "ask_link", label: who.label, email: who.email } : { kind: "ask_new", label: who.label, email: who.email, name: "Bree" });
+  }
+  if (path === "/api/sso/answer") {
+    const given = body as SsoAnswerInput;
+    if (given.answer === "cancel") {
+      if (row?.state === given.state) row = null;
+      return json(204, null);
+    }
+    if (row === null || row.asked === null || row.state !== given.state) return json(400, { error: "sso_expired" });
+    if (refusal !== null) {
+      const code = refusal;
+      if (code === "sso_email_taken") row = null;
+      return json(code === "invite_gone" ? 410 : 409, { error: code });
+    }
+    row = null;
+    if (given.answer === "link") return json(200, { kind: "link" });
+    signedInHere = true;
+    return json(200, { kind: "sign_in", account: BREE, ...(!madeMeanwhile && ("campaignInvite" in given || "campaignCode" in given) ? { campaignId: PREVIEW.campaign.id } : {}) });
+  }
+  throw new Error(`no answer for ${path}`);
+}
+
+beforeEach(() => {
+  now = 1_800_000_000_000;
+  Date.now = () => now;
+  [row, trips, refusal, line, signedInHere, madeMeanwhile, sent] = [null, 0, null, "up", false, false, []];
+  who = { label: "bree", email: "bree@example.com", linked: false };
+  store.clear();
+  forgetLinkSecret();
+  holdCode(null);
+  globals.sessionStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+  globals.location = {
+    get href() {
+      return page.href;
+    },
+    get pathname() {
+      return page.pathname;
+    },
+    get search() {
+      return page.search;
+    },
+    get hash() {
+      return page.hash;
+    },
+    assign: (url: string) => void (page = new URL(url)),
+  };
+  const go = (_state: unknown, _title: string, url: string) => void (page = new URL(url, page));
+  globals.history = { state: null, pushState: go, replaceState: go };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    const how = line;
+    if (how === "down") throw new TypeError("no route to the server");
+    sent.push({ path, body });
+    if (how === "slowed" && path === "/api/sso/finish") return json(429, { error: "rate_limited" });
+    const res = answer(path, body);
+    if (how === "lost") throw new TypeError("the answer was lost");
+    return res;
+  }) as typeof fetch;
+});
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  Date.now = realNow;
+  for (const name of ["sessionStorage", "location", "history"]) delete globals[name];
+});
+
+let loads = 0;
+/** Loads the app at `url`, as main.tsx does: the memory of the page before is gone. */
+async function load(url: string): Promise<typeof Trips> {
+  forgetLinkSecret();
+  holdCode(null);
+  page = new URL(url, ORIGIN);
+  const replace = (to: string) => void (page = new URL(to, page));
+  captureLinkFragment(page, replace);
+  const specifier = `./ssoTrip.ts?load=${++loads}`;
+  const trips = (await import(specifier)) as typeof Trips;
+  trips.openTrip(page as unknown as Location, replace);
+  const up = line;
+  line = "up";
+  await loadSession();
+  line = up;
+  return trips;
+}
+/** The provider sends the browser back, as the callback route passes it on. */
+const back = (state: string | undefined, error?: string) => load(`/sso#${new URLSearchParams({ ...(error ? { error } : { code: "code" }), state: state ?? "" })}`);
+const account = () => {
+  const s = sessionState();
+  return s.status === "ready" ? s.account : null;
+};
+const at = () => page.pathname + page.search;
+
+test("a sign-in goes on to the path it began for, and leaves nothing in the tab or the address", async () => {
+  who.linked = true;
+  let trips = await load("/signin?next=%2Fc%2F1");
+  await trips.signInAtProvider("/signin?next=%2Fc%2F1", "/c/1");
+  assert.equal(trips.leftForProvider(), true);
+  assert.equal(page.origin, "https://id.example.com");
+  assert.ok(!store.get(KEY)!.includes(row!.state), "the state comes back by itself, so the tab stores none before a question");
+  trips = await back(row!.state);
+  assert.equal(page.href, `${ORIGIN}/sso`, "the answer left the address before the first render");
+  assert.equal(trips.ssoView().status, "returned");
+  await trips.finishTrip();
+  assert.equal(at(), "/c/1");
+  assert.deepEqual([account()?.id, store.size, trips.ssoView().status], [BREE.id, 0, "none"]);
+});
+
+test("a path the tab kept that leads off this site goes Home", async () => {
+  who.linked = true;
+  await (await load("/signin")).signInAtProvider("/signin", "//evil.example.com/x");
+  const trips = await back(row!.state);
+  await trips.finishTrip();
+  assert.equal(page.href, `${ORIGIN}/`);
+});
+
+test("a question waits through a reload with a sign-up invite, which the new account uses up", async () => {
+  await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/");
+  await (await back(row!.state)).finishTrip();
+  const trips = await load("/sso");
+  const view = trips.ssoView();
+  assert.ok(view.status === "asking" && view.asks.kind === "ask_new" && view.asks.label === "bree" && !view.asks.again);
+  assert.equal(linkSecret()?.token, TOKEN);
+  await trips.makeAccount("Bree", undefined);
+  assert.deepEqual(sent.at(-1)?.body, { state: "state-1", answer: "new", displayName: "Bree", invite: TOKEN });
+  assert.deepEqual([linkSecret(), store.size, at(), account()?.id], [null, 0, "/", BREE.id]);
+});
+
+/** The Join page showed this invite in the tab, by its link or its code. */
+async function joining(by: "link" | "code"): Promise<typeof Trips> {
+  const trip = await load(by === "link" ? `/join#invite=${TOKEN}` : "/join");
+  const link = linkSecret();
+  assert.equal(link?.kind, by === "link" ? "campaign_invite" : undefined);
+  if (link === null) holdCode("ABCD-EFGH");
+  rememberPreview(link === null ? { kind: "code", code: "ABCD-EFGH" } : { kind: "link", link }, PREVIEW);
+  return trip;
+}
+
+test("a campaign invite, by link or by code, comes back with its preview, and joins the campaign once", async () => {
+  for (const by of ["link", "code"] as const) {
+    signedInHere = false;
+    await (await joining(by)).signInAtProvider("/signup", "/join");
+    const { state } = row!;
+    const trip = await back(state);
+    await trip.finishTrip();
+    assert.equal(heldInvite()?.preview.campaign.name, "Lanterns of Vel", by);
+    await trip.makeAccount("Bree", "solved");
+    assert.deepEqual(sent.at(-1)?.body, { state, answer: "new", displayName: "Bree", ...(by === "link" ? { campaignInvite: TOKEN } : { campaignCode: "ABCD-EFGH" }), campaignId: PREVIEW.campaign.id, turnstileToken: "solved" });
+    assert.deepEqual([heldInvite(), at()], [null, `/c/${PREVIEW.campaign.id}`], by);
+  }
+});
+
+test("a campaign invite whose answer joined nothing stays, and the person goes on to Join with it", async () => {
+  await (await joining("code")).signInAtProvider("/signup", "/join");
+  const trip = await back(row!.state);
+  await trip.finishTrip();
+  madeMeanwhile = true;
+  await trip.makeAccount("Bree", undefined);
+  assert.deepEqual([heldInvite()?.preview.campaign.name, at()], ["Lanterns of Vel", "/join"]);
+});
+
+test("Use another account keeps the person it was pressed for, and nothing the next page could ask with", async () => {
+  await (await load("/signin")).signInAtProvider("/signin", "/");
+  let trips = await back(row!.state);
+  await trips.finishTrip();
+  await trips.useAnotherPerson();
+  assert.equal(JSON.parse(store.get(KEY)!).question, null);
+  assert.deepEqual(sent.at(-1)?.body, { kind: "sign_in", another: true });
+  trips = await back(row!.state);
+  await trips.finishTrip();
+  let view = trips.ssoView();
+  assert.ok(view.status === "asking" && view.asks.again, "the same person again");
+  await trips.useAnotherPerson();
+  who = { label: "bree", email: "other@example.com", linked: false };
+  trips = await back(row!.state);
+  await trips.finishTrip();
+  view = trips.ssoView();
+  assert.ok(view.status === "asking" && !view.asks.again, "the same label at another address is somebody else");
+  // Back from the provider finds no question that would only expire.
+  await trips.useAnotherPerson();
+  trips = await load("/sso");
+  assert.equal(trips.ssoView().status, "none");
+});
+
+test("a link's and a confirm's outcomes wait for the card they began on", async () => {
+  signedInHere = true;
+  let trips = await load("/account");
+  await trips.linkAtProvider("password");
+  trips = await back(row!.state);
+  await trips.finishTrip();
+  const view = trips.ssoView();
+  assert.ok(view.status === "asking" && view.trip.question?.account === BREE.id);
+  await trips.linkPerson();
+  assert.deepEqual([trips.accountNotice(), at(), store.size], [{ card: "sso", outcome: "linked" }, "/account", 0]);
+  trips.clearAccountNotice();
+  await trips.confirmAtProvider("delete");
+  trips = await back(row!.state, "access_denied");
+  await trips.finishTrip();
+  const notice = trips.accountNotice();
+  assert.ok(notice?.card === "delete" && typeof notice.outcome === "object");
+  assert.equal(at(), "/account");
+});
+
+test("a page opened by hand at /sso has nothing to finish, and a trip or question 10 minutes old is over", async () => {
+  assert.equal((await load("/sso")).ssoView().status, "none");
+  await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/");
+  await (await back(row!.state)).finishTrip();
+  now += 10 * 60_000;
+  assert.equal((await load("/sso")).ssoView().status, "none");
+  assert.deepEqual([store.size, linkSecret()], [0, null]);
+});
+
+test("a browser that stores nothing signs in all the same", async () => {
+  const refuse = () => {
+    throw new Error("SecurityError");
+  };
+  globals.sessionStorage = { getItem: refuse, setItem: refuse, removeItem: refuse };
+  who.linked = true;
+  await (await load("/signin")).signInAtProvider("/signin", "/c/1");
+  const trips = await back(row!.state);
+  await trips.finishTrip();
+  assert.deepEqual([account()?.id, at()], [BREE.id, "/"]);
+});
+
+test("a link opened during the trip is the newer ask, so the invite from before it does not come back over it", async () => {
+  await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/");
+  await (await back(row!.state)).finishTrip();
+  await load(`/signup#invite=${"B".repeat(43)}`);
+  assert.equal(linkSecret()?.token, "B".repeat(43));
+  assert.ok(store.has(KEY), "and the question still waits at /sso");
+  await load(`/sso#invite=${"C".repeat(43)}`);
+  assert.equal(linkSecret()?.token, "C".repeat(43));
+
+  await (await joining("code")).signInAtProvider("/signup", "/join");
+  await (await back(row!.state)).finishTrip();
+  await load(`/sso#invite=${"D".repeat(43)}`);
+  assert.deepEqual([linkSecret()?.token, heldInvite()], ["D".repeat(43), null]);
+});
+
+test("a finish no answer came to, or that a limit refused, is sent once more as it was, for a sign-in and for a change's confirmation", async () => {
+  signedInHere = true;
+  who.linked = true;
+  const starts = [(trip: typeof Trips) => trip.signInAtProvider("/signin", "/c/1"), (trip: typeof Trips) => trip.confirmAtProvider("email")];
+  for (const [start, how] of starts.flatMap((begin) => [[begin, "down"], [begin, "slowed"]] as const)) {
+    await start(await load("/account"));
+    const trip = await back(row!.state);
+    line = how;
+    await trip.finishTrip();
+    const view = trip.ssoView();
+    assert.ok(view.status === "failed" && view.resend !== null, how);
+    assert.deepEqual([at(), trip.accountNotice()], ["/sso", null], "the page stays, since the same answer may still finish it");
+    line = "up";
+    await trip.tryAgain();
+    assert.deepEqual(sent.at(-1), { path: "/api/sso/finish", body: { code: "code", state: row?.state ?? `state-${trips}` } });
+  }
+});
+
+test("Try again after a refusal begins a new trip for the same page and path", async () => {
+  await (await load("/signin?next=%2Fc%2F1")).signInAtProvider("/signin?next=%2Fc%2F1", "/c/1");
+  const trip = await back(row!.state, "access_denied");
+  await trip.finishTrip();
+  await trip.tryAgain();
+  const kept = JSON.parse(store.get(KEY)!) as { from: string; next: string };
+  assert.deepEqual([kept.from, kept.next, page.origin], ["/signin?next=%2Fc%2F1", "/c/1", "https://id.example.com"]);
+});
+
+test("an answer that finishes after the person went elsewhere in the tab leaves them there", async () => {
+  who.linked = true;
+  await (await load("/signin")).signInAtProvider("/signin", "/c/1");
+  const trip = await back(row!.state);
+  const finishing = trip.finishTrip();
+  page = new URL("/signup", ORIGIN);
+  await finishing;
+  assert.equal(at(), "/signup");
+});
+
+test("an ended invite leaves the question without it, a reload of it too, and an ended question says why", async () => {
+  await (await load(`/signup#invite=${TOKEN}`)).signInAtProvider("/signup", "/");
+  let trip = await back(row!.state);
+  await trip.finishTrip();
+  refusal = "invite_gone";
+  await assert.rejects(trip.makeAccount("Bree", undefined));
+  for (const now of [trip, await load("/sso")]) {
+    const view = now.ssoView();
+    assert.ok(view.status === "asking" && view.trip.invite === null);
+    assert.equal(linkSecret(), null);
+    trip = now;
+  }
+  refusal = "sso_email_taken";
+  await trip.makeAccount("Bree", undefined);
+  const taken = trip.ssoView();
+  assert.ok(taken.status === "failed" && taken.email === "bree@example.com");
+
+  await trip.tryAgain();
+  trip = await back(row!.state);
+  await trip.finishTrip();
+  row = null;
+  await trip.makeAccount("Bree", undefined);
+  const expired = trip.ssoView();
+  assert.ok(expired.status === "failed" && expired.resend === null);
+  assert.equal(store.size, 0);
+});
+
+test("Cancel tells the server which question it closes, and goes back to where the trip began", async () => {
+  await (await load("/signup")).signInAtProvider("/signup", "/");
+  let trip = await back(row!.state);
+  await trip.finishTrip();
+  const { state } = row!;
+  trip.closeQuestion();
+  assert.deepEqual([at(), trip.ssoView().status], ["/signup", "none"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent.at(-1)?.body, { state, answer: "cancel" });
+
+  signedInHere = true;
+  await (await load("/account")).linkAtProvider("password");
+  trip = await back(row!.state);
+  await trip.finishTrip();
+  trip.closeQuestion();
+  assert.deepEqual([at(), trip.accountNotice()], ["/account", { card: "sso", outcome: "back" }]);
+});
+
+test("a link's yes that no answer came to stays on the question, and a refused one goes to the card", async () => {
+  signedInHere = true;
+  await (await load("/account")).linkAtProvider("password");
+  const trip = await back(row!.state);
+  await trip.finishTrip();
+  line = "down";
+  await assert.rejects(trip.linkPerson());
+  assert.equal(trip.ssoView().status, "asking");
+  line = "up";
+  refusal = "sso_taken";
+  await trip.linkPerson();
+  const notice = trip.accountNotice();
+  assert.ok(notice?.card === "sso" && typeof notice.outcome === "object");
+  assert.equal(at(), "/account");
+});
+
+/**
+ * One tab's trips with every answer that may be refused, lost or never
+ * sent, reloads, Back, waits, and another tab whose trip replaces this
+ * one's. What must hold after each step:
+ *
+ * - TRUE-QUESTION: a question on the page has the words and the `state` the
+ *   server asks with, unless another trip replaced that one.
+ * - INVITE-KEPT: the tab holds its invite until the invite is spent, has
+ *   ended, or was dropped by a load with no trip behind it.
+ * - NOTHING-LEFT: once a trip is over the tab stores nothing of it.
+ * - NEVER-WAITS: with no request on its way the page finishes nothing.
+ */
+const AWAY = ["return", "return", "return", "return", "cancel there", "back", "other tab", "wait"];
+const ASKED = ["make", "make", "another", "another", "reload", "reload", "cancel", "other tab", "wait"];
+const FAILED = ["again", "again", "again", "reload", "other tab", "wait"];
+const IDLE = ["begin", "begin", "begin", "begin", "reload", "other tab", "wait"];
+test("whatever is lost, repeated or reloaded, the page asks only what the server asks and keeps an unspent invite", async () => {
+  const step = fc.record({
+    pick: fc.nat(99),
+    line: fc.constantFrom<Line>("up", "up", "up", "lost", "down", "slowed"),
+    refusal: fc.constantFrom(null, null, "invalid_body", "invite_gone", "sso_email_taken"),
+    person: fc.constantFrom<Person & { linked: boolean }>({ label: "bree", email: "bree@example.com", linked: false }, { label: "bree", email: null, linked: false }, { label: "corin", email: "corin@example.com", linked: true }),
+    ms: fc.integer({ min: 1, max: 6 * 60_000 }),
+  });
+  await fc.assert(
+    fc.asyncProperty(fc.array(step, { minLength: 3, maxLength: 14 }), async (steps) => {
+      [row, trips, signedInHere, line] = [null, 0, false, "up"];
+      store.clear();
+      signedOut();
+      let trip = await load(`/signup#invite=${TOKEN}`);
+      let invite: string | null = TOKEN;
+      let away: string | null = null;
+      for (const drawn of steps) {
+        // Only what a person can do on the page they are on.
+        const status = trip.ssoView().status;
+        const can: readonly string[] = away !== null ? AWAY : status === "asking" ? ASKED : status === "failed" ? FAILED : IDLE;
+        const s = { ...drawn, do: can[drawn.pick % can.length] };
+        ({ line, refusal } = s);
+        who = s.person;
+        const stored = store.has(KEY);
+        const swallow = (work: Promise<void>) => work.catch(() => undefined);
+        const leave = async (work: Promise<void>) => {
+          await swallow(work);
+          if (page.origin !== ORIGIN) away = page.searchParams.get("state");
+        };
+        if (away !== null) {
+          // The browser is at the provider, so only what can happen there does.
+          if (s.do === "return" || s.do === "cancel there") {
+            const state: string = away;
+            away = null;
+            if (now - (JSON.parse(store.get(KEY) ?? "{}") as { at?: number }).at! >= 10 * 60_000) invite = null;
+            trip = await back(state, s.do === "return" ? undefined : "access_denied");
+            await trip.finishTrip();
+          } else if (s.do === "back") {
+            away = null;
+            const kept = JSON.parse(store.get(KEY)!) as { at: number; from: string };
+            if (now - kept.at >= 10 * 60_000) invite = null;
+            trip = await load(kept.from);
+          } else if (s.do === "wait") now += s.ms;
+          else row = { state: `state-${++trips}`, kind: "sign_in", asked: null };
+        } else if (s.do === "begin") await leave(trip.signInAtProvider("/signup", "/"));
+        else if (s.do === "another") await leave(trip.useAnotherPerson());
+        else if (s.do === "again") await leave(trip.tryAgain());
+        else if (s.do === "reload") {
+          const asking = trip.ssoView();
+          const lives = asking.status === "asking" && now - asking.trip.at < 10 * 60_000;
+          if (!lives || page.pathname !== "/sso") invite = null;
+          trip = await load(page.href);
+        } else if (s.do === "make") {
+          const before = trip.ssoView();
+          const could = before.status === "asking" && row?.asked != null && row.state === before.asks.state;
+          await swallow(trip.makeAccount("Bree", undefined));
+          if (could && (line === "up" || line === "slowed") && (refusal === null || refusal === "invite_gone")) invite = null;
+        } else if (s.do === "cancel") {
+          trip.closeQuestion();
+          await new Promise((resolve) => setImmediate(resolve));
+        } else if (s.do === "other tab") row = { state: `state-${++trips}`, kind: "sign_in", asked: null };
+        else now += s.ms;
+
+        const view = trip.ssoView();
+        assert.ok(view.status !== "finishing" && view.status !== "returned", "NEVER-WAITS");
+        if (view.status === "asking" && row?.state === view.asks.state) {
+          assert.deepEqual({ label: view.asks.label, email: view.asks.email }, { label: row.asked?.label, email: row.asked?.email }, "TRUE-QUESTION");
+        }
+        assert.equal(away === null ? (linkSecret()?.token ?? null) : invite, invite, "INVITE-KEPT");
+        if (away === null) assert.equal(store.has(KEY), view.status === "asking" || (stored && s.do === "wait"), "NOTHING-LEFT");
+      }
+    }),
+    { numRuns: 300 },
+  );
+});

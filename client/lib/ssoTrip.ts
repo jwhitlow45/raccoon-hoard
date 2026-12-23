@@ -1,0 +1,358 @@
+import { useSyncExternalStore } from "react";
+import { SSO_RETURNED, type SensitiveChange, type SsoFinished, type SsoFinishInput, type SsoStartInput } from "#shared/accounts.ts";
+import type { InvitePreview } from "#shared/campaigns.ts";
+import { safeNext } from "#shared/safeNext.ts";
+import { answerSso, ApiError, finishSso, startSso } from "./api.ts";
+import { dropHeldInvite, heldInvite, holdCode, inviteFields, rememberPreview } from "./heldInvite.ts";
+import { forgetLinkSecret, linkSecret, restoreLink } from "./linkFragment.ts";
+import { navigate } from "./navigation.ts";
+import { outcomeReplacesControl } from "./outcomeFocus.ts";
+import { accountId, signedIn, signInTicket } from "./session.ts";
+
+/**
+ * A trip to the sign-in provider, as this tab makes it
+ * (docs/design/sso.md, section 3). It is a full page load each way, which
+ * drops the app's memory, so what the tab needs after it waits in
+ * `sessionStorage`: where to return to, and an invite it held. The
+ * question a trip can end in waits there too, with the trip's `state`,
+ * so a reload, or a tab the phone dropped, asks it again.
+ *
+ * The provider's answer comes back in the fragment of `/sso`, which leaves
+ * the address before the app first renders, as a link's secret does
+ * (lib/linkFragment.ts).
+ */
+
+export type TripFor = { kind: "sign_in" } | { kind: "link" } | { kind: "confirm"; change: SensitiveChange };
+
+type KeptInvite = { kind: "signup"; token: string } | { kind: "campaign"; by: { token: string } | { code: string }; preview: InvitePreview };
+
+/** The question the page asks. `again` marks the person **Use another account** was meant to replace. */
+export type Question = Extract<SsoFinished, { kind: "ask_new" | "ask_link" }> & { state: string; again: boolean };
+
+type Trip = {
+  /** When it began. The server keeps a trip, and its question, for 10 minutes. */
+  at: number;
+  what: TripFor;
+  /** The path a sign-in goes on to, and the page the trip began on. */
+  next: string;
+  from: string;
+  invite: KeptInvite | null;
+  /** Whom **Use another account** was pressed for, to say so when the provider names them again. */
+  not: { label: string; email: string | null } | null;
+  /** The question that waits, with the account a link's asks about. */
+  question: { asks: Question; account: string | null } | null;
+};
+
+export type SsoView =
+  /** Nothing to finish and nothing to answer: a page opened by hand, or a trip long over. */
+  | { status: "none" }
+  | { status: "returned"; returned: SsoFinishInput; trip: Trip }
+  | { status: "finishing"; trip: Trip }
+  | { status: "asking"; asks: Question; trip: Trip }
+  /** `resend` is what the finish sent, when the trip may still be there, so **Try again** sends it once more. */
+  | { status: "failed"; error: unknown; email: string | null; resend: SsoFinishInput | null; trip: Trip };
+
+const KEY = "hoard.sso";
+const LASTS_MS = 10 * 60_000;
+
+let view: SsoView = { status: "none" };
+const listeners = new Set<() => void>();
+
+function show(next: SsoView): void {
+  view = next;
+  for (const listener of listeners) listener();
+}
+
+export function ssoView(): SsoView {
+  return view;
+}
+
+export function useSsoView(): SsoView {
+  return useSyncExternalStore((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }, ssoView);
+}
+
+/** A browser that keeps nothing loses the return path, the invite and a reloaded question, and signs in all the same. */
+function keep(trip: Trip): void {
+  try {
+    sessionStorage.setItem(KEY, JSON.stringify(trip));
+  } catch {
+    // As above.
+  }
+}
+
+function forget(): void {
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    // Nothing was kept.
+  }
+}
+
+function kept(): Trip | null {
+  try {
+    const trip = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as Trip | null;
+    if (trip === null) return null;
+    const age = Date.now() - trip.at;
+    if (age >= 0 && age < LASTS_MS) return { ...trip, next: safeNext(trip.next), from: safeNext(trip.from) };
+  } catch {
+    // Not ours to read.
+  }
+  forget();
+  return null;
+}
+
+/** The invite the tab holds: the campaign invite Join showed, else a sign-up invite. */
+function inviteNow(): KeptInvite | null {
+  const joining = heldInvite();
+  if (joining !== null) return { kind: "campaign", by: joining.source.kind === "link" ? { token: joining.source.link.token } : { code: joining.source.code }, preview: joining.preview };
+  const link = linkSecret();
+  return link?.kind === "invite" ? { kind: "signup", token: link.token } : null;
+}
+
+/** Gives the tab its invite back, unless the page opened with a link of its own, which is the newer ask. */
+function giveBack(invite: KeptInvite | null): void {
+  if (invite === null || linkSecret() !== null) return;
+  if (invite.kind === "signup") {
+    restoreLink({ kind: "invite", token: invite.token });
+  } else if ("token" in invite.by) {
+    const link = restoreLink({ kind: "campaign_invite", token: invite.by.token });
+    if (link !== null) rememberPreview({ kind: "link", link }, invite.preview);
+  } else {
+    holdCode(invite.by.code);
+    rememberPreview({ kind: "code", code: invite.by.code }, invite.preview);
+  }
+}
+
+/** What the provider sent, out of `/sso`'s fragment, or null when the page opened without it. */
+export function parseReturn(hash: string): SsoFinishInput | null {
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const returned = Object.fromEntries(Object.keys(SSO_RETURNED).flatMap((name) => (params.has(name) ? [[name, params.get(name) ?? ""]] : [])));
+  return Object.keys(returned).length === 0 ? null : returned;
+}
+
+/**
+ * Runs once as the app loads, after a link's own secret was read. Takes
+ * the provider's answer out of the address, and what the tab kept out of
+ * storage, unless a question waits, which stays there until it is answered.
+ */
+export function openTrip(loc: Pick<Location, "href" | "hash" | "pathname">, replace: (url: string) => void): void {
+  const here = loc.pathname.replace(/\/+$/, "") === "/sso";
+  const returned = here ? parseReturn(loc.hash) : null;
+  if (returned !== null) {
+    const url = new URL(loc.href);
+    url.hash = "";
+    replace(url.href);
+  }
+  const trip = kept();
+  if (returned !== null) {
+    forget();
+    giveBack(trip?.invite ?? null);
+    show({ status: "returned", returned, trip: trip ?? { at: Date.now(), what: { kind: "sign_in" }, next: "/", from: "/signin", invite: null, not: null, question: null } });
+  } else if (trip?.question) {
+    if (!here) return;
+    giveBack(trip.invite);
+    show({ status: "asking", asks: trip.question.asks, trip });
+  } else if (trip !== null) {
+    forget();
+    giveBack(trip.invite);
+  }
+}
+
+/** Whether this page has gone to the provider, so a browser that shows it again as it was, on Back, loads it afresh (main.tsx). */
+let left = false;
+export function leftForProvider(): boolean {
+  return left;
+}
+
+/** Goes to the provider. Throws the server's refusal, with the page as it was. */
+async function leave(start: SsoStartInput, trip: Omit<Trip, "at" | "question">): Promise<void> {
+  const url = await startSso(start);
+  keep({ ...trip, at: Date.now(), question: null });
+  left = true;
+  location.assign(url);
+}
+
+/** **Sign in with {name}**, from the page at `from`, going on to `next` after it. */
+export function signInAtProvider(from: string, next: string): Promise<void> {
+  return leave({ kind: "sign_in" }, { what: { kind: "sign_in" }, next, from, invite: inviteNow(), not: null });
+}
+
+/** **Link {name}** on the Account page, with the current password. */
+export function linkAtProvider(password: string): Promise<void> {
+  return leave({ kind: "link", password }, { what: { kind: "link" }, next: "/account", from: "/account", invite: inviteNow(), not: null });
+}
+
+/** **Confirm with {name}** on the Account page, for one change. */
+export function confirmAtProvider(change: SensitiveChange): Promise<void> {
+  return leave({ kind: "confirm", change }, { what: { kind: "confirm", change }, next: "/account", from: "/account", invite: inviteNow(), not: null });
+}
+
+/** What a trip leaves for the Account page to say, on the card it was for. `back` says nothing and only returns there. */
+export type AccountNotice = { card: "sso" | SensitiveChange; outcome: "linked" | "confirmed" | "back" | { error: unknown } };
+let notice: AccountNotice | null = null;
+
+/** The notice, if one waits. Reading it twice gives the same, so a component may read it in its first render. */
+export function accountNotice(): AccountNotice | null {
+  return notice;
+}
+export function clearAccountNotice(): void {
+  notice = null;
+}
+export function leaveAccountNotice(next: AccountNotice): void {
+  notice = next;
+}
+
+/** On to `path`, in place of `/sso`, unless the tab has moved on by itself. */
+function goOn(path: string): void {
+  forget();
+  if (location.pathname === "/sso") {
+    outcomeReplacesControl();
+    navigate(path, { replace: true });
+  }
+  show({ status: "none" });
+}
+
+function toAccount(next: AccountNotice): void {
+  leaveAccountNotice(next);
+  goOn("/account");
+}
+
+/** Whether no answer came, so the same request may still be worth sending. */
+function unanswered(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === "network" || error.code === "busy");
+}
+
+/** Whether the same finish may still end the trip. The server's limits refuse one before they take its trip. */
+function resendable(error: unknown): boolean {
+  return unanswered(error) || (error instanceof ApiError && error.code === "rate_limited");
+}
+
+/** Sends the provider's answer, once, and goes where it leads: on, back to the Account page, or to the question. */
+export async function finishTrip(): Promise<void> {
+  if (view.status !== "returned") return;
+  const { returned, trip } = view;
+  show({ status: "finishing", trip });
+  // Another tab's sign-in or sign-out meanwhile drops the answer, as at Sign in.
+  const ticket = signInTicket();
+  let finished: SsoFinished;
+  try {
+    finished = await finishSso(returned);
+  } catch (error) {
+    // A trip the account began goes back to its card, which can begin it again.
+    if (trip.what.kind !== "sign_in" && accountId() !== null && !resendable(error)) toAccount({ card: trip.what.kind === "link" ? "sso" : trip.what.change, outcome: { error } });
+    else show({ status: "failed", error, email: null, resend: resendable(error) ? returned : null, trip });
+    return;
+  }
+  if (finished.kind === "sign_in") {
+    signedIn(finished.account, ticket);
+    goOn(trip.next);
+  } else if (finished.kind === "confirm") {
+    toAccount({ card: finished.change, outcome: "confirmed" });
+  } else {
+    const again = trip.not !== null && trip.not.label === finished.label && trip.not.email === finished.email;
+    const asks: Question = { ...finished, state: returned.state ?? "", again };
+    const asking = { ...trip, question: { asks, account: finished.kind === "ask_link" ? accountId() : null } };
+    keep(asking);
+    show({ status: "asking", asks, trip: asking });
+  }
+}
+
+/** **Try again**: the same finish once more where its trip may still be there, else a new sign-in. */
+export async function tryAgain(): Promise<void> {
+  if (view.status === "failed" && view.resend !== null) {
+    outcomeReplacesControl();
+    show({ status: "returned", returned: view.resend, trip: view.trip });
+    return finishTrip();
+  }
+  return view.status === "failed" ? signInAtProvider(view.trip.from, view.trip.next) : signInAtProvider("/signin", "/");
+}
+
+/** The question on the page, or null once it was answered in this tab. */
+function asking(): Extract<SsoView, { status: "asking" }> | null {
+  return view.status === "asking" ? view : null;
+}
+
+/** A refusal that ended the question. Its invite is unspent, and the tab still holds it. */
+function ended(error: unknown, asks: Question, trip: Trip): void {
+  forget();
+  outcomeReplacesControl();
+  show({ status: "failed", error, email: asks.email, resend: null, trip });
+}
+
+/**
+ * **Make a new account**. Throws a refusal that leaves the question for
+ * another try, for the page to say. An invite that has ended goes, so the
+ * page stops offering what it can't make.
+ */
+export async function makeAccount(displayName: string, turnstileToken: string | undefined): Promise<void> {
+  const now = asking();
+  if (now === null) return;
+  const { asks, trip } = now;
+  const invite = inviteNow();
+  const joining = heldInvite();
+  const ticket = signInTicket();
+  try {
+    const made = await answerSso({
+      state: asks.state,
+      answer: "new",
+      displayName,
+      ...(invite?.kind === "signup" ? { invite: invite.token } : {}),
+      ...(joining === null ? {} : { ...inviteFields(joining.source), campaignId: joining.preview.campaign.id }),
+      ...(turnstileToken ? { turnstileToken } : {}),
+    });
+    if (made?.kind !== "sign_in") throw new Error("a new account's answer names no account");
+    signedIn(made.account, ticket);
+    // A campaign invite is spent only when it joined the campaign: another tab may have made this person's account
+    // first. A sign-up invite is worth nothing to somebody signed in.
+    if (made.campaignId !== undefined && joining !== null) dropHeldInvite(joining);
+    if (invite?.kind === "signup") forgetLinkSecret();
+    goOn(made.campaignId !== undefined ? `/c/${made.campaignId}` : trip.next);
+  } catch (error) {
+    if (error instanceof ApiError && (error.code === "sso_expired" || error.code === "sso_email_taken")) return ended(error, asks, trip);
+    if (error instanceof ApiError && error.code === "invite_gone") {
+      if (joining !== null) dropHeldInvite(joining);
+      else forgetLinkSecret();
+      const without = { ...trip, invite: null };
+      keep(without);
+      show({ status: "asking", asks, trip: without });
+    }
+    throw error;
+  }
+}
+
+/** **Link** on a link's question. Throws only what another press may settle. */
+export async function linkPerson(): Promise<void> {
+  const now = asking();
+  if (now === null) return;
+  try {
+    await answerSso({ state: now.asks.state, answer: "link" });
+    toAccount({ card: "sso", outcome: "linked" });
+  } catch (error) {
+    if (unanswered(error) || accountId() === null) throw error;
+    toAccount({ card: "sso", outcome: { error } });
+  }
+}
+
+/** Closes the question and goes to `path`, or for a link back to its card. The page never waits to hear: an unanswered question ends by itself. */
+export function closeQuestion(path?: string): void {
+  const now = asking();
+  if (now === null) return;
+  void answerSso({ state: now.asks.state, answer: "cancel" }).catch(() => undefined);
+  if (now.asks.kind === "ask_link") toAccount({ card: "sso", outcome: "back" });
+  else goOn(path ?? now.trip.from);
+}
+
+/**
+ * **Use another {name} account**, whose new trip ends the question. Its
+ * words and `state` go with it, since the old answer would only expire,
+ * and the person it named stays, to tell whether the next one is the same.
+ */
+export async function useAnotherPerson(): Promise<void> {
+  const now = asking();
+  if (now === null) return;
+  const { asks, trip } = now;
+  await leave({ kind: "sign_in", another: true }, { ...trip, invite: inviteNow(), not: { label: asks.label, email: asks.email } });
+}
