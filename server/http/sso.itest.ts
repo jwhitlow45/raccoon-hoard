@@ -83,6 +83,9 @@ async function trip(opts: Parameters<typeof tripTo>[2] = {}, on = app): ReturnTy
   return made;
 }
 
+/** What a trip's row holds of how far it got, or null once it is gone. */
+const rowOf = async ({ token }: { token: string }) => (await owner.query("select taken, made_session, issuer, subject, label, email from sso_flows where token_hash = $1", [sha256(token)])).rows[0] ?? null;
+
 const code = (res: LightMyRequestResponse): string => `${res.statusCode} ${res.json<{ error: string }>().error}`;
 const sessionOf = (res: LightMyRequestResponse): string | undefined => res.cookies.find((c) => c.name === "hoard")?.value;
 /** Whether an answer touches the trip's cookie, which only a start and a sign-out may, or a late answer would take a newer tab's. */
@@ -122,7 +125,7 @@ describe("signing in with the provider", () => {
     assert.equal(rows.length, 1);
     assert.deepEqual(linesSince(from), [{ accountId: id, sessionId: rows[0]!.id, method: "sso", msg: "signed in" }]);
     assert.equal(setsTrip(res), false);
-    assert.equal(await count("sso_flows where token_hash = $1", [sha256(made.token)]), 0, "the trip is over");
+    assert.deepEqual(await rowOf(made), { taken: true, made_session: rows[0]!.id, issuer: null, subject: null, label: null, email: null }, "the trip is over, and names the session it made");
     const me = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${token}` } });
     assert.deepEqual(me.json<{ account: unknown }>().account, body.account);
   });
@@ -209,7 +212,7 @@ describe("the trip", () => {
     assert.ok(!res.body.includes(secrets.verifier) && !res.body.includes(cookie.value));
     const { rows } = await owner.query("select * from sso_flows where token_hash = $1", [sha256(cookie.value)]);
     const { created_at: _at, ...row } = rows[0] as Record<string, unknown>;
-    assert.deepEqual(row, { token_hash: sha256(cookie.value), kind: "sign_in", change: null, session_id: null, user_id: null, auth_epoch: null, issuer: null, subject: null, label: null, email: null });
+    assert.deepEqual(row, { token_hash: sha256(cookie.value), kind: "sign_in", change: null, session_id: null, user_id: null, auth_epoch: null, issuer: null, subject: null, label: null, email: null, taken: false, made_session: null });
   });
 
   test("a start for another account asks the provider to let the person choose, and signs in like any other", async () => {
@@ -268,6 +271,14 @@ describe("the trip", () => {
     assert.equal(code(await finishTrip(app, made)), "400 sso_expired");
     assert.equal(await sessionsOf(id), 1);
     assert.equal(provider.requests.filter((path) => path === "/token").length - asked, 1);
+  });
+
+  test("is taken as the first finish begins, so a second is refused while the provider still answers that one", async () => {
+    const id = await linked();
+    const made = await trip();
+    let second: LightMyRequestResponse | undefined;
+    const first = await provider.whileAsked("/token", () => finishTrip(app, made), async () => void (second = await finishTrip(app, made)));
+    assert.deepEqual([first.statusCode, code(second!), await sessionsOf(id)], [200, "400 sso_expired", 1]);
   });
 
   test("ends only in the browser that began it, within 10 minutes", async () => {
@@ -387,6 +398,129 @@ describe("a device that signs out", () => {
     await leave("/api/session", { "hoard-sso": asked.token });
     assert.equal(code(await answerTrip(app, asked, { answer: "new", displayName: "Bree" })), "400 sso_expired");
     assert.equal(await count("sso_flows where token_hash = $1", [sha256(asked.token)]), 0);
+  });
+
+  test("ends a trip whose finish still waits for the provider, which then makes no session and asks nothing", async () => {
+    const id = await linked();
+    const other = await insertAccount(owner);
+    const person = provider.person;
+    for (const [path, who, signedIn] of [["/token", person, false], ["/token", person, true], ["/token", { sub: "canary-stranger-1" }, false], ["/userinfo", { sub: "canary-stranger-2" }, false]] as const) {
+      provider.person = who;
+      const session = signedIn ? await device(other) : undefined;
+      provider.namesFromUserinfo = path === "/userinfo";
+      try {
+        const made = await trip();
+        const res = await provider.whileAsked(path, () => finishTrip(app, made, session === undefined ? {} : { session }), async () => assert.equal((await leave("/api/session", { "hoard-sso": made.token, ...(session === undefined ? {} : { hoard: session }) })).statusCode, 204));
+        assert.deepEqual([code(res), sessionOf(res), await sessionsOf(id), await sessionsOf(other), await rowOf(made)], ["400 sso_expired", undefined, 0, 0, null], `${path} ${who.sub}`);
+      } finally {
+        provider.namesFromUserinfo = false;
+      }
+    }
+  });
+
+  test("ends a trip whose finish waits for the account's lock", async () => {
+    const id = await linked();
+    const made = await trip();
+    let finishing: Promise<LightMyRequestResponse> | undefined;
+    await withTx(owner, async (tx) => {
+      await tx.query("select 1 from users where id = $1 for update", [id]);
+      finishing = finishTrip(app, made);
+      while ((await count("pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")) === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await leave("/api/session", { "hoard-sso": made.token });
+    });
+    assert.deepEqual([code(await finishing!), await sessionsOf(id)], ["400 sso_expired", 0]);
+  });
+
+  test("ends the session its trip has made, whose cookie may still be on its way, beside the one it holds", async () => {
+    const id = await linked();
+    const other = await insertAccount(owner);
+    for (const signedIn of [false, true]) {
+      const holds = signedIn ? await device(other) : undefined;
+      const made = await trip();
+      const session = sessionOf(await finishTrip(app, made));
+      canaries.push(session!);
+      const from = log.lines.length;
+      const out = await leave("/api/session", { "hoard-sso": made.token, ...(holds === undefined ? {} : { hoard: holds }) });
+      assert.deepEqual([out.statusCode, out.json()], [200, { linked: true }], "the person who came in is known at the provider");
+      assert.deepEqual([await sessionsOf(id), await sessionsOf(other), await rowOf(made)], [0, 0, null]);
+      const signedOut = linesSince(from).filter((l) => l.msg === "signed out");
+      assert.deepEqual(new Set(signedOut.map((l) => l.accountId)), new Set(signedIn ? [id, other] : [id]));
+      assert.equal((await app.inject({ url: "/api/account", headers: { cookie: `hoard=${session}` } })).statusCode, 401, "the answer that comes late signs nobody in");
+      assert.equal((await leave("/api/session", { "hoard-sso": made.token })).statusCode, 204, "said twice, it changes nothing");
+    }
+    // The browser that has both cookies ends one session, once.
+    const made = await trip();
+    const session = sessionOf(await finishTrip(app, made))!;
+    canaries.push(session);
+    const from = log.lines.length;
+    assert.deepEqual((await leave("/api/session", { hoard: session, "hoard-sso": made.token })).json(), { linked: true });
+    assert.deepEqual(linesSince(from).map((l) => l.msg), ["sessions ended", "signed out"]);
+  });
+
+  test("locks the two accounts whose sessions it ends in ascending order", async () => {
+    const id = await linked();
+    for (const below of [true, false]) {
+      let other: string;
+      do other = await insertAccount(owner);
+      while (other < id !== below);
+      const [first, second] = [id, other].sort();
+      const made = await trip();
+      canaries.push(sessionOf(await finishTrip(app, made))!);
+      const holds = await device(other);
+      let leaving: Promise<LightMyRequestResponse> | undefined;
+      await withTx(owner, async (tx) => {
+        await tx.query("select 1 from users where id = $1 for update", [first]);
+        leaving = leave("/api/session", { hoard: holds, "hoard-sso": made.token });
+        while ((await count("pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")) === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+        await tx.query("select 1 from users where id = $1 for update nowait", [second]);
+      });
+      assert.equal((await leaving!).statusCode, 200);
+      assert.deepEqual([await sessionsOf(id), await sessionsOf(other)], [0, 0]);
+    }
+  });
+
+  test("ends a session made for a question's answer too, and leaves the account it made", async () => {
+    const app = await buildApp({ config: ssoConfig(db.url, provider, { OIDC_AUTO_CREATE: "true" }), pool, log, dist: null, hasher });
+    try {
+      const asked = await trip({}, app);
+      assert.equal((await finishTrip(app, asked)).json<SsoFinished>().kind, "ask_new");
+      const res = await answerTrip(app, asked, { answer: "new", displayName: "Bree" });
+      const { id } = res.json<{ account: { id: string } }>().account;
+      canaries.push(sessionOf(res)!);
+      assert.equal(await sessionsOf(id), 1);
+      assert.deepEqual((await leave("/api/session", { "hoard-sso": asked.token }, undefined, app)).json(), { linked: true });
+      assert.deepEqual([await sessionsOf(id), await count("users where id = $1", [id])], [0, 1]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test("by deleting its account ends a trip under way, and the session one made for somebody else", async () => {
+    const id = await linked();
+    const mine = async () => {
+      const account = await accountWithPassword(owner, hasher, { email: `canary-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD });
+      return { account, session: await device(account) };
+    };
+    const first = await mine();
+    const waiting = await trip();
+    const res = await provider.whileAsked("/token", () => finishTrip(app, waiting), async () => assert.equal((await leave("/api/account", { hoard: first.session, "hoard-sso": waiting.token }, { password: PASSWORD })).statusCode, 204));
+    assert.deepEqual([code(res), await sessionsOf(id), await count("users where id = $1", [first.account])], ["400 sso_expired", 0, 0]);
+
+    const second = await mine();
+    const made = await trip();
+    canaries.push(sessionOf(await finishTrip(app, made))!);
+    assert.equal((await leave("/api/account", { hoard: second.session, "hoard-sso": made.token }, { password: PASSWORD })).statusCode, 204);
+    assert.deepEqual([await sessionsOf(id), await count("users where id = any($1)", [[id, second.account]])], [0, 1]);
+  });
+
+  test("by deleting the account its trip signed it in to does so with that session", async () => {
+    const id = await accountWithPassword(owner, hasher, { email: `canary-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD });
+    await linkIdentity(owner, provider, id);
+    const made = await trip();
+    const session = sessionOf(await finishTrip(app, made))!;
+    canaries.push(session);
+    assert.equal((await leave("/api/account", { hoard: session, "hoard-sso": made.token }, { password: PASSWORD })).statusCode, 204);
+    assert.deepEqual([await count("users where id = $1", [id]), await rowOf(made)], [0, null]);
   });
 
   test("by deleting its account ends it too", async () => {

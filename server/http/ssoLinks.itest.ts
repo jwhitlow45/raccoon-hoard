@@ -205,6 +205,14 @@ describe("whose trip it is", () => {
     assert.deepEqual([code(await finishTrip(app, trip, browser)), code(await answerTrip(app, q, yes, browser))], ["400 sso_expired", "400 sso_expired"]);
   });
 
+  test("a sign-out in the browser of a trip whose finish waits for the provider leaves no question, though the session goes on", async () => {
+    const browser = await someone();
+    const trip = await linkTrip(browser);
+    // The sign-out holds the trip's cookie alone, as when another sign-in there took the session's place.
+    const res = await bench.provider.whileAsked("/token", () => finishTrip(app, trip, browser), () => call(app, "DELETE", "/api/session", { cookies: { "hoard-sso": trip.token } }));
+    assert.deepEqual([code(res), await waits(trip), await bench.lives(browser.session)], ["400 sso_expired", false, true]);
+  });
+
   test("a password change since the start voids both, though the session goes on", async () => {
     const browser = await someone();
     const [trip, q] = [await linkTrip(browser), await question(browser)];

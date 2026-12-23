@@ -20,9 +20,10 @@ import { expired, ssoLinks } from "./ssoLinks.ts";
  * from the app's own page. An identity nobody here is linked to binds
  * nothing by itself: the page asks its person, and the answer acts.
  *
- * No answer here clears the trip's cookie. Once its row is gone the token
- * is worth nothing, and a late answer to an old tab would otherwise take
- * the cookie of a newer tab's trip. A sign-out clears both (account.ts).
+ * No answer here clears the trip's cookie. Once the trip is used the token
+ * signs nobody in, and a late answer to an old tab would otherwise take the
+ * cookie of a newer tab's trip. Until its 10 minutes end a sign-out finds
+ * the session the trip made by it, and clears both (account.ts).
  *
  * Registered only on a server with a provider, so without one each path
  * answers `404 not_found` as any other unknown one.
@@ -85,7 +86,7 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
       if (!sameText(state, secrets.state)) throw expired();
       const taken = await withTx(pool, async (tx) => {
         const taken = await takeTrip(tx, token);
-        // Read before the trip is gone, so a sign-in the budget refuses spends neither it nor the provider's code.
+        // Read before the trip counts as taken, so a sign-in the budget refuses spends neither it nor the provider's code.
         if (taken?.live && taken.trip.kind === "sign_in") enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK, tx), "signin:ok", req.log);
         return taken;
       });
@@ -97,25 +98,25 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
         const person = await ended(req.log, sso.finish(answer, secrets));
         const profile = await ended(req.log, person.profile());
         const label = labelOf(profile, person.subject);
-        await links.ask(token, { ...taken, trip }, { issuer: person.issuer, subject: person.subject, label, email: null });
+        await links.ask(token, trip, { issuer: person.issuer, subject: person.subject, label, email: null });
         return { kind: "ask_link", label, email: shownAddress(profile) };
       }
 
       if (trip.kind === "confirm") {
         await links.sameSession(req, trip);
         const person = await ended(req.log, sso.finish(answer, secrets, { freshSince: taken.begunAt.getTime() }));
-        setProofCookie(reply, config, await links.confirm(req, trip, person));
+        setProofCookie(reply, config, await links.confirm(req, token, trip, person));
         return { kind: "confirm", change: trip.change };
       }
 
       const person = await ended(req.log, sso.finish(answer, secrets));
       const who = { issuer: person.issuer, subject: person.subject };
-      const account = await accounts.signIn(req, reply, who);
+      const account = await accounts.signIn(req, reply, token, who);
       if (account) return { kind: "sign_in", account };
 
       const profile = await ended(req.log, person.profile());
       const [label, email] = [labelOf(profile, who.subject), verifiedAddress(profile)];
-      await askAbout(pool, token, { ...taken, trip }, { ...who, label, email });
+      if (!(await askAbout(pool, token, { ...who, label, email }))) throw expired();
       return { kind: "ask_new", label, name: suggestedName(profile), email };
     });
 

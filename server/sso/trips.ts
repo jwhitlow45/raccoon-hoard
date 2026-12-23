@@ -94,13 +94,16 @@ function tripOf(row: TripRow): Trip {
 export type Taken = { trip: Trip; begunAt: Date; live: boolean };
 
 /**
- * Ends the trip as it reads it, so a second finish, or one at the same
- * moment, finds none. A row is a trip until it has a subject and a question
- * after, so a late finish never ends a question that waits.
+ * Marks the trip as it reads it, so a second finish, or one at the same
+ * moment, finds none to take. The mark stays, so a late finish never ends a
+ * question that waits. The row stays too, for a sign-out to drop while the
+ * provider answers: whatever the finish then makes, it makes with
+ * `askAbout()`, `keepMade()` or `spendTrip()` in one transaction, and they
+ * find no row.
  */
 export async function takeTrip(q: Queryable, token: string): Promise<Taken | null> {
   const { rows } = await q.query<TripRow & { created_at: Date; live: boolean }>(
-    `delete from sso_flows where token_hash = $1 and subject is null returning ${TRIP_COLUMNS}, created_at, created_at > now() - make_interval(secs => $2) as live`,
+    `update sso_flows set taken = true where token_hash = $1 and not taken returning ${TRIP_COLUMNS}, created_at, created_at > now() - make_interval(secs => $2) as live`,
     [sha256(token), TRIP_SECONDS],
   );
   const row = rows[0];
@@ -108,25 +111,14 @@ export async function takeTrip(q: Queryable, token: string): Promise<Taken | nul
 }
 
 /**
- * Puts a trip back to wait for its person's answer, under the same token
- * and for the rest of its 10 minutes. Nothing is bound to anybody yet: on a
- * shared browser the provider answers for whoever is signed in there
- * (docs/design/sso.md, D-261223-508).
+ * Has a trip that was taken wait for its person's answer, for the rest of
+ * its 10 minutes. Nothing is bound to anybody yet: on a shared browser the
+ * provider answers for whoever is signed in there (docs/design/sso.md,
+ * D-261223-508). False when a sign-out ended the trip meanwhile.
  */
-export async function askAbout(q: Queryable, token: string, { trip, begunAt }: Taken & { trip: { kind: "sign_in" } | LinkTrip }, who: Named): Promise<void> {
-  const began = trip.kind === "sign_in" ? null : trip;
-  await q.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch, issuer, subject, label, email, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
-    sha256(token),
-    trip.kind,
-    began?.session.sessionId ?? null,
-    began?.session.accountId ?? null,
-    began?.epoch ?? null,
-    who.issuer,
-    who.subject,
-    who.label,
-    who.email,
-    begunAt,
-  ]);
+export async function askAbout(q: Queryable, token: string, who: Named): Promise<boolean> {
+  const { rowCount } = await q.query("update sso_flows set issuer = $2, subject = $3, label = $4, email = $5 where token_hash = $1", [sha256(token), who.issuer, who.subject, who.label, who.email]);
+  return rowCount === 1;
 }
 
 /** The question that waits on this browser's answer, or null. The trip's own kind, never the answer, says what may be bound. */
@@ -140,18 +132,48 @@ export async function readQuestion(q: Queryable, token: string): Promise<{ trip:
   return row ? { trip: tripOf(row), who: { issuer: row.issuer, subject: row.subject, label: row.label, email: row.email } } : null;
 }
 
+/**
+ * Uses the trip up, or the question it ended on, with the session it
+ * signed in, in the transaction that starts the session. The row keeps the
+ * session for a sign-out until the trip's 10 minutes end (`closeTrip()`).
+ * False when another answer used it, or a sign-out ended it.
+ */
+export async function keepMade(tx: Queryable, token: string, sessionId: string): Promise<boolean> {
+  const { rowCount } = await tx.query("update sso_flows set made_session = $2, issuer = null, subject = null, label = null, email = null where token_hash = $1 and made_session is null", [sha256(token), sessionId]);
+  return rowCount === 1;
+}
+
+/** Uses a trip up that signs nobody in, in the transaction that acts on what the provider answered. False when a sign-out ended it. */
+export async function spendTrip(tx: Queryable, token: string): Promise<boolean> {
+  const { rowCount } = await tx.query("delete from sso_flows where token_hash = $1", [sha256(token)]);
+  return rowCount === 1;
+}
+
 /** Uses a question up, in the transaction that acts on its answer. False when another answer did. */
 export async function useQuestion(tx: Queryable, token: string): Promise<boolean> {
   const { rowCount } = await tx.query("delete from sso_flows where token_hash = $1 and subject is not null", [sha256(token)]);
   return rowCount === 1;
 }
 
-/** Ends the trip with this token, or the question it waits with. A trip to sign in belongs to no session, so none ends with one. */
-export async function dropTrip(q: Queryable, token: string | null): Promise<void> {
-  if (token !== null) await q.query("delete from sso_flows where token_hash = $1", [sha256(token)]);
+/**
+ * Ends the trip a browser that leaves is on, or the question it waits with,
+ * and gives the session it already made, for the caller to end too. A
+ * finish or an answer under way either commits first, which the delete
+ * waits for and the read then sees, or finds no row and makes nothing. The
+ * browser may not have that session's cookie yet, and would get it after
+ * the sign-out. A trip to sign in belongs to no session, so none ends with
+ * one. No transaction of the caller's may be open around it with an
+ * account's lock, since a finish takes the account's first and the trip's
+ * after.
+ */
+export async function closeTrip(pool: Queryable, token: string): Promise<{ id: string; accountId: string } | null> {
+  await pool.query("delete from sso_flows where token_hash = $1 and made_session is null", [sha256(token)]);
+  const { rows } = await pool.query<{ id: string; user_id: string }>("select s.id, s.user_id from sso_flows f join auth_sessions s on s.id = f.made_session where f.token_hash = $1", [sha256(token)]);
+  const made = rows[0];
+  return made ? { id: made.id, accountId: made.user_id } : null;
 }
 
-/** Deletes trips nobody finished, and questions nobody answered. */
+/** Deletes every trip past its 10 minutes: those nobody finished, questions nobody answered, and those that are over. */
 export async function pruneTrips(q: Queryable): Promise<number> {
   const { rowCount } = await q.query("delete from sso_flows where created_at < now() - make_interval(secs => $1)", [TRIP_SECONDS]);
   return rowCount ?? 0;

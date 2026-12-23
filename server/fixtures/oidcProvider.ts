@@ -112,6 +112,8 @@ export class OidcProvider {
   readonly #now: () => number;
   readonly #grants = new Map<string, { challenge: string; nonce: string; redirect: string; person: Person; authTime: number | null }>();
   readonly #access = new Map<string, Person>();
+  /** The one answer that waits (`whileAsked()`). */
+  #held: { path: string; reached: () => void; until: Promise<void> } | null = null;
 
   constructor(at: string, now: () => number = Date.now) {
     this.at = at;
@@ -188,6 +190,12 @@ export class OidcProvider {
   async fetch(url: string, request: ProviderRequest): Promise<ProviderAnswer> {
     const path = url.startsWith(`${this.at}/`) ? url.slice(this.at.length) : url;
     this.requests.push(path);
+    if (this.#held?.path === path) {
+      const { reached, until } = this.#held;
+      this.#held = null;
+      reached();
+      await until;
+    }
     const instead = this.lies.instead?.[path];
     if (instead) return instead();
     switch (`${request.method} ${path}`) {
@@ -202,6 +210,20 @@ export class OidcProvider {
       default:
         return json(404, { error: "not_found" });
     }
+  }
+
+  /** Sends `work`, does `meanwhile` once the server waits for the answer at `path`, and answers only after it. */
+  async whileAsked<T>(path: string, work: () => Promise<T>, meanwhile: () => Promise<unknown>): Promise<T> {
+    const [reached, answer] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    this.#held = { path, reached: reached.resolve, until: answer.promise };
+    const pending = work();
+    try {
+      await Promise.race([reached.promise, pending.then(() => Promise.reject(new Error(`the server never asked for ${path}`)))]);
+      await meanwhile();
+    } finally {
+      answer.resolve();
+    }
+    return pending;
   }
 
   jwks(): { keys: Record<string, unknown>[] } {

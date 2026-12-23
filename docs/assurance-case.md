@@ -637,8 +637,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([account.ts](../server/http/account.ts),
   [tests](../server/auth/sessions.itest.ts)). It also ends a trip to the
   sign-in provider that the browser is on, as deleting the account does,
-  since its return in another tab would sign the last person in again
-  ([tests](../server/http/sso.itest.ts)), and every open tab forgets
+  since its return in another tab would sign the last person in again.
+  That holds while the server still waits for the provider's answer, and
+  a session the trip has just made ends with it
+  ([tests](../server/http/sso.itest.ts)). And every open tab forgets
   the trip and the address its question named, as one that loads again
   after the sign-out does
   ([ssoTrip.ts](../client/lib/ssoTrip.ts),

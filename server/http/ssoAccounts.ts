@@ -11,7 +11,7 @@ import { withTx, type Queryable } from "../auth/tx.ts";
 import { redeemInvite, type InviteSecret } from "../campaigns/invites.ts";
 import { setScope } from "../campaigns/scope.ts";
 import { linkedAccount, linkIdentity, type Identity } from "../sso/identities.ts";
-import { useQuestion, type Named } from "../sso/trips.ts";
+import { keepMade, useQuestion, type Named } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 import { campaignInviteChecks } from "./invites.ts";
 import { campaignInviteOf, joinBudgetsLeft, logJoinedSignUp, requireNotClosed, reserveJoinBudgets } from "./signUp.ts";
@@ -38,11 +38,11 @@ export function ssoAccounts(deps: AuthDeps) {
   /**
    * A session as after a password, or null when no account has this
    * identity. The link is read again once the account is locked, so an
-   * unlink that committed meanwhile wins. With `question`, the trip's token,
-   * the sign-in uses the question up as well, or answers `400 sso_expired`
-   * when another answer did.
+   * unlink that committed meanwhile wins. The sign-in uses up the trip with
+   * this token, or the question it ended on, or answers `400 sso_expired`
+   * when another answer did or a sign-out ended it.
    */
-  async function signIn(req: FastifyRequest, reply: FastifyReply, who: Identity, question?: string): Promise<Account | null> {
+  async function signIn(req: FastifyRequest, reply: FastifyReply, token: string, who: Identity): Promise<Account | null> {
     const id = await linkedAccount(pool, who);
     if (id === null) return null;
     const ip = limitIp(req, config);
@@ -52,7 +52,7 @@ export function ssoAccounts(deps: AuthDeps) {
         const session = await sessions.startSession(tx, req, id);
         const account = await readAccount(tx, id, deps.email);
         if (!session || !account || (await linkedAccount(tx, who)) !== id) throw new LinkChanged();
-        if (question !== undefined && !(await useQuestion(tx, question))) throw new HttpError(400, "sso_expired");
+        if (!(await keepMade(tx, token, session.id))) throw new HttpError(400, "sso_expired");
         return { session, account };
       });
       sessions.setCookie(reply, session.token);
@@ -107,7 +107,7 @@ export function ssoAccounts(deps: AuthDeps) {
    * an ended invite, leaves it for another try.
    */
   async function make(req: FastifyRequest, reply: FastifyReply, question: string, who: Named, body: NewAccount): Promise<SsoAnswered> {
-    const already = await signIn(req, reply, who, question);
+    const already = await signIn(req, reply, question, who);
     if (already) return { kind: "sign_in", account: already };
     const { email } = who;
     if (email === null) throw new HttpError(403, "sso_no_email");
@@ -141,11 +141,11 @@ export function ssoAccounts(deps: AuthDeps) {
         }
         await tx.query("delete from email_tokens where email = $1 and purpose = 'signup'", [email]);
         const session = await sessions.startSession(tx, req, id);
-        // After the lock of the account the browser was signed in to, as signIn() takes them, so two answers to one question never wait for each other.
-        if (!(await useQuestion(tx, question))) throw new HttpError(400, "sso_expired");
         const account = await readAccount(tx, id, deps.email);
         // Both were written in this transaction, under its own locks.
         if (!session || !account) throw new Error("a new account was not there in its own transaction");
+        // After the lock of the account the browser was signed in to, as signIn() takes them, so two answers to one question never wait for each other.
+        if (!(await keepMade(tx, question, session.id))) throw new HttpError(400, "sso_expired");
         // Another address of the same person's, in another tab, does not wait on this one's lock, so the key decides.
         // It comes last, after every account's lock, as it does for a link (./ssoLinks.ts), so neither waits for the other.
         if (!(await linkIdentity(tx, who, id))) throw new LinkChanged();
@@ -163,7 +163,7 @@ export function ssoAccounts(deps: AuthDeps) {
     } catch (err) {
       if (!(err instanceof LinkChanged || err instanceof HttpError)) throw err;
       // What refused it may be what this same person's answer in another tab left, such as an invite's last use or a budget's last slot.
-      const account = await signIn(req, reply, who, question).catch((second: unknown) => {
+      const account = await signIn(req, reply, question, who).catch((second: unknown) => {
         // The first refusal is the one about what the person asked for.
         if (err instanceof HttpError && second instanceof HttpError) return null;
         throw second;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import fc from "fast-check";
 import { runSettings } from "#core/testing/property.ts";
@@ -31,6 +32,9 @@ import { answerTrip, finishTrip, followReturn, linkIdentity, startTrip, type Ret
  * - **An account made for a person is linked to them**, as its batch ends.
  * - **An unlink or a reset ends the sessions from before it**, all but the
  *   one that asked for the unlink.
+ * - **A sign-out leaves its browser no session of the trip it was on**,
+ *   whether it comes before the finish, while the provider answers, or after
+ *   the session was made.
  * - **Nobody loses the only way in**, but by a reset, which with passwords
  *   off signs its browser in instead.
  * - **A proof makes one change.**
@@ -65,7 +69,7 @@ type Step =
   | { kind: "change"; browser: number; change: "password" | "email" }
   | { kind: "reset"; browser: number; account: number }
   | { kind: "signInByPassword"; browser: number; account: number }
-  | { kind: "signOut"; browser: number };
+  | { kind: "signOut"; browser: number; /** Goes out this many ms after a sign-in at the provider beside it sent its finish. */ afterFinish?: number };
 
 const browser = fc.nat(BROWSERS - 1);
 const account = fc.nat(ACCOUNTS - 1);
@@ -98,7 +102,11 @@ const pair: fc.Arbitrary<Step[]> = fc.oneof(
     { kind: "signIn", browser: (browser + 1) % BROWSERS, person: holderOf(browser), stranger: "leave", afterUnlinks: true },
   ]),
 );
-const batch = fc.oneof({ weight: 2, arbitrary: fc.array(step, { minLength: 1, maxLength: 4 }) }, { weight: 1, arbitrary: pair });
+/** A sign-out in the browser whose sign-in finishes. Drawn apart, it would come long before the finish, which a start and the provider's return precede. */
+const leaving = fc
+  .record({ browser, person, stranger: fc.constantFrom("new" as const, "leave" as const), afterFinish: fc.nat(60) })
+  .map(({ browser, person, stranger, afterFinish }): Step[] => [{ kind: "signIn", browser, person, stranger }, { kind: "signOut", browser, afterFinish }]);
+const batch = fc.oneof({ weight: 2, arbitrary: fc.array(step, { minLength: 1, maxLength: 4 }) }, { weight: 1, arbitrary: pair }, { weight: 1, arbitrary: leaving });
 /** Each account as the run begins: with a password, a link to the person of its own number, or both. */
 const start = fc.constantFrom("password" as const, "link" as const, "both" as const);
 
@@ -143,6 +151,15 @@ class World {
   #cut: { id: string; at: number; spares: string | null }[] = [];
   /** The unlinks of this batch, each settled once its answer has been read. */
   #unlinks: Promise<void>[] = [];
+  /** The trip to sign in each browser was last on, whose cookie its sign-out carries. */
+  readonly #trips: (string | undefined)[] = [];
+  /** Settled in this batch once each browser's sign-in at the provider sent its finish. */
+  #finishing: PromiseWithResolvers<void>[] = [];
+  /** The trips whose cookie a sign-out of this batch carried, and each session a trip of it made. */
+  #left: string[] = [];
+  /** The trips to sign in whose finish was refused, which only a sign-out may do. */
+  #refused: string[] = [];
+  #madeBy: { trip: string; session: string }[] = [];
   /** Every session of the run's accounts as this batch began. */
   #before: { id: string; account: string; hash: Buffer }[] = [];
   /** Counts up with each request sent and each answer read whose order matters. */
@@ -223,9 +240,18 @@ class World {
         this.#keep(one.browser, ok(await call(this.#app, "POST", "/api/sign-in", { session, body: { email: rows[0]!.email, password: PASSWORD } })));
         return;
       }
-      case "signOut":
-        ok(await call(this.#app, "DELETE", "/api/session", { session }));
-        this.#sessions[one.browser] = undefined;
+      case "signOut": {
+        // The cookie from before the finish, whose answer may reach the browser only after the sign-out.
+        const held = this.#sessions[one.browser];
+        if (one.afterFinish !== undefined) {
+          await this.#finishing[one.browser]!.promise;
+          await sleep(one.afterFinish);
+        }
+        const trip = this.#trips[one.browser];
+        ok(await call(this.#app, "DELETE", "/api/session", { session: held, ...(trip === undefined ? {} : { cookies: { "hoard-sso": trip } }) }));
+        if (trip !== undefined) this.#left.push(trip);
+        [this.#sessions[one.browser], this.#trips[one.browser]] = [undefined, undefined];
+      }
     }
   }
 
@@ -252,20 +278,25 @@ class World {
     const session = this.#sessions[browser];
     const from = session === undefined ? {} : { session };
     const trip = (await this.#trip(undefined, { kind: "sign_in" }, person))!;
+    this.#trips[browser] = trip.token;
     if (afterUnlinks) await Promise.all(this.#unlinks);
+    this.#finishing[browser]!.resolve();
     const finishing = ++this.#now;
     const finished = ok(await finishTrip(this.#app, trip, from));
     const { kind } = finished.json<SsoFinished>();
-    if (kind === "sign_in") return this.#signedIn(browser, person, finished, finishing);
+    if (kind === "sign_in") return this.#signedIn(browser, person, finished, finishing, trip.token);
+    if (finished.statusCode !== 200) return void this.#refused.push(trip.token);
     assert.equal(kind, "ask_new");
     if (stranger === "leave") return;
     const answering = ++this.#now;
     const answered = ok(await answerTrip(this.#app, trip, stranger === "new" ? { answer: "new", displayName: this.#names[this.#people.indexOf(person)] } : { answer: "cancel" }, from));
     // A new account, or one another step linked to them since the finish.
-    if (answered.statusCode === 200) this.#signedIn(browser, person, answered, answering);
+    if (answered.statusCode === 200) this.#signedIn(browser, person, answered, answering, trip.token);
   }
 
-  #signedIn(browser: number, person: OidcProvider["person"], res: LightMyRequestResponse, from: number): void {
+  #signedIn(browser: number, person: OidcProvider["person"], res: LightMyRequestResponse, from: number, trip: string): void {
+    const session = cookieSet(res);
+    if (session !== undefined) this.#madeBy.push({ trip, session });
     // Judged once the batch is over, since what another step linked or made may be used before that step's own answer is read.
     this.#opened.push({ sub: person.sub, id: res.json<{ account: Account }>().account.id, from });
     this.#keep(browser, res);
@@ -304,7 +335,8 @@ class World {
   /** The accounts that can sign in as a batch begins, which it also takes its other bearings from. */
   async begin(): Promise<Set<string>> {
     this.reset.clear();
-    [this.#linked, this.#opened, this.#cut, this.#unlinks] = [[], [], [], []];
+    [this.#linked, this.#opened, this.#cut, this.#unlinks, this.#left, this.#refused, this.#madeBy] = [[], [], [], [], [], [], []];
+    this.#finishing = Array.from({ length: BROWSERS }, () => Promise.withResolvers<void>());
     this.#before = (await bench.owner.query<{ id: string; account: string; hash: Buffer }>("select id, user_id as account, token_hash as hash from auth_sessions where user_id = any($1)", [[...this.#known]])).rows;
     return this.waysIn();
   }
@@ -334,6 +366,10 @@ class World {
     for (const { id, spares } of this.#cut) {
       const ended = this.#before.filter(({ account, hash }) => account === id && !(spares !== null && hash.equals(sha256(spares))));
       assert.ok(!ended.some((session) => alive.some((row) => row.id === session.id)), "a session from before an unlink or a reset outlived it");
+    }
+    for (const trip of this.#refused) assert.ok(this.#left.includes(trip), "a finish was refused with no sign-out in its browser");
+    for (const { trip, session } of this.#madeBy) {
+      if (this.#left.includes(trip)) assert.equal(await bench.lives(session), false, "a session of the trip a sign-out ended outlived it");
     }
     for (const { id } of made) this.#known.add(id);
     this.#links = links;

@@ -85,13 +85,15 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     label: "null",
     email: "null",
     created_at: "not null",
+    taken: "not null",
+    made_session: "null",
   },
   sso_proofs: { token_hash: "not null", change: "not null", session_id: "not null", user_id: "not null", auth_epoch: "not null", created_at: "not null" },
 };
 
 const ACCOUNT_INDEXES = [
   "auth_sessions_user", "auth_sessions_previous", "email_tokens_user", "email_tokens_email", "rate_events_key_at",
-  "sso_flows_session", "sso_flows_user", "sso_flows_created", "sso_proofs_user", "sso_proofs_created",
+  "sso_flows_session", "sso_flows_user", "sso_flows_created", "sso_flows_made_session", "sso_proofs_user", "sso_proofs_created",
 ];
 
 /** Every column of the campaign tables, as docs/design/m2-campaigns.md section 1 gives them. */
@@ -427,6 +429,19 @@ describe("the account tables refuse rows that break their rules", () => {
     await refuses(insert, [hash(48), ...signIn, null, null, null, at], CHECK, "an address of nobody");
   });
 
+  test("a trip names the session it made only once it was taken to sign somebody in, and goes with it", async () => {
+    const user = await account();
+    const [own, made] = [await session(user, 55), await session(user, 56)];
+    const insert = "insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch, taken, made_session, issuer, subject, label) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+    const nobody = [null, null, null];
+    await refuses(insert, [hash(57), "sign_in", null, null, null, false, made, ...nobody], CHECK, "a session of a trip nobody took");
+    await refuses(insert, [hash(57), "sign_in", null, null, null, true, made, "https://auth.example.com", "1", "bree"], CHECK, "a session beside a question");
+    await refuses(insert, [hash(57), "link", own, user, 1, true, made, ...nobody], CHECK, "a session a link made");
+    await pool.query(insert, [hash(57), "sign_in", null, null, null, true, made, ...nobody]);
+    await pool.query("delete from auth_sessions where id = $1", [made]);
+    assert.equal((await pool.query("select 1 from sso_flows where token_hash = $1", [hash(57)])).rowCount, 0);
+  });
+
   test("a trip and a proof go with the session that made them, and with its account", async () => {
     const user = await account();
     const [gone, kept] = [await session(user, 50), await session(user, 51)];
@@ -520,6 +535,17 @@ describe("db/schema.sql on milestone 1's database", () => {
     assert.deepEqual(facts.rows, [{ database_format: 1 }]);
     assert.deepEqual((await pool.query("select email from users where id = $1", [id])).rows, [{ email: "bree@example.com" }]);
     assert.deepEqual(await signupMode(pool), [{ signup_mode: "closed" }]);
+  });
+
+  test("a run gives the trips of a database from before them what a sign-out needs, and keeps their rows", async () => {
+    await runSchema(pool);
+    await pool.query("alter table sso_flows drop column taken, drop column made_session");
+    const insert = "insert into sso_flows (token_hash, kind) values ($1, 'sign_in')";
+    await pool.query(insert, [Buffer.alloc(32, 1)]);
+    await runSchema(pool);
+    await assertAccountTables(pool);
+    assert.deepEqual((await pool.query("select taken, made_session from sso_flows")).rows, [{ taken: false, made_session: null }]);
+    assert.equal((await pool.query("select 1 from pg_constraint where conname = 'sso_flows_session_made'")).rowCount, 1);
   });
 
   test("a later run locks no account table whole, so requests read their sessions while an owner's command runs it", async () => {

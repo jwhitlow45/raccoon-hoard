@@ -114,6 +114,13 @@ describe("a fresh sign-in", () => {
     });
   }
 
+  test("proves nothing once a sign-out in its browser came while the finish waited for the provider", async () => {
+    const browser = await linkedOnly();
+    const trip = await confirmTrip(browser, "email");
+    const res = await bench.provider.whileAsked("/token", () => finishTrip(app, trip, browser), () => call(app, "DELETE", "/api/session", { cookies: { "hoard-sso": trip.token } }));
+    assert.deepEqual([code(res), cookieSet(res, "hoard-sso-proof"), await proofsOf(browser)], ["400 sso_expired", undefined, 0]);
+  });
+
   test("gives an account its first password, which it then signs in with and is asked for", async () => {
     const browser = await confirmed(await linkedOnly(), "password");
     const made = await make("password", browser);

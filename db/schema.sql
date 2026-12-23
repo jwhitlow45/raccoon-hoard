@@ -162,9 +162,9 @@ create table if not exists sso_identities (
   primary key (issuer, subject)
 );
 
--- A trip to the provider, which lasts 10 minutes and whose row goes as its return is read, so it is used once.
--- `created_at` is its start, since which a fresh sign-in there counts. One that would bind an identity nobody has
--- linked comes back with whom the provider named, and waits for its person's answer until its 10 minutes end.
+-- A trip to the provider, which lasts 10 minutes. `created_at` is its start, since which a fresh sign-in there counts.
+-- One that would bind an identity nobody has linked gets whom the provider named, and waits for its person's answer
+-- until its 10 minutes end. The columns below say how far a trip got.
 create table if not exists sso_flows (
   token_hash bytea primary key,           -- sha256 of the flow cookie's 32 random bytes
   kind text not null check (kind in ('sign_in', 'link', 'confirm')),
@@ -188,6 +188,19 @@ create table if not exists sso_flows (
 create index if not exists sso_flows_session on sso_flows (session_id) where session_id is not null;
 create index if not exists sso_flows_user on sso_flows (user_id) where user_id is not null;
 create index if not exists sso_flows_created on sso_flows (created_at);
+-- A finish takes the trip by marking its row, once, and whatever it makes needs the row in the same transaction. So a
+-- sign-out that drops the row while the provider answers leaves the finish nothing to make. The session a trip made
+-- stays with the row until the trip's time ends, for a sign-out that comes before the browser has that session's cookie.
+do $$
+begin
+  if not exists (select 1 from pg_attribute where attrelid = 'public.sso_flows'::regclass and attname = 'taken' and not attisdropped) then
+    alter table sso_flows
+      add column taken boolean not null default false,
+      add column made_session uuid references auth_sessions on delete cascade,
+      add constraint sso_flows_session_made check (made_session is null or (kind = 'sign_in' and taken and issuer is null));
+  end if;
+end $$;
+create index if not exists sso_flows_made_session on sso_flows (made_session) where made_session is not null;
 
 -- A fresh sign-in a confirm trip proved, which stands in for the current password of an account with none, and of any
 -- while passwords are off. It counts once, for 5 minutes, for one change, in one session and in the one browser that

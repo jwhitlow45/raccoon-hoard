@@ -8,7 +8,7 @@ import { afterCommit, withTx, type Queryable } from "../auth/tx.ts";
 import { noticeJob } from "../mail/jobs.ts";
 import { linkedAccount, linkIdentity, linkOf, unlink, type Identity } from "../sso/identities.ts";
 import { heldProof, saveProof } from "../sso/proofs.ts";
-import { askAbout, beginTrip, useQuestion, type Began, type ConfirmTrip, type LinkTrip, type Named, type Taken } from "../sso/trips.ts";
+import { askAbout, beginTrip, spendTrip, useQuestion, type Began, type ConfirmTrip, type LinkTrip, type Named } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** One code for every way a trip or its question is not this browser's to end, or not any more. */
@@ -84,7 +84,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
    * cookie. The link is read under the account's lock, so the person is the
    * one linked now, not the one linked as the trip began.
    */
-  async function confirm(req: FastifyRequest, trip: ConfirmTrip, who: Identity): Promise<string> {
+  async function confirm(req: FastifyRequest, token: string, trip: ConfirmTrip, who: Identity): Promise<string> {
     const { accountId } = trip.session;
     return withTx(pool, async (tx) => {
       await lockAsBegun(tx, trip);
@@ -94,17 +94,18 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
         req.log.info({ accountId, reason: "wrong_person" }, "sso failed");
         throw new HttpError(403, "sso_wrong_person");
       }
+      if (!(await spendTrip(tx, token))) throw expired();
       afterCommit(tx, () => req.log.info({ accountId, change: trip.change }, "sso confirmed"));
       return saveProof(tx, trip.change, trip.session, trip.epoch);
     });
   }
 
   /** Puts the question whether this is the person to link, or says at once why they can't be. */
-  async function ask(token: string, trip: Taken & { trip: LinkTrip }, who: Named): Promise<void> {
+  async function ask(token: string, trip: LinkTrip, who: Named): Promise<void> {
     await withTx(pool, async (tx) => {
-      await lockAsBegun(tx, trip.trip);
-      await requireFree(tx, trip.trip.session.accountId, who);
-      await askAbout(tx, token, trip, who);
+      await lockAsBegun(tx, trip);
+      await requireFree(tx, trip.session.accountId, who);
+      if (!(await askAbout(tx, token, who))) throw expired();
     });
   }
 

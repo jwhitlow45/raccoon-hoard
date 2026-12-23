@@ -17,7 +17,7 @@ import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
 import { noteDeletedAccount } from "../restore.ts";
 import { linkOf } from "../sso/identities.ts";
-import { clearTripCookie, dropTrip, tripToken } from "../sso/trips.ts";
+import { clearTripCookie, closeTrip, tripToken } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** Sent with every sign-out, so the browser drops what it cached and stored for the account. */
@@ -57,6 +57,17 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     sessions.clearCookie(reply);
     if (config.sso !== null || tripToken(req, config) !== null) clearTripCookie(reply, config);
     reply.header("clear-site-data", CLEAR_SITE_DATA);
+  }
+
+  /**
+   * Ends the trip to the sign-in provider that a device which leaves is on,
+   * and gives the session it made, which its caller ends. It comes before
+   * the caller's own transaction, so nothing the trip could still make
+   * comes after it.
+   */
+  function leaveTrip(req: FastifyRequest): Promise<{ id: string; accountId: string } | null> {
+    const trip = tripToken(req, config);
+    return trip === null ? Promise.resolve(null) : closeTrip(pool, trip);
   }
 
   await app.register(async (r) => {
@@ -188,13 +199,14 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const sole = await withScope(pool, account, (tx) => onlyDmCampaigns(tx, session.accountId));
       if (sole.length > 0) throw onlyDmRefusal(sole);
       const by = await authorizeChange(deps, req, session, "delete", password);
+      const made = await leaveTrip(req);
+      if (made !== null && made.accountId !== session.accountId) await withTx(pool, (tx) => endSessions(tx, made.accountId, { one: made.id }, "sign_out", req.log));
       let campaigns: string[];
       try {
         campaigns = await retryIfMemberSetGrew(() =>
           withScope(pool, account, async (tx) => {
             const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, by));
             await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
-            await dropTrip(tx, tripToken(req, config));
             return locked;
           }),
         );
@@ -229,19 +241,24 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // session here, and only here (D-261129-40), for a tab that read the
     // cookie before another tab's change answered. An account linked at
     // the sign-in provider is told so, since the provider's own session
-    // goes on and the page warns whoever is next.
+    // goes on and the page warns whoever is next. A session that a trip to
+    // the provider made for this browser ends too, since its cookie may
+    // still be on its way (docs/design/sso.md, D-261223-519).
     r.delete("/api/session", async (req, reply): Promise<SignedOut | undefined> => {
       const row = await sessions.signOutTarget(req);
-      const trip = tripToken(req, config);
-      const linked = (row !== null || trip !== null) && (await withTx(pool, async (tx) => {
-        const link = row && config.sso ? await linkOf(tx, row.accountId, config.sso.issuer) : null;
-        if (row) {
-          const ended = await endSessions(tx, row.accountId, { one: row.id }, "sign_out", req.log);
-          if (ended.length > 0) afterCommit(tx, () => req.log.info({ accountId: row.accountId, sessionId: row.id }, "signed out"));
-        }
-        await dropTrip(tx, trip);
-        return link !== null;
-      }));
+      const made = await leaveTrip(req);
+      // In ascending account order, as startSession() locks them (docs/design/m1-accounts.md, section 4.9, rule 5).
+      const leaving = [row, made].filter((one) => one !== null).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
+      let linked = false;
+      if (leaving.length > 0) {
+        await withTx(pool, async (tx) => {
+          for (const { id, accountId } of leaving) {
+            if (config.sso !== null && (await linkOf(tx, accountId, config.sso.issuer)) !== null) linked = true;
+            const ended = await endSessions(tx, accountId, { one: id }, "sign_out", req.log);
+            if (ended.length > 0) afterCommit(tx, () => req.log.info({ accountId, sessionId: id }, "signed out"));
+          }
+        });
+      }
       clearDevice(req, reply);
       if (linked) return { linked };
       return reply.code(204).send();
