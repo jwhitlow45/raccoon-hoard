@@ -141,12 +141,7 @@ sections below say how the design meets each one.
   inside a floor too. A request that waits on the campaign's live work
   answers `429 busy` before it is accepted when the server's room for
   waiting requests is full, and, unless it narrows access, when it has
-  not started within 10 seconds. From milestone 7, while work holds a
-  campaign alone, as hiding a page's name or changing who is a member
-  does, a DM's write that waits on no live work, such as ticking a
-  checklist item, answers `429 busy` after its sign-in and role are
-  checked, and is tried again in 2 seconds. Players make no such write,
-  so they never meet this answer. An image upload answers `503 busy` when
+  not started within 10 seconds. An image upload answers `503 busy` when
   the server's memory leaves no room for its decode, and when the decode
   is ended for memory, however often. `422` stays for an image the
   decoder itself refuses, never for a decode ended by memory. When the
