@@ -253,11 +253,13 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   // The banner stands on every screen of the preview, those that wait for, failed or lost the campaign's read too, so
   // **Back to DM view** is always there and the DM's unsaved pages' line never shows in it (M4E-SOL-02).
   const previewBanner = previewing === null ? null : <PreviewBanner as={previewing.as} />;
-  // Why the server ended a preview of this campaign, said over the DM's view until the page moves.
+  // Why the server ended a preview of this campaign, said over the DM's view until the page moves from where the words
+  // were first drawn. A move made while the DM's view still loads takes them to the page it lands on, so a preview never
+  // ends without a word.
   const [endedLine, setEndedLine] = useState(() => (ended !== null && ended.campaign === id.toLowerCase() ? ended.words : null));
-  const [linePath] = useState(pathname);
+  const [linePath, setLinePath] = useState<string | null>(null);
   useEffect(() => endedSeen(), []);
-  if (endedLine !== null && pathname !== linePath) setEndedLine(null);
+  if (endedLine !== null && linePath !== null && pathname !== linePath) setEndedLine(null);
   if (takenOver) {
     return (
       <CampaignShell account={account} campaign={null} crumbs={[]} preview={previewBanner} pathname={pathname}>
@@ -286,6 +288,8 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
       </CampaignShell>
     );
   }
+  // Only the DM's view, which is ready from here on, draws the words.
+  if (endedLine !== null && linePath === null) setLinePath(pathname);
   const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
   const opened = page?.kind === "page" ? shown : null;
   // **Who knows what** is the DMs' alone (docs/design/m4-audiences.md, section 5.5): anyone else at its path reads their Home, as at any other unknown section.

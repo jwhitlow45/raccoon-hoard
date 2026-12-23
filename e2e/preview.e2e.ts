@@ -23,7 +23,9 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * reload each end it, and **A Viewer** reads the party's pages. A Player
  * who leaves between two of the preview's reads ends it at the next, which
  * a move sends, and one who leaves while a read is out ends it at that
- * read, each with words over the DM's view until the page moves. At a phone
+ * read, each with words over the DM's view until the page moves from where
+ * they were first drawn, so a move made before the DM's view loaded takes
+ * them to the page it lands on. At a phone
  * and a laptop width, each state passes the layout checks every screen
  * takes. Then, at one width, nothing waiting on the device sends while a
  * preview lasts, neither the page's own held save nor the device copies'
@@ -376,6 +378,60 @@ describe("Preview as, end to end", () => {
       await goWithin(page, `/c/${w.id}/pages/${w.docks.id}`);
       await waitFor("the Docks in the DM's view", async () => (await page.getByRole("textbox", { name: "Title" }).inputValue()) === "The Docks" || null);
       assert.equal(await page.getByText(LEFT, { exact: true }).count(), 0, "the words go once the page moves");
+      await addMember(w.id, w.players[4]!.email, "player");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a Player who left while a read of the preview was out, with a move made before the DM's view loaded: the words show on the page the move lands on, until the next move", async () => {
+    const w = await world(9);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+    try {
+      // The preview's campaign read waits until the Player has left, and once it ends the preview, the DM's own reads of
+      // the campaign wait too, so the DM's view is still loading when the page moves.
+      let releasePreview!: () => void;
+      const previewGoes = new Promise<void>((r) => (releasePreview = r));
+      let previewHeld!: () => void;
+      const previewWaits = new Promise<void>((r) => (previewHeld = r));
+      let holdDm = false;
+      let releaseDm!: () => void;
+      const dmGoes = new Promise<void>((r) => (releaseDm = r));
+      let dmHeld!: () => void;
+      const dmWaits = new Promise<void>((r) => (dmHeld = r));
+      await page.route(
+        (url) => url.pathname === `/api/campaigns/${w.id}`,
+        async (route) => {
+          if (route.request().headers()[PREVIEW_HEADER] !== undefined) {
+            previewHeld();
+            await previewGoes;
+          } else if (holdDm) {
+            dmHeld();
+            await dmGoes;
+          }
+          await route.continue();
+        },
+      );
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: `Preview as ${LONG_NAME}`, exact: true }).click();
+      const banner = page.getByRole("region", { name: "Preview" });
+      await banner.waitFor();
+      await previewWaits;
+      await db.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [w.id, await accountId(w.players[4]!)]);
+      holdDm = true;
+      releasePreview();
+      await banner.waitFor({ state: "detached" });
+      await dmWaits;
+      await goWithin(page, `/c/${w.id}/pages/${w.docks.id}`);
+      assert.equal(await page.getByRole("textbox", { name: "Title" }).count(), 0, "the DM's view still loads");
+      holdDm = false;
+      releaseDm();
+      await page.getByText(LEFT, { exact: true }).waitFor();
+      assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "The Docks");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await goWithin(page, `/c/${w.id}/pages/${w.mira.id}`);
+      await waitFor("Mira in the DM's view", async () => (await page.getByRole("textbox", { name: "Title" }).inputValue()) === w.mira.title || null);
+      assert.equal(await page.getByText(LEFT, { exact: true }).count(), 0, "the words go at the next move");
       await addMember(w.id, w.players[4]!.email, "player");
     } finally {
       await done(context);
