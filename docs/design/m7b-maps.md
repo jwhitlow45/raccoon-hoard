@@ -273,7 +273,8 @@ Each table follows m2-campaigns.md section 2's template, with milestone 4's view
 - `hoard_note_outside_write()`, after each write that changes what P or a mark's form reads, raises the server's count in `mark_outside_writes` unless the transaction set `hoard.hold` (section 5.8).
 - `hoard_files_gone()`, the mover and `image_files_gone` carry `pack_name`, so the sweep, the trash and the backup move or delete an image's pack with its three files.
 - `reveals_item_check` and `session_clues`' item check gain the two kinds, `reveals_mark_check` ties each kind to its one ID column, and foreign keys with the campaign delete a history row and a checklist item with their pin or path. `item_shares` takes a pin as it takes a page or a note (section 5.9).
-- The catalog test checks each new definer, the no-scope test covers the three tables, and the policy-text test finds `hoard_can_write()` and the preview test in every write policy and no viewer function in any of them.
+- Every insert, update and delete policy starts with `(select hoard_no_preview())`, and every definer that writes checks `hoard_no_preview()` first, as main's do since 5234fe64 and dbc17fc0, after this note's base: the take-down's steps, `hoard_lock_page()`, the pack's steps, the pass and the DMs' reset of the count of pins placed. A trigger function writes only after a write that one of these let through.
+- The catalog test checks each new definer, the no-scope test covers the map tables, `mark_outside_writes` and `map_pins_placed`, and the policy-text test finds the preview helper first and `hoard_can_write()` in every write policy and no viewer function in any of them. Main's `previewWrites.itest.ts` covers the new tables and definers: in a preview every write policy refuses and every writing definer does nothing. Its lists place the definers above among those that write, and `hoard_map_dms()`, `hoard_map_party()`, `hoard_member_reads_page()`, `hoard_map_owners()`, `hoard_dm_reads_pin()`, `hoard_map_passed_full()`, `hoard_marks_affected()`, `hoard_image_is_dms_map()` and `hoard_pending_packs()` among those that only read, each stable and calling only stable functions. Its triggers on the account tables gain `users_outside_write`, which writes the server's count alone and no campaign row.
 
 ## 3. Settings
 
@@ -522,7 +523,7 @@ A map's processing is one info line with the image's ID, its sizes, the pack's t
 
 | Requirement | Test | Suite |
 | --- | --- | --- |
-| Schema | Applies twice to a fresh database and once to milestone 7's, the format stays 1, the three tables' grants and policies and no others, each check (a pin's label or `had_target`, `linked` only on a DM pin with a link, `author` only with an owner, its owner never among its readers, the take-down columns together, `passed_at` only on a DM pin and only from the pass, a path's points), the keys with their campaign refusing another campaign's pin in history, checklist and shares, two pins' shares to one recipient, the column trigger, the reader-list trigger on pins and paths refusing a duplicate, a null, another campaign's member and a member who is not a Player, and `lock_not_available` while a membership change holds the campaign's lock, the history trim by group, a campaign's deletion with a pin's map deleted first and with its target deleted first, the SQL this note gives extracted from it and applied whole, and the catalog, no-scope and policy-text tests | integration |
+| Schema | Applies twice to a fresh database and once to milestone 7's, the format stays 1, the new tables' grants and policies and no others, each check (a pin's label or `had_target`, `linked` only on a DM pin with a link, `author` only with an owner, its owner never among its readers, the take-down columns together, `passed_at` only on a DM pin and only from the pass, a path's points), the keys with their campaign refusing another campaign's pin in history, checklist and shares, two pins' shares to one recipient, the column trigger, the reader-list trigger on pins and paths refusing a duplicate, a null, another campaign's member and a member who is not a Player, and `lock_not_available` while a membership change holds the campaign's lock, the history trim by group, a campaign's deletion with a pin's map deleted first and with its target deleted first, the SQL this note gives extracted from it and applied whole, and the catalog, no-scope and policy-text tests | integration |
 | Map pipeline | Each format at 8,192 px and past it, turned, progressive, interlaced and transparent, answers after the three files and then makes a pack of the right levels and tiles in its steps, 2,048 px and under makes no pack, the header limits refuse as 4b's do, 32 MiB plus one byte answers `413`, a slow body `408`, the waiting originals' bounds `503 busy`, a live upload going before the next step, a crash, a restart and a backup at each step, 2 tries then `failed`, 24 hours then `failed`, `hoard_finish_pack()` with the image gone, with another end first, past the budget and with an account, a job only for an image a DMs' page uses as its map, the 10 minutes after its use goes failing `unused`, a use lost during a job stopping it with no try, the 24 hours from the upload, a full server's new upload taking an unused place, a job passed over while either allowance is spent and a started job running to its end, every step as the app's role through its definer and each refusing an image of another campaign and a stale job, `image_bytes` equal to a recount of the budget's images after a pack made, refused for space, rolled back and deleted, an upload never attached failing `unused` after 10 minutes and giving up its place after 60 seconds, the original deleted before the end commits and an upload of the same bytes right after a failure keeping its own original, the start-up sweep under the row lock, the upload's answer within 95 seconds against a 125-second proxy with a pack step running and the gate full, the largest turned level in a 450 MiB cgroup, an open map gaining its tiles with no navigation for a reader and for a writer, each failure's words for its writers alone, `map_readd`, reuse starting a job in place, an owned page's map making no pack, a cover's use and never a true cover for **Use the cover as the map**, and every output WebP without metadata | integration |
 | The pack's index | `readPackIndex()` refuses every count, offset and length past the file, fast-check over corrupted packs, and serves each tile's exact bytes | unit |
 | Serving tiles | A reader of the map use gets each tile, a reader of only a cover or body use of the image, a non-reader, a missing image, an old pack name, a pack not yet made, a tile outside the pack and another campaign's image get one `404` with `no-store`, the headers, a preview's `no-store` and its query refused elsewhere, and `images:read` | integration |
@@ -819,7 +820,7 @@ create policy map_pins_read on map_pins for select using (
 -- read outside the trash, never in a preview or an archived campaign. The target is the trigger's.
 drop policy if exists map_pins_make on map_pins;
 create policy map_pins_make on map_pins for insert with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and taken_down_at is null
   and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm'
         and exists (select 1 from pages m where m.campaign_id = map_pins.campaign_id and m.id = map_pins.page_id
@@ -832,15 +833,15 @@ create policy map_pins_make on map_pins for insert with check (
 -- Changing and deleting a pin: its writers by kind alone, whatever its target, a promoted DM keeping their own.
 drop policy if exists map_pins_change on map_pins;
 create policy map_pins_change on map_pins for update using (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and exists (select 1 from pages m where m.campaign_id = map_pins.campaign_id and m.id = map_pins.page_id and m.trashed_at is null)
   and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm') or owner_id = (select hoard_account_id())))
   with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm') or owner_id = (select hoard_account_id())));
 drop policy if exists map_pins_delete on map_pins;
 create policy map_pins_delete on map_pins for delete using (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and exists (select 1 from pages m where m.campaign_id = map_pins.campaign_id and m.id = map_pins.page_id and m.trashed_at is null)
   and ((owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm') or owner_id = (select hoard_account_id())));
 
@@ -883,12 +884,12 @@ create policy map_paths_read on map_paths for select using (
     or (audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any (readers))));
 drop policy if exists map_paths_make on map_paths;
 create policy map_paths_make on map_paths for all using (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and (select hoard_role(hoard_campaign_id())) = 'dm'
   and exists (select 1 from pages m where m.campaign_id = map_paths.campaign_id and m.id = map_paths.page_id
                 and m.owner_id is null and m.trashed_at is null))
   with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and (select hoard_role(hoard_campaign_id())) = 'dm'
   and exists (select 1 from pages m where m.campaign_id = map_paths.campaign_id and m.id = map_paths.page_id
                 and m.owner_id is null and m.trashed_at is null));
@@ -900,13 +901,13 @@ create policy map_scales_read on map_scales for select using (
   and exists (select 1 from pages m where m.campaign_id = map_scales.campaign_id and m.id = map_scales.page_id));
 drop policy if exists map_scales_make on map_scales;
 create policy map_scales_make on map_scales for all using (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and exists (select 1 from pages m where m.campaign_id = map_scales.campaign_id and m.id = map_scales.page_id
                 and m.trashed_at is null
                 and ((m.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                   or m.owner_id = (select hoard_account_id()))))
   with check (
-  campaign_id = (select hoard_campaign_id()) and (select hoard_can_write()) and (select hoard_preview()) = ''
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
   and exists (select 1 from pages m where m.campaign_id = map_scales.campaign_id and m.id = map_scales.page_id
                 and m.trashed_at is null
                 and ((m.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
@@ -930,7 +931,7 @@ declare
   m record;
   n record;
 begin
-  if me is null or role is null or not public.hoard_can_write() or public.hoard_preview() <> '' then
+  if not public.hoard_no_preview() or me is null or role is null or not public.hoard_can_write() then
     return false;
   end if;
   select owner_id, audience, trashed_at into m from public.pages where campaign_id = public.hoard_campaign_id() and id = page;
@@ -991,8 +992,8 @@ declare
   map uuid;
   at timestamptz;
 begin
-  if public.hoard_role(public.hoard_campaign_id()) is distinct from 'dm' or not public.hoard_can_write()
-     or public.hoard_preview() <> '' then
+  if not public.hoard_no_preview() or public.hoard_role(public.hoard_campaign_id()) is distinct from 'dm'
+     or not public.hoard_can_write() then
     return false;
   end if;
   select page_id into map from public.map_pins where campaign_id = public.hoard_campaign_id() and id = pin;
@@ -1012,8 +1013,8 @@ declare
   map uuid;
   kept uuid[];
 begin
-  if public.hoard_role(public.hoard_campaign_id()) is distinct from 'dm' or not public.hoard_can_write()
-     or public.hoard_preview() <> '' then
+  if not public.hoard_no_preview() or public.hoard_role(public.hoard_campaign_id()) is distinct from 'dm'
+     or not public.hoard_can_write() then
     return false;
   end if;
   select page_id into map from public.map_pins where campaign_id = public.hoard_campaign_id() and id = pin;
@@ -1159,7 +1160,10 @@ declare
   n_deleted int;
   at timestamptz := clock_timestamp();
 begin
-  if mode not in ('departure', 'account') then raise exception 'mode is departure or account'; end if;
+  if not public.hoard_no_preview() or mode not in ('departure', 'account') then
+    raise exception 'hoard_pass_map_pins() takes a mode, departure or account, with no preview'
+      using errcode = 'insufficient_privilege';
+  end if;
   with passing as (
     select p.id from public.map_pins p join public.pages m on m.campaign_id = p.campaign_id and m.id = p.page_id
      where p.campaign_id = c and p.owner_id = account and p.audience <> 'author' and p.taken_down_at is null
@@ -1425,8 +1429,8 @@ declare
   a record;
   at timestamptz := date_trunc('milliseconds', clock_timestamp());
 begin
-  if not coalesce(public.hoard_can_write() and public.hoard_preview() = ''
-                  and public.hoard_role(public.hoard_campaign_id()) = 'dm', false)
+  if not public.hoard_no_preview()
+     or not coalesce(public.hoard_can_write() and public.hoard_role(public.hoard_campaign_id()) = 'dm', false)
      or least(base_width, base_height) < 1 or greatest(base_width, base_height) <= 2048
      or greatest(base_width, base_height) > 8192 then
     raise exception 'hoard_start_pack() takes a map past 2,048 px from a DM who writes' using errcode = 'insufficient_privilege';
@@ -1487,7 +1491,8 @@ create or replace function hoard_pending_packs()
          where a.pack_state = 'pending' and public.hoard_account_id() is null
          order by a.pack_since, a.id $$;
 
--- The job's steps below run in the image's campaign's scope with no account, and an image outside it reads as gone.
+-- The job's steps below run in the image's campaign's scope with no account and no preview, and an image outside it
+-- reads as gone.
 -- A step killed, past its time or cut short by a restart counts a try, for the job its start time names. The second
 -- fails the job with 'tries', in the transaction that deletes the original before it commits. Answers 'pending' or
 -- 'failed', 'stale' for another job or one that ended, or 'gone'.
@@ -1496,7 +1501,8 @@ create or replace function hoard_pack_try(image uuid, since timestamptz) returns
 declare
   a record;
 begin
-  if public.hoard_account_id() is not null or public.hoard_campaign_id() is null or image is null or since is null then
+  if not public.hoard_no_preview() or public.hoard_account_id() is not null or public.hoard_campaign_id() is null
+     or image is null or since is null then
     raise exception 'hoard_pack_try() takes a job in its campaign''s scope, with no account' using errcode = 'insufficient_privilege';
   end if;
   select pack_state, pack_since, pack_tries into a from public.assets
@@ -1521,8 +1527,8 @@ create or replace function hoard_fail_unused_pack(image uuid, since timestamptz,
 declare
   a record;
 begin
-  if public.hoard_account_id() is not null or public.hoard_campaign_id() is null or image is null or since is null
-     or idle is null then
+  if not public.hoard_no_preview() or public.hoard_account_id() is not null or public.hoard_campaign_id() is null
+     or image is null or since is null or idle is null then
     raise exception 'hoard_fail_unused_pack() takes a job in its campaign''s scope, with no account'
       using errcode = 'insufficient_privilege';
   end if;
@@ -1548,8 +1554,9 @@ declare
   a record;
   counted bigint;
 begin
-  if public.hoard_account_id() is not null or public.hoard_campaign_id() is null or image is null or since is null
-     or (pack is null) = (failure is null) or (pack is not null and (size is null or size <= 0 or budget is null))
+  if not public.hoard_no_preview() or public.hoard_account_id() is not null or public.hoard_campaign_id() is null
+     or image is null or since is null or (pack is null) = (failure is null)
+     or (pack is not null and (size is null or size <= 0 or budget is null))
      or failure not in ('space', 'detail', 'tries', 'restore') then
     raise exception 'hoard_finish_pack() takes a made pack or a failure in its campaign''s scope, with no account'
       using errcode = 'insufficient_privilege';
@@ -1579,13 +1586,13 @@ begin
 end $$;
 
 -- A restore fails every pending job with 'restore', since the backup holds no original: by the restore with no
--- account and no campaign, as one statement that changes no image's bytes.
+-- account, no campaign and no preview, as one statement that changes no image's bytes.
 create or replace function hoard_fail_packs_restored() returns int language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   n int;
 begin
-  if public.hoard_account_id() is not null or public.hoard_campaign_id() is not null then
+  if not public.hoard_no_preview() or public.hoard_account_id() is not null or public.hoard_campaign_id() is not null then
     raise exception 'hoard_fail_packs_restored() runs with no account and no campaign' using errcode = 'insufficient_privilege';
   end if;
   update public.assets
