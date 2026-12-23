@@ -805,6 +805,49 @@ describe("a sheet", () => {
     }
   });
 
+  test("Enter held on a button is one press, wherever it sends the focus, on a wide window", async () => {
+    const w = await table();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    const { context, page, asked } = await open(LAPTOP, `/c/${w.id}/pages/${made.id}`, w.dm);
+    /** As a keyboard sends it: down again and again until it is let go, here once the half second after a sheet closes is over. */
+    const hold = async (target: Locator, until: () => Promise<unknown>) => {
+      await target.focus();
+      await page.keyboard.down("Enter");
+      await until();
+      await pastDoubleTap(page);
+      for (let i = 0; i < 3; i++) await page.keyboard.down("Enter");
+      await sleep(200);
+      await page.keyboard.up("Enter");
+    };
+    try {
+      await holdClock(page);
+      const picker = page.getByRole("dialog", { name: "Who sees Ledger" });
+      const chip = page.getByRole("button", { name: "Who sees this page: Only you", exact: true });
+      await chip.click();
+      const cancel = picker.getByRole("button", { name: "Cancel", exact: true });
+      await page.clock.runFor(300);
+      await cancel.waitFor();
+      await pastDoubleTap(page);
+      await hold(cancel, () => picker.waitFor({ state: "hidden" }));
+      assert.equal(await picker.count(), 0);
+      const actions = page.getByRole("button", { name: "Page actions" });
+      const menu = page.getByRole("group", { name: "Page actions" });
+      await hold(actions, () => menu.waitFor());
+      assert.equal(await menu.isVisible(), true);
+      assert.deepEqual(asked, []);
+      // In the text each repeat is a new line.
+      const text = page.locator(".hoard-editor[contenteditable=true]");
+      const lines = await text.locator("p").count();
+      await text.click();
+      await page.keyboard.down("Enter");
+      for (let i = 0; i < 3; i++) await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await waitFor("a line for each", async () => (await text.locator("p").count()) === lines + 4 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("Enter pressed twice on Show QR code opens the code and leaves it open, on a wide window", async () => {
     const w = await table();
     const { context, page } = await open(LAPTOP, `/c/${w.id}/members`, w.dm);

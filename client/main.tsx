@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { copyStored, dragStored } from "./components/bodyElements.ts";
+import { pressEnterOnce } from "./lib/heldKey.ts";
 import { captureLinkFragment } from "./lib/linkFragment.ts";
 import "./globals.css";
 
@@ -12,6 +13,8 @@ import "./globals.css";
 const capture = () => captureLinkFragment(location, (url) => history.replaceState(history.state, "", url));
 capture();
 window.addEventListener("hashchange", capture);
+
+pressEnterOnce();
 
 // A copy or a drag that holds a name drawn live in place of its stored text carries the stored text, wherever its
 // selection starts (docs/design/m4-audiences.md, section 5.11, B3-FABLE-18).
