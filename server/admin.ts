@@ -398,7 +398,7 @@ async function main(argv: string[]): Promise<void> {
         // prompt and again under the deletion's locks.
         const sole = await onlyDmCampaigns(pool, found.id);
         if (sole.length > 0) throw onlyDmRefusal(sole);
-        console.log(`This deletes the account of ${printable(found.display_name)}, ${email}, and signs out every device. It can't be undone.`);
+        console.log(`This deletes the account of ${printable(found.display_name)}, ${email}, and signs out every device. This can't be undone.`);
         const again = normalizeEmail(await ask("Type the address again to delete it: "));
         if (again !== email) throw new UsageError("The addresses differ, so nothing was deleted.");
         // deleteAccount() writes the stderr lines once this commits.
@@ -454,7 +454,7 @@ async function main(argv: string[]): Promise<void> {
         const id = idArg(rest[0], "campaign");
         const found = await readCampaign(pool, id);
         if (found === null) throw new UsageError(noCampaign(id));
-        console.log(`This deletes the campaign ${printable(found.name)}, with its ${plural(found.memberCount, "member", "members")} and everything in it. It can't be undone.`);
+        console.log(`This deletes the campaign ${printable(found.name)}, with its ${plural(found.memberCount, "member", "members")} and everything in it. This can't be undone.`);
         const typed = await ask("Type the campaign's name to delete it: ");
         // Under the campaign's lock, as a DM's deletion runs, so the name is
         // compared with the one the last change committed, and the stderr

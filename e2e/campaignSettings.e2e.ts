@@ -204,7 +204,7 @@ describe("a DM's Settings, end to end", () => {
       // Delete, with a wrong name first.
       await page.goto(`${server.origin}/c/${campaign.id}/settings`);
       const deleteCard = page.getByRole("region", { name: "Delete campaign" });
-      await deleteCard.getByText("This deletes The Long Road for everyone, with everything in it. It can't be undone.").waitFor();
+      await deleteCard.getByText("This deletes The Long Road for everyone, with everything in it. This can't be undone.").waitFor();
       await deleteCard.getByRole("button", { name: "Delete campaign" }).tap();
       const typed = deleteCard.getByLabel("Type the campaign's name to confirm");
       await typed.waitFor();

@@ -8,10 +8,10 @@ const NOW = new Date(2026, 11, 2, 12);
 
 test("a trash row says when and by whom it was deleted, and when it goes for good", () => {
   const row = { trashedAt: new Date(2026, 11, 2, 9).toISOString(), trashedBy: "Bree", purgeAt: new Date(2027, 0, 1, 9).toISOString() };
-  assert.deepEqual(trashRowWords(row, NOW), ["Deleted Dec 2 by Bree", "Deleted for good Jan 1, 2027"]);
-  assert.deepEqual(trashRowWords({ ...row, purgeAt: new Date(2026, 11, 31, 9).toISOString() }, NOW), ["Deleted Dec 2 by Bree", "Deleted for good Dec 31"]);
+  assert.deepEqual(trashRowWords(row, NOW), ["Deleted Dec 2 by Bree", "Gone for good on Jan 1, 2027"]);
+  assert.deepEqual(trashRowWords({ ...row, purgeAt: new Date(2026, 11, 31, 9).toISOString() }, NOW), ["Deleted Dec 2 by Bree", "Gone for good on Dec 31"]);
   // A deleter who left reads as a former member, never by an account the reader no longer shares a campaign with.
-  assert.deepEqual(trashRowWords({ ...row, trashedBy: null, purgeAt: new Date(2026, 11, 31, 9).toISOString() }, NOW), ["Deleted Dec 2 by a former member", "Deleted for good Dec 31"]);
+  assert.deepEqual(trashRowWords({ ...row, trashedBy: null, purgeAt: new Date(2026, 11, 31, 9).toISOString() }, NOW), ["Deleted Dec 2 by a former member", "Gone for good on Dec 31"]);
   assert.equal(shortDayWords(new Date(2025, 5, 3).toISOString(), NOW), "Jun 3, 2025");
 });
 

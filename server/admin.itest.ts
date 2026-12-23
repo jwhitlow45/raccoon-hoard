@@ -735,7 +735,7 @@ describe("campaigns and delete-campaign", () => {
       const out = await adminTyping(["delete-campaign", id], `${typed}\n`);
       assert.equal(out.code, 2, JSON.stringify(typed));
       assert.equal(out.stderr, "That isn't the campaign's name, so nothing was deleted.\n");
-      assert.equal(out.stdout, `This deletes the campaign Caf\u00e9\\u{1b}[2J ${tag}, with its 2 members and everything in it. It can't be undone.\nType the campaign's name to delete it: \n`);
+      assert.equal(out.stdout, `This deletes the campaign Caf\u00e9\\u{1b}[2J ${tag}, with its 2 members and everything in it. This can't be undone.\nType the campaign's name to delete it: \n`);
     }
     const unanswered = await adminTyping(["delete-campaign", id], "");
     assert.equal(unanswered.code, 2);

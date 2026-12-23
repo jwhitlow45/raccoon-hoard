@@ -28,9 +28,9 @@ export function shortDayWords(iso: string, now: Date = new Date()): string {
   return at.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
 }
 
-/** A row's two lines, one for each day: "Deleted Dec 2 by Bree", or "by a former member" once its deleter left, and "Deleted for good Jan 1". */
+/** A row's two lines, one for each day: "Deleted Dec 2 by Bree", or "by a former member" once its deleter left, and "Gone for good on Jan 1". */
 export function trashRowWords(row: { trashedAt: string; trashedBy: string | null; purgeAt: string }, now: Date = new Date()): [string, string] {
-  return [`Deleted ${shortDayWords(row.trashedAt, now)} by ${row.trashedBy ?? "a former member"}`, `Deleted for good ${shortDayWords(row.purgeAt, now)}`];
+  return [`Deleted ${shortDayWords(row.trashedAt, now)} by ${row.trashedBy ?? "a former member"}`, `Gone for good on ${shortDayWords(row.purgeAt, now)}`];
 }
 
 /** **Delete now**'s step: "Delete Saltmere for good? Links to it become plain text. This can't be undone." */

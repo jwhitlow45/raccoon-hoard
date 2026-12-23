@@ -460,9 +460,9 @@ describe("unsaved edits kept on the device", () => {
       const places = () => Promise.all([copyMine.boundingBox(), discard.boundingBox()]);
       const before = await places();
       await discard.tap();
-      const step = page.getByRole("group", { name: "Discard your changes to this page? They can't come back." });
+      const step = page.getByRole("group", { name: "Discard your changes to this page? This can't be undone." });
       await step.waitFor();
-      assert.equal(await focusedText(page), "Discard your changes to this page? They can't come back.", "the question has the focus");
+      assert.equal(await focusedText(page), "Discard your changes to this page? This can't be undone.", "the question has the focus");
       assert.deepEqual(await places(), before, "nothing moved");
       const asks = await step.boundingBox();
       assert.ok(asks && before[0] && before[1] && asks.y >= Math.max(before[0].y + before[0].height, before[1].y + before[1].height), "the question stands under both");
@@ -1014,7 +1014,7 @@ describe("unsaved edits kept on the device", () => {
       await again.getByRole("button", { name: "Copy my text" }).waitFor();
       await layoutOk(again, PHONE, "field-kept-apart");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();
-      const question = "Discard this change to Status? It can't come back.";
+      const question = "Discard this change to Status? This can't be undone.";
       const step = again.getByRole("group", { name: question });
       await step.waitFor();
       assert.equal(await focusedText(again), question);
@@ -2078,7 +2078,7 @@ describe("unsaved edits kept on the device", () => {
       const actions = page.locator("div", { has: line }).last();
       assert.equal(await actions.getByRole("button", { name: "Copy my text" }).count(), 0);
       await actions.getByRole("button", { name: "Discard", exact: true }).click();
-      await page.getByRole("group", { name: "Discard this change to Class and level? It can't come back." }).getByRole("button", { name: "Discard", exact: true }).click();
+      await page.getByRole("group", { name: "Discard this change to Class and level? This can't be undone." }).getByRole("button", { name: "Discard", exact: true }).click();
       await line.waitFor({ state: "detached" });
     } finally {
       await context.close();

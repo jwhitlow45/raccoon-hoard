@@ -51,10 +51,10 @@ export const EDITOR_WORDS = {
   readOnlyKept: "You can't edit this page any more. Your unsaved changes are kept on this device.",
   copyMyText: "Copy my text",
   discardMine: "Discard my changes",
-  discardMineStep: "Discard your changes to this page? They can't come back.",
+  discardMineStep: "Discard your changes to this page? This can't be undone.",
   discard: "Discard",
   /** The step before what this device kept of one field goes, which is a change that wasn't saved, whatever kept it from it. */
-  discardKeptStep: (label: string) => `Discard this change to ${label}? It can't come back.`,
+  discardKeptStep: (label: string) => `Discard this change to ${label}? This can't be undone.`,
   copied: "Your text is copied.",
   invalid: "This page holds something it can't save. Undo your last change, then keep writing.",
   reload: "Your last changes can't be saved. Copy your text, then reload the page.",

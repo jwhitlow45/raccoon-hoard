@@ -219,7 +219,7 @@ describe("two devices and the account's changes", () => {
       assert.equal(await stillSignedIn(server, fourth), false);
 
       const deleteArea = area(page, "Delete account");
-      await deleteArea.getByText("This deletes your account and signs out every device. It can't be undone.").waitFor();
+      await deleteArea.getByText("This deletes your account and signs out every device. This can't be undone.").waitFor();
       await deleteArea.getByRole("button", { name: "Delete account" }).tap();
       await deleteArea.getByLabel("Current password").fill(PASSWORD);
       await deleteArea.getByRole("button", { name: "Delete my account" }).tap();

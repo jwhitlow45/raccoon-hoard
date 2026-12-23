@@ -107,9 +107,9 @@ export function heldSeatWords(name: string, until: string): string {
   return `${name} · held until ${until}`;
 }
 
-/** **Free this seat now**'s step (D-261202-30): "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. You can't undo this." */
+/** **Free this seat now**'s step (D-261202-30): "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone." */
 export function freeSeatWords(name: string): string {
-  return `Free ${name}'s seat now? Anything ${name} kept private in this campaign is deleted for good. You can't undo this.`;
+  return `Free ${name}'s seat now? Anything ${name} kept private in this campaign is deleted for good. This can't be undone.`;
 }
 
 /** "Corin's seat is free." */

@@ -26,7 +26,7 @@ export const WORDS = {
   passwordChanged: "Password changed. Every other device is signed out.",
   // The first password of an account made with the sign-in provider, which m1's words leave out.
   passwordSet: "Password set. Every other device is signed out.",
-  deleteWarning: "This deletes your account and signs out every device. It can't be undone.",
+  deleteWarning: "This deletes your account and signs out every device. This can't be undone.",
   deleteQuestion: "Delete your account? Your password confirms it.",
   /** Where the step's next line says what confirms it. */
   deleteAsk: "Delete your account?",

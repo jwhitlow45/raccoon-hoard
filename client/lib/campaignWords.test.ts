@@ -28,7 +28,7 @@ test("each refused name, and each limit with the server's own number", () => {
 });
 
 test("Settings' delete step and Your campaigns after it name the campaign", () => {
-  assert.equal(deleteWarning("Lanterns of Vel"), "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone.");
+  assert.equal(deleteWarning("Lanterns of Vel"), "This deletes Lanterns of Vel for everyone, with everything in it. This can't be undone.");
   assert.equal(deletedWords("Lanterns of Vel"), "Lanterns of Vel is deleted.");
 });
 

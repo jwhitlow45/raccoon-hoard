@@ -196,7 +196,7 @@ describe("departures, end to end", () => {
 
       // Free this seat now, after its warning, with Cancel first.
       await list.getByRole("button", { name: "Free this seat now" }).tap();
-      const warning = "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. You can't undo this.";
+      const warning = "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone.";
       await list.getByText(warning).waitFor();
       assert.equal(await focusedText(page), warning);
       // One step shows at a time: a member's Remove closes the seat's step, and the seat's closes Remove's again.

@@ -181,7 +181,7 @@ const WATCH_BOTH_LINES = `(() => {
 
 const TRASHED_PAGE = /^This page is in the trash\. It's deleted for good on [A-Z][a-z]{2} \d{1,2}(, \d{4})?\.$/;
 const ROW = /^Deleted [A-Z][a-z]{2} \d{1,2}(, \d{4})? by (Bree|a former member)$/;
-const PURGED = /^Deleted for good [A-Z][a-z]{2} \d{1,2}(, \d{4})?$/;
+const PURGED = /^Gone for good on [A-Z][a-z]{2} \d{1,2}(, \d{4})?$/;
 
 describe("the trash, end to end", () => {
   test("Delete page sends the title typed just before, then Undo, the trash, a trashed page read only, Restore, and Delete now with its step, with a link that follows each", async () => {
@@ -240,7 +240,7 @@ describe("the trash, end to end", () => {
       await page.getByRole("heading", { level: 1, name: "Trash" }).waitFor();
       await page.getByText("Deleted pages stay here for 30 days, then they're deleted for good.").waitFor();
       const row = page.getByRole("listitem").filter({ hasText: "Saltmere Ruins" });
-      await row.getByText(/^Deleted for good /).waitFor();
+      await row.getByText(/^Gone for good on /).waitFor();
       const [when, purged] = await row.getByText(/^Deleted /).allTextContents();
       assert.match(when ?? "", ROW);
       assert.match(purged ?? "", PURGED);
@@ -439,7 +439,7 @@ describe("the trash, end to end", () => {
       const { context, page } = await open(TABLET, `/c/${campaign.id}/trash`, bree);
       try {
         const row = page.getByRole("listitem").filter({ hasText: "Saltmere" });
-        await row.getByText(/^Deleted for good /).waitFor();
+        await row.getByText(/^Gone for good on /).waitFor();
         assert.equal(await row.getByRole("button").count(), 0, "no Restore and no Delete now in an archived campaign");
         await row.getByRole("link", { name: /Saltmere/ }).click();
         const line = page.getByRole("status").filter({ hasText: "This page is in the trash." });

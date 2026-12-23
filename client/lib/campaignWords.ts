@@ -34,9 +34,9 @@ export function deleteCampaignQuestion(name: string): string {
   return `Delete ${name} for everyone?`;
 }
 
-/** "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone." */
+/** "This deletes Lanterns of Vel for everyone, with everything in it. This can't be undone." */
 export function deleteWarning(name: string): string {
-  return `This deletes ${name} for everyone, with everything in it. It can't be undone.`;
+  return `This deletes ${name} for everyone, with everything in it. This can't be undone.`;
 }
 
 /** On Your campaigns once a campaign is deleted: "Lanterns of Vel is deleted." */

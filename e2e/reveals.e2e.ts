@@ -594,7 +594,7 @@ describe("removing a value that was shared", () => {
         await layoutOk(never.page, size, "not-shared-yet");
         const once = panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true });
         await press(size, once);
-        await panel.getByRole("status").filter({ hasText: "Remove? Tap again to remove Class and level, only you. It can't be brought back." }).waitFor({ state: "attached" });
+        await panel.getByRole("status").filter({ hasText: "Remove? Tap again to remove Class and level, only you. This can't be undone." }).waitFor({ state: "attached" });
         assert.ok((await audiences(kestrel.id)).some(([what]) => what === "class"), "one tap removes nothing");
         await sleep(600);
         await press(size, once);
