@@ -307,6 +307,25 @@ describe("signup-mode", () => {
     assert.equal(await stored(), "invite");
   });
 
+  test("with the settings row gone, a set under --no-schema fails and says so, and the command's own schema run puts the row back and sets the mode", async () => {
+    await owner.query("delete from server_settings");
+    try {
+      let out = await admin(["--no-schema", "signup-mode", "closed"]);
+      assert.equal(out.code, 1, out.stderr);
+      assert.equal(await stored(), undefined);
+      assert.deepEqual(
+        records(out.stderr).map(({ msg, err }) => ({ msg, message: (err as { message?: unknown } | undefined)?.message })),
+        [{ msg: "admin command failed", message: "server_settings holds no row, so the sign-up mode is unchanged. The next schema run puts the row back." }],
+      );
+
+      out = await admin(["signup-mode", "closed"]);
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(await stored(), "closed");
+    } finally {
+      await owner.query("insert into server_settings (one) values (true) on conflict (one) do update set signup_mode = 'invite'");
+    }
+  });
+
   test("refuses open on a server without email, and any other word, leaving the mode as it was", async () => {
     for (const mode of ["open", "Open", "everyone"]) {
       const out = await admin(["signup-mode", mode]);

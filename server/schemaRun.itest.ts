@@ -79,7 +79,7 @@ async function withRunUnderWay(pool: pg.Pool, change: string, fn: (commit: () =>
 }
 
 describe("the record of the last schema run (docs/design/m2-campaigns.md, section 2, SCHEMA-RERUN-LOCKS)", () => {
-  test("a boot records the file and the app role, and a later boot of the same build skips the run, reading the record and server_facts and locking nothing else, so a transaction that holds the campaign tables whole keeps it waiting for nothing", { timeout: 60_000 }, async () => {
+  test("a boot records the file and the app role, and a later boot of the same build skips the run, reading the record, server_facts and server_settings and locking nothing else, so a transaction that holds the campaign tables whole keeps it waiting for nothing", { timeout: 60_000 }, async () => {
     await withDatabase(async (pool) => {
       const first = await lastRun(pool);
       assert.equal(first?.file_key, schemaKey(TEST_APP_ROLE, await schemaFile()));
@@ -112,7 +112,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
             where l.pid = pg_backend_pid() and c.relnamespace = 'public'::regnamespace order by 1, 2`,
         );
         assert.ok(rows.some((r) => r.table === "schema_last_run"), "the check read the record");
-        const read = new Set(["schema_last_run", "schema_last_run_pkey", "server_facts", "server_facts_pkey"]);
+        const read = new Set(["schema_last_run", "schema_last_run_pkey", "server_facts", "server_facts_pkey", "server_settings", "server_settings_pkey"]);
         assert.deepEqual(rows.filter((r) => !read.has(r.table) || r.mode !== "AccessShareLock"), [], "no other lock, and no lock above a read's");
       } finally {
         await client.query("rollback");
@@ -307,6 +307,7 @@ describe("the record of the last schema run (docs/design/m2-campaigns.md, sectio
           back: `select not exists (select 1 from pg_db_role_setting where setrole = '${role}'::regrole)`,
         },
         { what: "a flag in server_facts, which a migration waits on", change: "update server_facts set labels_set = false", back: "select labels_set from server_facts" },
+        { what: "the settings row deleted, as the app's role may", change: "delete from server_settings", back: "select count(*) = 1 from server_settings" },
       ];
       for (const { what, change, back } of changes) {
         const before = await lastRun(pool);

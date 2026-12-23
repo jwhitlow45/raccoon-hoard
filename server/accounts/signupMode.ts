@@ -14,8 +14,10 @@ export async function storedSignupMode(q: Queryable): Promise<SignupMode> {
   return rows[0]?.signup_mode ?? "invite";
 }
 
+/** Throws when the row is gone, since an update of no row would set nothing and say nothing. */
 export async function setSignupMode(q: Queryable, mode: SignupMode): Promise<void> {
-  await q.query("update server_settings set signup_mode = $1, updated_at = now()", [mode]);
+  const { rowCount } = await q.query("update server_settings set signup_mode = $1, updated_at = now()", [mode]);
+  if (rowCount !== 1) throw new Error("server_settings holds no row, so the sign-up mode is unchanged. The next schema run puts the row back.");
 }
 
 /** The mode that applies: open sign-up needs email, so a server without it treats a stored `open` as `invite`. */

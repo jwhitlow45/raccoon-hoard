@@ -2435,9 +2435,9 @@ end $$;
 
 -- The record of the last whole run (docs/design/m2-campaigns.md, section 2). A start reads it before the run, in
 -- server/schemaRun.ts, and skips the run when the record names this file and the app role, and the catalog is as
--- the run left it. So a start or an owner's command of the build that last ran the file locks no table but this one
--- and server_facts, and only to read them, while a newer or older file, another app role, a restore and anything
--- changed by hand since run the file again.
+-- the run left it. So a start or an owner's command of the build that last ran the file locks no table but this one,
+-- server_facts and server_settings, and only to read them, while a newer or older file, another app role, a restore
+-- and anything changed by hand since run the file again.
 create table if not exists schema_last_run (
   one boolean primary key default true check (one),  -- a single row
   file_key text not null,                            -- SHA-256 of the app role's name and this file
@@ -2446,11 +2446,13 @@ create table if not exists schema_last_run (
 );
 
 -- What a run of this file sets up, hashed: the objects in public with their columns, keys, checks, indexes, triggers,
--- policies, functions and grants, server_facts, whose flags some migrations above wait on, and what the role block
+-- policies, functions and grants, server_facts, whose flags some migrations above wait on, the count of
+-- server_settings rows, since the app's role may delete the row and only a run puts it back, and what the role block
 -- above checks of the app's role: its attributes, memberships both ways, the settings stored for it that reach this
--- database and the objects it owns, counted as that block counts them. It reads the catalog's own columns, stored
--- expressions included, rather than pg_get_expr(), which locks the table it describes. Those columns hold this
--- database's OIDs, so a state compares only with the same database's.
+-- database and the objects it owns, counted as that block counts them. The sign-up mode changes in use, so only the
+-- row's count goes in. It reads the catalog's own columns, stored expressions included, rather than pg_get_expr(),
+-- which locks the table it describes. Those columns hold this database's OIDs, so a state compares only with the same
+-- database's.
 create or replace function hoard_schema_state(app_role text) returns text language sql stable
   set search_path = pg_catalog, pg_temp
   as $$
@@ -2492,6 +2494,7 @@ create or replace function hoard_schema_state(app_role text) returns text langua
                        order by f.oid::regprocedure::text collate "C")
        from pg_proc f where f.pronamespace = 'public'::regnamespace),
     (select row_to_json(s)::text from public.server_facts s),
+    (select format('%L', count(*)) from public.server_settings),
     (select format('%L %L %L %L %L %L %L', r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication,
                    r.rolbypassrls)
        from pg_roles r where r.rolname = app_role),

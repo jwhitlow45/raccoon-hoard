@@ -17,11 +17,12 @@ import type pg from "pg";
  * leaves the record of the last whole run, whose catalog its rollback put
  * back. A newer or older file, another app role, a database restored from
  * an older backup and anything changed by hand since, a policy, a grant, a
- * column's compression or storage, a setting stored on the app's role or a
- * flag in server_facts, each run the file again. A start that finds another
- * run under way, holding the run's lock, runs the file whole behind it, as
- * every start did before the record, since that run may be another build's
- * file or may raise the database's format.
+ * column's compression or storage, a setting stored on the app's role, a
+ * flag in server_facts or the settings row deleted, each run the file
+ * again. A start that finds another run under way, holding the run's lock,
+ * runs the file whole behind it, as every start did before the record,
+ * since that run may be another build's file or may raise the database's
+ * format.
  */
 
 /** The key of a run: the app role's name, which the file's grants and checks name, and the file. */
@@ -45,7 +46,8 @@ const RUN_LOCK = "hashtext('raccoon-hoard schema')";
 
 /**
  * True when the last whole run recorded this key and the catalog is still as
- * that run left it. Reads only the record, server_facts and the catalog.
+ * that run left it. Reads only the record, server_facts, server_settings
+ * and the catalog.
  * The record and the state are read in one statement, so they come from one
  * snapshot.
  *
