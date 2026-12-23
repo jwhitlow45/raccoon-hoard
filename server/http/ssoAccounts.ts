@@ -101,9 +101,10 @@ export function ssoAccounts(deps: AuthDeps) {
    * An account for whom the question names, linked, with no password and
    * the address the provider verified, signed in on this device. When
    * another tab made it first, this one signs in to it and spends no
-   * invite. The question is used up in the transaction that makes the
-   * account, so a refusal that can pass, such as a spent budget or an ended
-   * invite, leaves it for another try.
+   * invite, whatever that tab's answer left of the invite, the campaign's
+   * seats or the budgets. The question is used up in the transaction that
+   * makes the account, so a refusal that can pass, such as a spent budget or
+   * an ended invite, leaves it for another try.
    */
   async function make(req: FastifyRequest, reply: FastifyReply, question: string, who: Named, body: NewAccount): Promise<SsoAnswered> {
     const already = await signIn(req, reply, who, question);
@@ -111,10 +112,10 @@ export function ssoAccounts(deps: AuthDeps) {
     const { email } = who;
     if (email === null) throw new HttpError(403, "sso_no_email");
     const ip = limitIp(req, config);
-    enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
-    const from = await lookUp(req, body);
 
     try {
+      enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
+      const from = await lookUp(req, body);
       const made = await withTx(pool, async (tx) => {
         // Budgets, then the address's sign-up lock, then the campaign's and the accounts' (m1-accounts.md, section 4.9, rule 5).
         if (from.kind === "anyone") {
@@ -159,12 +160,16 @@ export function ssoAccounts(deps: AuthDeps) {
       req.log.info({ accountId, sessionId: made.session.id, method: "sso" }, "signed in");
       return { kind: "sign_in", account: made.account };
     } catch (err) {
-      if (err instanceof LinkChanged) {
-        const account = await signIn(req, reply, who, question);
-        if (account) return { kind: "sign_in", account };
-        throw new HttpError(400, "sso_expired");
-      }
-      if (err instanceof HttpError && err.code === "email_taken") {
+      if (!(err instanceof LinkChanged || err instanceof HttpError)) throw err;
+      // What refused it may be what this same person's answer in another tab left, such as an invite's last use or a budget's last slot.
+      const account = await signIn(req, reply, who, question).catch((second: unknown) => {
+        // The first refusal is the one about what the person asked for.
+        if (err instanceof HttpError && second instanceof HttpError) return null;
+        throw second;
+      });
+      if (account) return { kind: "sign_in", account };
+      if (err instanceof LinkChanged) throw new HttpError(400, "sso_expired");
+      if (err.code === "email_taken") {
         await addressTaken(req, question, ip);
         throw new HttpError(409, "sso_email_taken");
       }
@@ -175,13 +180,15 @@ export function ssoAccounts(deps: AuthDeps) {
   /**
    * The failure row and the end of the question in one commit, under the
    * count's lock, so whoever tries addresses through a careless provider
-   * meets the delay after 20, as at sign-up, and pays a trip for each.
+   * meets the delay after 20, as at sign-up, and pays a trip for each. An
+   * answer that finds the question gone counts nothing, so two sent at once
+   * are one failure.
    */
   async function addressTaken(req: FastifyRequest, question: string, ip: string): Promise<void> {
     await withTx(pool, async (tx) => {
       enforce(await limits.lockedDelay(tx, limitKey.signinIp(ip)), "signin:ip", req.log);
+      if (!(await useQuestion(tx, question))) throw new HttpError(400, "sso_expired");
       await limits.record(tx, [limitKey.signinIp(ip)]);
-      await useQuestion(tx, question);
     });
   }
 

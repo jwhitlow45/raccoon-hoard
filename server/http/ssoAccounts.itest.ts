@@ -5,13 +5,15 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import type { Account, SignupMode } from "#shared/accounts.ts";
+import { lockSignupAddress } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
-import { limitKey, REDEEM_IP } from "../auth/budgets.ts";
+import { limitKey, REDEEM_IP, SIGNIN_OK, signupBudgets } from "../auth/budgets.ts";
 import { SlowLimits } from "../auth/ratelimit.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
 import { seedCampaign, seedInvite } from "../campaigns/fixtures.ts";
+import { inviteKey, JOIN_CAMPAIGN, JOIN_IP } from "../campaigns/invites.ts";
 import type { Config } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { startOidcProvider, type OidcProvider } from "../fixtures/oidcProvider.ts";
@@ -135,16 +137,36 @@ async function signedIn(): Promise<{ session: string; account: string }> {
 /** The lines the app wrote since `from`, but for the requests' own. */
 const linesSince = (from: number): Record<string, unknown>[] => log.entries().slice(from).filter((l) => l.req === undefined && l.res === undefined);
 
-/** Sends `work` while the owner's transaction holds what `hold` took, does `meanwhile` once it waits, and commits. */
-async function whileHeld(hold: (tx: Queryable) => Promise<unknown>, work: () => Promise<LightMyRequestResponse>, meanwhile: (tx: Queryable) => Promise<unknown> = async () => undefined): Promise<LightMyRequestResponse> {
-  let pending: Promise<LightMyRequestResponse> | undefined;
+/** Sends `work` while the owner's transaction holds what `hold` took, does `meanwhile` once `waiting` of its requests wait, and commits. */
+async function whileHeld<T>(hold: (tx: Queryable) => Promise<unknown>, work: () => Promise<T>, meanwhile: (tx: Queryable) => Promise<unknown> = async () => undefined, waiting = 1): Promise<T> {
+  let pending: Promise<T> | undefined;
   await withTx(owner, async (tx) => {
     await hold(tx);
     pending = work();
-    while ((await count("pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")) === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    while ((await count("pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")) < waiting) await new Promise((resolve) => setTimeout(resolve, 10));
     await meanwhile(tx);
   });
   return pending!;
+}
+
+/** The transaction that holds a budget's lock, so whoever takes a slot of it waits. */
+const heldBudget = (key: string) => (tx: Queryable) => new SlowLimits(owner).lockedDelay(tx, key);
+
+/** A server whose answer waits, once, as it first reads one of `table`, while `meanwhile` runs. */
+async function pausedAt(table: "signup_invites" | "campaign_invites", meanwhile: () => Promise<void>, env: Record<string, string> = {}): Promise<FastifyInstance> {
+  let left = 1;
+  const paused = new Proxy(pool, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target) as unknown;
+      if (typeof value !== "function") return value;
+      if (prop !== "query") return value.bind(target) as unknown;
+      return async (text: string, values?: unknown[]) => {
+        if (text.includes(table) && left-- > 0) await meanwhile();
+        return target.query(text, values);
+      };
+    },
+  });
+  return buildApp({ config: configOf({ email: false, autoCreate: false }, env), pool: paused, log, dist: null, hasher });
 }
 
 describe("the account a yes makes", () => {
@@ -264,11 +286,14 @@ describe("who may make one", () => {
     const q = await question();
     const [ended, other, full] = [await campaignWithInvite({ ended: "revoked" }), await campaignWithInvite(), await campaignWithInvite()];
     await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [full.campaign, await insertAccount(owner)]);
-    const revoked = await signupInvite();
+    const [revoked, live] = [await signupInvite(), await signupInvite()];
     await owner.query("update signup_invites set revoked_at = now() where id = $1", [revoked.id]);
     const small = await buildApp({ config: configOf({ email: false, autoCreate: false }, { MEMBERS_PER_CAMPAIGN: "2" }), pool, log, dist: null, hasher });
     const ip = freshIp();
     await fill(limitKey.redeemIp(ip), REDEEM_IP.limit);
+    const [joinIp, busy] = [freshIp(), await campaignWithInvite()];
+    await fill(inviteKey.joinIp(joinIp), JOIN_IP.limit);
+    await fill(inviteKey.joinCampaign(busy.campaign), JOIN_CAMPAIGN.limit);
     try {
       for (const [what, on, fields, from, answer] of [
         ["an ended campaign invite", app, { campaignInvite: ended.invite.token, campaignId: ended.campaign }, {}, "410 invite_gone"],
@@ -276,15 +301,21 @@ describe("who may make one", () => {
         ["another campaign's", app, { campaignInvite: other.invite.token, campaignId: full.campaign }, {}, "410 invite_gone"],
         ["a full campaign", small, { campaignInvite: full.invite.token, campaignId: full.campaign }, {}, "409 campaign_full"],
         ["redeem:ip", app, { campaignInvite: other.invite.token, campaignId: other.campaign }, { ip }, "429 rate_limited"],
+        ["redeem:ip", app, { invite: live.token }, { ip }, "429 rate_limited"],
+        ["join:ip", app, { campaignInvite: other.invite.token, campaignId: other.campaign }, { ip: joinIp }, "429 rate_limited"],
+        ["join:campaign", app, { campaignInvite: busy.invite.token, campaignId: busy.campaign }, {}, "429 rate_limited"],
       ] as const) {
         const res = await answerTrip(on, q, yes(fields), from);
         assert.equal(code(res), answer, what);
+        if (answer === "429 rate_limited") assert.equal(res.json<{ limit: string }>().limit, what);
         assert.deepEqual([await waits(q), await accountsAt(person.email), await linksOf(person.sub), sessionOf(res)], [true, 0, 0, undefined], what);
       }
     } finally {
       await small.close();
     }
-    assert.equal(code(await answerTrip(app, q, yes({ campaignInvite: other.invite.token, campaignId: other.campaign }))), "200");
+    const last = freshIp();
+    assert.equal(code(await answerTrip(app, q, yes({ campaignInvite: other.invite.token, campaignId: other.campaign }), { ip: last })), "200");
+    assert.deepEqual([await slots(inviteKey.joinIp(last)), await slots(inviteKey.joinCampaign(other.campaign)), await slots(limitKey.redeemIp(last))], [1, 1, 1]);
   });
 
   test("with no invite, open sign-up's daily budgets count, and with one they do not", async () => {
@@ -301,6 +332,23 @@ describe("who may make one", () => {
     const res = await answerTrip(on, q, yes(), { ip });
     assert.deepEqual(res.json(), { error: "rate_limited", limit: "signup:ip" });
     assert.deepEqual([await accountsAt(person.email), await waits(q)], [0, true]);
+  });
+
+  test("with no invite, the whole server's day counts too, so a provider open to anyone cannot fill it", async () => {
+    const on = apps.get("false true")!;
+    const taken = await slots(limitKey.signupSite());
+    assert.equal(code(await answerTrip(on, await question(on), yes())), "200");
+    assert.equal(await slots(limitKey.signupSite()), taken + 1);
+    const person = someoneNew();
+    const q = await question(on);
+    await fill(limitKey.signupSite(), signupBudgets(configOf({ email: false, autoCreate: true })).site.limit);
+    try {
+      assert.deepEqual((await answerTrip(on, q, yes())).json(), { error: "rate_limited", limit: "signup:site" });
+      assert.deepEqual([await accountsAt(person.email), await waits(q)], [0, true]);
+    } finally {
+      await owner.query("delete from rate_events where key = $1", [limitKey.signupSite()]);
+    }
+    assert.equal(code(await answerTrip(on, q, yes())), "200");
   });
 
   test("sign-up closed after the answer's first look still refuses it, and it leaves nothing", { timeout: 20_000 }, async () => {
@@ -337,6 +385,33 @@ describe("an address an account here already has", () => {
     assert.deepEqual([await linksOf(person.sub), await count("auth_sessions where user_id = $1", [id]), await usesOf("signup_invites", invite.id)], [0, 0, 0]);
     assert.deepEqual([await slots(limitKey.signinIp(ip)), await slots(limitKey.redeemIp(ip)), await waits(q)], [1, 0, false]);
     assert.equal(code(await answerTrip(app, q, yes({ invite: invite.token }), { ip })), "400 sso_expired");
+  });
+
+  test("two answers at once are one failure: one says the address is taken, and the other that the question is gone", { timeout: 20_000 }, async () => {
+    const person = someoneNew();
+    await insertAccount(owner, { email: person.email });
+    const invite = (await signupInvite(2)).token;
+    const ip = freshIp();
+    const q = await question();
+    // Both have met the taken address, and rolled back, before either may count it.
+    const both = await whileHeld(heldBudget(limitKey.signinIp(ip)), () => Promise.all([1, 2].map(() => answerTrip(app, q, yes({ invite }), { ip }))), undefined, 2);
+    assert.deepEqual(both.map(code).sort(), ["400 sso_expired", "409 sso_email_taken"]);
+    assert.deepEqual([await slots(limitKey.signinIp(ip)), await waits(q), await linksOf(person.sub)], [1, false, 0]);
+  });
+
+  test("a Cancel that comes between the taken address and its count leaves no failure", { timeout: 20_000 }, async () => {
+    const person = someoneNew();
+    await insertAccount(owner, { email: person.email });
+    const invite = (await signupInvite()).token;
+    const ip = freshIp();
+    const q = await question();
+    const res = await whileHeld(
+      heldBudget(limitKey.signinIp(ip)),
+      () => answerTrip(app, q, yes({ invite }), { ip }),
+      async () => assert.equal((await answerTrip(app, q, { answer: "cancel" })).statusCode, 204),
+    );
+    assert.equal(code(res), "400 sso_expired");
+    assert.equal(await slots(limitKey.signinIp(ip)), 0);
   });
 
   test("past the free failures from one client address, an answer waits before it looks, and leaves the question", async () => {
@@ -457,6 +532,135 @@ describe("two at once", () => {
       assert.deepEqual([await accountsAt(person.email), await linksOf(person.sub), await usesOf("signup_invites", invite.id)], [1, 1, 1]);
       for (const q of tabs) assert.equal(await waits(q), false);
     }
+  });
+
+  test("the later of them still signs in when the first took the invite's last use, the campaign's last seat or the address's last slot", async () => {
+    const maker = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[maker, "dm"]]);
+    const seat = await seedInvite(owner, campaign, maker);
+    const [once, twice] = [await signupInvite(), await signupInvite(2)];
+    for (const [what, table, fields, env, left] of [
+      ["the last use", "signup_invites", { invite: once.token }, {}, REDEEM_IP.limit],
+      ["the last seat", "campaign_invites", { campaignInvite: seat.token, campaignId: campaign }, { MEMBERS_PER_CAMPAIGN: "2" }, REDEEM_IP.limit],
+      ["the last slot", "signup_invites", { invite: twice.token }, {}, 1],
+    ] as const) {
+      const person = someoneNew();
+      const ip = freshIp();
+      await fill(limitKey.redeemIp(ip), REDEEM_IP.limit - left);
+      const [first, second] = [await question(), await question()];
+      const answered: LightMyRequestResponse[] = [];
+      const slow = await pausedAt(table, async () => void answered.push(await answerTrip(app, first, yes(fields), { ip })), env);
+      try {
+        answered.push(await answerTrip(slow, second, yes(fields), { ip }));
+      } finally {
+        await slow.close();
+      }
+      assert.deepEqual(answered.map(code), ["200", "200"], what);
+      assert.equal(new Set(answered.map((res) => madeBy(res).account.id)).size, 1, what);
+      assert.deepEqual([await accountsAt(person.email), await linksOf(person.sub), await waits(first), await waits(second)], [1, 1, false, false], what);
+    }
+    assert.deepEqual([await usesOf("signup_invites", once.id), await usesOf("signup_invites", twice.id), await usesOf("campaign_invites", seat.id)], [1, 1, 1]);
+  });
+
+  test("both sign in from one address with one slot left of any budget, which one account takes", { timeout: 60_000 }, async () => {
+    const open = apps.get("false true")!;
+    const { ip: perIp, site } = signupBudgets(configOf({ email: false, autoCreate: true }));
+    const { campaign, invite } = await campaignWithInvite();
+    const signup = await signupInvite(2);
+    await owner.query("delete from rate_events where key = $1", [limitKey.signupSite()]);
+    for (const [on, fields, key, limit] of [
+      [app, { invite: signup.token }, limitKey.redeemIp, REDEEM_IP.limit],
+      [app, { campaignInvite: invite.token, campaignId: campaign }, inviteKey.joinIp, JOIN_IP.limit],
+      [app, { campaignInvite: invite.token, campaignId: campaign }, () => inviteKey.joinCampaign(campaign), JOIN_CAMPAIGN.limit],
+      [open, {}, limitKey.signupIp, perIp.limit],
+      [open, {}, limitKey.signupSite, site.limit],
+    ] as const) {
+      const person = someoneNew();
+      const ip = freshIp();
+      const last = key(ip);
+      await fill(last, limit - 1 - (await slots(last)));
+      const tabs = [await question(on), await question(on)];
+      // Both read the budget with its last slot free, and wait to take it.
+      const both = await whileHeld(heldBudget(last), () => Promise.all(tabs.map((q) => answerTrip(on, q, yes(fields), { ip }))), undefined, 2);
+      assert.deepEqual(both.map(code), ["200", "200"], last);
+      assert.equal(new Set(both.map((res) => madeBy(res).account.id)).size, 1, last);
+      assert.deepEqual([await accountsAt(person.email), await linksOf(person.sub), await slots(last)], [1, 1, limit], last);
+      for (const q of tabs) assert.equal(await waits(q), false, last);
+    }
+    await owner.query("delete from rate_events where key = $1", [limitKey.signupSite()]);
+    assert.equal(await usesOf("signup_invites", signup.id), 1);
+  });
+
+  test("a yes refused twice says what it was refused for first, and keeps its question", async () => {
+    const person = someoneNew();
+    const linked = await insertAccount(owner);
+    const invite = await signupInvite();
+    const ip = freshIp();
+    const q = await question();
+    // The person is linked by now, and their address has signed in as often as it may.
+    const slow = await pausedAt("signup_invites", async () => {
+      await linkIdentity(owner, provider, linked);
+      await fill(limitKey.signinOk(ip), SIGNIN_OK.limit);
+      await owner.query("update signup_invites set revoked_at = now() where id = $1", [invite.id]);
+    });
+    try {
+      assert.equal(code(await answerTrip(slow, q, yes({ invite: invite.token }), { ip })), "410 invite_gone");
+    } finally {
+      await slow.close();
+    }
+    assert.deepEqual([await waits(q), await accountsAt(person.email), await count("auth_sessions where user_id = $1", [linked])], [true, 0, 0]);
+    assert.equal(madeBy(await answerTrip(app, q, yes({ invite: invite.token }))).account.id, linked, "from another address");
+  });
+
+  test("the last use of an invite goes to one of two people whose accounts are made at once, and the other keeps their question", { timeout: 20_000 }, async () => {
+    const invite = await signupInvite();
+    const people = [someoneNew()];
+    const tabs = [await question()];
+    people.push(someoneNew());
+    tabs.push(await question());
+    // Both have looked the invite up, and wait for its row to spend it.
+    const both = await whileHeld(
+      (tx) => tx.query("select 1 from signup_invites where id = $1 for update", [invite.id]),
+      () => Promise.all(tabs.map((q) => answerTrip(app, q, yes({ invite: invite.token })))),
+      undefined,
+      2,
+    );
+    assert.deepEqual(both.map(code).sort(), ["200", "410 invite_gone"]);
+    const lost = both.findIndex((res) => res.statusCode === 410);
+    assert.deepEqual([await usesOf("signup_invites", invite.id), await accountsAt(people[lost]!.email), await linksOf(people[lost]!.sub), await waits(tabs[lost]!)], [1, 0, 0, true]);
+    assert.equal(await linksOf(people[1 - lost]!.sub), 1);
+  });
+
+  test("a person whose address changed between two tabs gets one account of an invite's last use, and both tabs sign in to it", { timeout: 20_000 }, async () => {
+    const invite = await signupInvite();
+    const person = someoneNew();
+    const tabs = [await question()];
+    const moved = `moved-${person.email}`;
+    provider.person = { ...provider.person, email: moved };
+    tabs.push(await question());
+    // Two addresses, so neither answer waits for the other's, and both get as far as the invite.
+    const both = await whileHeld(
+      (tx) => tx.query("select 1 from signup_invites where id = $1 for update", [invite.id]),
+      () => Promise.all(tabs.map((q) => answerTrip(app, q, yes({ invite: invite.token })))),
+      undefined,
+      2,
+    );
+    assert.deepEqual(both.map(code), ["200", "200"]);
+    assert.equal(new Set(both.map((res) => madeBy(res).account.id)).size, 1);
+    assert.deepEqual([await usesOf("signup_invites", invite.id), (await accountsAt(person.email)) + (await accountsAt(moved)), await linksOf(person.sub)], [1, 1, 1]);
+  });
+
+  test("a question that ends while its yes waits makes nothing", { timeout: 20_000 }, async () => {
+    const person = someoneNew();
+    const invite = await signupInvite();
+    const q = await question();
+    const res = await whileHeld(
+      (tx) => lockSignupAddress(tx, person.email),
+      () => answerTrip(app, q, yes({ invite: invite.token })),
+      (tx) => tx.query("delete from sso_flows where token_hash = $1", [sha256(q.token)]),
+    );
+    assert.equal(code(res), "400 sso_expired");
+    assert.deepEqual([await accountsAt(person.email), await linksOf(person.sub), await usesOf("signup_invites", invite.id)], [0, 0, 0]);
   });
 
   test("two yeses to one question make one account, and the other answers sso_expired", { timeout: 30_000 }, async () => {
