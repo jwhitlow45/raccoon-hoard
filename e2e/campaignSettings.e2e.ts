@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -162,6 +162,7 @@ describe("a DM's Settings, end to end", () => {
       await banner.getByRole("button", { name: "Reopen" }).waitFor();
       await page.getByText("Reopen the campaign to invite people.").waitFor();
       assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0);
+      await homeStep(page, 2).line.tap();
       assert.equal(await page.locator("#day-one-name").isEditable(), false, "the name is read only");
       assert.equal(await page.locator("#day-one-type").isDisabled(), true);
       assert.equal(await page.getByRole("button", { name: "Add page" }).isDisabled(), true);
@@ -600,7 +601,7 @@ describe("a tab left open", () => {
         ["make an invite", members, () => tap("Invite people", "Make invite")],
         ["make a new code", members, () => tap("Invites that still work", "New code")],
         ["revoke an invite", members, () => tapTwice(card("Invites that still work").getByRole("button", { name: /^Revoke\??$/ }), (button) => button.tap())],
-        ["make Day one's invite", `/c/${open1.id}`, () => page.getByRole("button", { name: "Make invite link" }).tap()],
+        ["make Day one's invite", `/c/${open1.id}`, async () => (await homeStep(page, 1).line.tap(), await page.getByRole("button", { name: "Make invite link" }).tap())],
         ["make a campaign", "/campaigns/new", async () => (await page.getByLabel("Name", { exact: true }).fill("Taken Over"), await page.getByRole("button", { name: "Create campaign" }).tap())],
         ["join a campaign", new URL(toJoin.link).pathname + new URL(toJoin.link).hash, () => page.getByRole("button", { name: "Join campaign" }).tap()],
       ];
@@ -697,6 +698,8 @@ describe("narrow screens", () => {
         await layoutOk(page, size, "settings-archived");
         await page.goto(`${server.origin}/c/${archived}`);
         await page.getByText("Reopen the campaign to invite people.").waitFor();
+        await press(size, homeStep(page, 2).line);
+        await page.locator("#day-one-name").waitFor();
         await layoutOk(page, size, "day-one-archived");
 
         // A campaign made for this width and deleted, with the longest name.

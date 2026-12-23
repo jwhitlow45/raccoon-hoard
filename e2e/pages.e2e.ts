@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, stopClock, tapTwice, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, stopClock, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -226,14 +226,22 @@ describe("a DM's pages, end to end", () => {
     const { context, page } = await open(PHONE, `/c/${campaign.id}`, dm);
     try {
       await page.getByText("0 of 2 done").waitFor();
+      const { step, line } = homeStep(page, 2);
+      assert.equal(await line.getAttribute("aria-expanded"), "false", "only the next step is open");
+      await line.tap();
       await page.getByText("Only you see a new page. Share it from the chip under its title when the party should read it.").waitFor();
       await page.getByRole("button", { name: "Add page" }).tap();
       await page.locator("#day-one-name-error").getByText("Give the page a name.").waitFor();
       await page.getByLabel("Name", { exact: true }).fill("Maren Vosk");
-      await page.getByRole("button", { name: "Add page" }).tap();
+      const add = page.getByRole("button", { name: "Add page" });
+      const before = await add.boundingBox();
+      await add.tap();
       await page.getByText("Maren Vosk is added.").waitFor();
       await page.getByText("1 of 2 done").waitFor();
-      await page.getByRole("region", { name: "Step 2: Add who and what they'll meet first, done" }).getByText("Done", { exact: true }).waitFor();
+      await line.getByText("Done", { exact: true }).waitFor();
+      assert.equal(await line.getAttribute("aria-expanded"), "true", "a step that gets done stays open");
+      assert.deepEqual(await add.boundingBox(), before, "nothing moved under the tap");
+      assert.equal(await step.getByText("1 page", { exact: true }).count(), 0, "what came of it waits for the next visit");
       await page.getByRole("button", { name: "Menu" }).tap();
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "People 1 page", exact: true }).waitFor();
       await page.keyboard.press("Escape");
@@ -1002,6 +1010,7 @@ describe("the panel's saves", () => {
       );
       try {
         await page.goto(`${server.origin}${form === "New page" ? `/c/${campaign.id}/pages/new?type=person` : `/c/${campaign.id}`}`);
+        if (form === "Day one") await homeStep(page, 2).line.tap();
         await page.getByRole("button", { name: "Try again" }).waitFor();
         assert.equal(await page.getByLabel("Name", { exact: true }).count(), 0, `${form} takes no typing before its session is bound`);
         await signInElsewhere(context, dm);
@@ -1041,6 +1050,7 @@ describe("the panel's saves", () => {
         );
         try {
           await page.goto(`${server.origin}${form === "New page" ? `/c/${campaign.id}/pages/new?type=person` : `/c/${campaign.id}`}`);
+          if (form === "Day one") await homeStep(page, 2).line.tap();
           if (!late) {
             await page.waitForURL((url) => url.pathname === "/signin");
           } else {
@@ -1344,6 +1354,9 @@ describe("narrow screens", () => {
         await page.goto(`${server.origin}/c/${campaign.id}`);
         await page.getByText("1 of 2 done").waitFor();
         await layoutOk(page, size, "long-day-one");
+        await homeStep(page, 2).line.click();
+        await page.locator("#day-one-name").waitFor();
+        await layoutOk(page, size, "long-day-one-open");
       } finally {
         await context.close();
       }

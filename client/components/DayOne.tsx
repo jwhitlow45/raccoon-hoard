@@ -2,14 +2,14 @@ import { useRef, useState, type CSSProperties, type FormEvent, type ReactNode } 
 import type { Campaign } from "#shared/campaigns.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { makeInvite } from "../lib/api.ts";
-import { CAMPAIGN_WORDS, createdWords } from "../lib/campaignWords.ts";
+import { CAMPAIGN_WORDS, createdWords, joinedWords } from "../lib/campaignWords.ts";
 import { codeLine, INVITE_WORDS, inviteLinkLabel, inviteRefusal } from "../lib/inviteWords.ts";
 import { rememberMadeInvite, useInvitesOnScreen, useMadeInvites } from "../lib/madeInvites.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { makePage } from "../lib/newPage.ts";
 import { screenSession, useBoundScreen } from "../lib/pageSession.ts";
-import { dayOneHint, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
+import { dayOneHint, PAGE_WORDS, pageCountWords, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
 import { useLayoutFrom } from "../lib/scale.ts";
@@ -22,24 +22,27 @@ import { Button } from "./Button.tsx";
 import { Field, selectStyle } from "./Field.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine, TextField } from "./Form.tsx";
+import { Fold, FoldCard } from "./Folds.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /**
  * A DM's Home, "Day one" on the design canvas (docs/design/ux-pass.md,
  * section 1, and docs/design/m2-campaigns.md, section 8): the campaign's
- * name and when it was made, two numbered steps to the first session,
- * and a card that teaches the three audiences. Step 1 makes a Player
+ * name and when it was made, two numbered steps to the first session in one
+ * card, and a card that teaches the three audiences. Step 1 makes a Player
  * invite for 6 people and 7 days, and counts as done once the campaign has
  * another member. Step 2 makes a page of a name and a type, and counts as
  * done once the campaign has a page outside the trash the DM can read
  * (docs/design/m3-pages.md, section 5.2). The third step of the design,
  * planning session 1, comes with the milestone that builds sessions. Only
- * the step to do next has a yellow button, and a finished one says Done.
- * An archived campaign takes no new members, so step 1 says to reopen it
- * instead (Appendix F), and nothing changes in it, so step 2 is read only.
+ * the step to do next is open and has a yellow button, and a finished one
+ * folds to a line that says what came of it. An archived campaign takes no
+ * new members, so step 1 says to reopen it instead (Appendix F), and
+ * nothing changes in it, so step 2 is read only.
  */
 export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; pages: number; dmCount: number; narrow: boolean; retry: () => void }) {
   const archived = campaign.archived;
@@ -47,13 +50,24 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
   const paged = pages > 0;
   const roomy = useLayoutFrom(layout.smallestPhone);
   const next = !invited ? 1 : !paged ? 2 : null;
+  const [open, setOpen] = useState({ 1: next === 1, 2: next === 2 });
+  // A step that gets done while the page is open neither folds nor grows a second line, so nothing moves under the finger that did it.
+  const [doneAtFirst] = useState({ 1: invited, 2: paged });
+  const step = (n: 1 | 2, done: boolean, under: string) => ({
+    id: `step-${n}`,
+    mark: <StepNumber n={n} next={next === n} />,
+    under: doneAtFirst[n] && done ? under : undefined,
+    value: done ? "Done" : undefined,
+    open: open[n],
+    toggle: () => setOpen((was) => ({ ...was, [n]: !was[n] })),
+  });
   return (
     <PageColumn
       narrow={narrow}
       asideFrom={layout.homeBesideCard}
       aside={
         <aside aria-labelledby="who-sees-what">
-          <section style={stepCard()}>
+          <section style={card()}>
             <h2 id="who-sees-what" style={{ margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.input, fontWeight: weight.bold }}>
               Who sees what
             </h2>
@@ -74,20 +88,16 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
         <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 2 done</span>
       </div>
 
-      <Step n={1} title="Invite your players" current={next === 1} done={invited}>
-        {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} current={next === 1} retry={retry} />}
-      </Step>
-
-      <Step n={2} title="Add who and what they'll meet first" current={next === 2} done={paged}>
-        <AddPageStep campaign={campaign} dmCount={dmCount} current={next === 2} retry={retry} />
-      </Step>
+      <FoldCard>
+        <Fold label="Step 1: Invite your players" title="Invite your players" {...step(1, invited, joinedWords(campaign.memberCount - 1))}>
+          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} current={next === 1} retry={retry} />}
+        </Fold>
+        <Fold label="Step 2: Add who and what they'll meet first" title="Add who and what they'll meet first" {...step(2, paged, pageCountWords(pages))}>
+          <AddPageStep campaign={campaign} dmCount={dmCount} current={next === 2} retry={retry} />
+        </Fold>
+      </FoldCard>
     </PageColumn>
   );
-}
-
-/** A step's card, with the crest's outline on the step to do next. */
-function stepCard(current = false): CSSProperties {
-  return { ...card(), border: `1px solid ${current ? color.crest : color.border}` };
 }
 
 /**
@@ -133,8 +143,12 @@ function InviteStep({ campaign, current, retry }: { campaign: Pick<Campaign, "id
     }
   }
 
+  // The link's own buttons come up where **Make invite link** was.
+  const guard = usePressGuard([shown?.invite.id ?? ""]);
   return (
-    <div style={stepParts}>
+    <div {...guard} style={{ ...stepParts, gap: gap.between }}>
+      {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
+      <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
       {shown ? (
         <InviteLink
           made={shown}
@@ -151,12 +165,10 @@ function InviteStep({ campaign, current, retry }: { campaign: Pick<Campaign, "id
           </Button>
         </Foot>
       )}
-      <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
-      {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
-      <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
       <Link href={sectionPath(campaign.id, MEMBERS)} style={linkAlone}>
         {INVITE_WORDS.moreChoices}
       </Link>
+      <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
     </div>
   );
 }
@@ -250,9 +262,6 @@ function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Cam
             ))}
           </select>
         </Field>
-        <Button kind={current ? "main" : "act"} type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined} doing={DOING.create}>
-          Add page
-        </Button>
       </Row>
       <p ref={statusRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere, ...(error !== null && error.field === null ? { color: color.dangerText } : added === null ? visuallyHidden : {}) }}>
         {error !== null && error.field === null ? error.text : added !== null ? `${added.title} is added.` : ""}
@@ -262,42 +271,39 @@ function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Cam
           Open
         </Link>
       )}
+      <Foot>
+        <Button kind={current ? "main" : "act"} type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined} doing={DOING.create}>
+          Add page
+        </Button>
+      </Foot>
       <Hint>{dayOneHint(dmCount)}</Hint>
     </form>
   );
 }
 
-function Step({ n, title, current = false, done = false, children }: { n: number; title: string; current?: boolean; done?: boolean; children: ReactNode }) {
+/** A step's number, with a ring on the step to do next. The section's name says the number to a screen reader. */
+function StepNumber({ n, next }: { n: number; next: boolean }) {
   return (
-    <section aria-label={`Step ${n}: ${title}${done ? ", done" : ""}`} style={stepCard(current)}>
-      <div style={{ display: "flex", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
-        <span
-          aria-hidden="true"
-          style={{
-            flex: "0 0 auto",
-            width: 26,
-            height: 26,
-            borderRadius: radius.round,
-            background: current ? color.crest : color.surfaceRaised,
-            color: current ? color.ink : color.text,
-            fontWeight: weight.bold,
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          {n}
-        </span>
-        <h3 style={{ flex: "1 1 auto", margin: 0, fontSize: font.input, fontWeight: weight.bold, minWidth: 0 }}>{title}</h3>
-        {/* The section's name says it for a screen reader. */}
-        {done && (
-          <span aria-hidden="true" style={{ flex: "0 0 auto", color: color.textMuted, fontWeight: weight.strong }}>
-            Done
-          </span>
-        )}
-      </div>
-      {children}
-    </section>
+    <span
+      aria-hidden="true"
+      style={{
+        flex: "0 0 auto",
+        boxSizing: "border-box",
+        width: 28,
+        height: 28,
+        borderRadius: radius.round,
+        border: `2px solid ${next ? color.text : "transparent"}`,
+        background: next ? "transparent" : color.surfaceRaised,
+        color: color.text,
+        fontSize: font.body,
+        fontWeight: weight.bold,
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {n}
+    </span>
   );
 }
 

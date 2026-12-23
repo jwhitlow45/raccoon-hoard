@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, stopClock, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, stopClock, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -202,7 +202,7 @@ describe("inviting and joining, end to end", () => {
       await d.getByRole("button", { name: "Join campaign" }).tap();
       await d.waitForURL(`${server.origin}/c/${campaign.id}`);
 
-      // The DM's next move shows the step done and the members, DMs first.
+      // The DM's next move shows the step done and the members, DMs first. The step was open when it got done, so it stays open.
       await page.getByRole("link", { name: "More invite choices" }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}/members`);
       const list = page.getByRole("region", { name: "Members" });
@@ -236,6 +236,12 @@ describe("inviting and joining, end to end", () => {
       await panelSheet.waitFor({ state: "hidden" });
       await page.getByRole("button", { name: "Menu" }).tap();
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "Home", exact: true }).tap();
+      // Two people joined, so the step folds to a line that says so, and a tap on it opens the link again.
+      const { step, line } = homeStep(page, 1);
+      await line.getByText("2 people have joined", { exact: true }).waitFor();
+      assert.equal(await line.getAttribute("aria-expanded"), "false");
+      assert.equal(await step.getByRole("link", { name: "More invite choices" }).count(), 0);
+      await line.tap();
       assert.equal(await dayOneCode(page), fresh);
       await page.getByRole("button", { name: "Show QR code" }).tap();
       assert.equal((await sheet.getByText(fresh).textContent())?.trim(), `Invite code: ${fresh}`);
@@ -498,9 +504,11 @@ describe("narrow screens", () => {
         await layoutOk(page, size, "c5-campaigns");
 
         await page.goto(`${server.origin}/c/${campaign.id}`);
-        await page.getByRole("button", { name: "Make invite link" }).waitFor();
         await page.getByText("1 of 2 done").waitFor();
         await layoutOk(page, size, "c5-day-one");
+        await press(size, homeStep(page, 1).line);
+        await page.getByRole("button", { name: "Make invite link" }).waitFor();
+        await layoutOk(page, size, "c5-day-one-open");
         await press(size, page.getByRole("button", { name: "Make invite link" }));
         const link = await page.getByLabel(/^Invite link, good for 7 days$/).inputValue();
         await dayOneCode(page);

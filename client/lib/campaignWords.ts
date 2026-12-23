@@ -116,6 +116,11 @@ export function createdWords(createdAt: string, now: Date = new Date(), locale?:
   return `created ${made.toLocaleDateString(locale, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" })}`;
 }
 
+/** "3 people have joined", on Home once somebody has. `n` leaves out the DM who reads it. */
+export function joinedWords(n: number): string {
+  return n === 1 ? "1 person has joined" : `${n.toLocaleString("en-US")} people have joined`;
+}
+
 /** "Just you so far" or "4 members", under the campaign's name in the index. */
 export function memberCountWords(n: number): string {
   return n <= 1 ? "Just you so far" : `${n.toLocaleString("en-US")} members`;

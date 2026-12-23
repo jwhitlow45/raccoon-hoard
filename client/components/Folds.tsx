@@ -1,0 +1,50 @@
+import { useState, type ReactNode } from "react";
+import { drawn, kinds } from "../lib/kinds.ts";
+import { cardPadding, color, font, gap, leading, space, weight } from "../lib/theme.ts";
+import { card } from "./Form.tsx";
+import { OpenArrow } from "./OpenButton.tsx";
+
+/**
+ * A card of lines, each of which opens its own part right under itself
+ * (docs/design/ux-pass.md, section 6), for a page that would otherwise show
+ * every form at once. A line says what is in it while it is shut.
+ */
+export function FoldCard({ children }: { children: ReactNode }) {
+  // Clipped and not hidden, so nothing in it scrolls by itself when a field takes the focus.
+  return <div style={{ ...card(), padding: 0, gap: 0, overflow: "clip" }}>{children}</div>;
+}
+
+/**
+ * One line of a `FoldCard` and the part it opens. `mark` stands before the
+ * `title`, `under` is what the line says in a second row, and `value` what
+ * it says at its end, before the arrow. A part that was open once stays in
+ * the page while its line is shut, so what was typed in it is still there.
+ */
+export function Fold({ id, label, title, mark, under, value, open, toggle, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: string | undefined; open: boolean; toggle: () => void; children: ReactNode }) {
+  const [opened, setOpened] = useState(open);
+  if (open && !opened) setOpened(true);
+  return (
+    <section aria-label={label ?? title} style={{ borderTop: `1px solid ${color.border}`, marginTop: -1, minWidth: 0 }}>
+      <h3 style={{ margin: 0, font: "inherit" }}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={toggle}
+          {...drawn(kinds.openLine, "rest", { display: "flex", width: "100%", minHeight: 56, paddingBlock: space(2.5), paddingInline: cardPadding, gap: gap.within + gap.line, outlineOffset: -4, textAlign: "left", whiteSpace: "normal" })}
+        >
+          {mark}
+          <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
+            <span style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</span>
+            {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
+          </span>
+          {value !== undefined && <span style={{ flex: "0 1 auto", maxWidth: "60%", overflowWrap: "break-word", textAlign: "right", fontSize: font.body, fontWeight: weight.strong, color: color.textMuted }}>{value}</span>}
+          <OpenArrow open={open} />
+        </button>
+      </h3>
+      <div id={id} hidden={!open} style={{ padding: `0 ${cardPadding}px ${cardPadding}px` }}>
+        {(open || opened) && children}
+      </div>
+    </section>
+  );
+}

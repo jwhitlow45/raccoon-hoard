@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { campaignLimitWords, createdWords, deletedWords, deleteWarning, initials, memberCountWords, memberHomeWords, nameProblemWords, newCampaignsSpentWords, onlyDmCampaignsOf, roleWord } from "./campaignWords.ts";
+import { campaignLimitWords, createdWords, deletedWords, deleteWarning, initials, joinedWords, memberCountWords, memberHomeWords, nameProblemWords, newCampaignsSpentWords, onlyDmCampaignsOf, roleWord } from "./campaignWords.ts";
 
 /** The campaign screens' words (docs/design/m2-campaigns.md, Appendix F). */
 
@@ -12,6 +12,7 @@ test("roles, a member's Home and the index's member count say Appendix F's words
   assert.equal(memberCountWords(1), "Just you so far");
   assert.equal(memberCountWords(4), "4 members");
   assert.equal(memberCountWords(1200), "1,200 members");
+  assert.deepEqual([1, 3, 1200].map(joinedWords), ["1 person has joined", "3 people have joined", "1,200 people have joined"]);
 });
 
 test("each refused name, and each limit with the server's own number", () => {

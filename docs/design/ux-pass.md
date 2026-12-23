@@ -308,6 +308,17 @@ arrow at the end. One line in it sets apart what takes something away.
 - It is plain buttons and links and no `role="menu"`, which would take the
   arrow keys and leave Tab out.
 
+**A card of lines shows what is there and opens one thing at a time**
+(`client/components/Folds.tsx`), where every form at once would bury the
+one somebody came for.
+
+- A line is 56 px tall and all of it is the button. While it is shut it says
+  what is in it: a value, a count, or **Done** and what came of it.
+- A tap opens the part right under its line, and more than one may stand
+  open. What was typed in a part is still there after its line was shut.
+- Nothing in the card opens or folds by itself while somebody looks at it. A
+  step that gets done stays open until the page is opened again.
+
 **Every kind has the same states.**
 
 - **Under a mouse** a box gets a brighter edge and a kind without a box the

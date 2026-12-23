@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -82,9 +82,21 @@ for (const size of WIDTHS) {
         assert.deepEqual(await checkSideways(page), []);
         assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), CAMPAIGN);
         for (const step of ["Invite your players", "Add who and what they'll meet first"]) await page.getByRole("heading", { name: step }).waitFor();
+        assert.deepEqual([await homeStep(page, 1).line.getAttribute("aria-expanded"), await homeStep(page, 2).line.getAttribute("aria-expanded")], ["true", "false"], "only the next step is open");
         await page.getByRole("heading", { name: "Who sees what" }).waitFor();
         for (const words of ["Only you", "The party", "One player"]) assert.equal(await page.getByText(words, { exact: true }).count(), 1, words);
         assert.deepEqual(await page.locator('main [data-kind="main"]').allTextContents(), ["Make invite link"], "one yellow button, the next step's");
+        // What was typed in a step is still there once its line was shut and opened again.
+        const { line } = homeStep(page, 2);
+        await line.click();
+        await page.locator("#day-one-name").fill("Maren Vosk");
+        assert.deepEqual(await page.locator('main [data-kind="main"]').allTextContents(), ["Make invite link"], "the later step's button is not yellow yet");
+        await shots.take(page, `day-one-both-${size.width}`);
+        assert.deepEqual(await checkSideways(page), []);
+        await line.click();
+        await page.locator("#day-one-name").waitFor({ state: "hidden" });
+        await line.click();
+        assert.equal(await page.locator("#day-one-name").inputValue(), "Maren Vosk");
         // Fields are 16 px or a little more everywhere, so a phone never zooms into one.
         for (const field of await page.locator("input, select").all()) {
           const letters = await field.evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(e: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));

@@ -9,7 +9,7 @@ import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import type { OidcProvider, Person } from "../server/fixtures/oidcProvider.ts";
 import { newAddress, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { waitFor, type Server } from "./harness.ts";
+import { homeStep, waitFor, type Server } from "./harness.ts";
 
 /**
  * Every screen of the app with something in it, for the checks of the
@@ -290,6 +290,7 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
     name: "qr-code",
     screen: "home",
     async open(page) {
+      await homeStep(page, 1).line.click();
       await press(page, "Make invite link");
       await press(page, "Show QR code");
       await page.getByRole("dialog").waitFor();
