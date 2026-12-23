@@ -16,18 +16,24 @@ import type { ServerMessage } from "#shared/live/messages.ts";
  * Milestone 5a's first commit sends socket messages alone: the access
  * table and the subscription class come with pages opened over the socket,
  * and the member class with the reveal notice. Only this file writes to a
- * socket, sends its pings and closes it, which server/live/source.test.ts
- * holds.
+ * socket and sends its pings, which server/live/source.test.ts holds. It
+ * closes every socket too, but for the ends socket.ts makes of a socket
+ * ws is already closing for a frame it refused, and of an upgrade the
+ * checks never admitted, which carry nothing.
  *
  * Each message is encoded from its socket's own view to a buffer outside
  * the heap, and counted against the send buffer's shares before it is
- * queued (section 7, The send buffer, D-261222-43, D-261222-182): 16 MiB a
- * socket, 24 MiB a session, 32 MiB an address and 64 MiB across the
+ * queued (section 7, The send buffer, D-261222-43, D-261222-182): 8 MiB a
+ * socket, 10 MiB a session, 12 MiB an address and 64 MiB across the
  * server, of which every account holding floors keeps 128 KiB free up
- * front. A message past its socket's, session's or address's share closes
- * that socket `1013`. At the server's cap the socket of the account
- * furthest above its floor closes `1013`, whoever is being sent to, and the
- * overload is logged.
+ * front. Past a socket's, session's or address's share, the socket holding
+ * the most inside that share closes `1013`, never one whose account is
+ * inside its floor, and the one being sent to only when no other can
+ * (D-261223-116). At the server's cap the socket of the account furthest
+ * above its floor closes `1013`, whoever is being sent to, and the
+ * overload is logged. An overloaded socket is ended at once, since its
+ * close frame would wait behind the bytes its peer does not read, so its
+ * bytes leave the counts as they leave the process (D-261223-109).
  */
 
 export type MessageClass = "socket" | "subscription" | "member";
@@ -49,9 +55,14 @@ export type Outlet = {
   queued: number;
   /** Once true, the socket's bytes have left the counts, at its close or its overload, and later write callbacks change nothing. */
   settled: boolean;
-  /** Set once a close was sent, after which nothing more is queued. */
+  /** Set once a close was sent or the socket was ended, after which nothing more is queued. */
   closing: boolean;
+  /** The code the server closed the socket with, the first one it chose, or null while it chose none. */
+  closedWith: number | null;
 };
+
+/** Which share a message would pass. */
+export type Share = "socket" | "session" | "address";
 
 export type SendLimits = { socket: number; session: number; address: number; server: number; floor: number; floorAccounts: number };
 
@@ -64,6 +75,8 @@ export class SendBuffers {
   #aboveFloors = 0;
   readonly #bySession = new Map<string, number>();
   readonly #byAddress = new Map<string, number>();
+  readonly #sessionOutlets = new Map<string, Set<Outlet>>();
+  readonly #addressOutlets = new Map<string, Set<Outlet>>();
   readonly #byAccount = new Map<string, { bytes: number; outlets: Set<Outlet> }>();
 
   constructor(limits: Partial<SendLimits> = {}) {
@@ -84,10 +97,28 @@ export class SendBuffers {
     return this.#aboveFloors;
   }
 
-  /** Whether `bytes` more would pass the socket's, its session's or its address's share. */
-  pastShare(o: Outlet, bytes: number): boolean {
+  /** The share `bytes` more to this socket would pass, the narrowest first, or null. */
+  pastShare(o: Outlet, bytes: number): Share | null {
     const l = this.limits;
-    return o.queued + bytes > l.socket || (this.#bySession.get(o.session) ?? 0) + bytes > l.session || (this.#byAddress.get(o.address) ?? 0) + bytes > l.address;
+    if (o.queued + bytes > l.socket) return "socket";
+    if ((this.#bySession.get(o.session) ?? 0) + bytes > l.session) return "session";
+    if ((this.#byAddress.get(o.address) ?? 0) + bytes > l.address) return "address";
+    return null;
+  }
+
+  /**
+   * The socket holding the most inside `o`'s share whose account is above
+   * its floor, another than `o` on a tie, so the message goes, or null when
+   * every account inside it is within its floor.
+   */
+  largestInShare(o: Outlet, share: Share): Outlet | null {
+    const holders = share === "socket" ? [o] : (share === "session" ? this.#sessionOutlets.get(o.session) : this.#addressOutlets.get(o.address)) ?? [];
+    let pick: Outlet | null = null;
+    for (const h of holders) {
+      if ((this.#byAccount.get(h.account)?.bytes ?? 0) <= this.limits.floor) continue;
+      if (pick === null || h.queued > pick.queued || (h.queued === pick.queued && pick === o)) pick = h;
+    }
+    return pick;
   }
 
   /** Whether `bytes` more to this socket would pass what the server keeps above the floors. An account inside its floor never does. */
@@ -110,6 +141,8 @@ export class SendBuffers {
   add(o: Outlet, bytes: number): void {
     o.queued += bytes;
     this.#change(o, bytes).outlets.add(o);
+    addTo(this.#sessionOutlets, o.session, o);
+    addTo(this.#addressOutlets, o.address, o);
   }
 
   /** A write's bytes reached the kernel, unless the socket's bytes already left the counts. */
@@ -126,6 +159,8 @@ export class SendBuffers {
     o.queued = 0;
     o.settled = true;
     account.outlets.delete(o);
+    removeFrom(this.#sessionOutlets, o.session, o);
+    removeFrom(this.#addressOutlets, o.address, o);
     if (account.outlets.size === 0 && account.bytes === 0) this.#byAccount.delete(o.account);
   }
 
@@ -145,6 +180,19 @@ export class SendBuffers {
     account.bytes += bytes;
     return account;
   }
+}
+
+function addTo(map: Map<string, Set<Outlet>>, key: string, o: Outlet): void {
+  let set = map.get(key);
+  if (!set) map.set(key, (set = new Set()));
+  set.add(o);
+}
+
+function removeFrom(map: Map<string, Set<Outlet>>, key: string, o: Outlet): void {
+  const set = map.get(key);
+  if (!set) return;
+  set.delete(o);
+  if (set.size === 0) map.delete(key);
 }
 
 function bump(map: Map<string, number>, key: string, by: number): void {
@@ -167,9 +215,12 @@ export function deliver(o: Outlet, msg: SocketMessage, buffers: SendBuffers, log
 /** Queues one encoded message, after the shares and the server's cap. Exported for the tests of the counts alone. */
 export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: OverloadLog): boolean {
   const size = bytes.length;
-  if (buffers.pastShare(o, size)) {
-    overload(o, buffers);
-    return false;
+  for (let share = buffers.pastShare(o, size); share !== null; share = buffers.pastShare(o, size)) {
+    // A share's largest holder above its floor pays, so one stalled reader loses its own socket and not the one being
+    // sent to. A message past a share alone, or with nothing in it to free, closes its own socket.
+    const victim = buffers.largestInShare(o, share) ?? o;
+    overload(victim, buffers);
+    if (victim === o) return false;
   }
   while (buffers.pastServer(o, size)) {
     // With no account above its floor yet, this message alone passes the room above the floors, so its own socket pays.
@@ -183,10 +234,10 @@ export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: Overl
   return true;
 }
 
-/** Closes a socket for its queued bytes: they leave the counts now, and a peer that reads nothing is cut off after a moment. */
+/** Ends a socket for its queued bytes at once: they leave the process with it, and the counts now. */
 function overload(o: Outlet, buffers: SendBuffers): void {
+  cut(o, CLOSE.overloaded);
   buffers.settle(o);
-  shut(o, CLOSE.overloaded, "send buffer full");
 }
 
 /** The protocol's ping, for the heartbeat. */
@@ -198,11 +249,14 @@ export function ping(o: Outlet): void {
 /**
  * Closes a socket with `code`. A peer that does not answer the close in
  * `CLOSE_GRACE_MS`, as one that stopped reading cannot, is cut off, so
- * no closing socket keeps its queued bytes for ws's own 30 seconds.
+ * no closing socket keeps its queued bytes for ws's own 30 seconds. Its
+ * bytes stay counted until ws lets them go, at each write's end or at the
+ * close.
  */
 export function shut(o: Outlet, code: number, reason: string, graceMs: number = CLOSE_GRACE_MS): void {
   if (o.closing) return;
   o.closing = true;
+  o.closedWith ??= code;
   const ws = o.ws;
   if (ws.readyState === ws.CLOSED) return;
   try {
@@ -218,8 +272,9 @@ export function shut(o: Outlet, code: number, reason: string, graceMs: number = 
   ws.once("close", () => clearTimeout(timer));
 }
 
-/** Ends a socket at once, for one that never answered a ping. */
-export function cut(o: Outlet): void {
+/** Ends a socket at once, with no close frame, keeping `code` as the server's choice unless it chose one before. */
+export function cut(o: Outlet, code: number | null): void {
   o.closing = true;
+  if (code !== null) o.closedWith ??= code;
   o.ws.terminate();
 }

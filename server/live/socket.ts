@@ -41,7 +41,8 @@ import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
  * `4005`. The server pings every 30 seconds and ends a socket that did not
  * answer the last ping. A session that ends, a member who leaves or is
  * removed, and a campaign deleted close the socket `4001`, and shutdown
- * closes every socket `1012`.
+ * closes every socket `1012`. An overloaded or abusive socket is ended at
+ * once, logged `1013` or `4008` (D-261223-109).
  *
  * The upgrade's order of checks follows raccoon-vtt's server/rooms/ws.ts at
  * commit 8f2aff5f790f, and the shutdown's close its `preClose`, written
@@ -76,7 +77,7 @@ export class LiveSocket implements Outlet {
   queued = 0;
   settled = false;
   closing = false;
-  /** The code the server closed the socket with, if it did. */
+  /** The code the server chose to close or end the socket with, null when it chose none. */
   closedWith: number | null = null;
   readonly timers = new Set<NodeJS.Timeout>();
 
@@ -179,6 +180,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const registry = new SeatRegistry(opts.caps);
   const buffers = new SendBuffers(opts.sendLimits);
   const sockets = new Set<LiveSocket>();
+  const bySocket = new WeakMap<WebSocket, LiveSocket>();
   const admitted = new WeakMap<FastifyRequest, Admitted>();
   const live: Live = { registry, buffers, sockets, connections };
   lives.set(app, live);
@@ -235,7 +237,10 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       request.log.warn({ err: error }, "websocket error");
       // ws closes a socket itself for a frame it refuses, `1009` past the
       // frame's bound, before it tells of the error: that close goes out,
-      // and a peer that never answers it is cut off after a moment.
+      // and a peer that never answers it is cut off after a moment. The
+      // code ws sent is the one the server chose.
+      const live = bySocket.get(socket);
+      if (live && live.closedWith === null) live.closedWith = wsCloseCode(error);
       if (socket.readyState === socket.CLOSING) {
         setTimeout(() => socket.terminate(), graceMs).unref();
         return;
@@ -251,10 +256,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       const started = Date.now();
       this.server.removeAllListeners("upgrade");
       const open = [...sockets];
-      for (const s of open) {
-        s.closedWith = CLOSE.restarting;
-        shut(s, CLOSE.restarting, "restarting", graceMs);
-      }
+      for (const s of open) shut(s, CLOSE.restarting, "restarting", graceMs);
       this.websocketServer.close();
       void allClosed(open, graceMs + 1_000).then((cutOff) => {
         this.log.info({ sockets: open.length, cutOff, tookMs: Date.now() - started }, "shutdown: sockets closed");
@@ -330,19 +332,20 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const open = (ws: WebSocket, req: FastifyRequest, { seat, member }: Admitted): void => {
     const s = new LiveSocket(ws, seat, member, now());
     sockets.add(s);
+    bySocket.set(ws, s);
     const log = req.log;
     const ids = () => ({ campaignId: s.campaign, accountId: s.account, socketId: s.id });
     log.info(ids(), "socket opened");
 
-    const close = (code: number, reason: string) => {
-      if (s.closing) return;
-      s.closedWith = code;
-      shut(s, code, reason, graceMs);
-    };
+    const close = (code: number, reason: string) => shut(s, code, reason, graceMs);
     const violation = (reason: string) => close(CLOSE.violation, reason);
+    // An abusive peer would not read a close frame either, and its frames go
+    // on arriving until it is gone, so it is ended at once and writes one
+    // line (D-261223-109).
     const abuse = (rate: "frames" | "other") => {
+      if (s.closing) return;
       log.warn({ ...ids(), rate }, "socket abuse");
-      close(CLOSE.abuse, "rate");
+      cut(s, CLOSE.abuse);
     };
 
     seat.onEnded = () => close(CLOSE.ended, "ended");
@@ -360,8 +363,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       received += chunk.length;
       if (received <= RECEIVED_BYTES || s.closing) return;
       log.warn({ ...ids(), bytes: received }, "socket received too much");
-      s.closedWith = CLOSE.tooBig;
-      cut(s);
+      cut(s, CLOSE.tooBig);
     };
     connection.prependListener("data", counted);
     ws.once("close", () => connection.removeListener("data", counted));
@@ -415,6 +417,10 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       control();
     });
 
+    // `code` is what the connection reported, `1006` for one ended at once,
+    // and `closedWith` the code the server chose, null when it chose none:
+    // the peer closed first, or it stopped answering pings. So a line never
+    // reads as the other (D-261223-109).
     ws.on("close", (code: number) => {
       sockets.delete(s);
       s.clearTimers();
@@ -422,7 +428,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       registry.release(seat);
       seat.onEnded = null;
       seat.onRole = null;
-      log.info({ ...ids(), code: s.closedWith ?? code, pages: 0, edits: 0 }, "socket closed");
+      log.info({ ...ids(), code, closedWith: s.closedWith, pages: 0, edits: 0 }, "socket closed");
     });
 
     const later = (ms: number, fn: () => void) => {
@@ -437,7 +443,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     });
     const heartbeat = () => {
       if (!s.alive) {
-        cut(s);
+        cut(s, null);
         return;
       }
       s.alive = false;
@@ -464,6 +470,18 @@ function readAhead(ws: WebSocket): number {
   return held;
 }
 
+/**
+ * The close code ws sent for a frame it refused. ws keeps it on the error
+ * under a symbol of its own, `status-code`, so this finds it by that
+ * name, and answers null once a version of ws no longer keeps it there.
+ */
+function wsCloseCode(err: unknown): number | null {
+  if (typeof err !== "object" || err === null) return null;
+  const key = Object.getOwnPropertySymbols(err).find((k) => k.description === "status-code");
+  const code = key === undefined ? undefined : (err as Record<symbol, unknown>)[key];
+  return typeof code === "number" ? code : null;
+}
+
 function textOf(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
@@ -479,6 +497,6 @@ async function allClosed(sockets: readonly LiveSocket[], ms: number): Promise<nu
   clearTimeout(timer);
   if (inTime) return 0;
   const late = sockets.filter((s) => s.ws.readyState !== s.ws.CLOSED);
-  for (const s of late) cut(s);
+  for (const s of late) cut(s, null);
   return late.length;
 }

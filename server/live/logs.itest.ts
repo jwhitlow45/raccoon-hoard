@@ -86,7 +86,7 @@ test("no canary sent through any message reaches a line, and each line holds onl
   const base = ["level", "time", "pid", "hostname", "reqId", "msg"];
   const fields = (e: Record<string, unknown>) => Object.keys(e).filter((k) => !base.includes(k)).sort();
   for (const e of entries.filter((x) => x.msg === "socket opened")) assert.deepEqual(fields(e), ["accountId", "campaignId", "socketId"]);
-  for (const e of entries.filter((x) => x.msg === "socket closed")) assert.deepEqual(fields(e), ["accountId", "campaignId", "code", "edits", "pages", "socketId"]);
+  for (const e of entries.filter((x) => x.msg === "socket closed")) assert.deepEqual(fields(e), ["accountId", "campaignId", "closedWith", "code", "edits", "pages", "socketId"]);
   const refused = entries.filter((x) => x.msg === "socket refused");
   assert.ok(refused.length > 0);
   for (const e of refused) assert.deepEqual(fields(e).filter((k) => k !== "campaignId"), ["reason"]);

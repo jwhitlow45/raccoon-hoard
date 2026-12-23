@@ -59,9 +59,12 @@ const MIB = 1024 * 1024;
  * Queued outbound bytes (section 7, The send buffer, D-261222-43,
  * D-261222-182): each socket's, session's and address's share, the
  * server's cap, and each account's floor, which the cap keeps free up
- * front for every account holding floors.
+ * front for every account holding floors. The shares sit under the
+ * 14.125 MiB one account can reach, its own floor included, so a stalled reader
+ * meets its own share before the server's cap reaches anyone else
+ * (D-261223-116).
  */
-export const SEND_BUFFER = { socket: 16 * MIB, session: 24 * MIB, address: 32 * MIB, server: 64 * MIB, floor: 128 * 1024 } as const;
+export const SEND_BUFFER = { socket: 8 * MIB, session: 10 * MIB, address: 12 * MIB, server: 64 * MIB, floor: 128 * 1024 } as const;
 
 /** How long a closing socket may take to answer before it is cut off, so a stalled peer never holds its queued bytes. */
 export const CLOSE_GRACE_MS = 2_000;

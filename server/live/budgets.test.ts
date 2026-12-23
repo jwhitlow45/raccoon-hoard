@@ -169,8 +169,11 @@ class FakeWs extends EventEmitter {
 
 let nextOutlet = 0;
 function outlet(account: string, session = `${account}-s`, address = `${account}-a`): Outlet & { ws: FakeWs } {
-  return { id: `o${++nextOutlet}`, account, session, address, ws: new FakeWs() as unknown as WebSocket & FakeWs, queued: 0, settled: false, closing: false };
+  return { id: `o${++nextOutlet}`, account, session, address, ws: new FakeWs() as unknown as WebSocket & FakeWs, queued: 0, settled: false, closing: false, closedWith: null };
 }
+
+/** Whether the socket was ended at once for its queued bytes, as an overload ends it. */
+const overloaded = (o: Outlet) => o.closedWith === CLOSE.overloaded && (o.ws as unknown as FakeWs).terminated;
 
 const quiet = { warn: () => undefined };
 
@@ -178,30 +181,58 @@ describe("the send buffer", () => {
   const KIB = 1024;
   const MIB = 1024 * KIB;
 
-  test("a message past the socket's 16 MiB, the session's 24 MiB or the address's 32 MiB closes that socket 1013", () => {
-    const cases: Array<{ name: string; make: () => Outlet[] }> = [
-      { name: "socket", make: () => [outlet("a")] },
-      { name: "session", make: () => [outlet("a", "s"), outlet("a", "s")] },
-      { name: "address", make: () => [outlet("a", "s1", "x"), outlet("b", "s2", "x"), outlet("c", "s3", "x")] },
-    ];
-    for (const { name, make } of cases) {
-      const buffers = new SendBuffers({ server: 1024 * MIB });
-      const outlets = make();
-      const share = name === "socket" ? SEND_BUFFER.socket : name === "session" ? SEND_BUFFER.session : SEND_BUFFER.address;
-      const chunk = MIB;
-      let filled = 0;
-      let i = 0;
-      while (filled + chunk <= share) {
-        const o = outlets[i++ % outlets.length]!;
-        if (o.queued + chunk > SEND_BUFFER.socket) continue;
-        assert.ok(queue(o, Buffer.alloc(chunk), buffers, quiet), `${name} at ${filled}`);
-        filled += chunk;
-      }
-      const last = outlets.find((o) => o.queued + chunk <= SEND_BUFFER.socket) ?? outlets[0]!;
-      assert.equal(queue(last, Buffer.alloc(chunk), buffers, quiet), false, `${name}: one past the share`);
-      assert.equal((last.ws as unknown as FakeWs).closedWith, CLOSE.overloaded, name);
-      assert.equal(last.queued, 0, "its bytes left the counts at once");
-    }
+  test("the shares are 8 MiB a socket, 10 a session and 12 an address, under what one account can reach above the floors", () => {
+    assert.deepEqual([SEND_BUFFER.socket, SEND_BUFFER.session, SEND_BUFFER.address].map((b) => b / MIB), [8, 10, 12]);
+    const reach = SEND_BUFFER.server - SEND_BUFFER.floor * SOCKET_CAPS.floorAccounts + SEND_BUFFER.floor;
+    assert.ok(SEND_BUFFER.address < reach, `12 MiB under ${reach / MIB} MiB, so a share acts before the server's cap`);
+  });
+
+  test("a message past the socket's share ends that socket at once, logged 1013, its bytes out of the counts", () => {
+    const buffers = new SendBuffers({ server: 1024 * MIB });
+    const o = outlet("a");
+    for (let i = 0; i < 8; i++) assert.ok(queue(o, Buffer.alloc(MIB), buffers, quiet), `MiB ${i}`);
+    assert.equal(queue(o, Buffer.alloc(1), buffers, quiet), false);
+    assert.ok(overloaded(o), "ended with no close frame, 1013 its code");
+    assert.equal((o.ws as unknown as FakeWs).closedWith, null, "no close frame waits behind its unread bytes");
+    assert.equal(o.queued, 0);
+    assert.equal(buffers.total, 0);
+  });
+
+  test("past the session's or the address's share the largest holder inside it closes, not the socket being sent to", () => {
+    const session = new SendBuffers({ server: 1024 * MIB });
+    const big = outlet("a", "s", "x1");
+    const sender = outlet("a", "s", "x2");
+    assert.ok(queue(big, Buffer.alloc(6 * MIB), session, quiet));
+    assert.ok(queue(sender, Buffer.alloc(4 * MIB), session, quiet));
+    assert.ok(queue(sender, Buffer.alloc(MIB), session, quiet), "the message goes");
+    assert.ok(overloaded(big) && !sender.closing);
+    assert.equal(sender.queued, 5 * MIB);
+
+    const address = new SendBuffers({ server: 1024 * MIB });
+    const [first, second, third] = [outlet("a", "s1", "x"), outlet("b", "s2", "x"), outlet("c", "s3", "x")];
+    assert.ok(queue(first, Buffer.alloc(5 * MIB), address, quiet));
+    assert.ok(queue(second, Buffer.alloc(4 * MIB), address, quiet));
+    assert.ok(queue(third, Buffer.alloc(3 * MIB), address, quiet));
+    assert.ok(queue(third, Buffer.alloc(MIB), address, quiet));
+    assert.ok(overloaded(first) && !second.closing && !third.closing);
+  });
+
+  test("past a share, a socket whose account is inside its floor never closes, even holding the most", () => {
+    const buffers = new SendBuffers({ address: MIB, server: 1024 * MIB });
+    const inside = outlet("p", "ps", "x");
+    const many = Array.from({ length: 8 }, (_, i) => outlet("q", `qs${i}`, "x"));
+    assert.ok(queue(inside, Buffer.alloc(120 * KIB), buffers, quiet));
+    for (const o of many) assert.ok(queue(o, Buffer.alloc(100 * KIB), buffers, quiet));
+    assert.ok(queue(many[0]!, Buffer.alloc(150 * KIB), buffers, quiet));
+    assert.ok(!inside.closing, "120 KiB, the most, but inside its account's 128 KiB floor");
+    assert.equal(many.filter((o) => overloaded(o)).length, 1);
+  });
+
+  test("a message past a share alone, with nothing inside it to free, closes its own socket", () => {
+    const buffers = new SendBuffers({ server: 1024 * MIB });
+    const o = outlet("a");
+    assert.equal(queue(o, Buffer.alloc(9 * MIB), buffers, quiet), false);
+    assert.ok(overloaded(o));
   });
 
   test("at the server's cap the socket of the account furthest above its floor closes 1013, whoever is sent to, and the overload is logged", () => {
@@ -217,8 +248,8 @@ describe("the send buffer", () => {
     // The reader is inside its floor: it is never refused, and the account furthest above its floor pays.
     assert.ok(queue(reader, Buffer.alloc(128 * KIB), buffers, { warn: (f) => lines.push(f) }));
     assert.ok(queue(middle, Buffer.alloc(256 * KIB), buffers, { warn: (f) => lines.push(f) }));
-    assert.equal((big.ws as unknown as FakeWs).closedWith, CLOSE.overloaded);
-    assert.equal((middle.ws as unknown as FakeWs).closedWith, null);
+    assert.ok(overloaded(big));
+    assert.ok(!middle.closing);
     assert.deepEqual(lines, [{ cap: "queued", bytes: 1536 * KIB + 640 * KIB + 128 * KIB, accountId: "big", socketId: big.id }]);
     assert.equal(middle.queued, 896 * KIB);
   });
@@ -231,9 +262,8 @@ describe("the send buffer", () => {
     assert.ok(queue(less, Buffer.alloc(640 * KIB), buffers, quiet));
     assert.ok(queue(most, Buffer.alloc(1024 * KIB), buffers, quiet));
     assert.ok(queue(other, Buffer.alloc(768 * KIB), buffers, quiet));
-    assert.equal((most.ws as unknown as FakeWs).closedWith, CLOSE.overloaded);
-    assert.equal((less.ws as unknown as FakeWs).closedWith, null);
-    assert.equal((other.ws as unknown as FakeWs).closedWith, null);
+    assert.ok(overloaded(most));
+    assert.ok(!less.closing && !other.closing);
   });
 
   test("a message that alone passes the room above the floors closes its own socket, never one inside its floor", () => {
@@ -242,8 +272,8 @@ describe("the send buffer", () => {
     const sender = outlet("sender");
     assert.ok(queue(inside, Buffer.alloc(100 * KIB), buffers, quiet));
     assert.equal(queue(sender, Buffer.alloc(600 * KIB), buffers, quiet), false);
-    assert.equal((sender.ws as unknown as FakeWs).closedWith, CLOSE.overloaded);
-    assert.equal((inside.ws as unknown as FakeWs).closedWith, null);
+    assert.ok(overloaded(sender));
+    assert.ok(!inside.closing);
     assert.equal(buffers.total, 100 * KIB, "the server's cap held");
   });
 
@@ -253,7 +283,7 @@ describe("the send buffer", () => {
     assert.ok(queue(hog, Buffer.alloc(MIB + 128 * KIB), buffers, quiet));
     const small = outlet("small");
     for (let i = 0; i < 128; i++) assert.ok(queue(small, Buffer.alloc(KIB), buffers, quiet), `the floor's KiB ${i}`);
-    assert.equal((small.ws as unknown as FakeWs).closedWith, null);
+    assert.ok(!small.closing);
   });
 
   test("bytes written to the kernel leave the counts, a closed socket's all at once, and a late write callback changes nothing", () => {
@@ -281,19 +311,35 @@ describe("the send buffer", () => {
     assert.equal(deliver(o, { t: "pong" }, buffers, quiet), false);
   });
 
-  test("at random, the counts stay equal to the bytes each socket holds, the floors stay free and the cap holds", () => {
+  /**
+   * Random sends and kernel writes, with these invariants after every step:
+   * the counts equal the bytes each socket holds, the room above the floors
+   * and every share hold, and a send to one socket never closes another
+   * whose account was inside its floor.
+   */
+  test("at random, the counts stay exact, the shares and the cap hold, and no socket inside its floor pays for another's send", () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(fc.nat(6), fc.integer({ min: 1, max: 600 }), fc.boolean()), { maxLength: 200 }), (steps) => {
-        const buffers = new SendBuffers({ socket: 2_000, session: 3_000, address: 4_000, server: 2_000 + 8 * 100, floor: 100, floorAccounts: 8 });
+        const limits = { socket: 2_000, session: 3_000, address: 4_000, server: 2_000 + 8 * 100, floor: 100, floorAccounts: 8 };
+        const buffers = new SendBuffers(limits);
         const outlets = Array.from({ length: 7 }, (_, i) => outlet(`acc${i % 4}`, `s${i % 5}`, `x${i % 3}`));
+        const live = () => outlets.filter((x) => !x.settled);
+        const held = (key: (x: Outlet) => string, value: string) => live().filter((x) => key(x) === value).reduce((n, x) => n + x.queued, 0);
         for (const [pick, size, flush] of steps) {
           const o = outlets[pick]!;
           if (flush) (o.ws as unknown as FakeWs).flush();
-          else if (!o.closing) queue(o, Buffer.alloc(size), buffers, quiet);
-          const live = outlets.filter((x) => !x.settled);
-          assert.equal(buffers.total, live.reduce((n, x) => n + x.queued, 0));
+          else if (!o.closing) {
+            const inside = new Set(outlets.filter((x) => !x.closing && held((y) => y.account, x.account) <= limits.floor));
+            queue(o, Buffer.alloc(size), buffers, quiet);
+            for (const x of inside) assert.ok(x === o || !x.closing, "a socket inside its floor closed for another's send");
+          }
+          assert.equal(buffers.total, live().reduce((n, x) => n + x.queued, 0));
           assert.ok(buffers.aboveFloors <= buffers.aboveFloorCap);
-          for (const x of live) assert.ok(x.queued <= 2_000);
+          for (const x of live()) {
+            assert.ok(x.queued <= limits.socket);
+            assert.ok(held((y) => y.session, x.session) <= limits.session);
+            assert.ok(held((y) => y.address, x.address) <= limits.address);
+          }
         }
       }),
     );

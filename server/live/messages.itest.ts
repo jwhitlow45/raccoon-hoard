@@ -157,7 +157,8 @@ describe("received bytes", () => {
     const closed = await Promise.race([s.closed, new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000))]);
     assert.ok(closed, "the socket is cut");
     await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
-    assert.equal(log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!.code, CLOSE.tooBig);
+    const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
+    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: CLOSE.tooBig }, "cut with no close frame, the server's code in the log");
   });
 
   test("whole messages pass however many, and a message's second fragment closes 1008, ws's own", async () => {
@@ -200,6 +201,11 @@ describe("frames", () => {
     await past.s.hello(past.dm);
     past.s.send(`"${"x".repeat(MAX_FRAME_BYTES - 1)}"`);
     assert.equal((await past.s.closed).code, CLOSE.tooBig);
+    // ws sends its own close frame, which the client reads, and stops reading, so the answering close never
+    // arrives and the connection reports 1006: the log's `closedWith` keeps the code the server sent.
+    await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === past.dm.account));
+    const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === past.dm.account)!;
+    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: CLOSE.tooBig });
   });
 
   test("frames are counted before they are parsed: past the burst of 200 a frame is dropped unread, garbage included", async () => {
@@ -233,7 +239,7 @@ describe("frames", () => {
   // ping can be read without closing the socket, so pings pass the ping
   // rate's three times first: the frame rate's own 4008 is
   // server/live/budgets.test.ts's.
-  test("past three times the ping rate for 10 seconds closes 4008, and the abuse is logged with IDs and no body", async () => {
+  test("past three times the ping rate for 10 seconds ends the socket at once, logged 4008, and the abuse is one line with IDs and no body", async () => {
     for (const [rate, perSecond, frame] of [["other", 35, { t: "ping" }]] as const) {
       const { s, dm } = await opened();
       await s.hello(dm);
@@ -247,8 +253,14 @@ describe("frames", () => {
         }
         await quiet();
       }
-      assert.equal((await s.closed).code, CLOSE.abuse, rate);
-      const line = log.entries().find((e) => e.msg === "socket abuse" && e.accountId === dm.account);
+      // Ended with no close frame, so the client reads 1006, and the server's code is the log's.
+      assert.equal((await s.closed).code, 1006, rate);
+      await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
+      const closedLine = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
+      assert.deepEqual({ code: closedLine.code, closedWith: closedLine.closedWith }, { code: 1006, closedWith: CLOSE.abuse }, rate);
+      const lines = log.entries().filter((e) => e.msg === "socket abuse" && e.accountId === dm.account);
+      assert.equal(lines.length, 1, `${rate}: one line, however many frames came after`);
+      const line = lines[0];
       assert.ok(line, rate);
       assert.equal(line.rate, rate);
       assert.deepEqual(Object.keys(line).filter((k) => !["level", "time", "pid", "hostname", "reqId", "msg"].includes(k)).sort(), ["accountId", "campaignId", "rate", "socketId"]);
@@ -267,6 +279,9 @@ describe("the heartbeat and shutdown", () => {
     const code = await new Promise<number>((resolve) => ws.once("close", (c) => resolve(c)));
     assert.equal(code, 1006, "cut off, with no close frame");
     assert.ok(Date.now() - started >= PING_TEST_MS * 2 - 50);
+    await until("the close's line", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === dm.account));
+    const line = log.entries().find((e) => e.msg === "socket closed" && e.accountId === dm.account)!;
+    assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: null }, "the server chose no code");
   });
 
   test("a socket that answers stays open past many pings", async () => {
