@@ -20,7 +20,10 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * page shared with her, and no page she cannot read, her own only-me page
  * included, with no menu, editor, Trash, Members, Settings or **Who knows
  * what**, and every read sent with the header. **Back to DM view** and a
- * reload each end it, and **A Viewer** reads the party's pages. At a phone
+ * reload each end it, and **A Viewer** reads the party's pages. A Player
+ * who leaves between two of the preview's reads ends it at the next, which
+ * a move sends, and one who leaves while a read is out ends it at that
+ * read, each with words over the DM's view until the page moves. At a phone
  * and a laptop width, each state passes the layout checks every screen
  * takes. Then, at one width, nothing waiting on the device sends while a
  * preview lasts, neither the page's own held save nor the device copies'
@@ -304,19 +307,75 @@ describe("Preview as, end to end", () => {
     });
   }
 
-  test("a Player left while the DM previewed: the preview ends and says so", async () => {
+  // The preview of Mira reads the campaign, then the page, then its Linked from, each once the one before has answered,
+  // so the Player's leave must land at a known point among them: a move made while one is out could follow the end that
+  // read brings, and the words go with the move.
+  const LEFT = `${LONG_NAME} isn't a player here any more, so the preview ended.`;
+
+  test("a Player who left between two of the preview's reads: the next read, sent by a move, ends the preview and says so", async () => {
     const w = await world(1);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
     try {
+      const out = new Set<Request>();
+      let lastRead = false;
+      page.on("request", (r) => {
+        if (r.headers()[PREVIEW_HEADER] !== undefined) out.add(r);
+      });
+      const answered = (r: Request) => {
+        out.delete(r);
+        if (r.headers()[PREVIEW_HEADER] !== undefined && new URL(r.url()).pathname === `/api/campaigns/${w.id}/pages/${w.mira.id}/linked-from`) lastRead = true;
+      };
+      page.on("requestfinished", answered);
+      page.on("requestfailed", answered);
       const list = await previewList(page, LAPTOP);
       await list.getByRole("button", { name: `Preview as ${LONG_NAME}`, exact: true }).click();
       await page.getByRole("region", { name: "Preview" }).waitFor();
+      await page.getByRole("heading", { level: 1, name: w.mira.title }).waitFor();
+      await waitFor("the preview's reads of Mira answered", () => (lastRead && out.size === 0) || null);
       await db.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [w.id, await accountId(w.players[4]!)]);
       await goWithin(page, `/c/${w.id}/pages/${w.docks.id}`);
-      await page.getByText(`${LONG_NAME} isn't a player here any more, so the preview ended.`, { exact: true }).waitFor();
+      await page.getByText(LEFT, { exact: true }).waitFor();
+      assert.equal(await page.getByRole("region", { name: "Preview" }).count(), 0);
+      assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "The Docks");
+      await layoutOk(page, LAPTOP, "preview-ended");
+      await addMember(w.id, w.players[4]!.email, "player");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a Player who left while a read of the preview was out: that read ends the preview and says so with no move, until the page moves", async () => {
+    const w = await world(8);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+    try {
+      // The preview's first read, the campaign's, waits until the Player has left.
+      let release!: () => void;
+      const released = new Promise<void>((r) => (release = r));
+      let reached!: () => void;
+      const held = new Promise<void>((r) => (reached = r));
+      await page.route(
+        (url) => url.pathname === `/api/campaigns/${w.id}`,
+        async (route) => {
+          if (route.request().headers()[PREVIEW_HEADER] === undefined) return route.continue();
+          reached();
+          await released;
+          await route.continue();
+        },
+      );
+      const list = await previewList(page, LAPTOP);
+      await list.getByRole("button", { name: `Preview as ${LONG_NAME}`, exact: true }).click();
+      await page.getByRole("region", { name: "Preview" }).waitFor();
+      await held;
+      await db.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [w.id, await accountId(w.players[4]!)]);
+      release();
+      await page.getByText(LEFT, { exact: true }).waitFor();
       assert.equal(await page.getByRole("region", { name: "Preview" }).count(), 0);
       await page.getByRole("textbox", { name: "Title" }).waitFor();
-      await layoutOk(page, LAPTOP, "preview-ended");
+      assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), w.mira.title);
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await goWithin(page, `/c/${w.id}/pages/${w.docks.id}`);
+      await waitFor("the Docks in the DM's view", async () => (await page.getByRole("textbox", { name: "Title" }).inputValue()) === "The Docks" || null);
+      assert.equal(await page.getByText(LEFT, { exact: true }).count(), 0, "the words go once the page moves");
       await addMember(w.id, w.players[4]!.email, "player");
     } finally {
       await done(context);
