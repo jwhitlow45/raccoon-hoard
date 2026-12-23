@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { ownerConnection, type Config } from "./config.ts";
 import { RESTORE_UNFINISHED, restoreMarks } from "./restore.ts";
+import { schemaKey, schemaRunCurrent } from "./schemaRun.ts";
 
 /**
  * The Postgres pools, the self-applying schema and the app's own database
@@ -18,7 +19,8 @@ import { RESTORE_UNFINISHED, restoreMarks } from "./restore.ts";
  * password derived from SECRET_KEY, so no statement the app runs, an
  * injected one included, can become the owner.
  *
- * db/schema.sql is applied at every boot, so a fresh database and an old
+ * db/schema.sql is applied at every boot where it, the app's role or the
+ * catalog changed since its last whole run, so a fresh database and an old
  * one both come up to the current schema with no migration tool. The file
  * must stay idempotent.
  *
@@ -382,23 +384,29 @@ export type SchemaWarning = (message: string) => void;
  * db/schema.sql on the owner's connection, after naming the app's role for
  * that session. The file runs as one multi-statement query, which Postgres
  * runs as one transaction. Each warning it raises, SQLSTATE class 01, goes
- * to `onWarning` once the run has committed.
+ * to `onWarning` once the run has committed. A database the same file and
+ * role last ran on whole, unchanged since, skips the run (server/schemaRun.ts).
  */
 export async function runSchema(owner: pg.ClientBase, appRole: string, onWarning: SchemaWarning = () => undefined): Promise<void> {
   await requirePostgres17(owner);
   const sql = await readFile(new URL("../db/schema.sql", import.meta.url), "utf8");
+  const key = schemaKey(appRole, sql);
+  if (await schemaRunCurrent(owner, key, appRole)) return;
   const warned: string[] = [];
   const notice = (msg: { code?: string; message?: string }) => {
     if (msg.code?.startsWith("01")) warned.push(msg.message ?? "");
   };
   owner.on("notice", notice);
   try {
-    await owner.query("select set_config('hoard.app_role', $1, false)", [appRole]);
+    await owner.query("select set_config('hoard.app_role', $1, false), set_config('hoard.schema_key', $2, false)", [appRole, key]);
     // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.
     const run: pg.QueryConfig & { query_timeout: number } = { text: sql, query_timeout: SCHEMA_QUERY_MS };
     await owner.query(run);
   } finally {
     owner.off("notice", notice);
+    // The key goes with the run, so the file run later by hand on this pooled connection records nothing. On a
+    // connection whose transaction failed this fails too, and the rollback takes the key with it.
+    await owner.query("select set_config('hoard.schema_key', '', false)").catch(() => undefined);
   }
   for (const message of warned) onWarning(message);
 }

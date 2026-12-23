@@ -849,7 +849,8 @@ docker compose --progress quiet -f docker-compose.server.yml --profile backup ru
 
 Its dump holds a share lock on every table until it ends, so a schema run
 waits for it, and the site's requests wait behind that. Each start of
-`hoard` and each admin command without `--no-schema` runs the schema, so
+`hoard` and each admin command without `--no-schema` runs the schema when
+the schema, the app's role or the database changed since its last run, so
 restart nothing and run no admin command while a backup runs.
 
 Each run builds its image first, as below, and `--progress quiet` keeps
@@ -1119,17 +1120,17 @@ shows. Then, in this order:
    docker compose -f docker-compose.server.yml run --rm hoard node server/admin.ts finish-restore
    ```
 
-   It applies the schema, as a start does, then in one transaction signs
-   out every device, deletes every unused email link, revokes every
-   campaign invite and sign-up invite, and deletes again each account
-   deleted since the backup, read from the database's record and the image
-   volume's `deleted-accounts` file. A campaign whose only DMs were such
-   accounts and that has no other member goes with them. One that has
-   other members is your choice: it prints the campaign and its members,
-   and asks you to type `delete`, or the account ID of the member to make
-   its DM. It never makes anyone a DM unasked, since a DM reads every DM
-   page. Without a terminal it prints those campaigns, changes nothing and
-   exits with 2, and you run it again with a choice for each:
+   It applies the whole schema, even where a start would skip it, then in
+   one transaction signs out every device, deletes every unused email link,
+   revokes every campaign invite and sign-up invite, and deletes again each
+   account deleted since the backup, read from the database's record and
+   the image volume's `deleted-accounts` file. A campaign whose only DMs
+   were such accounts and that has no other member goes with them. One that
+   has other members is your choice: it prints the campaign and its
+   members, and asks you to type `delete`, or the account ID of the member
+   to make its DM. It never makes anyone a DM unasked, since a DM reads
+   every DM page. Without a terminal it prints those campaigns, changes
+   nothing and exits with 2, and you run it again with a choice for each:
 
    ```bash
    docker compose -f docker-compose.server.yml run --rm -T hoard node server/admin.ts finish-restore --hand 6f1c2a9e-0b7d-4c55-9a43-2e8d5b1f7c30=0d4e8b21-5a7c-4f3e-9b16-2c8a7e5d1f04 --delete 1b9e7c3d-2f4a-4e6b-8c5d-7a3f9e1b2c46

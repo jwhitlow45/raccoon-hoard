@@ -781,6 +781,19 @@ describe("finish-restore (Appendix J)", () => {
     await finishing();
     assert.equal(await count("select 1 from pg_proc where proname = 'hoard_campaign_rows'"), 1);
   });
+
+  test("runs the whole schema though the record of the last run matches the file and the catalog, since a dump brings that record back without the grants and the app role its run set up (SCHEMA-RERUN-LOCKS)", async () => {
+    await clearRecords();
+    await markPending();
+    const lastRun = async () => (await owner.query<{ at: Date }>("select at from schema_last_run")).rows[0]?.at;
+    await runSchemaOn(owner, TEST_APP_ROLE);
+    const first = await lastRun();
+    await runSchemaOn(owner, TEST_APP_ROLE);
+    assert.deepEqual(await lastRun(), first, "a start would skip the run");
+    await finishing();
+    const after = await lastRun();
+    assert.ok(first !== undefined && after !== undefined && after > first, "finish-restore ran it whole");
+  });
 });
 
 describe("the image volume's files (docs/design/m4b-images.md, section 1)", () => {

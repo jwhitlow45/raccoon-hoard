@@ -1,6 +1,8 @@
--- Raccoon Hoard's schema. server/db.ts runs this whole file once per boot,
--- in prepareDatabase(), on the owner's own connection before the runtime
--- pool opens, and the admin command runs it too unless --no-schema is given.
+-- Raccoon Hoard's schema. server/db.ts runs this whole file at a boot, in
+-- prepareDatabase(), on the owner's own connection before the runtime pool
+-- opens, and the admin command runs it too unless --no-schema is given. Each
+-- skips the run when this file, the app role and the catalog are as the last
+-- whole run recorded them, at the end of this file.
 -- So every statement must be idempotent: `if not exists` everywhere, and a
 -- new column goes in as its own `alter table ... add column if not exists`
 -- rather than an edit to a create statement above, because an existing
@@ -2430,3 +2432,97 @@ begin
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;
 end $$;
+
+-- The record of the last whole run (docs/design/m2-campaigns.md, section 2). A start reads it before the run, in
+-- server/schemaRun.ts, and skips the run when the record names this file and the app role, and the catalog is as
+-- the run left it. So a start or an owner's command of the build that last ran the file locks no table but this one
+-- and server_facts, and only to read them, while a newer or older file, another app role, a restore and anything
+-- changed by hand since run the file again.
+create table if not exists schema_last_run (
+  one boolean primary key default true check (one),  -- a single row
+  file_key text not null,                            -- SHA-256 of the app role's name and this file
+  state text not null,                               -- hoard_schema_state() as the run left the catalog
+  at timestamptz not null default now()
+);
+
+-- What a run of this file sets up, hashed: the objects in public with their columns, keys, checks, indexes, triggers,
+-- policies, functions and grants, server_facts, whose flags some migrations above wait on, and what the role block
+-- above checks of the app's role: its attributes, memberships both ways, the settings stored for it that reach this
+-- database and the objects it owns, counted as that block counts them. It reads the catalog's own columns, stored
+-- expressions included, rather than pg_get_expr(), which locks the table it describes. Those columns hold this
+-- database's OIDs, so a state compares only with the same database's.
+create or replace function hoard_schema_state(app_role text) returns text language sql stable
+  set search_path = pg_catalog, pg_temp
+  as $$
+  select encode(sha256(convert_to(array_to_string(array[
+    (select format('%L %L', n.nspowner::regrole, n.nspacl) from pg_namespace n where n.nspname = 'public'),
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L', c.oid::regclass, c.relkind, c.relam, c.relpersistence, c.relowner::regrole,
+                              c.relrowsecurity, c.relforcerowsecurity, c.relacl, c.reloptions), E'\n'
+                       order by c.oid::regclass::text collate "C")
+       from pg_class c where c.relnamespace = 'public'::regnamespace),
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L', a.attrelid::regclass, a.attname, format_type(a.atttypid, a.atttypmod),
+                              a.attnotnull, a.attidentity, a.attgenerated, a.attcollation, a.attacl, d.adbin), E'\n'
+                       order by a.attrelid::regclass::text collate "C", a.attname collate "C")
+       from pg_attribute a join pg_class c on c.oid = a.attrelid
+            left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+      where c.relnamespace = 'public'::regnamespace and a.attnum > 0 and not a.attisdropped),
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L %L %L', k.conrelid::regclass, k.conname, k.contype, k.condeferrable,
+                              k.condeferred, k.convalidated, k.conkey, k.confrelid::regclass, k.confkey, k.confupdtype,
+                              k.confdeltype, k.confmatchtype, k.conbin), E'\n'
+                       order by k.conrelid::regclass::text collate "C", k.conname collate "C")
+       from pg_constraint k where k.connamespace = 'public'::regnamespace),
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L %L', i.indexrelid::regclass, i.indrelid::regclass, i.indkey, i.indclass,
+                              i.indcollation, i.indoption, i.indisunique, i.indnullsnotdistinct, i.indisvalid, i.indisready,
+                              i.indexprs, i.indpred), E'\n'
+                       order by i.indexrelid::regclass::text collate "C")
+       from pg_index i join pg_class c on c.oid = i.indexrelid where c.relnamespace = 'public'::regnamespace),
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L %L', t.tgrelid::regclass, t.tgname, t.tgfoid::regprocedure, t.tgtype,
+                              t.tgenabled, t.tgdeferrable, t.tginitdeferred, t.tgattr, encode(t.tgargs, 'hex'), t.tgqual,
+                              t.tgoldtable, t.tgnewtable), E'\n'
+                       order by t.tgrelid::regclass::text collate "C", t.tgname collate "C")
+       from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace and not t.tgisinternal),
+    (select string_agg(format('%L %L %L %L %L %L %L', p.polrelid::regclass, p.polname, p.polcmd, p.polpermissive, p.polroles::regrole[],
+                              p.polqual, p.polwithcheck), E'\n'
+                       order by p.polrelid::regclass::text collate "C", p.polname collate "C")
+       from pg_policy p join pg_class c on c.oid = p.polrelid where c.relnamespace = 'public'::regnamespace),
+    (select string_agg(format('%L %L %L %L %L %L %L %L %L %L %L %L %L %L %L %L', f.oid::regprocedure, f.proowner::regrole, f.prokind,
+                              f.prolang, f.prosecdef, f.provolatile, f.proisstrict, f.proleakproof, f.proparallel, f.proretset,
+                              f.prorettype::regtype, f.proargnames, f.proconfig, f.proacl, f.prosrc, f.prosqlbody), E'\n'
+                       order by f.oid::regprocedure::text collate "C")
+       from pg_proc f where f.pronamespace = 'public'::regnamespace),
+    (select row_to_json(s)::text from public.server_facts s),
+    (select format('%L %L %L %L %L %L %L', r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication,
+                   r.rolbypassrls)
+       from pg_roles r where r.rolname = app_role),
+    (select string_agg(format('%L %L %L %L %L', m.roleid::regrole, m.member::regrole, m.admin_option, m.inherit_option, m.set_option), E'\n'
+                       order by m.roleid::regrole::text collate "C", m.member::regrole::text collate "C")
+       from pg_auth_members m, pg_roles r where r.rolname = app_role and r.oid in (m.roleid, m.member)),
+    (select string_agg(format('%L %L', s.setdatabase, s.setconfig), E'\n' order by s.setdatabase)
+       from pg_db_role_setting s, pg_roles r
+      where r.rolname = app_role and s.setrole = r.oid
+        and s.setdatabase in (0, (select x.oid from pg_database x where x.datname = current_database()))),
+    (select format('%L', count(*))
+       from pg_shdepend s, pg_roles r, lateral pg_identify_object(s.classid, s.objid, s.objsubid) o
+      where r.rolname = app_role and s.refclassid = 'pg_authid'::regclass and s.refobjid = r.oid and s.deptype = 'o'
+        and s.dbid in (0, (select x.oid from pg_database x where x.datname = current_database()))
+        and s.classid not in ('pg_largeobject'::regclass, 'pg_default_acl'::regclass)
+        and coalesce(o.schema, '') !~ '^pg_(toast_)?temp_[0-9]+$')
+  ], E'\n', 'none'), 'UTF8')), 'hex') $$;
+
+do $$
+declare
+  app text := current_setting('hoard.app_role');
+begin
+  execute format('revoke all on schema_last_run from public, %I', app);
+  execute format('revoke all on function hoard_schema_state(text) from public, %I', app);
+end $$;
+
+-- The run's record, last of all and in the run's own transaction, so a run cut off before here leaves the record
+-- of the last whole run, which the catalog it rolled back still matches. server/db.ts sets hoard.schema_key. A run
+-- by hand sets none and leaves no record, so the next start runs the file whole. Nothing goes below these two
+-- statements, or the state recorded would not be the state the run leaves.
+delete from schema_last_run;
+insert into schema_last_run (file_key, state)
+  select k, hoard_schema_state(current_setting('hoard.app_role'))
+    from (select current_setting('hoard.schema_key', true) as k) s
+   where k <> '';

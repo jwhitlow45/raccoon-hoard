@@ -6,6 +6,7 @@ import { withTx, type Queryable } from "./auth/tx.ts";
 import { SCHEMA_QUERY_MS } from "./db.ts";
 import type { ImageCleanup } from "./images/cleanup.ts";
 import { deletedAccountsFile, restorePendingFile } from "./images/paths.ts";
+import { forgetSchemaRun } from "./schemaRun.ts";
 
 /*
  * The restore's two records and finish-restore (docs/design/m4b-images.md,
@@ -282,6 +283,8 @@ export async function finishRestore(opts: FinishRestoreOptions): Promise<Finishe
   // The restore writes this file before it marks the database, so a restore at its end without it lost the file since, perhaps with IDs the database's record lacks.
   const fromFile = await readDeletedAccounts(opts.dir);
   if (fromFile === null) throw new RestoreRefused(RESTORE_RECORD_GONE);
+  // The dump brought back the record of the last schema run, and none of the grants or the app role that run set up.
+  await forgetSchemaRun(opts.pool);
   await opts.schema();
   const done = await withTx(opts.pool, async (tx) => {
     await tx.query("insert into public.deleted_accounts (id) select unnest($1::uuid[]) on conflict (id) do nothing", [fromFile.ids]);
