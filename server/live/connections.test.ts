@@ -22,6 +22,7 @@ const KIB = 1024;
 
 class FakeSocket extends EventEmitter {
   destroyed = false;
+  writableEnded = false;
   writableLength = 0;
   bytesWritten = 0;
   /** Node's libuv handle, or none, as for a socket whose handle has gone. */
@@ -387,6 +388,21 @@ describe("one request at a time on a connection", () => {
     c.socket.destroy();
     await turn;
     assert.ok(http.drops(second.req));
+  });
+
+  test("a waiting request whose connection the answer before it ended, as with Connection: close, is dropped, not run (M5A1-OPUS-28)", async () => {
+    const c = connect();
+    const first = c.ask("203.0.113.1");
+    const second = c.ask("203.0.113.1");
+    const turn = http.turn(second.req)!;
+    assert.ok(!http.drops(second.req), "it waits while the connection stays");
+    c.socket.writableEnded = true;
+    first.answer();
+    await turn;
+    assert.ok(http.drops(second.req), "its answer could never go out");
+    const third = connect();
+    third.socket.writableEnded = true;
+    assert.ok(http.drops(third.ask("203.0.113.1").req), "a request on an ending connection is dropped at once too");
   });
 
   test("an upgrade sent before the answer never waits", async () => {

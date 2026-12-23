@@ -185,12 +185,14 @@ export class HttpConnections {
   /**
    * Whether no route should run `req`: it came while another request
    * already waited for the answer in flight on its connection, or its
-   * connection is gone. Node still hands over requests it read in the same
+   * connection is gone or ending, as after an answer that said
+   * `Connection: close`, so its own answer could never go out
+   * (M5A1-OPUS-28). Node still hands over requests it read in the same
    * bytes as one whose connection then closed.
    */
   drops(req: IncomingMessage): boolean {
     // An injected request has a socket of its own making, and the plugin's injected upgrade none.
-    return this.#queued.has(req) || req.socket?.destroyed === true;
+    return this.#queued.has(req) || req.socket?.destroyed === true || req.socket?.writableEnded === true;
   }
 
   /** The connection upgraded: it leaves the HTTP class for the WebSockets' own count. */
@@ -293,7 +295,7 @@ export class HttpConnections {
       state.mark = null;
       const early = state.early;
       state.early = null;
-      if (early && !socket.destroyed) {
+      if (early && !socket.destroyed && !socket.writableEnded) {
         this.#serve(socket, state, early.req, early.res);
         early.start();
         return;
