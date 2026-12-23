@@ -148,8 +148,11 @@ const FOCUS = { outlineWidth: 2, outlineStyle: "solid", outlineOffset: 2 } as co
 const FOCUS_INSIDE = { ...FOCUS, outlineOffset: -4 } as const;
 const secondPixel = (color: string): string => `inset 0 0 0 1px ${color}`;
 
+/** Above and under words that take a second line. One line stands clear of it. */
+const WRAPPED = 4;
+
 function box(sizes: KindSizes, own: Partial<BoxLook> = {}): BoxLook {
-  return { minHeight: sizes.height, minWidth: sizes.height, paddingBlock: 0, paddingInline: sizes.side, borderRadius: sizes.corner, borderWidth: EDGE, borderStyle: "solid", fontSize: sizes.letters, fontWeight: STRONG, ...own };
+  return { minHeight: sizes.height, minWidth: sizes.height, paddingBlock: WRAPPED, paddingInline: sizes.side, borderRadius: sizes.corner, borderWidth: EDGE, borderStyle: "solid", fontSize: sizes.letters, fontWeight: STRONG, ...own };
 }
 
 type OwnStates = { rest: StateLook; hover: StateLook; pressed: StateLook; off: StateLook; chosen?: StateLook; offChosen?: StateLook; armed?: StateLook };
@@ -226,6 +229,7 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
   /** Armed, a Remove without a box takes the edge all the same. */
   const removes: OwnStates = { ...flat(c, danger.words), armed };
   const line = (own: Partial<BoxLook> = {}) => box(sizes, { minHeight: sizes.line, paddingInline: 0, borderRadius: 0, borderWidth: 0, fontSize: sizes.name, ...own });
+  const patch = (borderColor: string): StateLook => ({ ...flat(c).rest, backgroundColor: c.patch, borderColor });
   const main: StateLook = { backgroundColor: accent.fill, borderColor: accent.fill, color: accent.words, outlineColor: c.words };
   return {
     /**
@@ -295,7 +299,7 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
      * Moves the pick: exactly one always holds, at once. Sign: one frame
      * around all (`kindParts`), and a ring on the picked one, with no check.
      */
-    choose: kind(box(sizes), { ...flat(c), chosen: picked, offChosen: pickedOff }, { ring: FOCUS_INSIDE }),
+    choose: kind(box(sizes), { ...joined(c), chosen: picked, offChosen: pickedOff }, { ring: FOCUS_INSIDE }),
     /**
      * Puts one of many in or out: a filter, a person. Sign: a pill, with a
      * check before the words when in. The sides keep the check's room, so a
@@ -316,10 +320,10 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
     turnOnIcon: kind(box(sizes, { paddingInline: 0 }), { ...flat(c, c.wordsQuiet), chosen: picked, offChosen: pickedOff }),
     /** Takes words or a number. Sign: a field in the ground's color with a clear edge. */
     type: kind(box(sizes, { minWidth: 0, fontSize: sizes.typed, fontWeight: 400 }), { ...boxed(c), rest: typed(c), hover: { ...typed(c), borderColor: c.wordsQuiet }, pressed: { ...typed(c), borderColor: c.wordsQuiet }, off: { ...boxed(c).off, backgroundColor: c.ground } }),
-    /** Types a ready value into the field beside it, and never stays marked. Sign: a flat patch with no edge. */
-    fillIn: kind(box(sizes, { borderRadius: Math.max(0, sizes.corner - 4) }), { ...flat(c), rest: { ...flat(c).rest, backgroundColor: c.patch } }),
+    /** Types a ready value into the field beside it, and never stays marked. Sign: a flat patch with no edge. The patch stays under a mouse, since the raised fill is the ground itself on a raised card. */
+    fillIn: kind(box(sizes, { borderRadius: Math.max(0, sizes.corner - 4) }), { rest: patch(CLEAR), hover: patch(c.edge), pressed: patch(c.words), off: flat(c).off }),
     /** Moves one number up or down: the minus and the plus of one frame (`kindParts`) around the value. */
-    step: kind(box(sizes, { paddingInline: 0 }), flat(c), { ring: FOCUS_INSIDE }),
+    step: kind(box(sizes, { paddingInline: 0 }), joined(c), { ring: FOCUS_INSIDE }),
   };
 }
 
@@ -330,6 +334,12 @@ const CHECK_ROOM = 8;
 function flat(c: KindColors, words: string = c.words) {
   const at = (backgroundColor: string, borderColor: string, color: string = words): StateLook => ({ backgroundColor, borderColor, color, outlineColor: c.accent.fill });
   return { rest: at(CLEAR, CLEAR), hover: at(c.fill, c.fill), pressed: at(c.fill, c.edge), off: at(CLEAR, CLEAR, c.off.words) };
+}
+
+/** A part of a joined frame. Under a mouse its edge stays clear, so the frame's own line is not covered. */
+function joined(c: KindColors) {
+  const look = flat(c);
+  return { ...look, hover: { ...look.hover, borderColor: CLEAR } };
 }
 
 /** A line with no sides of its own: its fill reaches past its words, which stay on the column's edge. */
