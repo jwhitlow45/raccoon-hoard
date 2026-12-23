@@ -320,6 +320,12 @@ describe("a page in a list", () => {
     }
   });
 
+  test("a mark with no line under its name stands in the row's middle, as the name does", () => {
+    const mark = (lines: string | null) => tags(html(PageEntry, { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, go: "row", covers: false, lines, children: "Mira Vell" }), "span")[0]!.style;
+    assert.equal(mark(null)["align-self"], "center");
+    assert.deepEqual([mark("Location: Saltmere")["align-self"], mark("Location: Saltmere")["margin-top"]], ["flex-start", "6px"], "level with the name's own line of 20 px");
+  });
+
   test("keeps a cover's room for its mark only where another row has a cover", () => {
     const slot = (covers: boolean) => /data-cover-slot="" style="([^"]*)"/.exec(html(PageEntry, { ...entry, go: "row", covers }))![1]!;
     assert.match(slot(true), /width:28px/);
