@@ -13,10 +13,11 @@ export const MARK_ICONS: Record<StatusMark, IconName> = { dead: "skull", destroy
  * 5.8): Dead and Destroyed draw a line through it with the skull or the
  * broken shield, and Missing the question mark. A screen reader reads
  * "Mira Vell, dead", from words, never from the line or the icon. The
- * name ends in an ellipsis where its box is too narrow, unless `whole`.
+ * name ends in an ellipsis where its box is too narrow, unless `whole`,
+ * which gives it more lines, breaking a word longer than one.
  */
 export function MarkedName({ title, mark, whole = false, style }: { title: string; mark: StatusMark | null; whole?: boolean; style?: CSSProperties }) {
-  const cut: CSSProperties = whole ? {} : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+  const cut: CSSProperties = whole ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minWidth: 0, maxWidth: "100%", ...style }}>
       <span aria-hidden={mark === null ? undefined : true} style={{ minWidth: 0, ...cut, textDecoration: mark === "dead" || mark === "destroyed" ? "line-through" : undefined }}>

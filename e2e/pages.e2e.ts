@@ -1312,6 +1312,9 @@ describe("narrow screens", () => {
     const campaign = await newCampaign(server, dm, longCampaignName());
     const long = `${"Saltmere of the Drowned Bells ".repeat(3)}`.slice(0, 80);
     const made = await newPage(dm, campaign.id, "person", long);
+    // A name with no space to break at, as a pasted address has none.
+    const unbroken = "Saltmere".repeat(10);
+    await newPage(dm, campaign.id, "person", unbroken);
     await db.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '\"missing\"'), ($1, $2, 'other_names', '[\"Harbormaster of the Lower Docks\"]')", [campaign.id, made.id]);
     for (const size of [...WIDTHS, LAPTOP]) {
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
@@ -1331,6 +1334,10 @@ describe("narrow screens", () => {
         await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
         await page.getByText("also Harbormaster of the Lower Docks").waitFor();
         await layoutOk(page, size, "long-list");
+        const [name, row] = [page.getByText(unbroken, { exact: true }), page.getByRole("listitem").filter({ hasText: unbroken })];
+        const [nameBox, rowBox] = [(await name.boundingBox())!, (await row.boundingBox())!];
+        assert.ok(nameBox.x + nameBox.width <= rowBox.x + rowBox.width, `a name without spaces ends inside its row at ${size.width} px`);
+        if (size.phone) assert.ok(await name.evaluate((el) => (el as unknown as { scrollWidth: number; clientWidth: number }).scrollWidth <= (el as unknown as { clientWidth: number }).clientWidth + 1 || (el as unknown as { clientWidth: number }).clientWidth === 0), `and shows whole at ${size.width} px`);
         await page.goto(`${server.origin}/c/${campaign.id}/pages/new?type=person`);
         await page.getByRole("heading", { level: 1, name: "New page" }).waitFor();
         await layoutOk(page, size, "long-new-page");
