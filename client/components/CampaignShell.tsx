@@ -87,8 +87,10 @@ export function CampaignShell({
   const title = page ?? undefined;
   const within: Crumb[] = !campaign || current === null || (current.label === "Home" && title !== undefined) ? [] : [{ words: current.label, href: sectionPath(campaign.id, current) }];
   if (title !== undefined) within.push({ words: title });
+  // The campaign's name goes to its Home, so on Home itself it goes nowhere.
+  const atHome = current?.label === "Home" && title === undefined;
   // A phone has no room for the campaign's name, whose home is in Menu (Header.tsx).
-  const inCampaign = campaign && inside ? (narrow && within.length > 0 ? within : [{ words: campaign.name, href: `/c/${campaign.id}` }, ...within]) : null;
+  const inCampaign = campaign && inside ? (narrow && within.length > 0 ? within : [{ words: campaign.name, ...(atHome ? {} : { href: `/c/${campaign.id}` }) }, ...within]) : null;
   // A phone's trail starts at a page's section, which would stand there as the place itself and turn into a step as the
   // page loads. It shows none until then.
   const trail = narrow && page === null ? [] : (inCampaign ?? crumbs ?? []);

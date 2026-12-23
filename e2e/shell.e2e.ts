@@ -147,7 +147,7 @@ for (const size of WIDTHS) {
           const steps = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link");
           assert.deepEqual(await steps.allTextContents(), [CAMPAIGN]);
           await steps.click();
-          await page.waitForURL(`${server.origin}${home}`);
+          await waitFor("Home's path, which goes nowhere", async () => (await trail(page)) === `${CAMPAIGN} / Home` || null);
           assert.equal(await steps.count(), 0);
         } finally {
           await context.close();
