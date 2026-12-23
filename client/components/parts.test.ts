@@ -178,7 +178,8 @@ describe("Foot", () => {
     const { order, line, markup } = foot({});
     assert.deepEqual(order, ["Save", "Cancel"]);
     assert.equal(line["justify-content"], "flex-start");
-    assert.match(markup, /margin-right:-12px/);
+    // On one line 8 px between the two targets, and under each other their left edges on one line.
+    assert.match(markup, /column-gap:20px;row-gap:8px.*Save.*margin-inline:-12px[^>]*><i>Cancel/);
   });
 
   test("over the page it ends at the right with the main step last", () => {

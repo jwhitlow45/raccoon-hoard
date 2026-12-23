@@ -32,9 +32,10 @@ const shows = (part: ReactNode): boolean => part !== undefined && part !== null 
 export function FootOn({ phone, over = false, leave, far, children }: FootParts & { phone: boolean }) {
   const alone = !shows(children);
   const fills = over && phone;
-  // The end of the way out that stands on the content's edge, or past it once the row is full.
-  const edge = over ? (alone ? "right" : phone ? "left" : null) : alone ? "left" : "right";
-  const hangs: CSSProperties = edge === null ? {} : edge === "left" ? { marginLeft: -HANG } : { marginRight: -HANG };
+  // The ends of the way out that can stand on the content's edge. In the page it is the right one once the line is full, and
+  // the left one where a narrow line sends it under the main step, whose edge its letters then keep.
+  const beside = !over && !alone;
+  const hangs: CSSProperties = beside ? { marginInline: -HANG } : over ? (alone ? { marginRight: -HANG } : phone ? { marginLeft: -HANG } : {}) : { marginLeft: -HANG };
   const out = leave !== undefined && (
     <span key="leave" data-hangs="" style={{ display: "flex", flex: "0 0 auto", ...hangs }}>
       {leave}
@@ -47,7 +48,15 @@ export function FootOn({ phone, over = false, leave, far, children }: FootParts 
   );
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: over ? "flex-end" : "flex-start" }}>
-      {over ? [out, steps] : [steps, out]}
+      {beside && out ? (
+        // The gap makes up for the left end, which hangs also while both stand on one line.
+        <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + HANG, rowGap: gap.within, minWidth: 0 }}>
+          {steps}
+          {out}
+        </span>
+      ) : (
+        [out, steps]
+      )}
       {shows(far) && <span style={{ display: "flex", marginLeft: "auto" }}>{far}</span>}
     </div>
   );
