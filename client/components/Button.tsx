@@ -99,8 +99,8 @@ const AFTER = `1ms ${WORKING_AFTER_MS}ms both`;
 
 /**
  * What turns while a tap is on its way, and what a screen reader hears of
- * it. Whoever asked for less motion gets three dots, since the arc standing
- * still reads as a letter C (globals.css shows one of the two).
+ * it. Whoever asked for less motion gets a circle of dots, since the arc
+ * standing still reads as a letter C (globals.css shows one of the two).
  */
 export function Spinner({ size, doing = "Working", style }: { size: number; doing?: string | undefined; style?: CSSProperties }) {
   const place = useRef<HTMLSpanElement>(null);
@@ -108,8 +108,30 @@ export function Spinner({ size, doing = "Working", style }: { size: number; doin
   return (
     <span ref={place} data-hoard-spinner="" style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
       <Icon name="loader-circle" size={size} />
-      <Icon name="ellipsis" size={size} />
+      <StillCircle size={size} />
     </span>
+  );
+}
+
+/** Eight dots around a circle, x, y and radius of each, from large to small, so it reads as a turn although nothing moves. RaccoonVTT draws the same one. Three dots in a row would be the sign of a menu. */
+const DOTS = [
+  [12, 3, 2.75],
+  [5.64, 5.64, 2.5],
+  [3, 12, 2.2],
+  [5.64, 18.36, 1.9],
+  [12, 21, 1.6],
+  [18.36, 18.36, 1.3],
+  [21, 12, 1.1],
+  [18.36, 5.64, 1],
+] as const;
+
+function StillCircle({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ flex: "0 0 auto" }}>
+      {DOTS.map(([cx, cy, r]) => (
+        <circle key={`${cx} ${cy}`} cx={cx} cy={cy} r={r} />
+      ))}
+    </svg>
   );
 }
 

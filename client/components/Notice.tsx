@@ -5,6 +5,7 @@ import { useCopies } from "../lib/device.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { color, space } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine } from "./Form.tsx";
 import { Link } from "./Link.tsx";
@@ -78,7 +79,7 @@ export function SignedInAlready({ title, account, text, afterSignOut }: { title:
   return (
     <Notice title={title} text={text ?? `You're signed in as ${account.displayName} (${account.email}). To make another account, sign out first.`}>
       <NoticeActions>
-        <Button ref={signOut} sign="log-out" aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} onClick={() => void signOutNow(false)}>
+        <Button ref={signOut} sign="log-out" aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} doing={DOING.signOut} onClick={() => void signOutNow(false)}>
           Sign out
         </Button>
         <Link href="/" style={linkTarget}>

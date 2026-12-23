@@ -8,6 +8,8 @@ import { inLayout, screenWidth } from "../lib/scale.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
+import { DOING } from "../lib/working.ts";
+import { Spinner } from "./Button.tsx";
 import { breaksAnywhere } from "./Form.tsx";
 import { FIRST_TO_SHRINK } from "./Header.tsx";
 import { Link } from "./Link.tsx";
@@ -186,6 +188,7 @@ export function AccountMenu({ account }: { account: Account }) {
             </Link>
             <button ref={signOut} type="button" onClick={() => void signOutNow(false)} aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} style={menuItem}>
               Sign out
+              {busy && !asking && <Spinner size={16} doing={DOING.signOut} />}
             </button>
             {asking && (
               <div style={{ padding: `0 ${space(2.5)}px ${space(2)}px` }}>
@@ -217,6 +220,7 @@ const menuItem: CSSProperties = {
   cursor: "pointer",
   display: "flex",
   alignItems: "center",
+  gap: space(2),
   minHeight: touch,
   padding: `0 ${space(2.5)}px`,
   borderRadius: radius.sm,

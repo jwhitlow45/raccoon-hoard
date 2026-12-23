@@ -10,62 +10,68 @@ import type { TapClock } from "./secondTap.ts";
 export const WORKING_AFTER_MS = 300;
 
 /** What a button is `doing`, for the taps people wait for most. One without a word of its own is "Working". */
-export const DOING = { save: "Saving", create: "Creating", restore: "Restoring", delete: "Deleting", signIn: "Signing in" } as const;
+export const DOING = { save: "Saving", create: "Creating", restore: "Restoring", delete: "Deleting", signIn: "Signing in", signOut: "Signing out" } as const;
 
-/** The one place that is read out: `near` puts it where a reader can hear it, and `say` changes its words. */
-export type Voice<Place> = { near(place: Place): void; say(words: string): void };
+/** What is read out: `home` is the dialog or the page a tap was in, and `say` changes the words there. */
+export type Voice<Place, Home> = { home(place: Place): Home; say(home: Home, words: string): void };
 
-export class Working<Place> {
-  /** The waits that go on, with the timer of each. The one said last keeps the voice until it ends. */
+export class Working<Place, Home extends object> {
+  /** The waits that go on, with the timer of each. */
   readonly #waits = new Map<object, unknown>();
-  #said: object | null = null;
+  /** The wait each home said last, which keeps its words until it ends. */
+  readonly #said = new Map<Home, object>();
   readonly #clock: TapClock;
-  readonly #voice: Voice<Place>;
+  readonly #voice: Voice<Place, Home>;
 
-  constructor(clock: TapClock, voice: Voice<Place>) {
+  constructor(clock: TapClock, voice: Voice<Place, Home>) {
     this.#clock = clock;
     this.#voice = voice;
   }
 
-  /** A tap at `place` is on its way. What comes back ends the wait, and takes its word away unless another was said since. */
+  /** A tap at `place` is on its way. What comes back ends the wait, and takes its word away unless another was said there since. */
   begin(place: Place, words: string): () => void {
     const wait = {};
-    this.#voice.near(place);
+    const home = this.#voice.home(place);
     this.#waits.set(
       wait,
       this.#clock.set(() => {
-        this.#said = wait;
-        this.#voice.say(words);
+        this.#said.set(home, wait);
+        this.#voice.say(home, words);
       }, WORKING_AFTER_MS),
     );
     return () => {
       if (!this.#waits.has(wait)) return;
       this.#clock.clear(this.#waits.get(wait));
       this.#waits.delete(wait);
-      if (this.#said !== wait) return;
-      this.#said = null;
-      this.#voice.say("");
+      if (this.#said.get(home) !== wait) return;
+      this.#said.delete(home);
+      this.#voice.say(home, "");
     };
   }
 }
 
 /**
- * One element, read out as its words change and drawn nowhere. It stands
- * there before it has words, since a reader may miss an element that comes
- * with them, and inside the open dialog where the tap was in one, since a
- * modal dialog hides everything else from a reader. The line that says how
- * it ended is another element's, so taking these words away leaves it be.
+ * One element in each home, read out as its words change and drawn
+ * nowhere. It stands there before it has words, since a reader may miss an
+ * element that comes with them. A dialog has its own, since a modal one
+ * hides everything else from a reader, and so a wait that began on the page
+ * is never said in a dialog opened since. The line that says how it ended
+ * is another element's, so taking these words away leaves it be.
  */
-function pageVoice(): Voice<Element> {
-  let region: HTMLElement | null = null;
+function pageVoice(): Voice<Element, Element> {
+  const regions = new WeakMap<Element, HTMLElement>();
   return {
-    near(place) {
-      region ??= made();
+    home(place) {
       const home = place.closest("dialog") ?? document.body;
+      let region = regions.get(home);
+      if (region === undefined) regions.set(home, (region = made()));
+      // What draws the home may have cleared it since.
       if (region.parentElement !== home) home.append(region);
+      return home;
     },
-    say(words) {
-      if (region !== null) region.textContent = words;
+    say(home, words) {
+      const region = regions.get(home);
+      if (region !== undefined) region.textContent = words;
     },
   };
 }
@@ -79,7 +85,7 @@ function made(): HTMLElement {
   return region;
 }
 
-const page = new Working<Element>({ set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) }, pageVoice());
+const page = new Working<Element, Element>({ set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) }, pageVoice());
 
 /** Says `words` once while what `place` started is on its way. The caller calls what comes back as it ends. */
 export const working = (place: Element, words: string): (() => void) => page.begin(place, words);

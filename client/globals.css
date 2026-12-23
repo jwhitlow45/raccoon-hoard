@@ -252,7 +252,7 @@ dialog[data-hoard-sheet="index"]::backdrop {
   animation: hoard-spin 900ms linear infinite;
 }
 
-/* Its three dots, for whoever asked for less motion. */
+/* Its circle of dots, for whoever asked for less motion. */
 [data-hoard-spinner] > svg + svg {
   display: none;
 }
@@ -277,7 +277,7 @@ dialog[data-hoard-sheet="index"]::backdrop {
     scroll-behavior: auto !important;
   }
 
-  /* An arc that stands still reads as a letter C before the words, so three dots say that something is on its way. */
+  /* An arc that stands still reads as a letter C before the words, so a circle of dots says that something is on its way. */
   [data-hoard-spinner] > svg {
     display: none;
   }

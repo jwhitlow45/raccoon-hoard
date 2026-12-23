@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import { signOutStepWords } from "../lib/pageWords.ts";
+import { DOING } from "../lib/working.ts";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
 
@@ -20,7 +21,7 @@ export function SignOutStep({ titles, busy, opener, inside, onAnyway, onStay }: 
       leave="Stay"
       onLeave={onStay}
       act={
-        <Button kind="remove" armed sign="log-out" onClick={onAnyway} aria-busy={busy || undefined}>
+        <Button kind="remove" armed sign="log-out" onClick={onAnyway} aria-busy={busy || undefined} doing={DOING.signOut}>
           Sign out anyway
         </Button>
       }

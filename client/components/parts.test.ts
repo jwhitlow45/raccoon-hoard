@@ -16,7 +16,7 @@ import { html, loadTsx, tags } from "./componentTesting.ts";
 const here = (file: string) => new URL(file, import.meta.url);
 const { Add, AddLine } = await loadTsx<typeof import("./Add.tsx")>(here("./Add.tsx"));
 const { AskTwiceButton, AskTwiceIcon } = await loadTsx<typeof import("./AskTwice.tsx")>(here("./AskTwice.tsx"));
-const { Button, ButtonLink } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
+const { Button, ButtonLink, Spinner } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
 const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
 const { NewPasswordField } = await loadTsx<typeof import("./Form.tsx")>(here("./Form.tsx"));
@@ -276,6 +276,15 @@ describe("Button", () => {
       assert.ok(markup.indexOf("data-hoard-spinner") > 0 && markup.indexOf("data-hoard-spinner") < markup.indexOf("Sign out"));
       assert.ok(!html(Button, { ...props, children: "Sign out" }).includes("data-hoard-spinner"));
     }
+  });
+
+  test("a spinner's still mark, for whoever asked for less motion, is a circle of eight solid dots from large to small", () => {
+    const markup = html(Spinner, { size: 16 });
+    const dots = [...markup.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)" r="([\d.]+)"/g)].map((m) => m.slice(1).map(Number) as [number, number, number]);
+    assert.equal(dots.length, 8);
+    for (const [cx, cy] of dots) assert.ok(Math.abs(Math.hypot(cx - 12, cy - 12) - 9) < 0.01, `${cx}, ${cy} is on the circle`);
+    assert.deepEqual(dots.map(([, , r]) => r), dots.map(([, , r]) => r).toSorted((a, b) => b - a));
+    assert.ok(markup.includes('fill="currentColor"') && !markup.includes("opacity"));
   });
 
   test("two quick taps send one request, whoever forgets to check, and the second one doesn't send its form either", () => {

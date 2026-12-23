@@ -266,9 +266,11 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   second tap. Once the wait passes 300 ms a spinner takes the sign's place,
   or stands before the words of a button without one, and a screen reader
   hears once what goes on ("Saving"), since many say nothing of `aria-busy`.
-  Three dots stand still in place of the spinner for whoever asked for less
-  motion. Numbers of a wait, as an upload's, stand beside the button and
-  never in it.
+  A circle of eight dots, from large to small, stands still in place of the
+  spinner for whoever asked for less motion. What is armed or chosen keeps
+  the colors that say so. Each row of a list waits for itself, so an answer
+  to one row's question is never lost while another's is out. Numbers of a
+  wait, as an upload's, stand beside the button and never in it.
 - **A Remove that asks in a step** opens it under itself and stays where it
   is, open as **Open** is, so a double tap closes the step again and never
   answers it (D-261223-49). `AskStep.tsx` is that step, for every place that
