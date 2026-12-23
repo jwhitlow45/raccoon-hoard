@@ -39,6 +39,12 @@ describe("single sign-on's settings", () => {
       const c = loadConfig({ ...production, ...env });
       assert.deepEqual([c.sso, c.passwordLogin], [null, true]);
     }
+    // One at a time, so none hides behind another. Each of these stops the start beside an issuer.
+    for (const [setting, value] of [["OIDC_CLIENT_ID", "a\nb"], ["OIDC_CLIENT_SECRET", "x".repeat(5_000)], ["OIDC_CLIENT_SECRET_FILE", "/".repeat(5_000)], ["OIDC_PROVIDER_NAME", "x".repeat(5_000)], ["OIDC_AUTO_CREATE", "0"], ["OIDC_PASSWORD_LOGIN", "0"], ["OIDC_HOSTS", "*".repeat(5_000)], ["OIDC_ADDRESS", "x".repeat(5_000)]] as const) {
+      const c = loadConfig({ ...production, [setting]: value });
+      assert.deepEqual([c.sso, c.passwordLogin], [null, true], setting);
+      refuses({ [setting]: value }, setting);
+    }
     assert.throws(() => loadConfig({ ...production, OIDC_PASSWORD_LOGIN: "false" }), /OIDC_PASSWORD_LOGIN=false needs OIDC_ISSUER/);
   });
 

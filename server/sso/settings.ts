@@ -39,19 +39,17 @@ const HOSTS_MAX = 8;
 const CLIENT_ID = /^[\x20-\x7e]{1,255}$/;
 const CLIENT_SECRET = /^[\x20-\x7e]{1,1024}$/;
 
-const flag = z.enum(["true", "false"], { error: "must be true or false" });
-
-/** The settings as the environment gives them, for the server's one schema (server/config.ts). */
+/** The settings as the environment gives them, for the server's one schema (server/config.ts). Every rule is `ssoSettings()`'s, since none counts without an issuer. */
 export const OidcEnv = {
   OIDC_ISSUER: z.string().optional(),
   OIDC_CLIENT_ID: z.string().optional(),
   OIDC_CLIENT_SECRET: z.string().optional(),
-  OIDC_CLIENT_SECRET_FILE: z.string().max(4_096).optional(),
-  OIDC_PROVIDER_NAME: z.string().max(1_024).optional(),
-  OIDC_AUTO_CREATE: flag.default("false"),
-  OIDC_PASSWORD_LOGIN: flag.default("true"),
-  OIDC_HOSTS: z.string().max(4_096).optional(),
-  OIDC_ADDRESS: z.string().max(64).optional(),
+  OIDC_CLIENT_SECRET_FILE: z.string().optional(),
+  OIDC_PROVIDER_NAME: z.string().optional(),
+  OIDC_AUTO_CREATE: z.string().optional(),
+  OIDC_PASSWORD_LOGIN: z.string().optional(),
+  OIDC_HOSTS: z.string().optional(),
+  OIDC_ADDRESS: z.string().optional(),
 };
 
 type Oidc = z.infer<z.ZodObject<typeof OidcEnv>>;
@@ -63,10 +61,9 @@ type Oidc = z.infer<z.ZodObject<typeof OidcEnv>>;
  * way in.
  */
 export function ssoSettings(env: Oidc, server: { production: boolean; publicOrigin: string }): { sso: SsoSettings | null; passwordLogin: boolean } {
-  const passwordLogin = env.OIDC_PASSWORD_LOGIN === "true";
   if (env.OIDC_ISSUER === undefined) {
-    if (!passwordLogin) throw new Error("OIDC_PASSWORD_LOGIN=false needs OIDC_ISSUER as well: without either, nobody could sign in.");
-    return { sso: null, passwordLogin };
+    if (env.OIDC_PASSWORD_LOGIN === "false") throw new Error("OIDC_PASSWORD_LOGIN=false needs OIDC_ISSUER as well: without either, nobody could sign in.");
+    return { sso: null, passwordLogin: true };
   }
   const { issuer, host } = issuerOf(env.OIDC_ISSUER, server.production);
   const clientId = env.OIDC_CLIENT_ID?.trim();
@@ -78,11 +75,17 @@ export function ssoSettings(env: Oidc, server: { production: boolean; publicOrig
     clientId,
     clientSecret: secretOf(env),
     name: nameOf(env.OIDC_PROVIDER_NAME) ?? host,
-    autoCreate: env.OIDC_AUTO_CREATE === "true",
+    autoCreate: flagOf("OIDC_AUTO_CREATE", env.OIDC_AUTO_CREATE, false),
     hosts: [host, ...hostsOf(env.OIDC_HOSTS)],
     redirectUri: `${server.publicOrigin}${CALLBACK_PATH}`,
   };
-  return { sso, passwordLogin };
+  return { sso, passwordLogin: flagOf("OIDC_PASSWORD_LOGIN", env.OIDC_PASSWORD_LOGIN, true) };
+}
+
+function flagOf(setting: string, text: string | undefined, unset: boolean): boolean {
+  if (text === undefined) return unset;
+  if (text !== "true" && text !== "false") throw new Error(`${setting} must be true or false.`);
+  return text === "true";
 }
 
 /**
