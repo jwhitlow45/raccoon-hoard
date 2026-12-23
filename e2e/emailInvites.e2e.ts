@@ -170,7 +170,7 @@ async function someoneWaitsOnAdvisory(): Promise<void> {
 /** Sends from Members' Send by email with the role picked in the invite panel, and waits for the page's words. */
 async function sendFromMembers(page: Page, size: Size, email: string, role: "Player" | "Viewer" | "DM" = "Player"): Promise<void> {
   const panel = page.getByRole("region", { name: "Invite people" });
-  await press(size, panel.getByRole("button", { name: role, exact: true }));
+  await press(size, panel.getByRole("radio", { name: role, exact: true }));
   await panel.getByText(`Sends an invite for one person, as ${role === "DM" ? "a DM" : `a ${role}`}, good for 7 days.`).waitFor();
   await panel.getByLabel("Email", { exact: true }).fill(email);
   await press(size, panel.getByRole("button", { name: "Send invite" }));
