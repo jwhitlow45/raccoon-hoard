@@ -916,13 +916,37 @@ must pass WebSocket upgrades on the same address:
 - A proxy may log each connection's address and how long it lasted. The
   server's own lines for sockets name no address.
 
-**One server a database.** At startup the server takes a lock in the
-database and holds it while it runs. A second server started on the same
-database waits up to 35 seconds for the first to stop, then refuses to
-start with "Another Raccoon Hoard server is running on this database.", so a
+**One server a database.** At startup the server takes two locks in the
+database before it changes anything there, and holds one of them while it
+runs. A second server started on the same database waits up to 35 seconds
+for the first to stop, then refuses to start with "Another Raccoon Hoard
+server is running on this database.", having changed nothing, so a
 restart never leaves two servers running at once. If the server loses
 its connection to that lock, it closes every socket and exits, and
 Docker starts it again.
+
+The locks live on the server's own connections to the database, so
+`DATABASE_URL` must reach Postgres directly or through a pooler in
+session mode, such as PgBouncer's `pool_mode = session`. A pooler in
+transaction mode hands each transaction to any connection and cannot
+hold them.
+
+Postgres lets a lock go when it notices that the connection holding it
+is gone. When a server's host vanishes without closing its connections,
+that can take a long while, and a new server refuses to start until
+then. This happens with a database on another host than the server.
+If you know the old server is gone, end its connection yourself, as the
+database's owner, here with psql in the compose file's `postgres`
+service, or with psql against your own database:
+
+```bash
+docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c "select pid, client_addr, backend_start from pg_stat_activity where pid in (select pid from pg_locks where locktype = 'advisory')"
+docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c "select pg_terminate_backend(<pid>)"
+```
+
+Replace `<pid>` with the first command's `pid` whose `client_addr` is the
+old server's. Never end the connection of a server that is still
+running: it then closes every socket and exits.
 
 **Restarts.** Stopping the server closes each socket with code `1012`,
 and each tab connects again on its own once the server is back. A tab
@@ -938,14 +962,19 @@ KiB each way (`net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem` under
 at every limit below. Keep both if you write your own compose file. The
 server holds at most:
 
-- 400 sockets, 8 for one session and 16 from one address. The 401st
-  answers `429 too_many_sockets`.
-- 64 HTTP connections, closing the longest idle one first and otherwise
-  refusing the new one at once.
-- 64 MiB of messages queued to sockets whose browsers stopped reading,
-  closing the socket furthest past its share with `1013`, and 8 MiB of
-  answers waiting on slow HTTP readers, closing the connection holding
-  the most.
+- 400 sockets, 8 for one session, 32 for one account and 16 from one
+  address. Past any of them the next answers `429 too_many_sockets`, and
+  the tab says either that Hoard is open in too many tabs or that too many
+  people are connected.
+- 64 HTTP connections. To admit another it closes, in this order, the
+  longest idle one, one whose request's headers have not all arrived in 5
+  seconds, or the oldest request of the address holding the most, and
+  otherwise refuses the new one at once.
+- 64 MiB of messages queued to sockets whose browsers stopped reading, 8
+  MiB for one socket, 10 for one session and 12 for one address, closing
+  the socket holding the most inside a share that fills with `1013`, and 8
+  MiB of answers waiting on slow HTTP readers, closing the connection
+  holding the most.
 - 22 connections to the database, and outbound 8 to the egress proxy's
   strict port, 4 to its public port and 2 for email.
 
@@ -1804,6 +1833,12 @@ account**, which check the current password under the same count. Someone who ke
 guessing keeps them waiting, up to 15 minutes at a time. Their signed-out
 page loads share 120 requests a minute too. Devices already signed in
 stay signed in.
+
+The same holds for live connections: every visitor's tabs count against
+the 16 sockets one address may hold, so behind a proxy with the setting at
+`0` the whole site shares 16, and the 17th tab says too many people are
+connected. The first such refusal writes one warn line naming
+`TRUST_CF_CONNECTING_IP`.
 
 So set `TRUST_CF_CONNECTING_IP=1` in `.env` when the front end overwrites
 `CF-Connecting-IP` with the visitor's address, as Cloudflare does, and

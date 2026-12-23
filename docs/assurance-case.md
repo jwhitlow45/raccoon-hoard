@@ -624,8 +624,10 @@ The app follows the classic principles of Saltzer and Schroeder:
   [account.ts](../server/http/account.ts),
   [tests](../server/http/emailChange.itest.ts), and the model test).
   Each session `endSessions()` ends closes its sockets right after the
-  change commits, with `4001`, and the tab reads its account and the
-  campaign again before it connects again
+  change commits, with `4001`, and the session a password change gives a
+  new token closes its sockets once the answer carrying the new cookie is
+  sent. The tab reads its account and the campaign again before it
+  connects again
   ([socket.ts](../server/live/socket.ts),
   [tests](../server/live/sessions.itest.ts)). Suspension will, from the
   commit that builds it.
@@ -1859,10 +1861,16 @@ first-release requirement.
 - The upgrade needs an exact `Origin` match against `PUBLIC_ORIGIN`, a
   missing or `null` Origin refused, a live session cookie and the
   account's membership of the campaign, each checked before the
-  connection is upgraded, and the membership read again just before it
-  is. The first message must be `hello`, naming the cookie's own session,
-  within 10 seconds ([socket.ts](../server/live/socket.ts),
-  [tests](../server/live/upgrade.itest.ts)).
+  connection is upgraded, and the membership and the cookie's own token
+  read again just before it is, so a password change's new token in
+  between refuses the old cookie. The first message must be `hello`,
+  naming the cookie's own session, within 10 seconds, or the socket
+  closes ([socket.ts](../server/live/socket.ts),
+  [tests](../server/live/upgrade.itest.ts),
+  [sessions.itest.ts](../server/live/sessions.itest.ts)). A plain GET of
+  the socket's route runs the same checks, the Origin's aside, and only
+  says whether an upgrade would pass, taking no seat and changing
+  nothing ([tests](../server/live/upgrade.itest.ts)).
 - Every message is parsed against a strict zod schema with explicit
   bounds, and a frame that does not parse, a binary frame, an unknown
   type or an extra field closes the socket `4003`, and a frame past
@@ -1873,15 +1881,18 @@ first-release requirement.
   open pages.
 - A removal, a leave, a campaign's deletion and an account's deletion
   close the departed account's sockets in the campaign at once, and a
-  role change takes effect on the open socket at once
+  role change takes effect on the open socket at once, no older read
+  replacing a newer one's role. A recheck whose read fails ends the
+  sockets it was reading
   ([tests](../server/live/sessions.itest.ts)). The check of every
   socket's membership every 60 seconds, and at once on an audience
   change, must arrive with the messages that open pages.
-- At most 8 sockets per session, 16 per address and 400 on the server, as
-  in RaccoonVTT, with bounds on message size, message rate and the send
-  buffer: each socket, session and address has a share of the 64 MiB the
-  server queues, and a socket past its share closes `1013`, so one
-  stalled device cannot grow server memory
+- At most 8 sockets per session, 32 per account, 16 per address and 400
+  on the server, with bounds on message size, bytes received, message rate
+  and the send buffer: each socket, session and address has a share of
+  the 64 MiB the server queues, 8, 10 and 12 MiB, and past one the socket
+  holding the most inside it, never one whose account is inside its
+  floor, is ended at once, so one stalled device cannot grow server memory
   ([registry.ts](../server/live/registry.ts),
   [deliver.ts](../server/live/deliver.ts),
   [tests](../server/live/budgets.test.ts)). Every byte a socket sends
@@ -1892,8 +1903,9 @@ first-release requirement.
   slow readers hold 8 MiB of them
   ([connections.ts](../server/live/connections.ts),
   [tests](../server/live/connections.itest.ts)). One server serves a
-  database at a time, held by a lock in the database, and a server that
-  loses it closes every socket and exits
+  database at a time, held by a lock in the database, a second start
+  changes nothing there before it holds a boot lock and that one, and a
+  server that loses it closes every socket and exits
   ([db.ts](../server/db.ts), [tests](../server/live/startupLock.itest.ts)).
 
 ### Browser protections
