@@ -868,24 +868,24 @@ So milestone 5's shares stand unchanged: the DM pages' 72 MiB holds the densest 
 | What you can expect 1: each person sees only what their audience allows, notes included, and nothing that points at it | Sections 2 and 5.6, and section 12's Only me, Projection and Twins rows |
 | What you can expect 2: an only-me note is for its author alone, no DM, member or admin view | R and NR (section 2), no history for owned items (D-261222-208), previews (5.6), departures (5.9), and the admin page's hook (Appendix I) |
 | What you can expect 3: every read and change checked against membership, role and audience, and a removed member losing access at once | Section 2's predicates and column triggers, and milestone 5's holds grown in section 5.7 |
-| What you can expect 6 and Uploads and quotas: every collection bounded | Section 7: notes, pins, favorites, owned pages, the three budgets and each member's party row, and the most a campaign holds in Appendix K |
+| What you can expect 6 and Uploads and quotas: every collection bounded | Section 7: notes, pins, favorites, owned pages, share rows, the three budgets and each member's party row. The budgets still sum to the claim's 1 GiB, and the build adds Appendix K's most a campaign holds beside it |
 | What you can expect 10 and Personal data: deleting an account deletes its only-me notes and Journal at once | Section 5.9 and `hoard_pass_to_dms()` with `'account'`, which deletes every Journal entry but those the party can edit, in `deleteAccount()` and `finish-restore` alike. Export is milestone 10's (Appendix I) |
-| What you cannot expect: the DMs read all but only-me notes and journals, and a member who leaves loses only-me pages 30 days later | Sections 5.1 and 5.9. The claim gains that shared content passes to the DMs |
+| What you cannot expect: the DMs read all but only-me notes and journals, and a member who leaves loses only-me pages 30 days later | Sections 5.1 and 5.9. The claim now says a DM changes nothing a player wrote beyond a Character page's secrets and takes it down instead (D-261222-249), and gains that shared content passes to the DMs |
 | Threat model: a Player writes notes, edits party pages and picks their notes' audiences | Sections 2, 5.2 and 5.4 |
 | Authorization: a player who edits a party page never changes its audience, secrets or DM-only fields | B, S and `hoard_page_columns()` (section 2), and the Access row |
 | Authorization: every audience change goes through one module, with its history | Section 5.2. The claim gains that owned items keep no history (D-261222-208) |
-| Authorization: reader lists hold only current Players and follow the members | `hoard_forget_reader()` over notes and `note_choices` (section 2) |
+| Authorization: reader lists hold only current Players and follow the members | `hoard_forget_reader()` over notes, `note_choices` and `item_shares`, and `hoard_check_readers()` on notes and `note_choices` (section 2) |
 | Authorization: an image's use stays in its page's budget | Party editors add no images (D-261222-212) |
 | Projection: Preview as without the Player's only-me notes and journal | Section 5.6 and the Preview as row |
 | Projection: views built from other content, both homes and New for you | Sections 5.6 and 5.11 |
 | Projection: groupings, a pinned list or sidebar section never stands in for an audience | Section 5.10 |
 | Projection: labels around hidden content | The Notes tab's rule (5.3, D-261222-226) |
 | Projection: things that point at a page | Pins and favorites under R (5.10) |
-| Projection: timestamps | Notes keep their own time (D-261222-206) |
+| Projection: timestamps | Notes keep their own time (D-261222-206), a note's `createdAt` goes to its author alone, share times reach their recipient alone, and section 2 states what a shared item's own dates still show (D-261222-250) |
 | Projection: who else reads a page | The audience shapes of section 5.6 |
 | Projection: errors, limits and timing | Section 7's budgets and caps, and section 5.13 |
 | Projection: presence per document | Section 5.7 |
-| Edits, copies and audiences: only a note's author changes its audiences | NA (section 2) and section 5.2 |
+| Edits, copies and audiences: only a note's author changes its audiences | NA (section 2) and section 5.2. The claim now names the take-down's one exception, which changes no audience (5.1) |
 | Edits, copies and audiences: copies start narrow, with no notes | Section 5.3 |
 | Live co-editing: each page body, secret and note its own document | Sections 1, 5.3 and 5.7 |
 | The owner's access: the admin page never shows only-me notes or journals | v1's hook (Appendix I) |
