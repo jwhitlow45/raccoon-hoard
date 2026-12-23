@@ -148,7 +148,7 @@ export function idsOf(audience: PageAudience): AudienceIds {
  * The picker's choice once the audience it was made on is read again and
  * is no longer the same: the DM's own ticks and unticks, made on the
  * audience as it is now, so a Player another DM added since stays in and
- * one they hid stays out, and a share never drops anyone unsaid
+ * one they hid stays out, and a share drops no one that change added unsaid
  * (D-261223-41). A choice not touched yet follows the audience, and so
  * does one of chosen Players once the party sees it all.
  */
