@@ -113,7 +113,6 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
   const [had] = useState(invite);
   const inviteEnded = had !== null && invite === null ? inviteEndedWords(had) : null;
   const allowed = invite?.kind === "signup" || (invite?.kind === "campaign" && config.signup !== "closed") || config.sso?.newAccounts === true;
-  const busy = making || another.busy;
   return (
     <section aria-labelledby="sso-title" style={card()}>
       <h1 id="sso-title" ref={titleRef} tabIndex={-1} style={{ ...pageHeading, ...breaksAnywhere, outline: "none" }}>
@@ -124,7 +123,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
       {config.passwordLogin ? (
         <Button
           onClick={() => {
-            if (busy) return;
+            if (making) return;
             leaveSignInHint({ email: "", notice: signInToLink(name) });
             closeQuestion(linkAfter(trip.next));
           }}
@@ -152,7 +151,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
         <p style={{ ...muted, ...breaksAnywhere }}>{orSignOutAt(name)}</p>
         {another.status}
       </div>
-      <Button onClick={() => !busy && closeQuestion()} style={{ alignSelf: "flex-start" }}>
+      <Button onClick={() => !making && closeQuestion()} style={{ alignSelf: "flex-start" }}>
         Cancel
       </Button>
     </section>

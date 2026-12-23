@@ -160,7 +160,9 @@ export function takeReturn(loc: Address, replace: (url: string) => void): SsoFin
  * Runs once as the app loads, after a link's own secret was read. Takes
  * the provider's answer out of the address, and what the tab kept out of
  * storage, unless a question waits, which stays there until it is answered.
- * A return of another trip than the one the tab kept, which some providers
+ * `/sso` opened in the middle of a trip, as Back from **Use another {name}
+ * account** does, has no question left to show, but says so with the way the
+ * trip was on. A return of another trip than the one the tab kept, which some providers
  * open in the tab of their choice, uses none of it.
  */
 export function openTrip(loc: Address, replace: (url: string) => void): void {
@@ -181,6 +183,7 @@ export function openTrip(loc: Address, replace: (url: string) => void): void {
   } else if (trip !== null) {
     forget();
     giveBack(trip.invite);
+    if (here) show({ status: "failed", error: new ApiError(400, "sso_expired", null), email: null, resend: null, trip });
   }
 }
 
@@ -190,9 +193,20 @@ export function leftForProvider(): boolean {
   return left;
 }
 
+/** Counts what ends a departure under way, so a start that answers after it does not take the browser to the provider. */
+let stays = 0;
+function stay(): void {
+  stays++;
+  // The browser may wait for the provider's page already.
+  if (left) window.stop();
+  left = false;
+}
+
 /** Goes to the provider. Throws the server's refusal, with the page as it was. */
 async function leave(start: SsoStartInput, trip: Omit<Trip, "at" | "question" | "state">): Promise<void> {
+  const since = stays;
   const url = await startSso(start);
+  if (since !== stays) return;
   keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), question: null });
   left = true;
   location.assign(url);
@@ -235,6 +249,7 @@ export function leaveAccountNotice(next: AccountNotice): void {
  * itself.
  */
 onNewSignIn(() => {
+  stay();
   forget();
   clearAccountNotice();
   show({ status: "none" });
@@ -383,10 +398,16 @@ export async function linkPerson(): Promise<void> {
   }
 }
 
-/** Closes the question and goes to `path`, or for a link back to its card. The page never waits to hear: an unanswered question ends by itself. */
+/**
+ * Closes the question and goes to `path`, or for a link back to its card.
+ * The page never waits to hear: an unanswered question ends by itself. It
+ * also ends the way to the provider that **Use another {name} account**
+ * began, so nobody is stuck here with one that never answers.
+ */
 export function closeQuestion(path?: string): void {
   const now = asking();
   if (now === null) return;
+  stay();
   void answerSso({ state: now.asks.state, answer: "cancel" }).catch(() => undefined);
   if (now.asks.kind === "ask_link") toAccount({ card: "sso", outcome: "back" });
   else goOn(path ?? now.trip.from);

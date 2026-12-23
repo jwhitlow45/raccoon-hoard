@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from "node:test";
 import fc from "fast-check";
 import type { Account, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
 import type { InvitePreview } from "#shared/campaigns.ts";
+import type { ApiError } from "./api.ts";
 import { heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
 import { captureLinkFragment, forgetLinkSecret, linkSecret } from "./linkFragment.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
@@ -38,6 +39,8 @@ let line: Line = "up";
 let signedInHere = false;
 /** Another tab made this person's account while the question waited, so the answer signs in and joins nothing. */
 let madeMeanwhile = false;
+/** How often a page stopped a load it had begun. */
+let stopped = 0;
 let sent: Array<{ path: string; body: unknown }> = [];
 
 let now = 0;
@@ -118,6 +121,7 @@ beforeEach(() => {
     assign: (url: string) => void (page = new URL(url)),
   };
   const go = (_state: unknown, _title: string, url: string) => void (page = new URL(url, page));
+  globals.window = { stop: () => void stopped++ };
   globals.history = { state: null, pushState: go, replaceState: go };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
@@ -134,7 +138,7 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = realFetch;
   Date.now = realNow;
-  for (const name of ["sessionStorage", "location", "history"]) delete globals[name];
+  for (const name of ["sessionStorage", "location", "history", "window"]) delete globals[name];
 });
 
 let loads = 0;
@@ -246,10 +250,38 @@ test("Use another account keeps the person it was pressed for, and nothing the n
   await trips.finishTrip();
   view = trips.ssoView();
   assert.ok(view.status === "asking" && !view.asks.again, "the same label at another address is somebody else");
-  // Back from the provider finds no question that would only expire.
+});
+
+test("Back from Use another account finds no question that would only expire, and Try again there still knows the way", async () => {
+  await (await joining("link")).signInAtProvider("/signup", "/join");
+  let trips = await back(row!.state);
+  await trips.finishTrip();
   await trips.useAnotherPerson();
   trips = await load("/sso");
-  assert.equal(trips.ssoView().status, "none");
+  const view = trips.ssoView();
+  assert.ok(view.status === "failed" && view.resend === null && (view.error as ApiError).code === "sso_expired");
+  assert.deepEqual([view.trip.from, view.trip.next, heldInvite()?.preview.campaign.name, store.size], ["/signup", "/join", "Lanterns of Vel", 0]);
+  await trips.tryAgain();
+  who.linked = true;
+  trips = await back(row!.state);
+  await trips.finishTrip();
+  assert.deepEqual([at(), heldInvite()?.preview.campaign.name], ["/join", "Lanterns of Vel"]);
+});
+
+test("Cancel works while the browser is on its way to the provider, and stops it", async () => {
+  // Pressed while the start is under way, and once the browser waits for the provider's page.
+  for (const started of [false, true]) {
+    await (await load("/signup?from=1")).signInAtProvider("/signup?from=1", "/");
+    const trips = await back(row!.state);
+    await trips.finishTrip();
+    stopped = 0;
+    const leaving = trips.useAnotherPerson();
+    if (started) await leaving;
+    page = new URL("/sso", ORIGIN);
+    trips.closeQuestion();
+    await leaving;
+    assert.deepEqual([page.href, store.size, trips.ssoView().status, trips.leftForProvider(), stopped], [`${ORIGIN}/signup?from=1`, 0, "none", false, Number(started)]);
+  }
 });
 
 test("a link's and a confirm's outcomes wait for the card they began on", async () => {
@@ -459,6 +491,12 @@ test("a sign-out while a request of the trip is on its way ends the trip in this
     await answered;
     assert.deepEqual([trip.ssoView(), store.size, trip.accountNotice()], [{ status: "none" }, 0, null], `${asked} ${how}`);
   }
+  // A start that answers after it takes nobody to the provider.
+  const trip = await load("/signin");
+  const starting = trip.signInAtProvider("/signin", "/");
+  signedOut();
+  await starting;
+  assert.deepEqual([page.origin, store.size, trip.leftForProvider()], [ORIGIN, 0, false]);
 });
 
 test("an outcome for the Account page is for the account that was there", async () => {
@@ -525,6 +563,7 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
       let trip = await load(`/signup#invite=${TOKEN}`);
       let invite: string | null = TOKEN;
       let away: string | null = null;
+      let leftFrom = "";
       for (const drawn of steps) {
         // Only what a person can do on the page they are on.
         const status = trip.ssoView().status;
@@ -535,6 +574,7 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
         const stored = store.has(KEY);
         const swallow = (work: Promise<void>) => work.catch(() => undefined);
         const leave = async (work: Promise<void>) => {
+          leftFrom = page.href;
           await swallow(work);
           if (page.origin !== ORIGIN) away = page.searchParams.get("state");
         };
@@ -548,9 +588,8 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
             await trip.finishTrip();
           } else if (s.do === "back") {
             away = null;
-            const kept = JSON.parse(store.get(KEY)!) as { at: number; from: string };
-            if (now - kept.at >= 10 * 60_000) invite = null;
-            trip = await load(kept.from);
+            if (now - (JSON.parse(store.get(KEY)!) as { at: number }).at >= 10 * 60_000) invite = null;
+            trip = await load(leftFrom);
           } else if (s.do === "wait") now += s.ms;
           else row = { state: `state-${++trips}`, kind: "sign_in", asked: null };
         } else if (s.do === "begin") await leave(trip.signInAtProvider("/signup", "/"));

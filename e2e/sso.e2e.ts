@@ -432,6 +432,52 @@ served("with passwords on", {}, () => {
       await said(page, `No account here is linked to ${next.label}.`);
       assert.equal(await page.getByText("Still ", { exact: false }).count(), 0);
     });
+    // Whoever came to join a campaign still gets there after Back.
+    const dm = await signedUpAccount(server);
+    const { link } = await newInvite(server, dm, (await newCampaign(server, dm, "Lanterns of Vel")).id);
+    const invite = link.slice(server.origin.length);
+    person();
+    await on(PHONE, invite, undefined, async (page) => {
+      await page.getByRole("link", { name: "Sign up to join" }).tap();
+      await button(page, "Sign in with Example ID").tap();
+      await atProvider(page);
+      await button(page, "Use another Example ID account").tap();
+      await page.getByRole("heading", { name: "Test provider" }).waitFor();
+      await page.goBack();
+      await said(page, EXPIRED);
+      await page.getByRole("link", { name: "Back to Sign up" }).waitFor();
+      const member = await signedUpAccount(server);
+      await linked(member.email, person());
+      await button(page, "Try again").tap();
+      await atProvider(page);
+      await page.waitForURL(`${server.origin}/join`);
+      await button(page, "Join campaign").waitFor();
+    });
+  });
+
+  test("Cancel and I already have an account work while the browser waits for a provider that never answers", async () => {
+    for (const name of ["Cancel", "I already have an account"]) {
+      person();
+      await on(PHONE, "/signin?next=%2Faccount", undefined, async (page) => {
+        await button(page, "Sign in with Example ID").tap();
+        await atProvider(page);
+        const another = button(page, "Use another Example ID account");
+        await another.waitFor();
+        let asked = 0;
+        await page.route(`${provider.issuer}/**`, () => void asked++);
+        // Playwright waits for a load that is under way before it touches the page, so the page presses the button itself, half a second into it.
+        await page.evaluate((words) => {
+          type Pressed = { textContent: string | null; ariaBusy: string | null; click(): void };
+          const page = globalThis as unknown as { document: { querySelectorAll(of: string): Iterable<Pressed> }; setTimeout(run: () => void, ms: number): void };
+          const buttons = () => [...page.document.querySelectorAll("button")];
+          const watch = () => (buttons().some((b) => b.ariaBusy === "true") ? page.setTimeout(() => buttons().find((b) => b.textContent === words)?.click(), 500) : page.setTimeout(watch, 20));
+          watch();
+        }, name);
+        await another.tap({ noWaitAfter: true });
+        await button(page, "Sign in with Example ID").waitFor();
+        assert.deepEqual([page.url(), asked], [`${server.origin}/signin?next=%2Faccount`, 1], "the load had begun, and was stopped");
+      });
+    }
   });
 
   test("an older tab's question answers nothing once another tab began a trip", async () => {
