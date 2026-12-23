@@ -18,7 +18,7 @@ The rules that bind it are the [assurance case](../assurance-case.md)'s What you
 
 ## Scope
 
-- **In, milestone 8a (the index and the jump box):** an index of every page's names, fields and text, its secrets, true values, cover descriptions, and the notes, Journal pages, party pages, log entries and pins milestones 6, 7 and 7b add, kept per audience by tags inside every index key, so a search reads only its viewer's entries. Matching that forgives case, accents, apostrophes, hyphens, word order, plurals, joined words, a word's start and, in names, a typo. A written ranking spec: results grouped as Pages, Mentioned in and Text, each with tiers and ordered tie-breaks, snippets with the words highlighted, and each mention jumping to its block. The `⌘K` jump box with recent pages, commands and the create row, the full results with filters, find in the open document, the shortcut sheet, and the golden query suite in CI beside the leak, twin, plan and property tests.
+- **In, milestone 8a (the index and the jump box):** an index of every page's names, fields and text, its secrets, true values, cover descriptions, and the notes, Journal pages, party pages, log entries, pins and paths milestones 6, 7 and 7b add, kept per audience by tags inside every index key, so a search reads only its viewer's entries. Matching that forgives case, accents, apostrophes, hyphens, word order, plurals, joined words, a word's start and, in names, a typo. A written ranking spec: results grouped as Pages, Mentioned in and Text, each with tiers and ordered tie-breaks, snippets with the words highlighted, and each mention jumping to its block. The `⌘K` jump box with recent pages, commands and the create row, the full results with filters, find in the open document, the shortcut sheet, and the golden query suite in CI beside the leak, twin, plan and property tests.
 - **In, milestone 8b (Mentioned without a link):** the properties panel's list of the places a page's name appears as plain text, with **Link** and **Link all** as edits the server makes in each source document on its campaign's executor, and **Undo**.
 - **Out**, each with its hook in [section 11](#11-hooks-for-later-milestones): tag filters with AND and NOT (v1, tags), **Find and replace** (v1), links to a heading (v1), saved searches, search across campaigns, the desktop app's offline search (later), search of the bestiary's SRD data (milestone 9 searches it by name, type and CR in its own list), and search of version history (v1).
 - **Fixed by the owner** (mvp.md sections 3, 4, 5, 13 and 19, exploration.md sections 4, 6 and 7, ux-pass.md rules 10 and 11, the assurance case, and the owner's words above): search covers everything the reader may read and nothing else, words in any order, a page named by the words ranks first and the places it is mentioned follow it, results are grouped and jump to the section or block, `⌘K` (Ctrl+K) opens the jump box with recent pages, **New page** and **Start session**, a phone opens it from **Search** in the bottom bar, find in page works in every open document without moving the cursor until a match is chosen, each by an intuitive shortcut, snippets highlight the words, results filter by type, an alias's real name never matches for a reader who sees the alias, a hidden page does not exist for search, Status marks and covers show in results, and **Mentioned without a link** offers **Link** and **Link all**. The server filters, the device never hides, every search runs in campaign scope under the policies, and no log line holds a search.
@@ -28,7 +28,7 @@ The rules that bind it are the [assurance case](../assurance-case.md)'s What you
 - **Milestone 5** ([m5-coediting.md](m5-coediting.md), merged and being built): `storePage()` runs on the campaign's executor and writes each document's stored JSON after its corrections, and search's `writePassages()` joins it in the same transaction, as its Appendix I's hook for search says. An edit the server makes in a document, as **Link** is, follows its rules for a task on the executor, and its `busy` refusal travels in a place's result. Its memory budget gains a row for search: 4 requests at once, each holding at most its 20,000 IDs with their masks and one statement's 200 rows read back, estimated at 4 MiB each, 16 MiB in all, for the build to measure.
 - **Milestone 6** ([m6-players.md](m6-players.md), designed beside this note, as at its review fixes): a Player's own page has an owner and one of four audiences, **Only me** (`author`), **Me and the DM** (`dms`), **The party** and chosen Players. Its owner reads it in every audience, the DMs every one but only me and outside the trash, and a DM's preview of its owner every one but only me outside the trash (its R). W writes a page's properties, B its body, which is W or, while `party_edits` is set on a page the party reads outside the trash, every DM and Player, and S its DMs' parts, secrets and true values, which is a DM who can write on a page with no owner or on an owned page the DMs read outside the trash. A DM can take an owned page or a note down into its owner's trash (`taken_down_at`), where the DMs still read it. A note is a `page_notes` row with its own live document, stored as JSON in `body` under milestone 5's rules, an author (null once it passes to the DMs), an audience of the same four and its readers, never its author, read under its own predicate NR and written under NW. Its `page_id` is set to null when its page is deleted for good, when only its author reads it, and its links are `note_links` rows keyed by the note. Page link rows have one handle space per document: the body and fields, each secret and each true value. A Journal entry is a page of type `journal` that a Player owns. **Pin** is the DMs' one list for the campaign (`page_pins`) and **Favorite** each member's own (`page_favorites`). A Player's character page is a Character page they own. `hoard_forget_reader()` takes a departed or demoted member out of every reader list. `hoard_join_campaign()`, for a join and a rejoin, `hoard_pass_to_dms()` and a change of a member's role each call `hoard_search_wake()`, since each can give a waiting source a reader. `hoard_alias_sources()`, the step that rewrites a hidden name in owned pages and notes, calls `hoard_search_strip_labels()` before its rewrite stores new labels, and that queues every source it strips. The phone's bottom bar for Players and Viewers holds **Home**, **Browse**, **Party notes** and **Journal**, and this milestone adds **Search** to it (D-261222-433).
 - **Milestone 7** ([m7-sessions.md](m7-sessions.md), designed beside this note, as at its review fixes): a session is a page of type Session with a `game_sessions` row that is planned, running or played. Its plan is a secret only the DMs read (`page_secrets.tab = 'plan'`, no anchor) and its recap a secret, both stored as secrets are. A log entry is a `session_log` row keyed by its session page and its ID, with an audience (`dms`, `party` or `chosen` with readers), a one-paragraph `body`, a time `at` and a `rev`, written by DMs through milestone 7's routes under its `rev` guard and ordered by `(at, created_at, id)` on the server alone, `created_at` being writer-only. Its links are `page_links` rows of the session page with `source_part = 'log'` and `source_entry`, and the Session filter reads the pages a session links from the `l` keys of the session page's documents, cards and entries, so it needs no other link table. The next session is the running one, else the first planned in the lane's order, and **Start session** is `POST .../sessions/:pageId/start`. **Open beside** opens a page in a column from `⌘`-click. A DM's phone has a bar with **Log**, **Plan**, **Reveal** and **People** on a running session's page, and the **Menu** button elsewhere.
-- **Milestone 7b** ([m7b-maps.md](m7b-maps.md), designed beside this note, as at its review fixes): a pin is a `map_pins` row on its map page with an optional `label`, an optional target page or map in `target_id`, `had_target` set by the route that sets or clears a link, an `owner_id` (null for a DM pin) and an audience, `dms`, `party`, `chosen` or `linked` for a DM pin and a note's four for a member's own. Its read rule P needs the map readable, and for an own pin its owner still reading the map, then lets its writers read it, the DMs for a DM pin and its owner for their own, and anyone else when its target is readable or no link was ever set and its audience admits them, `linked` meaning every reader of both pages. A pin whose target was deleted for good reads to its writers alone. Rule P reads an own pin's owner's role, so a change of that role sets the tags of the member's own pins' source rows again. A DM may take a Player's shared pin down as milestone 6 lets a DM take down a shared note.
+- **Milestone 7b** ([m7b-maps.md](m7b-maps.md), designed beside this note, as at its review fixes): a pin is a `map_pins` row on its map page with an optional `label`, an optional target page or map in `target_id`, `had_target` set by the route that sets or clears a link, an `owner_id` (null for a DM pin) and an audience, `dms`, `party`, `chosen` or `linked` for a DM pin and a note's four for a member's own. Its read rule P needs the map readable, and for an own pin its owner still reading the map, then lets its writers read it, the DMs for a DM pin and its owner for their own, and anyone else when its target is readable or no link was ever set and its audience admits them, `linked` meaning every reader of both pages. A pin whose target was deleted for good reads to its writers alone. Rule P reads an own pin's owner's role, so the member's join, change of role and leave set the tags of their own pins' source rows again. A DM may take a Player's shared pin down as milestone 6 lets a DM take down a shared note. A path is a `map_paths` row on a DM map with a `label` and an audience, `dms`, `party` or `chosen`, written by the DMs alone, and "Paths join only by their labels, under their audience".
 
 Each item above is one this note reads, not one it designs, so a change to those notes changes the bullet and the rows of section 5.4's table and Appendix J that name it, and nothing else. Where a milestone is not built when milestone 8 starts, its rows of the index move to that milestone's build, through [section 11](#11-hooks-for-later-milestones)'s hooks.
 
@@ -43,14 +43,15 @@ create table if not exists search_groups (               -- each set of named re
   campaign_id uuid not null references campaigns on delete cascade,
   no bigint generated always as identity,
   readers uuid[] not null,                               -- sorted and distinct
-  primary key (campaign_id, no), unique (campaign_id, readers));
+  readers_key bytea not null check (length(readers_key) = 32),  -- SHA-256 of the list, its unique key, since a B-tree holds no list past about 165
+  primary key (campaign_id, no), unique (campaign_id, readers_key));
 create index if not exists search_groups_readers on search_groups using gin (readers);
 create table if not exists search_sources (              -- one row for each source, with who reaches it now (D-261222-449)
   id bigint generated always as identity primary key,
   campaign_id uuid not null references campaigns on delete cascade,
-  page_id uuid, part text not null,                      -- 'page' is a page's cards, body and cover, else a secret, value, note, log entry or pin
-  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid,  -- its source, each a foreign key that cascades
-  tags text[] not null default '{}',                     -- who reaches the source now, set by its trigger alone (section 5.4)
+  page_id uuid, part text not null,                      -- 'page' is a page's cards, body and cover, else a secret, value, note, log entry, pin or path
+  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid, path_id uuid,  -- its source, each a foreign key that cascades
+  tags text[] not null default '{}',                     -- who reaches the source now, set by the schema alone (section 5.4)
   version int not null default 0,                        -- the index version the build last wrote it at
   queued_at timestamptz,                                 -- some entry lags its tags, or a change the schema made emptied keys
   failed boolean not null default false,                 -- its last rebuild failed, so it waits behind the others
@@ -77,7 +78,7 @@ create table if not exists search_passages (             -- what a document says
   page_id uuid,                                          -- null for a note's, whose page milestone 6's page_notes holds
   source_id bigint not null references search_sources on delete cascade,
   part text not null,                                    -- one of a closed list, each with its own source key (search_passages_part)
-  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid,  -- its source's own key
+  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid, path_id uuid,  -- its source's own key
   block int not null check (block >= 0),                 -- the block's index in its document, moved in place as blocks move
   piece smallint not null default 0 check (piece >= 0),  -- 0, or the piece of a block past 1,000 code points
   kind text not null check (kind in ('heading', 'text', 'description')),
@@ -113,11 +114,11 @@ create table if not exists search_builds (               -- the index's version 
 
 The milestones 6, 7 and 7b tables the foreign keys name are built before this milestone (Scope). Where one is not, its key and its part move to that milestone's build with its hook (Appendix J).
 
-- **Sources.** Each page, secret, true value, note, log entry and pin has one `search_sources` row, made with it by a trigger and deleted with it through its foreign key. The row holds the source's **current** tags, set in the transaction of every change that decides them, and every entry (a card, a passage or a label row) points at its source's row. Every read keeps an entry only when its source row's tags reach the viewer, fetching that row by its ID, so an entry's own tags are lookup keys that may lag behind a change (section 5.4, D-261222-449). The row also holds the build's state for the source: the index version it was written at, a queue mark, whether its last rebuild failed, and whether it waits for a reader (section 5.10).
+- **Sources.** Each page, secret, true value, note, log entry, pin and path has one `search_sources` row, made with it by a trigger, or by the first write definer that needs it when the source came before the index, and deleted with it through its foreign key. The row holds the source's **current** tags, set in the transaction of every change that decides them, and every entry (a card, a passage or a label row) points at its source's row. Every read keeps an entry only when its source row's tags reach the viewer, fetching that row by its ID, so an entry's own tags are lookup keys that may lag behind a change (section 5.4, D-261222-449). The row also holds the build's state for the source: the index version it was written at, a queue mark, whether its last rebuild failed, and whether it waits for a reader (section 5.10).
 - **Cards.** A card is what names a page for its readers. The page's own card (`part` `page`) holds the title, the public Other names and the type's words, and nothing of its cover, whose description is a passage (section 5.2). Every other field with a public value has a public card of its own, `part` its key and `value_id` null, and a pages field's card holds the targets of that field's links alone. Each true value has a card of its own: the real name (`title`), the true Other names (`other_names`), the true Status and each DM-only field value (its key), each reached only by that value's readers through its source row. A public value's card counts for nobody who reads the true value of the same field (D-261222-438), so a true value coming or going moves no public words, and a card's `part` tells nothing a reader of the page does not see. A store of a page's properties writes its cards through `hoard_search_put_cards()` in the same transaction (section 5.10).
-- **Passages.** A passage is one top-level block of a document the index holds: the public body, each secret, the cover's and true cover's descriptions, and from milestones 6, 7 and 7b each note, log entry and pin. Each part sets its own source's key and no other, a check that names the closed list, so a new kind of part fails until it is added here and in the policy (D-261222-437). A heading is its own passage of kind `heading`, a paragraph, list, table, quote or check list one of kind `text`, and a cover's description one of kind `description`. A block longer than 1,000 code points is cut at sentence boundaries, found with `Intl.Segmenter` as milestone 3's sentences are, into pieces of at most 1,000. An image's description joins its block's text. One block a row keeps a store's rewrite to the blocks it changed (D-261222-407). A passage's `written_at` is its source's own time when its words were written, kept while its words stay. A note's passage holds no page ID, since a note outlives its page (milestone 6), and it reads under the note's own policy.
+- **Passages.** A passage is one top-level block of a document the index holds: the public body, each secret, the cover's and true cover's descriptions, and from milestones 6, 7 and 7b each note, log entry, pin and path. Each part sets its own source's key and no other, a check that names the closed list, so a new kind of part fails until it is added here and in the policy (D-261222-437). A heading is its own passage of kind `heading`, a paragraph, list, table, quote or check list one of kind `text`, and a cover's description one of kind `description`. A block longer than 1,000 code points is cut at sentence boundaries, found with `Intl.Segmenter` as milestone 3's sentences are, into pieces of at most 1,000. An image's description joins its block's text. One block a row keeps a store's rewrite to the blocks it changed (D-261222-407). A passage's `written_at` is its source's own time when its words were written, kept while its words stay. A note's passage holds no page ID, since a note outlives its page (milestone 6), and it reads under the note's own policy.
 - **Lexemes** are untagged keys, each a one-letter kind and a folded word (section 5.1): `w` a word of a passage or field, `s` its English stem, `n` a name's word, `k` a name's key from a word's start (milestone 3's keys), `g` a trigram of a name's word, `x` and `z` a name word's typo keys, the word with letters left out (section 5.1), `y` a word of the page's type, `f` a field value's word, `p` the page's ID, which every card and passage holds for its own page, and `l` a linked page's ID, each without hyphens. A mention is indexed as `l` and its target (D-261222-402), and its label's words as `m` in `search_labels` (section 5.4). The definers make every lexeme from the words the app sends, each checked to be a folded word.
-- **Tags** say who reads an entry: `<c>.d` the DMs, `<c>.p` the party, `<c>.g<n>` the readers of group `n`, and `<c>.o<a>` the owner of an only-me item, where `<c>` and `<a>` are the campaign's and the account's `search_no`. The GIN index holds `hoard_search_terms(tags, lexemes)`, `<tag>/<lexeme>` for each tag and lexeme, so every key of the index starts with its audience and its campaign, and a search asks only for its viewer's keys (section 5.4). A trigger sets a source row's `tags` from the rows that decide its audience on every insert and on every change of those rows, ignoring what was written, and each entry's `tags` are its source's, copied when the entry is written and when it is retagged (section 2).
+- **Tags** say who reads an entry: `<c>.d` the DMs, `<c>.p` the party, `<c>.g<n>` the readers of group `n`, and `<c>.o<a>` the owner of an only-me item, where `<c>` and `<a>` are the campaign's and the account's `search_no`. The GIN index holds `hoard_search_terms(tags, lexemes)`, `<tag>/<lexeme>` for each tag and lexeme, so every key of the index starts with its audience and its campaign, and a search asks only for its viewer's keys (section 5.4). A trigger sets a source row's `tags` from the rows that decide its audience when the row is made, and a trigger on each of those rows sets them again after every statement that changes them, ignoring what was written. Each entry's `tags` are its source's, copied when the entry is written, whenever its words are written again and when it is retagged (section 2).
 - **Not indexed:** a pages field entry's label, English stopwords in passages (they still match in names), revision numbers, history, presence, and anything of the trash: an entry of a page in the trash has no tags, and so no keys, until it is restored.
 
 ## 2. Row-level security
@@ -126,8 +127,8 @@ The index tables, `search_sources`, `search_groups` and `search_builds` carry `c
 
 - **Read.** An entry reads when its source row reads, which is when the row's tags meet the viewer's, and its source reads under the source's own policy: the page through `pages`' R, a secret through `page_secrets`' policy, a true value or true cover through `page_true_values`', and milestone 6's notes and milestone 7's entries through theirs. `hoard_search_tags()` is a stable definer that reads `hoard_viewer_role()`, `hoard_viewer_id()`, `hoard_account_id()` and `hoard_preview()`, the functions the content policies read, so it gives a DM `d`, `p` and their own `o`, a Player or a Viewer `p`, their own `o` and every group holding them, a DM's preview of a Player that Player's `p` and groups and no `o`, and the party's preview `p` alone. The source rows' tags are the work's partition and the sources' policies the authority: an entry whose tags were ever wrong would still read only to its source's readers, and the plan test of section 12 fails when one is ever read and dropped. The app's role reads only the ID of a source row, under a policy that works out the viewer's tags once a statement, so each entry's policy reads its source row by its ID in a scalar subquery, which Postgres answers from the row's primary key. The tags' own index keeps no pending list (`fastupdate` off), so a retag of hidden sources adds nothing to a viewer's read of it. The labels and groups have no policy for the app's role, which reaches them through the definers alone.
 - **Search reads through definers.** Postgres keeps an operator that is not leakproof out of every index scan under row-level security, so that a policy always runs first, and the full text match `@@` is not leakproof. A query of the index under the policies therefore cannot use its GIN index and reads every entry of the table: probed at a large campaign's size, one Player's one-word search ran past two minutes ([Appendix G](#appendix-g-measured-numbers)). So a search reaches the index only through five definers, `hoard_search_passage_ids()`, `hoard_search_card_ids()`, `hoard_search_typo_ids()`, `hoard_search_link_ids()` and `hoard_search_link_counts()`, which build their query from `hoard_search_tags()` alone, so a caller names words and pages but never a tag, keep an entry only when its source row's tags reach the viewer, before anything is counted, capped or masked, and return the matching entries' IDs in section 5.2's fixed order up to its cap, after a first row of totals that says whether the cap cut anything. Each checks every slot of the query before it reads anything, at most 10 words of 1 to 4 forms each, each form a folded word, and at most 20 pages, and refuses the whole query (`22023`) rather than drop a word, so the rest never match more than was asked. A page the caller names is kept only when the viewer's tags reach its own source row, through `hoard_search_reads()`, inside the definer, so no answer says what links to a page the viewer cannot read. Type, Status and Session filters are tested inside the definer before an entry counts toward the cap, Status as the viewer reads it, and a Session the viewer cannot read answers as one that is missing. The route then reads those rows back by ID under the policies above, which check the tags again and each source under its own policy, and the plan test fails when that read drops a row (D-261222-434).
-- **Write.** The app's role reads the index and writes none of it: it has `select` on the columns a route reads back and no insert, update or delete on any index table. Two definers write, `hoard_search_put_cards(page, cards)` and `hoard_search_put_passages(page, part, item, passages)`, and each first tests the source's own right under the asker's scope with `hoard_search_may()`, the same functions the source's write policies read: W for the page's own card, a public value's card and the cover, B for the body, S for a secret, a true value's card and the true cover, milestone 6's NW for a note, the DMs for a log entry as milestone 7 writes it, and the pin's writers of milestone 7b. A preview is refused, and a write with no account in scope is the server's own work, as `hoard_purge_campaign()` runs (D-261222-436). A refusal raises `42501`, a bug in a write path. The app sends words, a mention's handle and the source's ID, never a lexeme, a tag or a target: the definer makes the lexemes, finds each handle's target in the source's own link rows, and replaces the source's entries whole, keeping a passage whose digest stayed and moving its block. `hoard_search_source_made()` makes a source's row after the source's insert, `hoard_search_source_set()` sets the row's `tags` from the source before every insert and update, and `hoard_search_entry_tags()` copies them into each card, passage and label row it writes, each trigger checking the table it fires on (`tg_relid`), as every definer trigger in `db/schema.sql` does.
-- **Retagging.** `hoard_search_retag()` fires after an update of `audience`, `readers`, `owner_id` or `trashed_at` on `pages`, of `audience` or `readers` on `page_secrets` and `page_true_values`, of `audience`, `readers`, `author_id`, `trashed_at` or `page_id` on milestone 6's `page_notes`, of `audience` or `readers` on milestone 7's `session_log`, and of `owner_id`, `audience`, `readers`, `target_id`, `had_target` or `page_id` on milestone 7b's `map_pins`, and sets the tags of every source row the change decides in the same transaction: a page's retag reaches its own row and its secrets', values', entries' and pins' rows, its notes' but those only their author reads, whose tags never depend on the page, and the pins that target it. `hoard_forget_reader()`'s updates of reader lists fire it too, so a removed or demoted member's groups change with their access. Who loses access loses every entry of those sources at once, since every read tests the source row. The entries then take the new tags in place through `hoard_search_retag_entries()`, in the change's own transaction while it has retagged fewer than 1,000 entries and the disk is above its stop. Past that the rest keep their old tags as lookup keys and their sources are queued, and the build retags them in place, so only a new reader waits (section 5.10, D-261222-449).
+- **Write.** The app's role reads the index and writes none of it: it has `select` on the columns a route reads back and no insert, update or delete on any index table. Two definers write, `hoard_search_put_cards(page, cards)` and `hoard_search_put_passages(page, part, item, passages)`, and each first tests the source's own right under the asker's scope with `hoard_search_may()`, the same functions the source's write policies read: W for the page's own card, a public value's card and the cover, B for the body, S for a secret, a true value's card and the true cover, milestone 6's NW for a note, the DMs for a log entry as milestone 7 writes it, the pin's writers of milestone 7b, and the DMs on a DM map for a path. A preview is refused, and a write with no account in scope is the server's own work, as `hoard_purge_campaign()` runs (D-261222-436). A refusal raises `42501`, a bug in a write path. The app sends words, a mention's handle and the source's ID, never a lexeme, a tag or a target: the definer makes the lexemes, finds each handle's target in the source's own link rows, and replaces the source's entries whole, keeping a passage whose digest stayed and moving its block. `hoard_search_source_made()` makes a source's row after the source's insert, and a write definer that finds no row for its source makes it through `hoard_search_source_id()`, so a save after an upgrade never waits for the build. `hoard_search_source_set()` sets a new row's `tags` from the source and refuses any change of its key, and `hoard_search_entry_tags()` copies the tags into each card, passage and label row whenever the row is written or its words change, each trigger checking the table it fires on (`tg_relid`), as every definer trigger in `db/schema.sql` does.
+- **Retagging.** `hoard_search_retag()` fires once after each update statement on `pages`, `page_secrets`, `page_true_values`, milestone 6's `page_notes`, milestone 7's `session_log` and milestone 7b's `map_pins` and `map_paths`, and sets the tags of every source row the statement decides, in the same transaction. It reads the statement's rows from its transition tables, which Postgres allows only on a trigger with no column list, so it keeps the rows whose `audience`, `readers`, `owner_id` or `trashed_at` changed on a page, `audience` or `readers` on a secret, true value, log entry or path, `audience`, `readers`, `author_id`, `trashed_at` or `page_id` on a note, and `owner_id`, `audience`, `readers`, `target_id`, `had_target` or `page_id` on a pin. A page's change reaches its own row and its secrets', values', entries', pins' and paths' rows, its notes' but those only their author reads, whose tags never depend on the page, and the pins that target it. `hoard_search_set_tags()` then works the tags out together: each distinct page's reach once, each distinct reach, audience and reader list once, each new group made in one insert, and the source rows updated in one statement, each marked queued in the same update, so a narrowing of thousands of sources costs a few thousand reaches rather than one each and writes each source row once (D-261222-448). `hoard_forget_reader()`'s updates of reader lists fire it too, so a removed or demoted member's groups change with their access, and a member's join, change of role and leave set the tags of their own pins again, since rule P reads the owner's role. Who loses access loses every entry of those sources at once, since every read tests the source row. After each statement that changes source rows' tags, `hoard_search_source_retagged()` retags their entries in place, in the change's own transaction, while the transaction has retagged at most 1,000 entries and the disk is above its stop, and takes those sources out of the queue again unless they were queued before. It counts the entries of the first 2,000 changed sources alone, since the budget can use no more. Past that the rest keep their old tags as lookup keys and stay queued, with one notice for each campaign, and the build retags them in place, so only a new reader waits (section 5.10, D-261222-449). `hoard.disk_full` is set in one place for each transaction that can retag: `withScope()` and the build's transaction helper each `set local` it from `hasFreeDisk()`'s cached reading, and a transaction that never set it retags nothing in place.
 - **Isolation.** No index on the index tables leads with `campaign_id`, so the only path to an entry by its words is the GIN index on `hoard_search_terms(tags, lexemes)`, whose keys start with a tag. The read definers turn `enable_seqscan`, `enable_indexscan` and `enable_indexonlyscan` off in their own settings, so a bitmap scan of that index is the one plan left, since GIN has no other (D-261222-418). The app's pool already turns JIT off (`server/db.ts`), and the definers turn it off too as a second guard, since the planner's estimates for their statements pass its thresholds and compiling took about 0.7 s of a probe session's 0.8 s search. Each entry's source row is read by its ID in a scalar subquery, which Postgres never turns into a join, so the planner cannot read the source rows by their tags and then every entry of them. The settings prefer the path and do not prove it, so the plan test reads each statement's plan for rare and common words, before and after `analyze` and after heavy churn.
 - **Bitmaps.** The route sets `work_mem` with `set local` to the server's one setting for a search's memory, `SEARCH_MEMORY`, 16 MiB to start with. A lookup's bitmap holds a heap page exactly in 64 bytes, and it holds only the pages that hold the viewer's own matches, since every key it reads carries one of the viewer's tags: 262,144 pages at 16 MiB, 2 GiB of them. A lookup whose own matches lie on more pages than that goes lossy, and Postgres then checks every row of the pages it kept, the viewer's and others', and drops those that fail. In the assurance case's words: "When one search matches more text than the server can track exactly, it also checks the text stored beside its matches. That takes time that can follow text the viewer cannot read. It never adds or removes a result, though it can run into the time limit." An exact search of that many pages is past the statement timeout as well, so a lossy one is accepted and named, in the assurance case and the twins' contract (section 5.12), rather than refused, and docs/operations.md says what raising the setting moves and what memory it takes (D-261222-450). The read back goes by primary key. Each group's statements run in one read-only transaction at repeatable read, and the note in `server/db.ts` that no transaction names another level changes to name this one. The route sets the statement timeout with `set local` before the search's statements, since a timeout set on the function does nothing for the statement already running, about 1 second, far above the measured worst, and a timeout is only ever an error, never a shorter answer. A source test keeps every query of the index tables in `server/search/`.
 - **Cards stay true.** Only the card whose own words changed is touched. A trigger on each source of a card, the page's `title`, `title_keys` and `type`, a `page_fields` row's value or keys and a `page_true_values` row, finds the one card that holds those words, and a cover's description its passage. A pages field's links change only in the properties write that writes that field's card, and a link that goes with its deleted target leaves a key that names a page nobody reads. When the app made the change, the trigger marks that card `stale` through `hoard_search_card_stale()`, which holds the same right `hoard_search_may()` tests, and a constraint trigger deferred to commit refuses a transaction that leaves a card stale (`23514`, `search_card_stale`), so a write path that forgot `hoard_search_put_cards()` fails its own tests and never leaves a name searchable. When the schema made the change itself, a definer such as `hoard_forget_reader()` or a foreign key's action such as a removed member's values, Delete now, the purge or an account's deletion, the trigger empties that card's keys and facts and queues its source row, and refuses nothing. The server rebuilds a queued source right after the commit, within a few seconds, as its own work (section 5.10, D-261222-417). A delete never marks: a row that goes takes its source row, and with it its cards and passages, through the foreign keys, so nothing it said stays searchable and no orphan blocks a later hide. A field whose value is deleted loses its card the same way. A true value coming or going touches only its own card, so no public words move and no reader's result changes because of a value they cannot see (D-261222-438).
@@ -222,13 +223,13 @@ Every source row's tags are its source's effective audience, the members who rea
 
 So making a Character page Only me leaves its DM's secrets and DM-only values with nobody's tags, since nobody reads both, and never with the Player's own key. A pin's rule follows milestone 7b's plan, and commit 6 writes it from 7b's final policy.
 
-A **group** is one row of `search_groups` for each distinct set of named readers some entry has, made by `hoard_search_group()` the first time a set needs one, under the campaign's advisory lock taken shared (D-261222-410). `hoard_search_purge_groups()`, run on the campaign's executor after a group was made or a source retagged since its last check, deletes every group that no source row's tags and no queued source's entries name. It works in steps of 500 groups, each a short transaction that takes that lock alone, so a group is never deleted while a source is being tagged with it and no step holds the campaign's writes for long. An entry that lags still names its old groups until the build retags it, so its source stays queued and its groups stay. A Player or a Viewer reads every group that holds them, so a Viewer finds their own **Me and the DM** pages, and a DM's preview of a Player reads that Player's groups too, so **Preview as** Bree reads her **Me and the DM** pages and notes and never her only-me ones, as milestone 6's R and NR have it.
+A **group** is one row of `search_groups` for each distinct set of named readers some entry has, made by `hoard_search_group()` the first time a set needs one, or by `hoard_search_set_tags()` for a statement's new sets in one insert, under the campaign's advisory lock taken shared (D-261222-410). Its unique key is the SHA-256 of its sorted list, `hoard_search_readers_key()`, since a B-tree entry holds no list past about 165 readers and a campaign may hold 500. `hoard_search_purge_groups()`, run on the campaign's executor after a group was made or a source retagged since its last check, deletes every group that no source row's tags and no queued source's entries name. It works in steps of 500 groups, each a short transaction that takes that lock alone, so a group is never deleted while a source is being tagged with it and no step holds the campaign's writes for long. An entry that lags still names its old groups until the build retags it, so its source stays queued and its groups stay. A Player or a Viewer reads every group that holds them, so a Viewer finds their own **Me and the DM** pages, and a DM's preview of a Player reads that Player's groups too, so **Preview as** Bree reads her **Me and the DM** pages and notes and never her only-me ones, as milestone 6's R and NR have it.
 
 A search reads the viewer's tags 64 at a time, `hoard_search_batches()`, one index read a batch, and merges the batches before the order and the cap, so a query's size has a bound however many groups hold the viewer. [Appendix G](#appendix-g-measured-numbers) measures a viewer in 1,000 active groups.
 
 A search's definers build their query from `hoard_search_tags()` alone (section 2), word by word: in a passage a word asks for itself, its start from 3 letters, and its stem as a key and as a whole word, and a stopword asks nothing, so a query of stopwords alone leaves Text empty (section 5.1). Each word's keys go under each tag of the batch, ORed, and the words are ANDed. The GIN index finds only keys under the viewer's tags, which sort together since each key starts with its tag, so a search never visits an entry its viewer cannot read, never fetches one from the table, and its work follows the viewer's own entries alone. [Appendix G](#appendix-g-measured-numbers) measures it: with 10,000 hidden passages holding a word, a Player's search for it read the same rows and the same 25 index pages as with none, and its time stayed within its noise, while a shared index of untagged words with the audience checked after its lookup fetched and dropped all 10,000, read 1,554 more heap pages and took about 3.3 ms longer, 0.3 µs for each hidden passage. A preview reads the previewed viewer's tags, so it reads exactly that viewer's entries without their only-me items.
 
-**The words of a mention the viewer cannot open.** A mention shows its target's title to a reader of the target and its stored label to anyone else, as the page shows them (D-261222-430). So `hoard_search_put_passages()` writes each mention's label as one row of `search_labels`, its words as `m` keys under its passage's tags, and the passage definer keeps a match on them only for a viewer whose tags do not reach the target's own source row, before the cap counts. A deleted, trashed or hidden target counts the same. It is not kept for one who reads the target, since after an ordinary rename the stored label can be an old name that viewer is no longer shown. The route then tests the words against the label the stored JSON holds now, never the key, one mention at a time. Label words never count for **Mentioned without a link**, M4 or `exact`. A hide's own transaction deletes every label row that names the target through `hoard_search_strip_labels()`, in SQL, with no test of the asker's right and before milestone 6's rewrite stores new labels, and queues each source it touched, whose rebuild writes the labels that rewrite stored. Only the alias definers call it, and the app's role may not. A label row whose target was deleted for good keeps its words under a null target. A kept passage's label rows are written again only where they differ. A widening from Only me deletes the item's label rows before its retag. The digest covers the block's JSON, labels included, so a relabeled block is written again. A strip deletes small rows and leaves the passages and their keys alone, and [Appendix G](#appendix-g-measured-numbers) times it for a target linked from 5,000 pages against milestone 4c's five-second gate (D-261222-440).
+**The words of a mention the viewer cannot open.** A mention shows its target's title to a reader of the target and its stored label to anyone else, as the page shows them (D-261222-430). So `hoard_search_put_passages()` writes each mention's label as one row of `search_labels`, its words as `m` keys under its passage's tags, and the passage definer keeps a match on them only for a viewer whose tags do not reach the target's own source row, before the cap counts. A deleted, trashed or hidden target counts the same. It is not kept for one who reads the target, since after an ordinary rename the stored label can be an old name that viewer is no longer shown. The route then tests the words against the label the stored JSON holds now, never the key, one mention at a time. Label words never count for **Mentioned without a link**, M4 or `exact`. A hide's own transaction deletes every label row that names the target through `hoard_search_strip_labels()`, in SQL, with no test of the asker's right and before milestone 6's rewrite stores new labels, and queues every source it touched in the same statement, with one notice, and their rebuild writes the labels that rewrite stored. Only the alias definers call it, and the app's role may not. A label row whose target was deleted for good keeps its words under a null target. A kept passage's label rows are written again only where they differ. A widening from Only me deletes the label rows of the item's own source alone before its retag, since milestone 6 relabels only that item's own mentions then, and queues that source. The digest covers the block's JSON, labels included, so a relabeled block is written again. A strip deletes small rows and leaves the passages and their keys alone, and [Appendix G](#appendix-g-measured-numbers) times a hide of a target linked from 5,000 sources whole, its strip and queue included, against milestone 4c's five-second gate (D-261222-440).
 
 What stays shared, each named in the assurance case: the depth of the GIN index's entry tree, which grows with every campaign's text on the server and moves a lookup by a page read once per level, the database's cache, which other work warms and cools, and the page rows, titles, Status marks and covers each result reads as every page answer does (section 5.12).
 
@@ -276,13 +277,13 @@ One rule holds for everyone, whoever reads the source: a place whose words match
 
 ### 5.10 Keeping the index current
 
-- **Stores.** `storePage()` (milestone 5) calls `writePassages()` for each document whose JSON it writes, in the same transaction, after its corrections: it splits the document into blocks, digests each, and sends them to `hoard_search_put_passages()`, which deletes the passages whose digest went, inserts the new ones and moves `block` and `heading` on the ones that stayed, which changes no key, so the move adds no index entry whenever the row's heap page has room for its new version. In the probe about half of such moves were heap-only, and a store of a page of 12 to 25 blocks that changed two and moved the rest took 2.2 ms (Appendix G). A store of a secret writes that secret's passages alone, so a body's readers see nothing move for it, and the index follows every store, within milestone 5's 1 to 5 seconds of an edit (D-261222-408). Edits a room has not stored are not searchable. Find in the open document reads the live document.
+- **Stores.** `storePage()` (milestone 5) calls `writePassages()` for each document whose JSON it writes, in the same transaction, after its corrections: it splits the document into blocks, digests each, and sends them to `hoard_search_put_passages()`, which deletes the passages whose digest went, inserts the new ones and moves `block` and `heading` on the ones that stayed, which changes no key, so the move adds no index entry whenever the row's heap page has room for its new version. In the probe about half of such moves were heap-only, and a store of a page of 12 to 25 blocks that changed two and moved the rest took 2.2 ms (Appendix G). A store of a secret writes that secret's passages alone, so a body's readers see nothing move for it, and the index follows every store, within milestone 5's 1 to 5 seconds of an edit (D-261222-408). A new index version's rebuild, the server's own work alone, sends every block whole with `rebuild`, and the definer writes a kept passage's kind, words, marks and keys again in place, keeping its time and its row, since a new fold or new keys must reach unchanged text too. Edits a room has not stored are not searchable. Find in the open document reads the live document.
 - **Properties, covers and true values** rewrite the page's cards through `writeCards()`, which calls `hoard_search_put_cards()`, in the write's own transaction. A cover's write, move between audiences and removal write its description's passage in the same transaction as the cover, so an alias's old cover never stays searchable. The hide's rewrite of labels and its alias write are covered in section 5.4.
 - **Audiences, reveals, hides, departures, the trash and restore** set the source rows' tags by trigger in their own transaction (section 2), so an entry is never readable a moment longer than its source. Its entries take the new tags in place in the same transaction up to 1,000 of them, and none while the disk is under its stop. The rest keep their old tags as lookup keys and their sources are queued, and the build retags them in place, so no passage is written again and each keeps its time. A lagging key never returns text, an ID, a count or a cap, since every read tests the source row's current tags before anything counts, and a new entry and a rewritten one always take those tags. What it leaves is time: a new member, who takes the party's unchanged tag, can time whether text they could never read holds a word they type, and near the time limit that can be an error. It lasts until the build has run, narrowed sources go first in its queue, and the wait has no bound only while the server's disk is low. So who loses access loses the entries at once, who keeps it loses nothing, and only a new reader waits, at the build's rate in [Appendix G](#appendix-g-measured-numbers). No message tells the change's actor, since a count of what is catching up would tell of hidden text (D-261222-449).
-- **Notes, log entries and pins.** A note's store writes its passages as a page's does, since a note is a live document (milestone 6). A log entry is a row, not a live document, so each add, edit and delete of an entry calls `hoard_search_put_passages()` for its one passage in that write's transaction (milestone 7), and a pin's write does the same (milestone 7b).
+- **Notes, log entries, pins and paths.** A note's store writes its passages as a page's does, since a note is a live document (milestone 6). A log entry is a row, not a live document, so each add, edit and delete of an entry calls `hoard_search_put_passages()` for its one passage in that write's transaction (milestone 7), and a pin's write and a path's do the same (milestone 7b). A path's passage holds its label, read by the DMs alone on a DM map, as milestone 7b's paths are, and tagged from the map's reach and the path's audience.
 - **New pages, Duplicate, a stub from the `@` menu** write their cards and passages in the transaction that makes them. **Delete now**, the purge and every delete of a source remove its entries through the foreign keys. A note whose page is deleted, hidden from its author or trashed keeps its passages, read under its own policy alone, and its row says "On a page you cannot open now", with no page ID, title or type, the same in each case (milestone 6).
 - **Changes the schema makes.** A source the schema emptied (section 2) is rebuilt right after the commit by the server, within a few seconds, and meanwhile matches nothing the change removed. A queued source never changes `ready`. A store that keeps a queued source's old passages leaves its queue mark, since those passages may still lag, and only the build clears it.
-- **The background build.** At start, each campaign whose `search_builds` version is below `SEARCH_INDEX_VERSION`, or which has none, is rebuilt in the background, on the campaign's executor, 50 sources a transaction, as the server's own work: it reads each source under the policies as a member who reads it, a DM for the DMs' parts and a page with no owner, the owner or author for their own, then writes with no account in scope, as `hoard_purge_campaign()` runs. It reads the disk before each transaction and waits while it is under milestone 3's free-disk stop. So an archived campaign, a Viewer's own page and a page queued after a hide are all rebuilt. `hoard_search_due()` reads the owed sources through the queue's partial indexes, queued ones first, then those behind the version, then those whose rebuild failed, never a waiting one, each with the member it reads it through. `hoard_search_built()` locks each source's row, retags its entries in place and clears its queue mark in one transaction, unless a change marked it after the build began, and a source whose rebuild fails goes behind the others. The campaign's version is recorded by `hoard_search_finish()` once every source has its row and none that is not waiting is owed. An upgrade and a restore make the rows of whatever exists without one, through `hoard_search_make_sources()`, before finish checks. A source no current member reads, such as an only-me page or note of a member who left, is marked waiting, changes nobody's answer, and wakes when its own tags change or when milestone 6's join, rejoin and pass to the DMs and a role change call `hoard_search_wake()`. `ready` is false while the campaign's version is behind, so it speaks only of what a current member could read (D-261222-439). A restore of a backup takes the index with its rows, and its version rebuilds what is older.
+- **The background build.** At start, each campaign whose `search_builds` version is below `SEARCH_INDEX_VERSION`, or which has none, is rebuilt in the background, on the campaign's executor, as the server's own work, each transaction ending at 1,000 entries or one source, whichever is larger: it reads each source under the policies as a member who reads it, a DM for the DMs' parts and a page with no owner, the owner or author for their own, then writes with no account in scope, as `hoard_purge_campaign()` runs. It reads the disk before each transaction and waits while it is under milestone 3's free-disk stop. So an archived campaign, a Viewer's own page and a page queued after a hide are all rebuilt. `hoard_search_due()` reads the owed sources through the queue's partial indexes, queued ones first, then those behind the version, then those whose rebuild failed, never a waiting one, each with the member it reads it through. `hoard_search_built()` takes the campaign's lock shared, locks each source's row, retags its entries in place and clears its queue mark in one transaction, unless a change marked it after the build began, and a source whose rebuild fails goes behind the others. The campaign's version is recorded by `hoard_search_finish()` once none of its sources that is not waiting is owed. An upgrade, and a restore of a backup from before this milestone, walk the campaign's pages by ID through `hoard_search_make_sources()`, 100 pages a call, each source table read once through its index by page, and make the row of whatever has none, and a write definer makes a missing row itself, so a save never waits for the walk. A source no current member reads, such as an only-me page or note of a member who left, is marked waiting, changes nobody's answer, and wakes when its own tags change or when milestone 6's join, rejoin and pass to the DMs and a role change call `hoard_search_wake()`. The build marks a source waiting only when, under the campaign's lock, no member's tags meet the source's, and the wake takes that lock alone, so a member who returns while the build reads is never left waiting. `ready` is false while the campaign's version is behind, so it speaks only of what a current member could read (D-261222-439). A restore of a backup takes the index with its rows, and its version rebuilds what is older.
 
 ### 5.11 Preview as
 
@@ -299,11 +300,12 @@ Three things can differ, and the twins' contract and the assurance case name eac
 
 ## 6. Locks and races
 
-1. **Order.** The index's writes come last in each transaction that writes them, after milestone 4's and 5's locks and rows: a store's passages after its page's row, a properties write's cards after its fields, so no new lock order forms. Triggers that retag take no lock beyond the source rows and entries they update, each held by the transaction that changed the audience.
-2. **Groups.** `hoard_search_group()` takes the campaign's advisory lock shared, inserts with `on conflict do nothing` and reads back, so two transactions needing one set make one group. Each step of the purge takes the same lock alone, so it waits for every transaction that is tagging a source, and a tagging waits for one step's short delete of at most 500 groups.
+1. **Order.** The index's writes come last in each transaction that writes them, after milestone 4's and 5's locks and rows: a store's passages after its page's row, a properties write's cards after its fields, so no new lock order forms. Triggers that retag take the campaign's lock shared, as a group's making does, and no lock beyond the source rows and entries they update, each held by the transaction that changed the audience, save item 5's.
+2. **Groups.** `hoard_search_group()` and `hoard_search_set_tags()` take the campaign's advisory lock shared, insert with `on conflict do nothing` on the list's digest and read back, so two transactions needing one set make one group. Each step of the purge takes the same lock alone, so it waits for every transaction that is tagging a source, and a tagging waits for one step's short delete of at most 500 groups.
 3. **Link and the room.** A **Link** runs on the executor as an edit, so it orders with every other edit of the page, never interleaving with a store, and a place another DM changed between the list's read and the link answers `changed`.
-4. **The background build** takes a turn as the server's own work, one transaction of 50 sources at a time, so a writer's store or an audience change waits at most one such transaction. It locks each source's row before it retags or clears it, so a change that queues the source again while the build runs is never lost: the mark stays when it is newer than the build's start. A queued source's rebuild takes the same turn.
-5. **A search** runs in one read-only transaction at repeatable read, so its statements share one snapshot and its groups never disagree about a write that committed between them.
+4. **The background build** takes a turn as the server's own work, one transaction of at most 1,000 entries, or one source when it holds more, at a time, so a writer's store or an audience change waits at most one such transaction. It locks each source's row before it retags or clears it, so a change that queues the source again while the build runs is never lost: the mark stays when it is newer than the build's start. It holds the campaign's lock shared, and `hoard_search_wake()` takes it alone, so a wake comes before the build's test of a source's readers or after its transaction, and a waiting mark never outlives a return. A queued source's rebuild takes the same turn.
+5. **A large narrowing on a low disk.** Under milestone 3's free-disk stop, a statement that changes the tags of more than 1,000 sources takes one advisory lock for the whole server first, so such narrowings write into the disk's reserve one at a time (section 7). Above the stop it takes none.
+6. **A search** runs in one read-only transaction at repeatable read, so its statements share one snapshot and its groups never disagree about a write that committed between them.
 
 ## 7. Limits
 
@@ -322,17 +324,22 @@ Three things can differ, and the twins' contract and the assurance case name eac
 | Link | 100 places a request, a page's 500 handles | `400 bad_request`, milestone 3's `invalid_body` for that page |
 | Recent pages | 20 IDs a campaign and account on a device, 8 shown | the oldest goes |
 | A retag | 1,000 entries retagged in place a transaction, and none while the disk is under milestone 3's free-disk stop | the rest keep their old tags as lookup keys, and their sources are queued for the build |
-| The build | 50 sources a transaction, and none while the disk is under milestone 3's free-disk stop | its next turn, or room on the disk |
+| The build | 1,000 entries a transaction, or one source when it holds more, and none while the disk is under milestone 3's free-disk stop | its next turn, or room on the disk |
+| A large narrowing on a low disk | one at a time on the server, for a statement past 1,000 sources under the free-disk stop | the next waits for the lock |
+| Secrets | 50,000 a campaign, those on pages in the trash included | `409 secret_limit` with `max` |
+| A search's temporary files | 64 MB a read definer's statement (`temp_file_limit`) | an error, never a shorter answer |
 
 **Searches at once.** The server runs at most 4 search requests at once, and a query's `names` and `text` requests take a place each (section 5.5). Past that a queue of 32 waits, which keeps only a session's newest, takes turns between accounts and serves `names` before `text`, so a name appears while another account's text search runs. The route reads passages back 200 at a time and keeps only the rows it will show, so a search holds at most its 20,000 IDs with their masks and one statement's rows in the app, estimated at 4 MiB, 16 MiB for four, a row for milestone 5's memory table inside the app container's 1,024 MiB. Before the bound of 20,000 a definer carries only each entry's ID and what it sorts by, and it reads words and masks for the entries it keeps after the bound. In Postgres each sort and bitmap of a plan may take `SEARCH_MEMORY` and each hash twice that (`hash_mem_multiplier`), and past that a sort or hash spills to temporary files on the database's disk, which the disk's reserve counts (below). So a search's memory is at most the setting times its heaviest plan's nodes, a hash counting twice, with the definer's own arrays of keys beside them, and four searches share the database container's 512 MiB with 128 MB of shared buffers, the pool's 10 connections, autovacuum and the build. [Appendix G](#appendix-g-measured-numbers) counts the four heaviest plans' nodes and what each took, and docs/operations.md gives the sum for each setting. A canceled request cancels its query and frees its place. The test of 8 people typing at once checks that every `names` answer comes within 300 ms of its keystroke. On "Search is busy" the box keeps its last answer and tries again itself (D-261222-425).
 
 **The index's disk.** The index holds plain text, its folded words and its keys, never a document's JSON, and its bytes are outside the page budgets. [Appendix G](#appendix-g-measured-numbers) measured the passages' table, its GIN and B-tree indexes included, at 5.7 times the text it holds when freshly written and 7.4 times after 20 retags of a tenth of it and the hide's probes, since vacuum lets later rows reuse the space retags leave but gives none back. These are measurements over one generated campaign, not bounds. A page's counted bytes are its stored JSON and link rows, which hold at least its plain text, so at the ratio after churn a campaign's index is about 7.4 times its counted text. That is about 3.3 GiB at milestone 6's defaults, whose budgets hold 456 MiB of page text, and about 142 GiB at its worst case, about 19.2 GiB of counted text that only a campaign filled on purpose reaches. docs/operations.md gives these numbers.
 
-**A full disk.** Milestone 3's free-disk stop refuses a write that would grow page text while the database's disk has less than 2 GiB free. A retag grows no page text, so a narrowing is never refused, and it writes into the room the stop keeps back. Two rules keep that room larger than one narrowing needs:
-- Under the stop a narrowing retags no entry in place. It writes one source row for each source it reaches, the row's new tags with their keys in `search_sources_tags` and its queue mark, and nothing else, since every read already follows the source rows (D-261222-449). The largest narrowing, a member removed from every source of a campaign, writes one such row for every source the campaign holds: for the large campaign's 6,698 sources, 1.2 MB of rows and 12 MB of log ([Appendix G](#appendix-g-measured-numbers)). Above the stop a transaction retags at most 1,000 entries in place, whose new row versions and log are bounded by 1,000 passages of at most 1,000 code points.
-- The build and every rebuild stop at the free-disk stop: before each transaction of 50 sources the build reads the disk, and under the stop it waits, while the answer's `behind` tells everyone alike that search may be missing recent changes. Who lost access lost the entries at once, so the wait only delays a new reader.
+**A full disk.** Milestone 3's free-disk stop refuses a write that would grow page text while the database's disk has less than 2 GiB free. A retag grows no page text, so a narrowing is never refused, and it writes into the room the stop keeps back. These rules keep what can be written there smaller than that room:
+- **A cap.** A campaign holds at most 50,000 secrets, those on pages in the trash included (`409 secret_limit`). Only a DM makes a secret and every DM reads them all, so the refusal tells nobody anything, and each seat's pages, notes and pins and the log have their caps already. So the largest narrowing, a member removed from every source of a campaign at its caps, has a bound.
+- **Source rows only.** Under the stop a narrowing retags no entry in place. It writes the later milestones' own rows, one source row for each source it reaches with its new tags, their keys in `search_sources_tags` and its queue mark, and its new groups, and nothing else, since every read already follows the source rows (D-261222-449). A statement that narrows more than 1,000 sources takes the server's narrowing lock first, so such narrowings run one at a time (section 6). Above the stop a transaction retags at most 1,000 entries in place, whose new row versions and log are bounded by 1,000 passages of at most 1,000 code points.
+- **A fixed reserve.** The reserve is one number, twice what the largest narrowing at the caps writes, log included, and the stop's 2 GiB holds it with room to spare. A member's leave from every source of a campaign at 50,000 secrets and 5,000 reader lists wrote 336 MB of log and grew the tables by at most 140 MB, milestone 6's own rows included, so the reserve is about 950 MB, and about 1.2 GB with the temporary files below ([Appendix G](#appendix-g-measured-numbers)). It counts a hide's alias write, strip and queue, which are smaller, and search's temporary files: each read definer's statement spills at most 64 MB, 256 MB for the server's four searches at once. The app's role cannot set `temp_file_limit`, and the schema clears every setting stored on that role, so each read definer carries it, and the read back, which sorts at most 200 IDs, never spills. A reserve that followed the largest campaign was rejected, since one DM's many small secrets would then stop every other campaign's writes.
+- **The build waits.** The build and every rebuild stop at the free-disk stop: before each transaction the build reads the disk, and under the stop it waits, while the answer's `behind` tells everyone alike that search may be missing recent changes. Who lost access lost the entries at once, so the wait only delays a new reader.
 
-The Disk test runs the largest narrowing at the stop on a small volume (D-261222-409, D-261222-448).
+The claim has a bound: the stop holds the largest narrowing twice. It does not hold several campaigns' largest narrowings at once, and the operator learns of a low disk from the `disk low` log line, the first reading under the stop and then one an hour while it lasts (Appendix E). The Disk test runs the largest narrowing at the stop on a small volume (D-261222-409, D-261222-448).
 
 ## 8. Screens
 
@@ -363,14 +370,14 @@ Milestones 3 to 5's suites and file names. The golden suite and the plan test ru
 | Typo candidates | A property test over random names and random allowed edits at each floor, start-of-word queries included: the name is always among `hoard_search_typo_ids()`'s candidates, and a 4-letter typo where over 400 names share its first two letters still finds its name | property, integration |
 | Folding | `fold()` and its words over Appendix A of m3-pages.md's names, apostrophes, possessives, hyphens, joined keys, CJK and a word past 64 characters, and a property test that the fold of a fold is itself and that index and query agree | unit, property |
 | Grading | Each grade of section 5.1 at its floor and one below: a typo at 4, 5, 6 and 7 letters and against a name's start, a 4-letter typo against whole name words of 3 to 5 letters only, inside a word at 2 and 3, a passage word's start at 2 and 3 letters, a stem both ways and each irregular pair, the word as typed before its other forms, a stopword optional in names, required in a query of stopwords alone from its first letter and asking nothing of text, one small word's Mentioned in, a type word or field value matched by its start only while no P1 to P5 row matched, the 20 pages' reserve for each word, a mention-only row and its drop, a one-word query of 1 and 2 letters and a mention, a leading article, punctuation alone, quotes, a type word with a colon against an exact title and a chip, and each tie-break of Pages, Sections, Mentioned in and Text | unit |
-| Tags are exact | Random campaigns, roles, audiences, secrets, true values, notes, log entries, pins, chosen readers, departures, trash and restore, with random writes: for every viewer and every preview, the entries whose source rows their tags reach equal the entries the sources' policies return, after every change and with the retag's bound set to 0, 1 and 1,000, less what search leaves out on purpose, each such exclusion named (a page or map in the trash takes its entries out, a note in its own trash goes, and a note on a page in the trash stays for its author alone), over owned pages with DMs' parts in every audience, demoted owners, trashed and deleted parents, and a page moving into Only me and out of it. A lagging entry's old tags never reach who lost access, in every definer and under the policies, and a new reader finds it once the build has run. A purge after churn leaves no group that no source row or queued source's entry names and deletes none in use | property, integration |
+| Tags are exact | Random campaigns, roles, audiences, secrets, true values, notes, log entries, pins, chosen readers, departures, trash and restore, with random writes: for every viewer and every preview, the entries whose source rows their tags reach equal the entries the sources' policies return, after every change and with the retag's bound set to 0, 1 and 1,000, less what search leaves out on purpose, each such exclusion named (a page or map in the trash takes its entries out, a note in its own trash goes, and a note on a page in the trash stays for its author alone), over owned pages with DMs' parts in every audience, demoted owners, trashed and deleted parents, and a page moving into Only me and out of it. A lagging entry's old tags never reach who lost access, in every definer and under the policies, and a new reader finds it once the build has run. A purge after churn leaves no group that no source row or queued source's entry names and deletes none in use. One statement that changes many sources of several pages at once sets each source's tags as its own rule gives them, a passage whose words are written again takes its source's tags, a member's join, change of role and leave set their own pins' tags, and a widening from Only me deletes the labels of its own source alone | property, integration |
 | The search never leaks | Random campaigns and queries over a small vocabulary with canary words in hidden pages, secrets, true names, true values, only-me pages and notes and another campaign: every row, snippet, highlight, count, cap and `exact` of every answer equals the model's for that viewer, and no canary appears | property, integration |
 | Twins | The search and unlinked routes join the twin catalog: two databases apart only in rows a viewer cannot read answer each golden query and each canary query with the same status, body and headers but `Date`, and the same spend against every limit. Section 5.12's three exceptions each have a twin of their own that differs there alone | property, integration |
 | Isolation | For each viewer and each statement of a search, the definers' statements run as the owner with the viewer's scope and the read back as the app's role, `EXPLAIN (ANALYZE, BUFFERS)` on twins apart by 10,000 hidden passages holding the query's words, for rare and common words, before and after `analyze`, after heavy churn and at the storage bound: the only path to the index is a bitmap scan of the GIN index, the source rows are read by ID alone, every node reads the same rows and buffers in both, no row is removed by a filter or a recheck, no bitmap is lossy, and the read back under the policies drops no row. A word in every passage at `SEARCH_MEMORY`'s default reads only exact heap pages, and the golden walk at a `work_mem` of 64 kB, where its lookups go lossy, answers every query the same. The twins also differ by 10,000 hidden sources and a retag of them with no vacuum after it. A Session filter joins each, as names, a typo and text, and its twins also differ by a session that links more than 400 pages the viewer cannot read before one they read, which the viewer's list still holds. A query of the index tables by their words under the policies fails a source test | integration |
 | Golden queries | [Appendix H](#appendix-h-the-golden-queries)'s fixture campaign and its queries, as a DM, a Player, a chosen Player and a Viewer: each query's first rows and groups equal the expected, and a change that moves one fails the suite. A new query joins it for every ranking bug found | integration |
 | Keeping current | A store of the body and of a secret writing only their passages, a store moving blocks writing no entry for an unchanged block, a properties write, an alias, Other names, a true value and a cover description rewriting only the card whose words changed, a true value coming and going moving no public words, a DM's true Status on a Player's Character page, a write path that skips `writeCards()` refused at commit, a cover's passage moving and going with the cover with a hide canary, Duplicate and stubs indexed, each audience path retagging (share, hide, reveal, chosen readers, a removal, a demotion, a leave, trash and restore). Each change the schema makes refusing nothing and queuing its source: a member's removal and demotion, Delete now, the purge and an account's deletion, each with a true value, a secret, a log entry, a pin, a note and a cover on the page | integration |
-| The build | A campaign with no version built in the background with `ready` false meanwhile, a DM's store during the build, an archived campaign, a Viewer's own page and a page queued after a hide built, an only-me page and a note of a departed member waiting without holding `ready` back and built at their return, a queued source rebuilt within its bound, a source queued again during the build built again, a failed rebuild going behind the others, waiting sources ordered before more than one batch of buildable ones, the build retagging lagging entries in place with their times kept, and a restore rebuilding an older version | integration |
-| Disk | On a small volume filled to the free-disk stop: the largest narrowing, a removal of a member from every source of a campaign, goes through writing only source rows, the removed member's search right after it finds nothing the narrowing hid while every other viewer's answers stay the same, `behind` is true for everyone, and the build waits until room returns and then retags every queued source in place, each passage keeping its `written_at` | integration |
+| The build | A campaign with no version built in the background with `ready` false meanwhile, a DM's store during the build, an archived campaign, a Viewer's own page and a page queued after a hide built, an only-me page and a note of a departed member waiting without holding `ready` back and built at their return, a queued source rebuilt within its bound, a source queued again during the build built again, a failed rebuild going behind the others, waiting sources ordered before more than one batch of buildable ones, the build retagging lagging entries in place with their times kept, a new version's rebuild writing a kept passage's keys again with its time and row kept, an upgrade's walk making every missing source row and a save before the walk making its own, a member's return while the build reads never left waiting, a group of 500 readers made on a write and on an upgrade's build, and a restore rebuilding an older version | integration |
+| Disk | On a small volume filled to the free-disk stop: the largest narrowing, a removal of a member from every source of a campaign at the secrets cap with 5,000 reader lists, goes through writing only the later milestones' rows and source rows, within the reserve, while a second campaign's large narrowing waits for the server's lock, the 50,001st secret answers `409 secret_limit`, the removed member's search right after it finds nothing the narrowing hid while every other viewer's answers stay the same, `behind` is true for everyone, and the build waits until room returns and then retags every queued source in place, each passage keeping its `written_at` | integration |
 | Routes | Every payload bound and one past it, a refused word refusing the whole query, text in no URL, `search:queries` at 600, 4 requests at once with a queue of 32 taking turns between accounts and serving `names` first, a canceled request freeing its place, the `names` and `text` requests answering apart with each's own error, the timeout an error, preview through and its writes refused, and the recent list's unreadable and missing IDs answering alike. A load test with both containers' limits on, the app's 1,024 MiB and the database's 512 MiB and one CPU, with 8 people typing, ranking and snippets included | integration |
 | Labels | A mention's label found by a viewer who cannot open its target and never by one who can, the same for a deleted, trashed and hidden target, never in M4 or `exact`, stripped by a hide in its own transaction before the rewrite stores new labels and written again by the rebuild for kept passages too, a gone target's label kept under a null target, a kept passage's rows written only when they differ, and rewritten before a widening's retag. Canaries: a DM's page, a Player's shared page, a note on a page the DM cannot read, and an Only me page shared later | integration |
 | Mentioned without a link (8b) | The places of every name the viewer reads and none of a name they do not, possessives, words inside links skipped, short names skipped, **Link** on a body, a secret, a note, a log entry under its `rev` and a loaded room relayed and stored at once, `changed` after another edit and a stale `rev`, `read_only` for a reader, a preview and the trash, **Link all** across pages each in its own task leaving out every real-name place for every asker, one such place refused unconfirmed and linked confirmed, the source's own audience read for its readers, **Undo** of its own operation, and `over` after a hide's relabel in a loaded room restoring no name | integration |
@@ -395,7 +402,7 @@ One commit per creation point, each with its tests, FEATURES.md, docs/operations
 3. `feat(search): jump to any page from a box that ⌘K opens`, with the box, recent pages, actions, the create row, the header's button, the shortcut registry and sheet, and The jump box and Shortcut sheet rows.
 4. `feat(search): list every result with filters`, with the full results, filters, **Show more**, and its golden queries.
 5. `feat(editor): find in the open document without moving the cursor`, with the find bar, find targets for pages, and the Find row.
-6. `feat(search): search notes, the Journal, log entries and pins`, with milestones 6, 7 and 7b's parts in the index and their tags, their golden queries, and Flows end to end and Narrow screens.
+6. `feat(search): search notes, the Journal, log entries, pins and paths`, with milestones 6, 7 and 7b's parts in the index and their tags, their golden queries, and Flows end to end and Narrow screens.
 
 **Milestone 8b:**
 
@@ -419,7 +426,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-2
 - **D-261222-407. A passage is one top-level block, a long block cut into pieces of 1,000 code points.** Rejected: one row a document, which reads whole documents per search and jumps only to a page, and fixed-size chunks, whose boundaries shift so one typed letter rewrites every chunk after it. Why: a store then rewrites only the blocks it changed, and a result knows its block.
 - **D-261222-408. The index follows stores, not edits.** Rejected: indexing each accepted edit, which costs a rewrite every 100 ms and would let a body's readers time a hidden secret's indexing. Why: milestone 5's Appendix I hook, and a store of a secret already touches only that secret.
 - **D-261222-409, amended by D-261222-448. The index's bytes are not counted against page budgets.** Rejected: counting them, which would answer `page_space` for sharing a page, since a share retags. Why: at the measured ratio to the plain text they hold, they follow the budgets, and the free-disk stop with D-261222-448's bound guards the disk.
-- **D-261222-410. Named readers share one tag a set: a group, which holds a page's owner and a note's author too. A group no entry names is deleted, and a search reads its viewer's tags 64 at a time.** Rejected: a tag for each reader, which multiplies a chosen item's index by its readers, up to 49, one tag for every chosen item, which makes one Player's search work through another's secrets, and keeping every group for the campaign's life, which grew every member's query with each change of chosen readers. Why: a chosen item's keys are stored twice at most, under `d` and its group, in the probe the tags added 11 percent of keys, and a viewer's query names only the groups that still hold an entry, in batches whose size has a bound.
+- **D-261222-410. Named readers share one tag a set: a group, which holds a page's owner and a note's author too, found by the SHA-256 of its sorted list. A group no entry names is deleted, and a search reads its viewer's tags 64 at a time.** Rejected: the list itself as the unique key, whose B-tree entry fails past about 165 readers. Rejected: a tag for each reader, which multiplies a chosen item's index by its readers, up to 49, one tag for every chosen item, which makes one Player's search work through another's secrets, and keeping every group for the campaign's life, which grew every member's query with each change of chosen readers. Why: a chosen item's keys are stored twice at most, under `d` and its group, in the probe the tags added 11 percent of keys, and a viewer's query names only the groups that still hold an entry, in batches whose size has a bound.
 - **D-261222-411. Find in the open document runs on the device over the text the view was sent, painted with the CSS Custom Highlight API.** Rejected: ProseMirror decorations, which serve only the editor, marks in the DOM, which the editor would read as edits, and a find package, which would be a new dependency for one editor. Why: one component serves pages, notes, the Journal and sessions, and the cursor moves only at **Go to**, as the requirements ask.
 - **D-261222-412. `⌘K` and Ctrl+K open the jump box, `/` outside text fields too, `⌘⇧Enter` in the box the full results, `⌘F` find, `⌘G` the next match, and `?` the sheet. A Mac's Ctrl+K inside a field stays the field's.** Rejected: `⌘P` or `⌘O` as Notion and Obsidian use, leaving `⌘F` to the browser, and `⌘⇧F` for the full results, which Firefox on a Mac may keep for full screen (unverified) and which a page would take from every view. Why: mvp.md fixes `⌘K`, RaccoonVTT keeps the same key with the same exception, a key held inside the box takes nothing from the browser, and the browser's find cannot see a collapsed part or a live document's current text, while a second `⌘F` still reaches it.
 - **D-261222-413. Search text never stands in an address.** The full results and a row's words keep it in navigation state with the account's ID, ignored for another account and cleared at sign-out. Rejected: `?q=` in the address, and a state any account's Back could show. Why: a reverse proxy logs addresses, the assurance case keeps search text out of logs, and on a shared laptop Back would show the next account what a DM searched.
@@ -448,7 +455,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-2
 - **D-261222-436. The app's role only reads the index, and two definers write it, each testing the source's own right first.** Rejected: insert, update and delete under the page's W, which party editors, note writers and DMs on a Player's Character page do not hold, so removed text stayed searchable or their write failed, and which let the app write any lexeme or target it liked. Why: each kind of source has its own write right in milestones 4 to 7b, the definer tests that one, and a write path cannot put words in the index that its source does not hold.
 - **D-261222-437. Each passage has one foreign key for its own source, each cascading, and a closed list of parts.** Rejected: one `part_id` with no foreign key, which left orphans when the database deleted a row and let a new kind of part fail open in the policy. Why: a deleted source then takes its passages with it in the same statement, and a new part fails the check and the catalog test until its rule is written.
 - **D-261222-438. Every field with a public value has a public card of its own, always, beside the page's card with its title, Other names and type, and a public value's card counts for nobody who reads the true value of the same field.** Rejected: public values on the page's card, where a DM who reads the real name still found the page by the alias's public Status. Rejected: moving a value to its own card when a true value comes, and emptying the public keys and rebuilding them, which moved public words for a value a writer may not see, so a Player's result could vanish because of it. Why: D-261222-428's rule holds inside the definers, before any cap counts, a true value coming or going moves no public words, and a card's part tells nothing.
-- **D-261222-439. What is built is tracked a source, and the version is recorded once every source a current member reads is built.** Rejected: waiting for every page, which left `ready` false until a departed member came back and told the party that member left only-me pages. Why: `ready` then speaks only of what a current member could read.
+- **D-261222-439. What is built is tracked a source, and the version is recorded once every source a current member reads is built.** Rejected: waiting for every page, which left `ready` false until a departed member came back and told the party that member left only-me pages, and making missing source rows inside the finish, which read every source table of the campaign in one transaction. Why: `ready` then speaks only of what a current member could read, an upgrade's walk reads each table once by page in short transactions, and a save never waits for it.
 - **D-261222-440. A mention's label is kept in a table of its own, read only by viewers who cannot open its target, and a hide deletes its rows.** Rejected: leaving labels out, which made the words a Player sees on a page unsearchable when its target was hidden from them, and label keys in the passage's own lexemes, which a hide must strip by rewriting every passage that links the target, inside a hide milestone 4c measured at 2.7 to 3.2 seconds of its five-second gate. Why: the viewer finds the text the page shows them, and a strip deletes small rows and leaves the passages alone.
 - **D-261222-441, amended by D-261222-453. The pages a query's words name are chosen for the whole query, 20 of them. A passage's page lends it its names, type and fields, and a mention lends its target's names alone.** Rejected: 20 pages a word, which filled one word's places with 60 sessions and lost Session 12, and letting a type word or a field value name the targets of mentions, which made "dead" match every mention of a dead character. Why: `bram session 12` then finds Session 12's log entry, and a mention is found by a name its reader reads.
 - **D-261222-442. A result goes to its match by the passage's place and the words that matched, and marks them without opening find. Find announces an excerpt with each move.** Rejected: riding on find in the open document, which cannot hold a mention's words or tell two equal blocks apart, and announcing "3 of 12" alone, which tells a screen reader user nothing of where they are. Why: a result then lands on its words after live edits, and a highlight that changes nothing in the DOM is announced in words.
@@ -457,7 +464,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-2
 - **D-261222-445. Mentioned in shows for a P1 row, or for P2 to P4 from 3 letters with a word that is not small, or for one small word of 3 letters or more that is the whole first word of the row's deciding name, a leading article not counting, and the box holds at most 2 sources by a field.** Rejected: showing it for every tier and a 1-letter guess, P1 to P3 alone, which left "vell mira" with its mentions in Text, and no small word at all, which left `will` without Will Greaves's mentions. Why: mentions follow a page the query surely names, in any word order, and fields never crowd out the text that names it, while `the`, `of` and `in` name nothing.
 - **D-261222-446. Within a tier, more words matched whole in the deciding name come first, then nearness, importance, A to Z with numbers in order, then the page ID.** Rejected: fewer typos, since typos have their own group, and the shorter name before A to Z, which put Session 10 and Session 12 after Session 19. Why: Session 2 stands before Session 20, Iron Key before Ironworkers for "iron", and numbered pages read in order.
 - **D-261222-447. Typo rows show under Did you mean alone, only when nothing sure matched, and a query that matches nothing is tried again with one word corrected or dropped, named: the first of the words that match nothing alone for the viewer, else the last, never a small word, with every filter kept.** Rejected: typo rows after P5, which put "Lizard King" above every Wizard by Class, an empty answer for one unmatched word, and dropping the first word whatever it matched, which in `bram dragon` throws away the name. Why: an exact field or type match always beats a typo, "sir aldric" still finds Ser Aldríc, saying which word it left out, and Bree's `mira greets` keeps the name.
-- **D-261222-448. A transaction retags at most 1,000 entries in place, and none while the disk is under milestone 3's free-disk stop. Past that the rest keep their old tags as lookup keys and their sources are queued, and the build retags them in place.** Rejected: rewriting 20,000 passages and deleting the rest, which hid results from readers whose access never changed and wrote every passage again. Rejected: refusing a narrowing on a full disk, which would keep access a member should lose. Why: under D-261222-449 a lagging key never reaches a reader who lost access, so the bound only delays a new reader, and at the stop a narrowing writes one source row a source and nothing else (section 7).
+- **D-261222-448. A change of audience sets its source rows' tags by statement, and a transaction retags at most 1,000 entries in place, none while the disk is under milestone 3's free-disk stop. Past that the rest keep their old tags as lookup keys and their sources are queued, and the build retags them in place. A campaign holds at most 50,000 secrets, the stop keeps one fixed reserve, twice the largest narrowing at the caps, and under the stop one large narrowing runs at a time on the server.** Rejected: rewriting 20,000 passages and deleting the rest, which hid results from readers whose access never changed and wrote every passage again. Rejected: refusing a narrowing on a full disk, which would keep access a member should lose. Rejected: a trigger for each row, which worked one member's leave out source by source and could pass the pool's 30 seconds, when the leave is undone and the member keeps access. Rejected: a reserve that follows the largest campaign, which would let one DM's many small secrets stop every other campaign's writes. Why: under D-261222-449 a lagging key never reaches a reader who lost access, so the bound only delays a new reader, a narrowing at the stop writes one source row a source and nothing else, and the cap bounds the largest one, timed whole against a five-second gate (section 7).
 - **D-261222-449. Each source has one row holding its current tags, set in the change's own transaction, and every read keeps an entry only when its source row's tags reach the viewer, so an entry's own tags are lookup keys that may lag.** Rejected: a `withheld` mark on the sources a narrowing passes, which took results from readers whose access never changed, a count of what is catching up for the change's actor, which would tell of hidden text, joining the source rows in the definers, which the planner turned into a read of every source the viewer reaches and all their entries, a function of the source's ID in the policies, which worked out the viewer's tags for every row, and an `exists` in the policies, which Postgres turned into a hashed subplan that walked every source the viewer reads. Also rejected: a key for each generation of a campaign's members, which would write every entry again at each join. Why: who loses access loses at once, who keeps it loses nothing, only a new reader waits for the build, and a lagging key costs only time, which section 5.10 names: whether text the party could read before the change holds a word a new member types, until the build has run.
 - **D-261222-450. A search's memory is `SEARCH_MEMORY`, 16 MiB to start with, set as its transaction's `work_mem`, and a lookup whose own matches outgrow the bitmap that holds is read lossy, its cost named.** Rejected: refusing Text and Sections past a size of the passages' table (`503 search_too_large`), since the table can grow between the check and the scan, hidden rows alone could turn an answer into the refusal, and `names` failed with it, and a log line at two thirds of that size, which fired long before any risk. Postgres tells no query that its bitmap went lossy, so no log line follows one. Rejected: 64 MiB to start with, whose four searches did not fit the database container's 512 MiB. Why: a bitmap goes lossy by the pages that hold the viewer's own matches, more than 2 GiB of them at 16 MiB, where an exact search is past the timeout too. A lossy one adds and removes no result, and its one cost, time that can follow hidden rows up to the timeout's error, is named in the assurance case and the twins' contract (section 5.12).
 - **D-261222-451. Under a Session filter, Pages lists the session's page and the pages it links, a field's link too, at most 400, Sections and Text search the session's own documents, and Mentioned in lists places in the session.** Rejected: a `session` fact on cards, which no card holds and which names one session alone, and searching the text of every page the session links, which turns one filter into a search of half the campaign. Also rejected: reading the session's passages by their page, which no index serves, so the filter read every passage on the server and its time followed hidden text. Why: a DM asks what happened in that session and who was in it, the linked pages come from the viewer's own `l` keys inside the definer, found through the GIN index by the session's `p` key and each tested before the 400 count, and the typo lookup and the retry obey it too.
@@ -611,6 +618,7 @@ The shortcut sheet lists, in sections, with `⌘` and `⌥` on a Mac and Ctrl an
 | `rate_limited` | 429 | Milestone 1's, with `limit: "search:queries"` past 600 search requests a minute in one session |
 | `previewing` | 400 | Milestone 4's, for the link and unlink routes under the preview header |
 | `not_found` | 404 | Milestone 3's, for the unlinked routes on a page the asker cannot read |
+| `secret_limit` | 409 | A 50,001st secret in a campaign, with `max` (section 7). Its words: "This campaign has 50,000 secrets, the most it can hold. Delete one first." |
 | `search_card_stale` | 500 | A transaction left a card stale at commit, SQLSTATE `23514`: a bug in a write path, logged by its constraint's name and never retried |
 | none | 500 | A write definer refused the asker's right, SQLSTATE `42501`, or a word, `22023`: a bug in a write path, logged by its SQLSTATE and never retried |
 
@@ -622,6 +630,7 @@ A place's own refusals travel in its result, `why` in Appendix B: `changed`, `re
 | --- | --- | --- |
 | `search index built` | campaign ID, version, pages, passages, cards, ms | The background build finishes a campaign |
 | `search build waiting` | campaign ID, sources waiting | A build left sources no current member reads, at most once a campaign a start |
+| `disk low` | free bytes, the stop's bytes | A reading of milestone 3's free-disk stop first finds the disk under it, then once an hour while it stays there, so the operator learns that page writes, the build and large narrowings wait (section 7) |
 | `mentions linked` | campaign ID, target page ID, source page IDs, count | A **Link** or **Link all** stored |
 | `mentions unlinked` | campaign ID, target page ID, count | An **Undo** stored |
 
@@ -636,48 +645,54 @@ The whole of the milestone's SQL, as the lane ran it on Postgres 17.11 over mile
 alter table campaigns add column if not exists search_no bigint generated always as identity unique;  -- the campaign's short name in keys
 alter table users add column if not exists search_no bigint generated always as identity unique;      -- an account's, for its own items
 
--- Each set of named readers some entry had, so one key names the set (D-261222-410). The purge deletes a set no entry names.
+-- Each set of named readers some entry had, so one key names the set (D-261222-410). The purge deletes a set no entry
+-- names. Its unique key is a digest of the list, since a B-tree entry holds no list past about 165 readers.
 create table if not exists search_groups (
   campaign_id uuid not null references campaigns on delete cascade,
   no bigint generated always as identity,
   readers uuid[] not null,                               -- sorted and distinct
-  primary key (campaign_id, no), unique (campaign_id, readers));
+  readers_key bytea not null check (length(readers_key) = 32),  -- SHA-256 of the sorted list, from hoard_search_readers_key()
+  primary key (campaign_id, no), unique (campaign_id, readers_key));
 create index if not exists search_groups_readers on search_groups using gin (readers);
 
 -- One row for each source: a page (its cards, body and cover), a secret, a true value (its card and cover), a note, a log
--- entry and a pin, made with the source by trigger. It holds the source's current tags, which every read definer
+-- entry, a pin and a path, made with the source by trigger, or by a write definer that finds none. It holds the source's current tags, which every read definer
 -- tests before it keeps an entry, so an entry's own tags are only lookup keys and may lag (D-261222-449).
 create table if not exists search_sources (
   id bigint generated always as identity primary key,
   campaign_id uuid not null references campaigns on delete cascade,
   page_id uuid,                                          -- null for a note, as in search_passages
   part text not null,
-  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid,
-  tags text[] not null default '{}',                     -- who reaches it now, set by its trigger alone (section 5.4)
+  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid, path_id uuid,
+  tags text[] not null default '{}',                     -- who reaches it now, set by the schema alone (section 5.4)
   version int not null default 0,                        -- the index version the build last wrote it at
   queued_at timestamptz,                                 -- some entry lags its tags, or a change the schema made emptied keys
   failed boolean not null default false,                 -- its last rebuild failed, so it waits behind the others
   waiting boolean not null default false,                -- no current member reads it, so it waits for one who does
   constraint search_sources_part check (case part
-    when 'page' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
-    when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id) = 0
-    when 'value' then page_id is not null and value_id is not null and num_nonnulls(secret_id, note_id, entry_id, pin_id) = 0
-    when 'note' then page_id is null and note_id is not null and num_nonnulls(secret_id, value_id, entry_id, pin_id) = 0
-    when 'log' then page_id is not null and entry_id is not null and num_nonnulls(secret_id, value_id, note_id, pin_id) = 0
-    when 'pin' then page_id is not null and pin_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id) = 0
+    when 'page' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'value' then page_id is not null and value_id is not null and num_nonnulls(secret_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'note' then page_id is null and note_id is not null and num_nonnulls(secret_id, value_id, entry_id, pin_id, path_id) = 0
+    when 'log' then page_id is not null and entry_id is not null and num_nonnulls(secret_id, value_id, note_id, pin_id, path_id) = 0
+    when 'pin' then page_id is not null and pin_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, path_id) = 0
+    when 'path' then page_id is not null and path_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
     else false end),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   foreign key (page_id, secret_id) references page_secrets (page_id, id) on delete cascade,
   foreign key (page_id, value_id) references page_true_values (page_id, id) on delete cascade,
   foreign key (note_id) references page_notes on delete cascade,
   foreign key (page_id, entry_id) references session_log (page_id, id) on delete cascade,
-  foreign key (pin_id) references map_pins on delete cascade);
+  foreign key (pin_id) references map_pins on delete cascade,
+  foreign key (path_id) references map_paths on delete cascade);
+-- A key that only one part sets is indexed where it is set, so the foreign key's own delete uses the index.
 create unique index if not exists search_sources_of_page on search_sources (page_id) where part = 'page';
 create unique index if not exists search_sources_of_secret on search_sources (secret_id) where part = 'secret';
 create unique index if not exists search_sources_of_value on search_sources (value_id) where part = 'value';
-create unique index if not exists search_sources_of_note on search_sources (note_id) where part = 'note';
+create unique index if not exists search_sources_of_note on search_sources (note_id) where note_id is not null;
 create unique index if not exists search_sources_of_entry on search_sources (entry_id) where part = 'log';
-create unique index if not exists search_sources_of_pin on search_sources (pin_id) where part = 'pin';
+create unique index if not exists search_sources_of_pin on search_sources (pin_id) where pin_id is not null;
+create unique index if not exists search_sources_of_path on search_sources (path_id) where path_id is not null;
 create index if not exists search_sources_page on search_sources (page_id);
 -- The build's queue: queued sources first, then those behind the index's version, a failed one last, none waiting.
 create index if not exists search_sources_queued on search_sources (campaign_id, failed, queued_at) where queued_at is not null and not waiting;
@@ -712,7 +727,7 @@ create table if not exists search_passages (
   page_id uuid,                                          -- null for a note's, whose page page_notes holds
   source_id bigint not null references search_sources on delete cascade,
   part text not null,
-  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid,  -- its source, one for each part that has one
+  secret_id uuid, value_id uuid, note_id uuid, entry_id uuid, pin_id uuid, path_id uuid,  -- its source, one for each part that has one
   block int not null check (block >= 0),                 -- its index in its document, moved in place as blocks move
   piece smallint not null default 0 check (piece >= 0),  -- 0, or the piece of a block past 1,000 code points
   kind text not null check (kind in ('heading', 'text', 'description')),
@@ -725,13 +740,14 @@ create table if not exists search_passages (
   lexemes text[] not null,
   tags text[] not null default '{}',                     -- lookup keys: its source's tags, copied by trigger
   constraint search_passages_part check (case part
-    when 'body' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
-    when 'cover' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
-    when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id) = 0
-    when 'true_cover' then page_id is not null and value_id is not null and num_nonnulls(secret_id, note_id, entry_id, pin_id) = 0
-    when 'note' then page_id is null and note_id is not null and num_nonnulls(secret_id, value_id, entry_id, pin_id) = 0
-    when 'log' then page_id is not null and entry_id is not null and num_nonnulls(secret_id, value_id, note_id, pin_id) = 0
-    when 'pin' then page_id is not null and pin_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id) = 0
+    when 'body' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'cover' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'true_cover' then page_id is not null and value_id is not null and num_nonnulls(secret_id, note_id, entry_id, pin_id, path_id) = 0
+    when 'note' then page_id is null and note_id is not null and num_nonnulls(secret_id, value_id, entry_id, pin_id, path_id) = 0
+    when 'log' then page_id is not null and entry_id is not null and num_nonnulls(secret_id, value_id, note_id, pin_id, path_id) = 0
+    when 'pin' then page_id is not null and pin_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, path_id) = 0
+    when 'path' then page_id is not null and path_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id) = 0
     else false end),
   constraint search_passages_key unique (source_id, part, digest, dup)) with (fillfactor = 80);
 
@@ -789,9 +805,10 @@ create or replace function hoard_search_page_reach(c uuid, page uuid) returns ho
                      from public.pages p where p.campaign_id = c and p.id = page),
                   row('none', '{}')::public.hoard_search_reach) $$;
 
--- An item's own audience as a set of readers. Only me and `linked` are their callers' to read.
-create or replace function hoard_search_audience(audience text, readers uuid[]) returns hoard_search_reach language sql immutable
-  set search_path = pg_catalog, public, pg_temp as $$
+-- An item's own audience as a set of readers. Only me and `linked` are their callers' to read. This and the next two
+-- are no definers and set no search_path, so a call costs little, and they run under the search_path of the definers
+-- that call them. A retag calls them once for each distinct page, audience and reader list, not once a source.
+create or replace function hoard_search_audience(audience text, readers uuid[]) returns hoard_search_reach language sql immutable as $$
   select case audience when 'party' then row('party', null)::public.hoard_search_reach
                        when 'dms' then row('dms', '{}'::uuid[])::public.hoard_search_reach
                        when 'chosen' then row('dms', readers)::public.hoard_search_reach
@@ -799,7 +816,7 @@ create or replace function hoard_search_audience(audience text, readers uuid[]) 
 
 -- Those who read both: a page's readers narrowed by an item's, or a pin's map's by its target's.
 create or replace function hoard_search_meet(a hoard_search_reach, b hoard_search_reach) returns hoard_search_reach
-  language sql immutable set search_path = pg_catalog, public, pg_temp as $$
+  language sql immutable as $$
   select case
     when a.kind = 'none' or b.kind = 'none' then row('none', '{}'::uuid[])::public.hoard_search_reach
     when a.kind = 'party' then b
@@ -810,20 +827,29 @@ create or replace function hoard_search_meet(a hoard_search_reach, b hoard_searc
     when b.kind = 'owner' and a.kind = 'dms' and b.named[1] = any(a.named) then b
     else row('none', '{}'::uuid[])::public.hoard_search_reach end $$;
 
+-- A list of readers' key: SHA-256 of its IDs sorted, each once.
+create or replace function hoard_search_readers_key(named uuid[]) returns bytea language sql immutable as $$
+  select sha256(coalesce((select string_agg(uuid_send(x), ''::bytea order by x) from (select distinct y as x from unnest(named) y
+                                                                                       where y is not null) d), ''::bytea)) $$;
+
 -- One group a set of named readers, made the first time a set needs one. The purge, which deletes a set no entry
 -- names, takes the campaign's lock alone, so a group is never deleted while an entry is being tagged with it.
 create or replace function hoard_search_group(c uuid, named uuid[]) returns bigint language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   sorted uuid[] := array(select distinct x from unnest(named) x where x is not null order by x);
+  k bytea := public.hoard_search_readers_key(named);
   got bigint;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search groups are not made in a preview' using errcode = 'insufficient_privilege';
+  end if;
   perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(c));
-  select g.no into got from public.search_groups g where g.campaign_id = c and g.readers = sorted;
+  select g.no into got from public.search_groups g where g.campaign_id = c and g.readers_key = k;
   if got is null then
-    insert into public.search_groups (campaign_id, readers) values (c, sorted) on conflict (campaign_id, readers) do nothing;
-    select g.no into got from public.search_groups g where g.campaign_id = c and g.readers = sorted;
-    update public.search_builds set groups_changed_at = now() where campaign_id = c;
+    insert into public.search_groups (campaign_id, readers, readers_key) values (c, sorted, k) on conflict (campaign_id, readers_key) do nothing;
+    select g.no into got from public.search_groups g where g.campaign_id = c and g.readers_key = k;
+    update public.search_builds set groups_changed_at = now() where campaign_id = c and groups_changed_at is distinct from now();
   end if;
   return got;
 end $$;
@@ -835,6 +861,9 @@ declare
   n text := (select x.search_no::text from public.campaigns x where x.id = c);
   t text[];
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search tags are not worked out in a preview' using errcode = 'insufficient_privilege';
+  end if;
   t := case r.kind
          when 'party' then array[n || '.p']
          when 'dms' then array[n || '.d']
@@ -857,6 +886,9 @@ declare
   pr public.hoard_search_reach;
   r public.hoard_search_reach;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search tags are not worked out in a preview' using errcode = 'insufficient_privilege';
+  end if;
   select x.campaign_id, x.page_id, x.author_id, x.audience, x.readers, x.trashed_at into n from public.page_notes x where x.id = note;
   if not found then return null; end if;
   if n.trashed_at is not null then return '{}'; end if;
@@ -883,6 +915,9 @@ declare
   owner_reads boolean;
   t text[];
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search tags are not worked out in a preview' using errcode = 'insufficient_privilege';
+  end if;
   select x.campaign_id, x.page_id, x.owner_id, x.audience, x.readers, x.target_id, x.had_target into m from public.map_pins x where x.id = pin;
   if not found then return null; end if;
   mr := public.hoard_search_page_reach(m.campaign_id, m.page_id);
@@ -952,6 +987,9 @@ create or replace function hoard_search_source_tags(src public.search_sources) r
 declare
   c uuid := src.campaign_id;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search tags are not worked out in a preview' using errcode = 'insufficient_privilege';
+  end if;
   return case src.part
     when 'page' then case when exists (select 1 from public.pages p where p.id = src.page_id)
                           then public.hoard_search_tags_for(c, public.hoard_search_page_reach(c, src.page_id)) end
@@ -964,8 +1002,99 @@ begin
     when 'log' then (select public.hoard_search_tags_for(c, public.hoard_search_meet(
                               public.hoard_search_page_reach(c, src.page_id), public.hoard_search_audience(x.audience, x.readers)))
                        from public.session_log x where x.page_id = src.page_id and x.id = src.entry_id)
+    when 'path' then (select public.hoard_search_tags_for(c, public.hoard_search_meet(
+                               public.hoard_search_page_reach(c, src.page_id), public.hoard_search_audience(x.audience, x.readers)))
+                        from public.map_paths x where x.id = src.path_id)
     when 'note' then public.hoard_search_note_tags(src.note_id)
     when 'pin' then public.hoard_search_pin_tags(src.pin_id) end;
+end $$;
+
+-- Who reaches each of these sources: each distinct page's reach worked out once, then each source's own audience met
+-- with it in the same statement. A note and a pin come back with none, since their own rules give their tags.
+create or replace function hoard_search_reaches(ids bigint[])
+  returns table (id bigint, c uuid, part text, page_id uuid, note_id uuid, pin_id uuid, aud text, rd uuid[])
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select s.id, s.campaign_id, s.part, s.page_id, s.note_id, s.pin_id,
+         case when s.part = 'page' then 'page' else coalesce(x.audience, v.audience, e.audience, a.audience, '') end,
+         coalesce(x.readers, v.readers, e.readers, a.readers, '{}')
+    from unnest(ids) i(id)
+    join public.search_sources s on s.id = i.id
+    left join public.page_secrets x on s.part = 'secret' and x.page_id = s.page_id and x.id = s.secret_id
+    left join public.page_true_values v on s.part = 'value' and v.page_id = s.page_id and v.id = s.value_id
+    left join public.session_log e on s.part = 'log' and e.page_id = s.page_id and e.id = s.entry_id
+    left join public.map_paths a on s.part = 'path' and a.page_id = s.page_id and a.id = s.path_id $$;
+
+-- The current tags of these sources, set in one statement. Each distinct page's reach is worked out once, each distinct
+-- page, audience and reader list met once, each new list of named readers given its group in one insert, and a note
+-- and a pin take their own rules. Temporary tables carry the steps, analyzed, so every join is planned by its real size.
+-- A source whose tags change stops waiting, since it may have a reader now, and is queued in the same update. Its
+-- entries follow through hoard_search_source_retagged(), which takes a source it retags in place out of the queue
+-- again, so a large narrowing writes each source row once.
+create or replace function hoard_search_set_tags(ids bigint[]) returns void language plpgsql volatile security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  camps uuid[];
+  c uuid;
+  made bigint;
+begin
+  if not public.hoard_no_preview() then
+    raise exception 'search tags are not set in a preview' using errcode = 'insufficient_privilege';
+  end if;
+  if coalesce(cardinality(ids), 0) = 0 then return; end if;
+  camps := array(select distinct s.campaign_id from unnest(ids) i(id) join public.search_sources s on s.id = i.id order by 1);
+  foreach c in array camps loop
+    perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(c));
+  end loop;
+  create temp table if not exists pg_temp.hoard_search_reached (id bigint primary key, c uuid, part text, page_id uuid,
+                                                                note_id uuid, pin_id uuid, aud text, rd uuid[]) on commit drop;
+  create temp table if not exists pg_temp.hoard_search_paged (c uuid, page_id uuid, r public.hoard_search_reach,
+                                                              primary key (c, page_id)) on commit drop;
+  create temp table if not exists pg_temp.hoard_search_met (c uuid, page_id uuid, aud text, rd uuid[], kind text,
+                                                            named uuid[], key bytea) on commit drop;
+  truncate pg_temp.hoard_search_reached, pg_temp.hoard_search_paged, pg_temp.hoard_search_met;
+  insert into pg_temp.hoard_search_reached select * from public.hoard_search_reaches(ids);
+  analyze pg_temp.hoard_search_reached;
+  insert into pg_temp.hoard_search_paged
+  select d.c, d.page_id, public.hoard_search_page_reach(d.c, d.page_id)
+    from (select distinct r.c, r.page_id from pg_temp.hoard_search_reached r where r.part not in ('note', 'pin')) d;
+  analyze pg_temp.hoard_search_paged;
+  insert into pg_temp.hoard_search_met (c, page_id, aud, rd, kind, named)
+  select m.c, m.page_id, m.aud, m.rd, (m.r).kind, coalesce((m.r).named, '{}')
+    from (select d.c, d.page_id, d.aud, d.rd,
+                 case when d.aud = 'page' then g.r
+                      when d.aud = '' then row('none', '{}'::uuid[])::public.hoard_search_reach
+                      else public.hoard_search_meet(g.r, public.hoard_search_audience(d.aud, d.rd)) end as r
+            from (select distinct r.c, r.page_id, r.aud, r.rd from pg_temp.hoard_search_reached r where r.part not in ('note', 'pin')) d
+            join pg_temp.hoard_search_paged g on g.c = d.c and g.page_id = d.page_id) m;
+  update pg_temp.hoard_search_met m set key = public.hoard_search_readers_key(m.named) where m.kind = 'dms' and cardinality(m.named) > 0;
+  analyze pg_temp.hoard_search_met;
+  insert into public.search_groups (campaign_id, readers, readers_key)
+  select distinct on (m.c, m.key) m.c, array(select distinct x from unnest(m.named) x order by x), m.key
+    from pg_temp.hoard_search_met m where m.key is not null
+  on conflict (campaign_id, readers_key) do nothing;
+  get diagnostics made = row_count;
+  if made > 0 then
+    update public.search_builds b set groups_changed_at = now()
+     where b.campaign_id = any(camps) and b.groups_changed_at is distinct from now();
+  end if;
+  with t as (
+    select r.id, case m.kind
+             when 'party' then array[k.n || '.p']
+             when 'dms' then array[k.n || '.d'] || case when g.no is null then '{}'::text[] else array[k.n || '.g' || g.no] end
+             when 'owner' then array[k.n || '.o' || (select u.search_no from public.users u where u.id = m.named[1])]
+             else '{}'::text[] end as tags
+      from pg_temp.hoard_search_reached r
+      join pg_temp.hoard_search_met m on m.c = r.c and m.page_id = r.page_id and m.aud = r.aud and m.rd = r.rd
+      join (select z.id, z.search_no::text as n from public.campaigns z where z.id = any(camps)) k on k.id = r.c
+      left join public.search_groups g on g.campaign_id = r.c and g.readers_key = m.key
+     where r.part not in ('note', 'pin')
+    union all
+    select r.id, coalesce(public.hoard_search_note_tags(r.note_id), '{}') from pg_temp.hoard_search_reached r where r.part = 'note'
+    union all
+    select r.id, coalesce(public.hoard_search_pin_tags(r.pin_id), '{}') from pg_temp.hoard_search_reached r where r.part = 'pin')
+  update public.search_sources s set tags = t.tags, waiting = false, queued_at = coalesce(s.queued_at, now())
+    from t where s.id = t.id and s.tags is distinct from t.tags;
+  truncate pg_temp.hoard_search_reached, pg_temp.hoard_search_paged, pg_temp.hoard_search_met;
 end $$;
 
 -- A member's own tags, as hoard_search_tags() gives them to that member with no preview: whom the build reads a source
@@ -984,41 +1113,46 @@ create or replace function hoard_search_member_tags(c uuid, account uuid) return
 ```sql
 -- Appendix F, part 3: source rows and their tags, the two write definers, keeping cards true, and the queue.
 
--- A source's row comes with the source, and its tags come from the source alone, whatever any writer sent. A change of
--- them wakes the row, since a source no member read may now have a reader (section 5.10).
+-- A source's row comes with the source, its tags from the source alone, whatever the insert sent. Later its tags change
+-- only through hoard_search_set_tags(), which the retag triggers call, and nothing changes its key columns.
 create or replace function hoard_search_source_set() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid is distinct from 'public.search_sources'::regclass then
     raise exception 'hoard_search_source_set() runs only on search_sources' using errcode = 'insufficient_privilege';
   end if;
+  if tg_op = 'UPDATE' then
+    raise exception 'a search source''s key is fixed' using errcode = 'insufficient_privilege';
+  end if;
   new.tags := public.hoard_search_source_tags(new);
   if new.tags is null then
     raise exception 'search source gone' using errcode = 'foreign_key_violation';
   end if;
-  if tg_op = 'UPDATE' and old.tags is distinct from new.tags then
-    new.waiting := false;
-  end if;
   return new;
 end $$;
-create or replace trigger search_sources_set before insert or update of tags, part, page_id, secret_id, value_id, note_id, entry_id, pin_id
+drop trigger if exists search_sources_set on search_sources;
+create trigger search_sources_set before insert or update of part, page_id, secret_id, value_id, note_id, entry_id, pin_id, path_id
   on search_sources for each row execute function hoard_search_source_set();
 
+-- Each source's row, made as the source is. A write definer an earlier trigger of the same insert calls may have made
+-- it first, as a true value's card does, so the row is kept when it exists.
 create or replace function hoard_search_source_made() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid = 'public.pages'::regclass then
-    insert into public.search_sources (campaign_id, page_id, part) values (new.campaign_id, new.id, 'page');
+    insert into public.search_sources (campaign_id, page_id, part) values (new.campaign_id, new.id, 'page') on conflict do nothing;
   elsif tg_relid = 'public.page_secrets'::regclass then
-    insert into public.search_sources (campaign_id, page_id, part, secret_id) values (new.campaign_id, new.page_id, 'secret', new.id);
+    insert into public.search_sources (campaign_id, page_id, part, secret_id) values (new.campaign_id, new.page_id, 'secret', new.id) on conflict do nothing;
   elsif tg_relid = 'public.page_true_values'::regclass then
-    insert into public.search_sources (campaign_id, page_id, part, value_id) values (new.campaign_id, new.page_id, 'value', new.id);
+    insert into public.search_sources (campaign_id, page_id, part, value_id) values (new.campaign_id, new.page_id, 'value', new.id) on conflict do nothing;
   elsif tg_relid = 'public.page_notes'::regclass then
-    insert into public.search_sources (campaign_id, part, note_id) values (new.campaign_id, 'note', new.id);
+    insert into public.search_sources (campaign_id, part, note_id) values (new.campaign_id, 'note', new.id) on conflict do nothing;
   elsif tg_relid = 'public.session_log'::regclass then
-    insert into public.search_sources (campaign_id, page_id, part, entry_id) values (new.campaign_id, new.page_id, 'log', new.id);
+    insert into public.search_sources (campaign_id, page_id, part, entry_id) values (new.campaign_id, new.page_id, 'log', new.id) on conflict do nothing;
   elsif tg_relid = 'public.map_pins'::regclass then
-    insert into public.search_sources (campaign_id, page_id, part, pin_id) values (new.campaign_id, new.page_id, 'pin', new.id);
+    insert into public.search_sources (campaign_id, page_id, part, pin_id) values (new.campaign_id, new.page_id, 'pin', new.id) on conflict do nothing;
+  elsif tg_relid = 'public.map_paths'::regclass then
+    insert into public.search_sources (campaign_id, page_id, part, path_id) values (new.campaign_id, new.page_id, 'path', new.id) on conflict do nothing;
   else
     raise exception 'hoard_search_source_made() runs only on the index''s sources' using errcode = 'insufficient_privilege';
   end if;
@@ -1030,8 +1164,39 @@ create or replace trigger true_values_search_source after insert on page_true_va
 create or replace trigger notes_search_source after insert on page_notes for each row execute function hoard_search_source_made();
 create or replace trigger log_search_source after insert on session_log for each row execute function hoard_search_source_made();
 create or replace trigger pins_search_source after insert on map_pins for each row execute function hoard_search_source_made();
+create or replace trigger paths_search_source after insert on map_paths for each row execute function hoard_search_source_made();
 
--- An entry's tags are its source's, copied when it is written and when it is retagged. A stale card has none.
+-- A source's row for a write definer: found, or made when the source came before the schema did, as after an upgrade
+-- the build has not reached, so no save waits for the build. A source that does not exist fails its foreign key.
+create or replace function hoard_search_source_id(c uuid, page uuid, part text, item uuid) returns bigint
+  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  src bigint;
+begin
+  if c is null or not public.hoard_no_preview() then
+    raise exception 'search source refused' using errcode = 'insufficient_privilege';
+  end if;
+  for i in 1 .. 2 loop
+    src := case part
+      when 'page' then (select s.id from public.search_sources s where s.part = 'page' and s.page_id = page)
+      when 'secret' then (select s.id from public.search_sources s where s.part = 'secret' and s.secret_id = item and s.page_id = page)
+      when 'value' then (select s.id from public.search_sources s where s.part = 'value' and s.value_id = item and s.page_id = page)
+      when 'note' then (select s.id from public.search_sources s where s.note_id = item)
+      when 'log' then (select s.id from public.search_sources s where s.part = 'log' and s.entry_id = item and s.page_id = page)
+      when 'pin' then (select s.id from public.search_sources s where s.pin_id = item and s.page_id = page)
+      when 'path' then (select s.id from public.search_sources s where s.path_id = item and s.page_id = page) end;
+    exit when src is not null or i = 2;
+    insert into public.search_sources (campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id, path_id)
+    values (c, case when part = 'note' then null else page end, part,
+            case when part = 'secret' then item end, case when part = 'value' then item end, case when part = 'note' then item end,
+            case when part = 'log' then item end, case when part = 'pin' then item end, case when part = 'path' then item end)
+    on conflict do nothing;
+  end loop;
+  return src;
+end $$;
+
+-- An entry's tags are its source's, copied when it is written, when its words are written again and when it is
+-- retagged, so new words never land under a lagging key. A stale card has none.
 create or replace function hoard_search_entry_tags() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -1051,11 +1216,11 @@ begin
   end if;
   return new;
 end $$;
-create or replace trigger search_passages_tags before insert or update of tags, source_id on search_passages
+create or replace trigger search_passages_tags before insert or update of tags, source_id, lexemes on search_passages
   for each row execute function hoard_search_entry_tags();
-create or replace trigger search_cards_tags before insert or update of tags, stale, source_id on search_cards
+create or replace trigger search_cards_tags before insert or update of tags, stale, source_id, lexemes on search_cards
   for each row execute function hoard_search_entry_tags();
-create or replace trigger search_labels_tags before insert or update of tags, passage_id on search_labels
+create or replace trigger search_labels_tags before insert or update of tags, passage_id, lexemes on search_labels
   for each row execute function hoard_search_entry_tags();
 
 -- The entries of one source take its tags again, in place: no entry is written again, so each keeps its time.
@@ -1065,6 +1230,9 @@ declare
   n bigint;
   m bigint;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search entries are not retagged in a preview' using errcode = 'insufficient_privilege';
+  end if;
   update public.search_passages set tags = '{}' where source_id = src;
   get diagnostics n = row_count;
   update public.search_cards set tags = '{}' where source_id = src;
@@ -1075,95 +1243,203 @@ begin
   return n + m;
 end $$;
 
--- A change of a source's tags retags its entries in the change's own transaction while the transaction has retagged
--- fewer than 1,000 entries and the disk is above its stop. Past that, its entries keep their old tags as lookup keys
--- and the source is queued, and the build retags them. A lagging entry is found only by its old readers, and every
--- definer keeps it only when its source's current tags reach the viewer, so who loses access loses it at once, who
--- keeps access keeps it, and only a new reader waits for the build (D-261222-449). hoard.disk_full is 'off' only
--- while the free-disk stop's last reading found room, so a transaction that never set it retags nothing in place.
+-- The one lock for a large narrowing while the disk is low, the same for every campaign on the server.
+create or replace function hoard_search_narrowing_lock() returns bigint language sql immutable
+  set search_path = pg_catalog, public, pg_temp as $$
+  select ('x' || encode(substr(sha256(convert_to('raccoon-hoard search narrowing', 'UTF8')), 1, 8), 'hex'))::bit(64)::bigint $$;
+
+-- After each statement that changes source rows' tags, their entries follow: in place, in the change's own transaction,
+-- while the transaction has retagged at most 1,000 entries and the disk is above its stop, the rest keeping their old
+-- tags as lookup keys while their sources stay in the build's queue, with one notice a campaign. A
+-- lagging entry is found only by its old readers, and every definer keeps it only when its source's current tags reach
+-- the viewer, so who loses access loses it at once, who keeps access keeps it, and only a new reader waits for the
+-- build (D-261222-449). hoard.disk_full is 'off' only while the free-disk stop's last reading found room, so a
+-- transaction that never set it retags nothing in place. Under the stop, a change of more than 1,000 sources takes
+-- one lock for the whole server, so such narrowings write into the disk's reserve one at a time (D-261222-448).
 create or replace function hoard_search_source_retagged() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   done bigint := coalesce(nullif(regexp_replace(current_setting('hoard.search_retagged', true), '[^0-9]', '', 'g'), ''), '0')::bigint;
-  owed bigint;
+  room boolean := coalesce(current_setting('hoard.disk_full', true), '') = 'off';
+  changed bigint[];
+  camps uuid[];
+  kept bigint[] := '{}';
+  used bigint;
 begin
   if tg_relid is distinct from 'public.search_sources'::regclass then
     raise exception 'hoard_search_source_retagged() runs only on search_sources' using errcode = 'insufficient_privilege';
   end if;
-  owed := (select count(*) from public.search_passages s where s.source_id = new.id)
-          + (select count(*) from public.search_cards s where s.source_id = new.id)
-          + (select count(*) from public.search_labels s where s.source_id = new.id);
-  if coalesce(current_setting('hoard.disk_full', true), '') = 'off' and done + owed <= 1000 then
-    perform public.hoard_search_retag_entries(new.id);
-    perform set_config('hoard.search_retagged', (done + owed)::text, true);
-  elsif owed > 0 then
-    update public.search_sources set queued_at = now() where id = new.id;
-    perform pg_notify('hoard_search_queue', new.campaign_id::text);
+  changed := array(select n.id from n join o on o.id = n.id where o.tags is distinct from n.tags order by n.id);
+  if cardinality(changed) = 0 then
+    return null;
   end if;
-  update public.search_builds set groups_changed_at = now()
-   where campaign_id = new.campaign_id and groups_changed_at is distinct from now();
+  camps := array(select distinct n.campaign_id from n join o on o.id = n.id where o.tags is distinct from n.tags);
+  if not room and cardinality(changed) > 1000 then
+    perform pg_advisory_xact_lock(public.hoard_search_narrowing_lock());
+  end if;
+  if room and done < 1000 then
+    -- The sources whose entries fit in the transaction's budget, in order, and every source with none, counted over
+    -- the first 2,000 changed alone, so a large narrowing reads no more than the budget can use.
+    with c as (select x.id from unnest(changed) x(id) order by x.id limit 2000),
+    owed as (
+      select c.id, (select count(*) from public.search_passages x where x.source_id = c.id)
+                   + (select count(*) from public.search_cards x where x.source_id = c.id)
+                   + (select count(*) from public.search_labels x where x.source_id = c.id) as k
+        from c),
+    run as (select owed.id, owed.k, sum(owed.k) over (order by owed.id) as r from owed)
+    select array_agg(run.id order by run.id) filter (where done + run.r <= 1000 or run.k = 0),
+           coalesce(max(run.r) filter (where done + run.r <= 1000), 0)
+      into kept, used from run;
+    kept := coalesce(kept, '{}');
+    if used > 0 then
+      update public.search_passages set tags = '{}' where source_id = any(kept);
+      update public.search_cards set tags = '{}' where source_id = any(kept);
+      update public.search_labels set tags = '{}' where source_id = any(kept);
+      perform set_config('hoard.search_retagged', (done + used)::text, true);
+    end if;
+    -- hoard_search_set_tags() queued every source whose tags it changed, in the same update. A source retagged in place
+    -- leaves the queue again unless it was queued before this change.
+    update public.search_sources s set queued_at = null
+      from o where o.id = s.id and s.id = any(kept) and o.queued_at is null and s.queued_at is not null;
+  end if;
+  -- A source whose tags changed by another path than hoard_search_set_tags() is queued here.
+  update public.search_sources s set queued_at = now()
+    from (select n.id from n join o on o.id = n.id where o.tags is distinct from n.tags and n.queued_at is null
+                                                     and not n.id = any(kept)) q
+   where s.id = q.id;
+  if not room or cardinality(kept) < cardinality(changed) then
+    perform pg_notify('hoard_search_queue', x::text) from unnest(camps) x;
+  end if;
+  update public.search_builds b set groups_changed_at = now()
+   where b.campaign_id = any(camps) and b.groups_changed_at is distinct from now();
   return null;
 end $$;
-create or replace trigger search_sources_retagged after update of tags on search_sources for each row
-  when (old.tags is distinct from new.tags) execute function hoard_search_source_retagged();
+drop trigger if exists search_sources_retagged on search_sources;
+create trigger search_sources_retagged after update on search_sources referencing old table as o new table as n
+  for each statement execute function hoard_search_source_retagged();
 
--- An audience change sets the tags of every source it decides, in its own transaction: a page's own, its secrets',
--- true values', log entries' and pins', its notes' but those only their author reads, and the pins that target it. A
--- widening from Only me first deletes the item's label rows, since milestone 6 relabels its mentions then, and queues
--- the item so the build adds the new ones.
+-- An audience change sets the tags of every source it decides, once a statement, in its own transaction: a page's own,
+-- its secrets', true values', log entries', pins' and paths', its notes' but those only their author reads, and the pins
+-- that target it. The statement's changed rows come from its transition tables, so a narrowing of thousands of sources
+-- works their tags out together in hoard_search_set_tags(). A widening from Only me first deletes the label rows of the
+-- item's own source alone, since milestone 6 relabels only the item's own mentions then, and queues that source so the
+-- build adds the new ones.
 create or replace function hoard_search_retag() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
+declare
+  ids bigint[];
+  widened bigint[] := '{}';
 begin
   if tg_relid = 'public.pages'::regclass then
-    if old.audience = 'author' and new.audience <> 'author' then
-      delete from public.search_labels l using public.search_passages s where l.passage_id = s.id and s.page_id = new.id;
-      update public.search_sources set queued_at = now() where part = 'page' and page_id = new.id;
-    end if;
-    update public.search_sources set tags = '{}' where page_id = new.id;
-    update public.search_sources set tags = '{}'
-     where part = 'note' and note_id in (select n.id from public.page_notes n where n.page_id = new.id and n.audience <> 'author');
-    update public.search_sources set tags = '{}'
-     where part = 'pin' and pin_id in (select m.id from public.map_pins m where m.target_id = new.id and m.page_id <> new.id);
+    widened := array(select s.id from n join o on o.id = n.id join public.search_sources s on s.part = 'page' and s.page_id = n.id
+                      where o.audience = 'author' and n.audience <> 'author');
+    ids := array(
+      with ch as (select n.id from n join o on o.id = n.id
+                   where (o.audience, o.readers, o.owner_id, o.trashed_at) is distinct from (n.audience, n.readers, n.owner_id, n.trashed_at))
+      select s.id from ch join public.search_sources s on s.page_id = ch.id
+      union
+      select s.id from ch join public.page_notes x on x.page_id = ch.id and x.audience <> 'author'
+                         join public.search_sources s on s.note_id = x.id
+      union
+      select s.id from ch join public.map_pins m on m.target_id = ch.id and m.page_id <> ch.id
+                         join public.search_sources s on s.pin_id = m.id);
   elsif tg_relid = 'public.page_notes'::regclass then
-    if old.audience = 'author' and new.audience <> 'author' then
-      delete from public.search_labels l using public.search_passages s where l.passage_id = s.id and s.note_id = new.id;
-      update public.search_sources set queued_at = now() where part = 'note' and note_id = new.id;
-    end if;
-    update public.search_sources set tags = '{}' where part = 'note' and note_id = new.id;
+    widened := array(select s.id from n join o on o.id = n.id join public.search_sources s on s.note_id = n.id
+                      where o.audience = 'author' and n.audience <> 'author');
+    ids := array(select s.id from n join o on o.id = n.id join public.search_sources s on s.note_id = n.id
+                  where (o.audience, o.readers, o.author_id, o.trashed_at, o.page_id)
+                        is distinct from (n.audience, n.readers, n.author_id, n.trashed_at, n.page_id));
   elsif tg_relid = 'public.page_secrets'::regclass then
-    update public.search_sources set tags = '{}' where part = 'secret' and secret_id = new.id;
+    ids := array(select s.id from n join o on o.page_id = n.page_id and o.id = n.id
+                   join public.search_sources s on s.part = 'secret' and s.secret_id = n.id and s.page_id = n.page_id
+                  where (o.audience, o.readers) is distinct from (n.audience, n.readers));
   elsif tg_relid = 'public.page_true_values'::regclass then
-    update public.search_sources set tags = '{}' where part = 'value' and value_id = new.id;
+    ids := array(select s.id from n join o on o.page_id = n.page_id and o.id = n.id
+                   join public.search_sources s on s.part = 'value' and s.value_id = n.id and s.page_id = n.page_id
+                  where (o.audience, o.readers) is distinct from (n.audience, n.readers));
   elsif tg_relid = 'public.session_log'::regclass then
-    update public.search_sources set tags = '{}' where part = 'log' and entry_id = new.id;
+    ids := array(select s.id from n join o on o.page_id = n.page_id and o.id = n.id
+                   join public.search_sources s on s.part = 'log' and s.entry_id = n.id and s.page_id = n.page_id
+                  where (o.audience, o.readers) is distinct from (n.audience, n.readers));
   elsif tg_relid = 'public.map_pins'::regclass then
-    update public.search_sources set tags = '{}' where part = 'pin' and pin_id = new.id;
+    ids := array(select s.id from n join o on o.id = n.id join public.search_sources s on s.pin_id = n.id
+                  where (o.owner_id, o.audience, o.readers, o.target_id, o.had_target, o.page_id)
+                        is distinct from (n.owner_id, n.audience, n.readers, n.target_id, n.had_target, n.page_id));
+  elsif tg_relid = 'public.map_paths'::regclass then
+    ids := array(select s.id from n join o on o.id = n.id join public.search_sources s on s.path_id = n.id
+                  where (o.audience, o.readers) is distinct from (n.audience, n.readers));
   else
     raise exception 'hoard_search_retag() runs only on the index''s sources' using errcode = 'insufficient_privilege';
   end if;
+  if cardinality(widened) > 0 then
+    delete from public.search_labels l where l.source_id = any(widened);
+    update public.search_sources set queued_at = now(), waiting = false where id = any(widened);
+    perform pg_notify('hoard_search_queue', d.campaign_id::text)
+       from (select distinct s.campaign_id from public.search_sources s where s.id = any(widened)) d;
+  end if;
+  perform public.hoard_search_set_tags(ids);
   return null;
 end $$;
-create or replace trigger pages_search_retag after update of audience, readers, owner_id, trashed_at on pages for each row
-  when ((old.audience, old.readers, old.owner_id, old.trashed_at) is distinct from (new.audience, new.readers, new.owner_id, new.trashed_at))
-  execute function hoard_search_retag();
-create or replace trigger secrets_search_retag after update of audience, readers on page_secrets for each row
-  when ((old.audience, old.readers) is distinct from (new.audience, new.readers)) execute function hoard_search_retag();
-create or replace trigger true_values_search_retag after update of audience, readers on page_true_values for each row
-  when ((old.audience, old.readers) is distinct from (new.audience, new.readers)) execute function hoard_search_retag();
-create or replace trigger notes_search_retag after update of audience, readers, author_id, trashed_at, page_id on page_notes for each row
-  when ((old.audience, old.readers, old.author_id, old.trashed_at, old.page_id)
-        is distinct from (new.audience, new.readers, new.author_id, new.trashed_at, new.page_id))
-  execute function hoard_search_retag();
-create or replace trigger log_search_retag after update of audience, readers on session_log for each row
-  when ((old.audience, old.readers) is distinct from (new.audience, new.readers)) execute function hoard_search_retag();
-create or replace trigger pins_search_retag after update of owner_id, audience, readers, target_id, had_target, page_id on map_pins for each row
-  when ((old.owner_id, old.audience, old.readers, old.target_id, old.had_target, old.page_id)
-        is distinct from (new.owner_id, new.audience, new.readers, new.target_id, new.had_target, new.page_id))
-  execute function hoard_search_retag();
+drop trigger if exists pages_search_retag on pages;
+create trigger pages_search_retag after update on pages referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+drop trigger if exists secrets_search_retag on page_secrets;
+create trigger secrets_search_retag after update on page_secrets referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+drop trigger if exists true_values_search_retag on page_true_values;
+create trigger true_values_search_retag after update on page_true_values referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+drop trigger if exists notes_search_retag on page_notes;
+create trigger notes_search_retag after update on page_notes referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+drop trigger if exists log_search_retag on session_log;
+create trigger log_search_retag after update on session_log referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+drop trigger if exists pins_search_retag on map_pins;
+create trigger pins_search_retag after update on map_pins referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+drop trigger if exists paths_search_retag on map_paths;
+create trigger paths_search_retag after update on map_paths referencing old table as o new table as n
+  for each statement execute function hoard_search_retag();
+
+-- Rule P reads an own pin's owner's role, so a member's join, change of role and leave set the tags of their own pins
+-- again, the 7b owner's leave among them.
+create or replace function hoard_search_member_changed() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.campaign_members'::regclass then
+    raise exception 'hoard_search_member_changed() runs only on campaign_members' using errcode = 'insufficient_privilege';
+  end if;
+  if tg_op = 'INSERT' then
+    perform public.hoard_search_set_tags(array(
+      select s.id from n join public.map_pins m on m.owner_id = n.account_id and m.campaign_id = n.campaign_id
+                         join public.search_sources s on s.pin_id = m.id));
+  elsif tg_op = 'DELETE' then
+    perform public.hoard_search_set_tags(array(
+      select s.id from o join public.map_pins m on m.owner_id = o.account_id and m.campaign_id = o.campaign_id
+                         join public.search_sources s on s.pin_id = m.id));
+  else
+    perform public.hoard_search_set_tags(array(
+      select s.id from n join o on o.campaign_id = n.campaign_id and o.account_id = n.account_id and o.role is distinct from n.role
+                         join public.map_pins m on m.owner_id = n.account_id and m.campaign_id = n.campaign_id
+                         join public.search_sources s on s.pin_id = m.id));
+  end if;
+  return null;
+end $$;
+drop trigger if exists members_search_joined on campaign_members;
+create trigger members_search_joined after insert on campaign_members referencing new table as n
+  for each statement execute function hoard_search_member_changed();
+drop trigger if exists members_search_role on campaign_members;
+create trigger members_search_role after update on campaign_members referencing old table as o new table as n
+  for each statement execute function hoard_search_member_changed();
+drop trigger if exists members_search_left on campaign_members;
+create trigger members_search_left after delete on campaign_members referencing old table as o
+  for each statement execute function hoard_search_member_changed();
 
 -- The asker's right to write a source's entries: W for a page's own card and cover, B for its body, S for secrets,
--- true values and the true cover, NW for a note, the DMs for a session's log, and a pin's writers for a pin. The
--- server's own work, with no account in scope, passes, as hoard_purge_campaign() runs (section 5.10).
+-- true values and the true cover, NW for a note, the DMs for a session's log, a pin's writers for a pin, and the DMs
+-- on a DM map for a path. The server's own work, with no account in scope, passes, as hoard_purge_campaign() runs
+-- (section 5.10). Nothing passes in a preview.
 create or replace function hoard_search_may(page uuid, part text, item uuid) returns boolean language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -1173,8 +1449,9 @@ declare
   p record;
   n record;
 begin
+  if not public.hoard_no_preview() then return false; end if;
   if a is null then return c is not null; end if;
-  if c is null or public.hoard_preview() <> '' or not public.hoard_can_write() then return false; end if;
+  if c is null or not public.hoard_can_write() then return false; end if;
   r := public.hoard_role(c);
   if part = 'note' then
     select x.author_id, x.audience, x.party_edits, x.trashed_at, x.page_id into n from public.page_notes x where x.campaign_id = c and x.id = item;
@@ -1197,6 +1474,7 @@ begin
     when 'log' then r = 'dm' and p.owner_id is null
     when 'pin' then exists (select 1 from public.map_pins m where m.id = item and m.page_id = page
                               and ((m.owner_id is null and r = 'dm' and p.owner_id is null) or m.owner_id = a))
+    when 'path' then r = 'dm' and p.owner_id is null and p.trashed_at is null
     else false end, false);
 end $$;
 
@@ -1252,6 +1530,9 @@ declare
   src bigint;
   lex text[];
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search cards not written in a preview' using errcode = 'insufficient_privilege';
+  end if;
   if page is null or c is null or jsonb_typeof(cards) is distinct from 'array' or jsonb_array_length(cards) not between 1 and 40 then
     raise exception 'search cards refused' using errcode = 'invalid_parameter_value';
   end if;
@@ -1264,17 +1545,17 @@ begin
       raise exception 'search card not the asker''s to write' using errcode = 'insufficient_privilege';
     end if;
     if v is not null then
-      select coalesce(t.keys, '{}'), t.updated_at, s.id into k, at, src
-        from public.page_true_values t join public.search_sources s on s.part = 'value' and s.value_id = t.id
+      select coalesce(t.keys, '{}'), t.updated_at, public.hoard_search_source_id(c, page, 'value', t.id) into k, at, src
+        from public.page_true_values t
        where t.campaign_id = c and t.page_id = page and t.id = v and t.part = pt;
     elsif pt = 'page' then
       select p.title_keys || coalesce((select f.match_keys from public.page_fields f where f.page_id = page and f.key = 'other_names'), '{}'),
-             p.updated_at, s.id into k, at, src
-        from public.pages p join public.search_sources s on s.part = 'page' and s.page_id = p.id
+             p.updated_at, public.hoard_search_source_id(c, page, 'page', null) into k, at, src
+        from public.pages p
        where p.campaign_id = c and p.id = page;
     else
-      select '{}'::text[], p.updated_at, s.id into k, at, src
-        from public.pages p join public.search_sources s on s.part = 'page' and s.page_id = p.id
+      select '{}'::text[], p.updated_at, public.hoard_search_source_id(c, page, 'page', null) into k, at, src
+        from public.pages p
        where p.campaign_id = c and p.id = page and pt not in ('title', 'other_names')
          and exists (select 1 from public.page_fields f where f.page_id = page and f.key = pt);
     end if;
@@ -1311,24 +1592,33 @@ end $$;
 -- A document's passages, written by those who may write that document. The app sends each block of the document in
 -- order: in full when the index lacks it, else its digest with its new place and its labels. A mention arrives as its
 -- handle, and the definer finds its target in the source's own link rows, so no writer names a page they cannot read.
--- A kept passage keeps its time and its tags, and its label rows are written only where they differ. JIT is off here
--- as in the app's pool, since the label lookup's estimates passed its thresholds and compiling took most of a write.
-create or replace function hoard_search_put_passages(page uuid, part text, item uuid, passages jsonb) returns void
-  language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set jit = off as $$
+-- A kept passage keeps its time and its tags, and its label rows are written only where they differ. A new index
+-- version's rebuild, the server's own work alone, sends every block whole and writes a kept passage's words, marks and
+-- keys again in place, keeping its time, since a new fold or new keys must reach unchanged text too (`rebuild`). JIT is
+-- off here as in the app's pool, since the label lookup's estimates passed its thresholds and compiling took most of a
+-- write.
+create or replace function hoard_search_put_passages(page uuid, part text, item uuid, passages jsonb, rebuild boolean default false)
+  returns void language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set jit = off as $$
 declare
   c uuid := public.hoard_campaign_id();
   own uuid;
-  sid uuid; vid uuid; nid uuid; eid uuid; pid uuid;
+  sid uuid; vid uuid; nid uuid; eid uuid; pid uuid; aid uuid;
   src bigint;
   at timestamptz;
   pin_target uuid;
   e jsonb;
 begin
-  if c is null or part is null or jsonb_typeof(passages) is distinct from 'array' or jsonb_array_length(passages) > 4000 then
+  if not public.hoard_no_preview() then
+    raise exception 'search passages not written in a preview' using errcode = 'insufficient_privilege';
+  end if;
+  if c is null or part is null or rebuild is null or jsonb_typeof(passages) is distinct from 'array' or jsonb_array_length(passages) > 4000 then
     raise exception 'search passages refused' using errcode = 'invalid_parameter_value';
   end if;
-  if not public.hoard_search_may(page, part, item) then
+  if not public.hoard_search_may(page, part, item) or (rebuild and public.hoard_account_id() is not null) then
     raise exception 'search passages not the asker''s to write' using errcode = 'insufficient_privilege';
+  end if;
+  if rebuild and exists (select 1 from jsonb_array_elements(passages) x where not (x ? 'text')) then
+    raise exception 'search passage missing, send it whole' using errcode = 'no_data_found';
   end if;
   case part
     when 'body' then if item is not null then raise exception 'search passages refused' using errcode = 'invalid_parameter_value'; end if;
@@ -1338,24 +1628,24 @@ begin
     when 'note' then nid := item;
     when 'log' then eid := item;
     when 'pin' then pid := item;
+    when 'path' then aid := item;
     else raise exception 'search passages refused' using errcode = 'invalid_parameter_value';
   end case;
   if hoard_search_put_passages.part = 'note' then
     select n.page_id, n.updated_at into own, at from public.page_notes n where n.campaign_id = c and n.id = item;
     page := null;
-    src := (select s.id from public.search_sources s where s.part = 'note' and s.note_id = item);
+    src := public.hoard_search_source_id(c, null, 'note', item);
   else
     own := page;
-    src := (select s.id from public.search_sources s
-             where s.page_id = page
-               and s.part = case hoard_search_put_passages.part when 'body' then 'page' when 'cover' then 'page'
-                                 when 'true_cover' then 'value' else hoard_search_put_passages.part end
-               and s.secret_id is not distinct from sid and s.value_id is not distinct from vid
-               and s.entry_id is not distinct from eid and s.pin_id is not distinct from pid);
+    src := public.hoard_search_source_id(c, page,
+             case hoard_search_put_passages.part when 'body' then 'page' when 'cover' then 'page'
+                                                 when 'true_cover' then 'value' else hoard_search_put_passages.part end,
+             case when hoard_search_put_passages.part in ('body', 'cover') then null else item end);
     at := case hoard_search_put_passages.part when 'secret' then (select x.updated_at from public.page_secrets x where x.page_id = page and x.id = item)
                     when 'true_cover' then (select x.updated_at from public.page_true_values x where x.page_id = page and x.id = item)
                     when 'log' then (select x.created_at from public.session_log x where x.page_id = page and x.id = item)
                     when 'pin' then now()
+                    when 'path' then (select x.updated_at from public.map_paths x where x.page_id = page and x.id = item)
                     else (select p.updated_at from public.pages p where p.campaign_id = c and p.id = page) end;
   end if;
   if src is null then
@@ -1375,6 +1665,13 @@ begin
    where s.source_id = src and s.part = hoard_search_put_passages.part
      and s.digest = decode(x ->> 'digest', 'hex') and s.dup = coalesce((x ->> 'dup')::int, 0)
      and (s.block, s.piece, s.heading) is distinct from ((x ->> 'block')::int, coalesce((x ->> 'piece')::int, 0), (x ->> 'heading')::int);
+  if rebuild then
+    update public.search_passages s set kind = x ->> 'kind', text = x ->> 'text', marks = coalesce(x -> 'marks', '[]'),
+           lexemes = public.hoard_search_passage_keys(c, page, hoard_search_put_passages.part, item, own, pin_target, x)
+      from jsonb_array_elements(passages) x
+     where s.source_id = src and s.part = hoard_search_put_passages.part
+       and s.digest = decode(x ->> 'digest', 'hex') and s.dup = coalesce((x ->> 'dup')::int, 0);
+  end if;
 
   for e in select x from jsonb_array_elements(passages) x
              where not exists (select 1 from public.search_passages s
@@ -1383,19 +1680,12 @@ begin
     if not (e ? 'text') then
       raise exception 'search passage missing, send it whole' using errcode = 'no_data_found';
     end if;
-    insert into public.search_passages (campaign_id, page_id, source_id, part, secret_id, value_id, note_id, entry_id, pin_id,
+    insert into public.search_passages (campaign_id, page_id, source_id, part, secret_id, value_id, note_id, entry_id, pin_id, path_id,
                                         block, piece, kind, heading, digest, dup, written_at, text, marks, lexemes)
-    values (c, page, src, hoard_search_put_passages.part, sid, vid, nid, eid, pid, (e ->> 'block')::int, coalesce((e ->> 'piece')::int, 0),
+    values (c, page, src, hoard_search_put_passages.part, sid, vid, nid, eid, pid, aid, (e ->> 'block')::int, coalesce((e ->> 'piece')::int, 0),
             e ->> 'kind', (e ->> 'heading')::int, decode(e ->> 'digest', 'hex'), coalesce((e ->> 'dup')::int, 0), coalesce(at, now()),
             e ->> 'text', coalesce(e -> 'marks', '[]'),
-            array(select distinct x from (
-              select 'w' || public.hoard_search_word(w) as x from jsonb_array_elements_text(coalesce(e -> 'words', '[]')) w
-                where ts_lexize('english_stem', w) is distinct from '{}'::text[]
-              union all select 's' || z.s from jsonb_array_elements_text(coalesce(e -> 'words', '[]')) w,
-                                        lateral (select (ts_lexize('english_stem', w))[1] as s) z where z.s is not null and z.s <> w
-              union all select 'p' || replace(own::text, '-', '') where own is not null
-              union all select 'l' || replace(t::text, '-', '') from public.hoard_search_targets(c, page, part, item, e -> 'marks') t
-              union all select 'l' || replace(pin_target::text, '-', '') where pin_target is not null) q));
+            public.hoard_search_passage_keys(c, page, hoard_search_put_passages.part, item, own, pin_target, e));
   end loop;
 
   -- Label rows, for new and kept passages alike: one a passage and target, a gone target's under null.
@@ -1441,6 +1731,19 @@ create or replace function hoard_search_targets(c uuid, page uuid, part text, it
   select distinct t.target from jsonb_array_elements(coalesce(marks, '[]')) m,
          lateral public.hoard_search_label_target(c, page, part, item, m ->> 1) t where t.target is not null $$;
 
+-- A passage's keys, made from the words the app sent: each word, its stem, its own page's `p` key and a `l` key for
+-- each mention's target found in the source's own link rows, and a pin's target.
+create or replace function hoard_search_passage_keys(c uuid, page uuid, part text, item uuid, own uuid, pin_target uuid, e jsonb)
+  returns text[] language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+  select array(select distinct x from (
+    select 'w' || public.hoard_search_word(w) as x from jsonb_array_elements_text(coalesce(e -> 'words', '[]')) w
+      where ts_lexize('english_stem', w) is distinct from '{}'::text[]
+    union all select 's' || z.s from jsonb_array_elements_text(coalesce(e -> 'words', '[]')) w,
+                              lateral (select (ts_lexize('english_stem', w))[1] as s) z where z.s is not null and z.s <> w
+    union all select 'p' || replace(own::text, '-', '') where own is not null
+    union all select 'l' || replace(t::text, '-', '') from public.hoard_search_targets(c, page, part, item, e -> 'marks') t
+    union all select 'l' || replace(pin_target::text, '-', '') where pin_target is not null) q) $$;
+
 -- Keeping cards true (D-261222-417). A change the app makes to a card's words marks that card stale until its write
 -- path writes it again, and a commit that leaves it so is refused. A change the schema makes itself, through a
 -- definer or a foreign key's action, empties the card's keys and facts and queues its source, and never refuses
@@ -1449,13 +1752,13 @@ create or replace function hoard_search_targets(c uuid, page uuid, part text, it
 create or replace function hoard_search_card_stale(page uuid, pt text, v uuid) returns void language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if not public.hoard_search_may(page, case when v is null then 'page' else 'value' end, v) then
+  if not public.hoard_no_preview() or not public.hoard_search_may(page, case when v is null then 'page' else 'value' end, v) then
     return;                                              -- only the trigger of a write the asker may make marks a card
   end if;
   insert into public.search_cards (campaign_id, page_id, source_id, part, value_id, facts, written_at, lexemes, stale)
-    select p.campaign_id, p.id, s.id, pt, v, '{}', now(), '{}', true
-      from public.pages p join public.search_sources s on s.page_id = p.id
-           and s.part = case when v is null then 'page' else 'value' end and s.value_id is not distinct from v
+    select p.campaign_id, p.id, public.hoard_search_source_id(p.campaign_id, p.id, case when v is null then 'page' else 'value' end, v),
+           pt, v, '{}', now(), '{}', true
+      from public.pages p
      where p.campaign_id = public.hoard_campaign_id() and p.id = page
        and (v is null or exists (select 1 from public.page_true_values t where t.page_id = page and t.id = v and t.part = pt))
     on conflict (page_id, part, value_id) do update set stale = true;
@@ -1464,6 +1767,9 @@ create or replace function hoard_search_card_queue(page uuid, pt text, v uuid) r
   set search_path = pg_catalog, public, pg_temp as $$
 declare src bigint;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search cards not queued in a preview' using errcode = 'insufficient_privilege';
+  end if;
   update public.search_cards set lexemes = '{}', facts = '{}', stale = false
    where page_id = page and part = pt and value_id is not distinct from v returning source_id into src;
   if src is not null then
@@ -1522,15 +1828,17 @@ drop trigger if exists search_cards_fresh on search_cards;
 create constraint trigger search_cards_fresh after insert or update of stale on search_cards deferrable initially deferred
   for each row when (new.stale) execute function hoard_search_card_fresh();
 
--- A cover's passage goes with any change of the cover, and its write puts the new one in the same transaction.
+-- A cover's passage goes with any change of the cover, and its write puts the new one in the same transaction. It is
+-- found through the page's source rows, whose passages the passages' key leads with.
 create or replace function hoard_search_cover_changed() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
   if tg_relid is distinct from 'public.asset_uses'::regclass then
     raise exception 'hoard_search_cover_changed() runs only on asset_uses' using errcode = 'insufficient_privilege';
   end if;
-  delete from public.search_passages s where s.page_id = old.page_id and s.part in ('cover', 'true_cover')
-     and s.part = old.part;
+  delete from public.search_passages s
+   where s.source_id in (select x.id from public.search_sources x where x.page_id = old.page_id and x.part in ('page', 'value'))
+     and s.part in ('cover', 'true_cover') and s.part = old.part;
   return null;
 end $$;
 create or replace trigger asset_uses_search_cover after update of part, page_id, description, asset_id on asset_uses for each row
@@ -1546,6 +1854,9 @@ create or replace function hoard_search_queue(src bigint) returns void language 
   set search_path = pg_catalog, public, pg_temp as $$
 declare c uuid;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search sources not queued in a preview' using errcode = 'insufficient_privilege';
+  end if;
   update public.search_sources set queued_at = now(), waiting = false where id = src returning campaign_id into c;
   if c is not null then
     perform pg_notify('hoard_search_queue', c::text);
@@ -1554,19 +1865,25 @@ end $$;
 
 -- A strip: the old label of every mention of the target goes, in the transaction of milestone 6's alias change and
 -- before its rewrite stores new labels, in SQL, with no test of the asker's right, since the change reaches
--- documents its asker cannot write. Each source that lost a label row is queued, and its rebuild writes the new
--- labels of its kept passages. Only the alias definers call it: the app's role may not.
+-- documents its asker cannot write. Every source that lost a label row is queued in the same statement, with one
+-- notice, and its rebuild writes the new labels of its kept passages. Only the alias definers call it: the app's role
+-- may not.
 create or replace function hoard_search_strip_labels(c uuid, target_page uuid) returns void language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
-declare src bigint;
+declare n bigint;
 begin
+  if not public.hoard_no_preview() then
+    raise exception 'search labels not stripped in a preview' using errcode = 'insufficient_privilege';
+  end if;
   if c is null or target_page is null then
     raise exception 'search labels refused' using errcode = 'invalid_parameter_value';
   end if;
-  for src in with gone as (delete from public.search_labels l where l.target = target_page and l.campaign_id = c returning l.source_id)
-             select distinct g.source_id from gone g loop
-    perform public.hoard_search_queue(src);
-  end loop;
+  with gone as (delete from public.search_labels l where l.target = target_page and l.campaign_id = c returning l.source_id)
+  update public.search_sources s set queued_at = now(), waiting = false where s.id in (select g.source_id from gone g);
+  get diagnostics n = row_count;
+  if n > 0 then
+    perform pg_notify('hoard_search_queue', c::text);
+  end if;
 end $$;
 ```
 
@@ -1579,7 +1896,8 @@ end $$;
 -- source the viewer reads through the tags' index and then every entry of those sources. Each answer's first row is
 -- its totals. Only a bitmap scan is left to them, and the plan test holds that it reads the GIN index. JIT is off
 -- here as well as in the app's pool, since compiling took most of a search's time when it was on. The route sets
--- work_mem to the server's search memory for the transaction (D-261222-450).
+-- work_mem to the server's search memory for the transaction (D-261222-450), and a sort or hash past it spills at
+-- most 64 MB of temporary files, which the disk's reserve counts (section 7).
 
 -- A page's Status as this viewer reads it: the true value when their tags reach its source, else the public one
 -- (D-261222-428).
@@ -1607,7 +1925,7 @@ create or replace function hoard_search_shadowed(page uuid, part text, v uuid, v
 -- place. None when the viewer cannot read the session.
 create or replace function hoard_search_session(sess uuid, vt text[]) returns uuid[] language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off as $$
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off set temp_file_limit = '64MB' as $$
 declare
   qs tsquery[] := '{}';
   b text[];
@@ -1784,7 +2102,7 @@ create or replace function hoard_search_passage_ids(slots jsonb, filters jsonb d
   returns table (id bigint, own int, whole int, by_page int, by_link int, by_label int, mentions uuid[], capped boolean)
   language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off as $$
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off set temp_file_limit = '64MB' as $$
 declare
   vt text[] := public.hoard_search_tags();
   n int := jsonb_array_length(public.hoard_search_slots(slots));
@@ -1923,7 +2241,7 @@ create or replace function hoard_search_card_ids(slots jsonb, filters jsonb defa
   returns table (page_id uuid, id bigint, matched int, named int, whole int, joined boolean, capped boolean)
   language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off as $$
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off set temp_file_limit = '64MB' as $$
 declare
   vt text[] := public.hoard_search_tags();
   n int := jsonb_array_length(public.hoard_search_slots(slots));
@@ -2039,7 +2357,7 @@ create or replace function hoard_search_typo_ids(words text[], filters jsonb def
   returns table (page_id uuid, id bigint, typo int, inside int, capped boolean)
   language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off as $$
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off set temp_file_limit = '64MB' as $$
 declare
   vt text[] := public.hoard_search_tags();
   qs tsquery[] := '{}';
@@ -2121,7 +2439,7 @@ create or replace function hoard_search_link_ids(targets uuid[], filters jsonb d
   returns table (kind text, id bigint, page_id uuid, target uuid, capped boolean)
   language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off as $$
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off set temp_file_limit = '64MB' as $$
 declare
   vt text[] := public.hoard_search_tags();
   ts uuid[];
@@ -2190,7 +2508,7 @@ end $$;
 create or replace function hoard_search_link_counts(targets uuid[]) returns table (target uuid, pages int)
   language plpgsql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off as $$
+  set enable_seqscan = off set enable_indexscan = off set enable_indexonlyscan = off set jit = off set temp_file_limit = '64MB' as $$
 declare
   vt text[] := public.hoard_search_tags();
   ts uuid[];
@@ -2267,23 +2585,30 @@ begin
     from q order by q.o, q.queued_at, q.version, q.id;
 end $$;
 
--- Sources built at a version, found waiting, or whose rebuild failed, in the build's own transaction. Each source row
--- is locked, its entries take its current tags in place, and its queue mark is cleared, unless a change marked it
--- after the build began, so that change is built again. A failed source goes behind the others.
+-- Sources built at a version, found waiting, or whose rebuild failed, in the build's own transaction. It takes the
+-- campaign's lock shared before anything else, as hoard_search_wake() takes it alone, so a member's return and its
+-- wake either come before the test below or wait for this transaction, and a wake is never lost. Each source row is
+-- locked, its entries take its current tags in place, and its queue mark is cleared, unless a change marked it after
+-- the build began, so that change is built again. A source found waiting is marked so only when, under the lock, no
+-- member's tags meet its own, and otherwise stays owed. A failed source goes behind the others.
 create or replace function hoard_search_built(c uuid, version int, began timestamptz, sources jsonb) returns boolean
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   x record;
 begin
-  if public.hoard_account_id() is not null or c is null then return false; end if;
-  for x in select b.id, coalesce(j.waiting, false) as waiting, coalesce(j.failed, false) as failed
+  if public.hoard_account_id() is not null or not public.hoard_no_preview() or c is null then return false; end if;
+  perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(c));
+  for x in select b.id, b.tags, coalesce(j.waiting, false) as waiting, coalesce(j.failed, false) as failed
              from jsonb_to_recordset(sources) j(id bigint, waiting boolean, failed boolean)
              join public.search_sources b on b.id = j.id and b.campaign_id = c
             order by b.id for update of b loop
     if x.failed then
       update public.search_sources set failed = true, queued_at = now() where id = x.id;
     elsif x.waiting then
-      update public.search_sources set waiting = true where id = x.id;
+      if not exists (select 1 from public.campaign_members m
+                      where m.campaign_id = c and public.hoard_search_member_tags(c, m.account_id) && x.tags) then
+        update public.search_sources set waiting = true where id = x.id;
+      end if;
     else
       perform public.hoard_search_retag_entries(x.id);
       update public.search_sources b set version = hoard_search_built.version, failed = false,
@@ -2294,42 +2619,51 @@ begin
   return true;
 end $$;
 
--- An upgrade's and a restore's step: the source rows of whatever exists without one, at most n a call.
-create or replace function hoard_search_make_sources(c uuid, n int) returns bigint
+-- An upgrade's step: the source rows of whatever exists without one, walking the campaign's pages by ID, n pages a
+-- call after `after`, with every source on them, through each table's index by page. It answers the last page walked,
+-- and null once it is past the last, when it also makes the rows of notes that have no page. So the build walks each
+-- table once, a short transaction a call.
+create or replace function hoard_search_make_sources(c uuid, after uuid, n int) returns uuid
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare made bigint;
+declare
+  walked uuid[];
 begin
-  if public.hoard_account_id() is not null or c is null or n not between 1 and 10000 then return 0; end if;
-  insert into public.search_sources (campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id)
+  if public.hoard_account_id() is not null or not public.hoard_no_preview() or c is null or n not between 1 and 100 then
+    return null;
+  end if;
+  walked := array(select p.id from public.pages p where p.campaign_id = c and (after is null or p.id > after) order by p.id limit n);
+  insert into public.search_sources (campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id, path_id)
   select * from (
-    select c, p.id, 'page', null::uuid, null::uuid, null::uuid, null::uuid, null::uuid from public.pages p
-     where p.campaign_id = c and not exists (select 1 from public.search_sources s where s.part = 'page' and s.page_id = p.id)
+    select c, p, 'page', null::uuid, null::uuid, null::uuid, null::uuid, null::uuid, null::uuid from unnest(walked) p
+     where not exists (select 1 from public.search_sources s where s.part = 'page' and s.page_id = p)
     union all
-    select c, x.page_id, 'secret', x.id, null, null, null, null from public.page_secrets x
-     where x.campaign_id = c and not exists (select 1 from public.search_sources s where s.part = 'secret' and s.secret_id = x.id)
+    select c, x.page_id, 'secret', x.id, null, null, null, null, null from public.page_secrets x
+     where x.page_id = any(walked) and not exists (select 1 from public.search_sources s where s.part = 'secret' and s.secret_id = x.id and s.page_id = x.page_id)
     union all
-    select c, x.page_id, 'value', null, x.id, null, null, null from public.page_true_values x
-     where x.campaign_id = c and not exists (select 1 from public.search_sources s where s.part = 'value' and s.value_id = x.id)
+    select c, x.page_id, 'value', null, x.id, null, null, null, null from public.page_true_values x
+     where x.page_id = any(walked) and not exists (select 1 from public.search_sources s where s.part = 'value' and s.value_id = x.id and s.page_id = x.page_id)
     union all
-    select c, null, 'note', null, null, x.id, null, null from public.page_notes x
-     where x.campaign_id = c and not exists (select 1 from public.search_sources s where s.part = 'note' and s.note_id = x.id)
+    select c, null, 'note', null, null, x.id, null, null, null from public.page_notes x
+     where (x.page_id = any(walked) or (cardinality(walked) = 0 and x.campaign_id = c and x.page_id is null))
+       and not exists (select 1 from public.search_sources s where s.note_id = x.id)
     union all
-    select c, x.page_id, 'log', null, null, null, x.id, null from public.session_log x
-     where x.campaign_id = c and not exists (select 1 from public.search_sources s where s.part = 'log' and s.entry_id = x.id)
+    select c, x.page_id, 'log', null, null, null, x.id, null, null from public.session_log x
+     where x.page_id = any(walked) and not exists (select 1 from public.search_sources s where s.part = 'log' and s.entry_id = x.id and s.page_id = x.page_id)
     union all
-    select c, x.page_id, 'pin', null, null, null, null, x.id from public.map_pins x
-     where x.campaign_id = c and not exists (select 1 from public.search_sources s where s.part = 'pin' and s.pin_id = x.id)) m
-  limit n;
-  get diagnostics made = row_count;
-  return made;
+    select c, x.page_id, 'pin', null, null, null, null, x.id, null from public.map_pins x
+     where x.page_id = any(walked) and not exists (select 1 from public.search_sources s where s.pin_id = x.id)
+    union all
+    select c, x.page_id, 'path', null, null, null, null, null, x.id from public.map_paths x
+     where x.page_id = any(walked) and not exists (select 1 from public.search_sources s where s.path_id = x.id)) m;
+  return walked[cardinality(walked)];
 end $$;
 
--- The campaign's version is recorded once every source has its row and none that is not waiting is owed.
+-- The campaign's version is recorded once none of its sources that is not waiting is owed. Every source has its row by
+-- then: its trigger made it, a write definer did, or the build's walk after the upgrade.
 create or replace function hoard_search_finish(c uuid, version int) returns boolean
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if public.hoard_account_id() is not null or c is null then return false; end if;
-  if public.hoard_search_make_sources(c, 10000) > 0 then return false; end if;
+  if public.hoard_account_id() is not null or not public.hoard_no_preview() or c is null then return false; end if;
   if exists (select 1 from public.search_sources s where s.campaign_id = c and s.queued_at is not null and not s.waiting)
      or exists (select 1 from public.search_sources s where s.campaign_id = c and s.version < hoard_search_finish.version and not s.waiting) then
     return false;
@@ -2340,10 +2674,13 @@ begin
 end $$;
 
 -- A change that may give a waiting source a reader wakes every waiting source of the campaign: milestone 6's join,
--- rejoin and pass to the DMs, and a role change. A change of a source's own tags wakes it by its trigger.
+-- rejoin and pass to the DMs, and a role change. A change of a source's own tags wakes it as it sets them. It takes
+-- the campaign's lock alone, against hoard_search_built()'s shared hold, so no build marks a source waiting after it.
 create or replace function hoard_search_wake(c uuid) returns void
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
+  if c is null or not public.hoard_no_preview() then return; end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
   update public.search_sources set waiting = false where campaign_id = c and waiting;
   perform pg_notify('hoard_search_queue', c::text);
 end $$;
@@ -2358,7 +2695,7 @@ declare
   n text := (select x.search_no::text from public.campaigns x where x.id = c);
   last bigint;
 begin
-  if public.hoard_account_id() is not null or c is null then return null; end if;
+  if public.hoard_account_id() is not null or not public.hoard_no_preview() or c is null then return null; end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
   select max(g.no) into last from (select g.no from public.search_groups g where g.campaign_id = c and g.no > coalesce(after, 0)
                                     order by g.no limit 500) g;
@@ -2408,6 +2745,7 @@ create policy search_passages_read on search_passages for select using (
         when 'note' then exists (select 1 from page_notes x where x.id = search_passages.note_id)
         when 'log' then exists (select 1 from session_log x where x.page_id = search_passages.page_id and x.id = search_passages.entry_id)
         when 'pin' then exists (select 1 from map_pins x where x.id = search_passages.pin_id)
+        when 'path' then exists (select 1 from map_paths x where x.page_id = search_passages.page_id and x.id = search_passages.path_id)
         else false end);
 drop policy if exists search_builds_read on search_builds;
 create policy search_builds_read on search_builds for select using (
@@ -2417,7 +2755,7 @@ create policy search_builds_read on search_builds for select using (
 -- Grants: the app's role reads the columns a result needs and writes nothing.
 revoke all on search_cards, search_passages, search_labels, search_groups, search_builds, search_sources from hoard_test_app;
 grant select (id, campaign_id, page_id, part, value_id, facts, written_at) on search_cards to hoard_test_app;
-grant select (id, campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id, block, piece, kind, heading,
+grant select (id, campaign_id, page_id, part, secret_id, value_id, note_id, entry_id, pin_id, path_id, block, piece, kind, heading,
               written_at, text, marks) on search_passages to hoard_test_app;
 grant select (campaign_id, version, built_at) on search_builds to hoard_test_app;
 grant select (id) on search_sources to hoard_test_app;
@@ -2428,11 +2766,11 @@ begin
     execute 'revoke all on function ' || f || ' from public';
   end loop;
 end $$;
-grant execute on function hoard_search_tags(), hoard_search_put_cards(uuid, jsonb), hoard_search_put_passages(uuid, text, uuid, jsonb),
+grant execute on function hoard_search_tags(), hoard_search_put_cards(uuid, jsonb), hoard_search_put_passages(uuid, text, uuid, jsonb, boolean),
   hoard_search_passage_ids(jsonb, jsonb, int), hoard_search_card_ids(jsonb, jsonb, int, boolean), hoard_search_typo_ids(text[], jsonb, int),
   hoard_search_link_ids(uuid[], jsonb, int), hoard_search_link_counts(uuid[]), hoard_search_card_stale(uuid, text, uuid),
   hoard_search_due(uuid, int, int), hoard_search_built(uuid, int, timestamptz, jsonb),
-  hoard_search_finish(uuid, int), hoard_search_make_sources(uuid, int), hoard_search_wake(uuid),
+  hoard_search_finish(uuid, int), hoard_search_make_sources(uuid, uuid, int), hoard_search_wake(uuid),
   hoard_search_purge_groups(uuid, bigint) to hoard_test_app;
 ```
 
@@ -2708,9 +3046,9 @@ The assurance case's Search item changes from "must" to "does" in commit 2, with
 
 | Later work | Where it hooks in |
 | --- | --- |
-| Players (milestone 6) | Owned pages take section 5.4's tags with their owner in the group, notes join `search_passages` as part `note` keyed by `note_id`, tagged by NR and written through `hoard_search_put_passages()` under NW, their mentions' targets read from `note_links`, and Journal entries and party pages are pages. `hoard_search_may()` reads B, S and NW, and a widening from Only me deletes the item's label rows before its retag. `hoard_join_campaign()`, `hoard_pass_to_dms()` and a role change call `hoard_search_wake()`, and `hoard_alias_sources()` calls `hoard_search_strip_labels()` before its rewrite. Milestone 6's `note_links` gains an index on its target for Mentioned in. Pins, favorites and the viewer's own Character pages join nearness. **Search** joins the Players' and Viewers' bottom bar. Find targets for notes and Journal entries. Milestone 6's Appendix I gains search's row, and its Appendix K the index's bytes |
+| Players (milestone 6) | Owned pages take section 5.4's tags with their owner in the group, notes join `search_passages` as part `note` keyed by `note_id`, tagged by NR and written through `hoard_search_put_passages()` under NW, their mentions' targets read from `note_links`, and Journal entries and party pages are pages. `hoard_search_may()` reads B, S and NW, and a widening from Only me deletes the item's label rows before its retag. `hoard_join_campaign()`, `hoard_pass_to_dms()` and a role change call `hoard_search_wake()`, and `hoard_alias_sources()` calls `hoard_search_strip_labels()` before its rewrite. Whichever of milestones 6 and 8 is built second adds these calls, and milestone 6's own reader lists join the leave's single statements, so a leave stays timed whole. Milestone 6's `note_links` gains an index on its target for Mentioned in. Pins, favorites and the viewer's own Character pages join nearness. **Search** joins the Players' and Viewers' bottom bar. Find targets for notes and Journal entries. Milestone 6's Appendix I gains search's row, and its Appendix K the index's bytes |
 | Sessions (milestone 7) | Log entries join as part `log` keyed by `(page_id, entry_id)`, each add, edit and delete of an entry calling `hoard_search_put_passages()` in its transaction, their mentions' targets read from the session page's `page_links` rows with `source_part = 'log'` and `source_entry`, which never reach a card, and the plan and the recap are indexed as the secrets they are. The Session filter reads the session's links from the index's `l` keys. The log's find is `POST .../sessions/:pageId/log/find` (section 5.7). M5 orders entries newest session first, the running and last played session join nearness, **Start session** calls `POST .../sessions/:pageId/start` for the next session, **Search** joins the DM's bar on a running session, `⌘Enter` opens a result beside, and find targets for the plan and the log. **Link** on an entry is milestone 7's entry edit under its `rev` |
-| Maps (milestone 7b) | A pin joins as part `pin` of its map page keyed by `pin_id`, its label as words and its target as an `l` key, tagged from rule P's final text (section 5.4), each write of a pin calling `hoard_search_put_passages()`. `hoard_search_retag()` fires on `map_pins` and, on `pages`, also retags the pins whose target changed audience, and `had_target` decides a pin whose target is gone. A change of a member's role sets their own pins' source rows' tags again. A pin's row opens its map at the pin |
+| Maps (milestone 7b) | A pin joins as part `pin` of its map page keyed by `pin_id`, its label as words and its target as an `l` key, tagged from rule P's final text (section 5.4), each write of a pin calling `hoard_search_put_passages()`. `hoard_search_retag()` fires on `map_pins` and, on `pages`, also retags the pins whose target changed audience, and `had_target` decides a pin whose target is gone. A member's join, change of role and leave set their own pins' source rows' tags again, through a trigger on `campaign_members`. A path joins as part `path` of its map page keyed by `path_id`, its label as words, tagged from the map's reach and its audience and written by the DMs on a DM map. A pin's row opens its map at the pin |
 | Bestiary (milestone 9) | A creature's stat block text joins its page's passages. The SRD list keeps its own name, type and CR search |
 | Tags (v1) | A tag joins a page's card as a lexeme kind `t`, and tag filters with AND and NOT become chips |
 | Find and replace (v1) | Grows the find bar, with **Replace with a link** through section 5.9's server edit |
