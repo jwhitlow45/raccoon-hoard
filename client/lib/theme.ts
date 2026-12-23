@@ -26,8 +26,12 @@ export const color = {
   controlBorder: dark.controlBorder,
   text: dark.text,
   textMuted: dark.textMuted,
+  /** The words of a control that cannot act, at least 3:1. Never a sentence, which takes textMuted. */
+  textDisabled: dark.textDisabled,
   /** Filled primary buttons, the current step and the current selection. One per area (docs/design/ux-pass.md, rule 5). */
   crest: ACCENT.accent,
+  /** Behind the picked one of a few, whose words are crest too. */
+  crestTint: ACCENT.accentTint,
   /** Text and icons on crest yellow. */
   ink: ACCENT.onAccent,
   /** Links. */

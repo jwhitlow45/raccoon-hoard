@@ -1,4 +1,4 @@
-import type { Account, AccountSso, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, ServerConfig, SessionInfo, SignedOut, SignedUp, SignInInput, SignUpInput, SsoAnswered, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
+import type { Account, AccountSso, FinishSignUpInput, InviteSignUpInput, LinkInfo, LinkKind, Look, ServerConfig, SessionInfo, SignedOut, SignedUp, SignInInput, SignUpInput, SsoAnswered, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
 import { isApiErrorCode, type ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Campaign, CampaignInvite, CampaignListing, CampaignMember, InviteByEmailInput, InvitePreview, InvitePreviewInput, JoinCampaignInput, MadeInvite, MembersAnswer, NewInviteInput, Role } from "#shared/campaigns.ts";
 import type { SaveBodyAnswer, SaveBodyInput } from "#shared/editor/save.ts";
@@ -169,6 +169,11 @@ export function sendConfirmLink(): Promise<void> {
 
 export async function changeName(displayName: string): Promise<Account> {
   return (await request<{ account: Account }>("POST", "/api/account/name", { displayName })).account;
+}
+
+/** How every device of the account draws the app (docs/design/m6-players.md, section 5.12). */
+export function changeLook(look: Look): Promise<{ look: Look }> {
+  return request("POST", "/api/account/look", look);
 }
 
 /** What a sensitive change sends to prove who is here: the current password, or undefined for the fresh sign-in this browser holds a cookie for (docs/design/sso.md, section 3.3). */

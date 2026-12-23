@@ -5,6 +5,7 @@ import { Button } from "../components/Button.tsx";
 import { Link } from "../components/Link.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
 import { breaksAnywhere, buttonRow, card, cardHeading, cardRow, emailInput, type FormError, formFields, linkAlone, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
+import { LookSettings } from "../components/LookSettings.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
@@ -21,10 +22,11 @@ import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 /**
  * The Account page, `/account` (docs/design/m1-accounts.md, sections 4.4,
  * 4.6 and 7, Appendix F): the address and **Change email**, the display
- * name, the password, **Signed-in devices** and **Delete account**, one
- * card each, each with its own primary action. A session that ended
- * elsewhere while the page was open signs this device out, so the next
- * screen is Sign in.
+ * name, **Look** (docs/design/m6-players.md, section 5.12), the password,
+ * **Signed-in devices** and **Delete account**, one card each, each with its
+ * own primary action but for Look, which saves as it is used. A session
+ * that ended elsewhere while the page was open signs this device out, so
+ * the next screen is Sign in.
  *
  * On a server with single sign-on (docs/design/sso.md, section 9) a card
  * links the provider and unlinks it, and an account whose password doesn't
@@ -53,6 +55,9 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
       <PageTitle>Account</PageTitle>
       <EmailCard account={account} email={email} proving={proving("email")} onChanged={devicesChanged} passwordChanges={passwordChanges} />
       <NameCard account={account} />
+      <Card id="account-look" title="Look">
+        <LookSettings />
+      </Card>
       <PasswordCard proving={proving("password")} link={link.sso?.link ?? null} onChanged={passwordChanged} />
       {config.sso !== null && <SsoCard account={account} config={config} name={config.sso.name} link={link} notice={notice?.card === "sso" ? notice : null} onUnlinked={devicesChanged} />}
       <DevicesCard version={devicesVersion} />

@@ -29,6 +29,11 @@ export const WORDS = {
   deleteWarning: "This deletes your account and signs out every device. It can't be undone.",
   // Outcomes Appendix F leaves out.
   nameSaved: "Name saved.",
+  // The look (docs/design/m6-players.md, section 5.12 and Appendix C).
+  lookNotSaved: "Not saved to your account.",
+  lookSaved: "Saved to your account.",
+  sizeOff: "This browser can't change the interface size. Update it to use this setting.",
+  easyFontSample: "Atkinson Hyperlegible Next: easier to tell apart, as in Il1 and O0.",
   othersSignedOut: "Every other device is signed out.",
   deviceSignedOut: "That device is signed out.",
   // Sign-up by email, Forgot password, Reset password, Confirm email and the confirm banner.
