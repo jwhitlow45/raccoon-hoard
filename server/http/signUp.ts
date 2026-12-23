@@ -23,7 +23,7 @@ type FinishSignUpOutput = z.output<typeof FinishSignUpBody>;
 type InviteSignUpOutput = z.output<typeof InviteSignUpBody>;
 
 /** The campaign invite a sign-up body carries, as the invite routes read one, or null for none. */
-function campaignInviteOf(body: { campaignInvite?: string; campaignCode?: string }): InviteSecret | null {
+export function campaignInviteOf(body: { campaignInvite?: string; campaignCode?: string }): InviteSecret | null {
   if (!carriesCampaignInvite(body)) return null;
   return inviteSecret(body.campaignCode !== undefined ? { code: body.campaignCode } : { invite: body.campaignInvite ?? "" });
 }
@@ -34,7 +34,7 @@ function campaignInviteOf(body: { campaignInvite?: string; campaignCode?: string
  * read (D-261129-13), and again in the transaction that would make the
  * account, since the owner can close sign-up meanwhile.
  */
-async function requireNotClosed(q: Queryable, email: boolean): Promise<void> {
+export async function requireNotClosed(q: Queryable, email: boolean): Promise<void> {
   if (effectiveSignupMode(await storedSignupMode(q), email) === "closed") throw new HttpError(403, "signup_closed");
 }
 
@@ -45,21 +45,21 @@ async function requireNotClosed(q: Queryable, email: boolean): Promise<void> {
  * account. Each is the client address's or the campaign's own count, so
  * the answer names it, as a join's does.
  */
-async function joinBudgetsLeft(limits: SlowLimits, ip: string, campaignId: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
+export async function joinBudgetsLeft(limits: SlowLimits, ip: string, campaignId: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
   enforceNamed(await budgetSpent(limits, inviteKey.joinIp(ip), JOIN_IP), "join:ip", log);
   enforceNamed(await budgetSpent(limits, inviteKey.joinCampaign(campaignId), JOIN_CAMPAIGN), "join:campaign", log);
 }
 
-async function reserveJoinBudgets(tx: Queryable, limits: SlowLimits, ip: string, campaignId: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
+export async function reserveJoinBudgets(tx: Queryable, limits: SlowLimits, ip: string, campaignId: string, log: Pick<FastifyBaseLogger, "info">): Promise<void> {
   enforceNamed(await limits.reserve(tx, inviteKey.joinIp(ip), JOIN_IP.seconds, JOIN_IP.limit), "join:ip", log);
   enforceNamed(await limits.reserve(tx, inviteKey.joinCampaign(campaignId), JOIN_CAMPAIGN.seconds, JOIN_CAMPAIGN.limit), "join:campaign", log);
 }
 
 /** The lines a sign-up that joined a campaign writes once it commits: the account, the join and the session, by ID only (Appendix I). */
-function logJoinedSignUp(log: Pick<FastifyBaseLogger, "info">, made: { accountId: string; sessionId: string; campaignId: string; joined: Redeemed }): void {
+export function logJoinedSignUp(log: Pick<FastifyBaseLogger, "info">, made: { accountId: string; sessionId: string; campaignId: string; joined: Redeemed; method: "password" | "sso" }): void {
   log.info({ accountId: made.accountId, campaignInviteId: made.joined.inviteId }, "account created");
   log.info({ campaignId: made.campaignId, accountId: made.accountId, role: made.joined.role, inviteId: made.joined.inviteId }, "member joined");
-  log.info({ accountId: made.accountId, sessionId: made.sessionId }, "signed in");
+  log.info({ accountId: made.accountId, sessionId: made.sessionId, method: made.method }, "signed in");
 }
 
 /**
@@ -195,7 +195,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         });
         sessions.setCookie(reply, made.session.token);
         req.log.info({ accountId: made.account.id, ...(inviteId !== null ? { inviteId } : { open: true }) }, "account created");
-        req.log.info({ accountId: made.account.id, sessionId: made.session.id }, "signed in");
+        req.log.info({ accountId: made.account.id, sessionId: made.session.id, method: "password" }, "signed in");
         reply.code(201);
         return { account: made.account };
       });
@@ -247,7 +247,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
           return { session, account, joined };
         });
         sessions.setCookie(reply, made.session.token);
-        logJoinedSignUp(req.log, { accountId: made.account.id, sessionId: made.session.id, campaignId, joined: made.joined });
+        logJoinedSignUp(req.log, { accountId: made.account.id, sessionId: made.session.id, campaignId, joined: made.joined, method: "password" });
         reply.code(201);
         return { account: made.account, campaignId };
       }
@@ -288,7 +288,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
       }
       sessions.setCookie(reply, made.session.token);
       req.log.info({ accountId: made.account.id, inviteId: invite.id }, "account created");
-      req.log.info({ accountId: made.account.id, sessionId: made.session.id }, "signed in");
+      req.log.info({ accountId: made.account.id, sessionId: made.session.id, method: "password" }, "signed in");
       reply.code(201);
       return { account: made.account };
     });
@@ -354,7 +354,7 @@ export async function registerSignUpRoutes(app: FastifyInstance, deps: AuthDeps)
         throw err;
       }
       sessions.setCookie(reply, made.session.token);
-      logJoinedSignUp(req.log, { accountId: made.account.id, sessionId: made.session.id, campaignId, joined: made.joined });
+      logJoinedSignUp(req.log, { accountId: made.account.id, sessionId: made.session.id, campaignId, joined: made.joined, method: "password" });
       reply.code(201);
       return { account: made.account, campaignId };
     }

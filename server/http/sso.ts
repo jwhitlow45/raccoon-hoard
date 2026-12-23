@@ -1,0 +1,135 @@
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import { randomToken } from "#core/server/tokens.ts";
+import { SSO_RETURNED, SsoAnswerBody, SsoFinishBody, SsoStartBody, type SsoAnswered, type SsoFinished } from "#shared/accounts.ts";
+import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SSO_FINISH, SSO_START } from "../auth/budgets.ts";
+import { enforce, HttpError, parseBody } from "../auth/http.ts";
+import { withTx } from "../auth/tx.ts";
+import { labelOf, suggestedName, verifiedAddress } from "../sso/identities.ts";
+import { OidcRefused, sameText } from "../sso/oidc.ts";
+import { askAbout, beginTrip, readQuestion, setTripCookie, takeTrip, tripSecrets, tripToken, useQuestion } from "../sso/trips.ts";
+import type { AuthDeps } from "./deps.ts";
+import { ssoAccounts } from "./ssoAccounts.ts";
+
+/**
+ * Single sign-on's routes (docs/design/sso.md, sections 3 and 4). A trip
+ * starts here, comes back through the callback, which only hands what the
+ * provider sent to the page at `/sso`, and ends in the finish, on a request
+ * from the app's own page. An identity nobody here is linked to binds
+ * nothing by itself: the page asks its person, and the answer acts.
+ *
+ * No answer clears the trip's cookie. Once its row is gone the token is
+ * worth nothing, and a late answer to an old tab would otherwise take the
+ * cookie of a newer tab's trip.
+ *
+ * Registered only on a server with a provider, so without one each path
+ * answers `404 not_found` as any other unknown one.
+ */
+export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
+  const { pool, config, limits, sso } = deps;
+  const settings = config.sso;
+  if (sso === null || settings === null) return;
+  const accounts = ssoAccounts(deps);
+
+  /** One code for every way a trip or its question is not this browser's to end, or not any more. */
+  const expired = () => new HttpError(400, "sso_expired");
+
+  await app.register(async (r) => {
+    r.post("/api/sso/start", async (req, reply): Promise<{ url: string }> => {
+      const { another, ...trip } = parseBody(SsoStartBody, req.body);
+      const ip = limitIp(req, config);
+      enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoStart(ip), SSO_START.seconds, SSO_START.limit)), "sso:start", req.log);
+      const token = randomToken();
+      let url: string;
+      try {
+        url = await sso.authorizationUrl(tripSecrets(token), another ? { fresh: "asked", choose: true } : {});
+      } catch (err) {
+        if (!(err instanceof OidcRefused)) throw err;
+        logRefused(req.log, err);
+        throw new HttpError(503, "sso_unavailable");
+      }
+      await beginTrip(pool, token, trip);
+      setTripCookie(reply, config, token);
+      return { url };
+    });
+
+    // It reads no cookie and no row and asks the provider nothing, so a link to it that somebody made does nothing.
+    // The fragment never leaves the browser, and the page takes it out of the address (D-261223-501).
+    r.get("/api/sso/callback", async (req, reply) => {
+      const query = req.query as Record<string, unknown>;
+      const handed = new URLSearchParams();
+      for (const [name, max] of Object.entries(SSO_RETURNED)) {
+        const value = query[name];
+        // Anything longer than a provider sends is left out, and the finish answers as if it never came.
+        if (typeof value === "string" && value.length <= max) handed.set(name, value);
+      }
+      return reply.redirect(`/sso#${handed.toString()}`, 303);
+    });
+
+    r.post("/api/sso/finish", async (req, reply): Promise<SsoFinished> => {
+      const { state, ...answer } = parseBody(SsoFinishBody, req.body);
+      const ip = limitIp(req, config);
+      enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoFinish(ip), SSO_FINISH.seconds, SSO_FINISH.limit)), "sso:finish", req.log);
+
+      const token = tripToken(req, config);
+      if (token === null) throw expired();
+      const secrets = tripSecrets(token);
+      // Before anything else of the return is read, so somebody's link to the callback ends no trip under way.
+      if (!sameText(state, secrets.state)) throw expired();
+      const taken = await takeTrip(pool, token);
+      if (taken === null || !taken.live) throw expired();
+
+      // Read now, so a sign-in the budget would refuse never spends the provider's code.
+      enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
+      const person = await ended(req.log, sso.finish(answer, secrets));
+      const who = { issuer: person.issuer, subject: person.subject };
+      const account = await accounts.signIn(req, reply, who);
+      if (account) return { kind: "sign_in", account };
+
+      const profile = await ended(req.log, person.profile());
+      const [label, email] = [labelOf(profile, who.subject), verifiedAddress(profile)];
+      await askAbout(pool, token, taken, { ...who, label, email });
+      return { kind: "ask_new", label, name: suggestedName(profile), email };
+    });
+
+    r.post("/api/sso/answer", async (req, reply): Promise<SsoAnswered> => {
+      const body = parseBody(SsoAnswerBody, req.body);
+      const token = tripToken(req, config);
+      // An older tab's page holds another trip's `state`, so its answer never lands on the question a newer tab asks.
+      if (token === null || !sameText(body.state, tripSecrets(token).state)) throw expired();
+      if (body.answer === "cancel") {
+        await useQuestion(pool, token);
+        return reply.code(204).send();
+      }
+      const question = await readQuestion(pool, token);
+      // One asked before the owner changed the provider names a person of the old one.
+      if (question === null || question.who.issuer !== settings.issuer) throw expired();
+      return accounts.make(req, reply, token, question.who, body);
+    });
+  });
+}
+
+/** What the provider answered, or its refusal as the page's code, with a line in the log. */
+async function ended<T>(log: Pick<FastifyBaseLogger, "info" | "warn">, work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (err) {
+    if (!(err instanceof OidcRefused)) throw err;
+    logRefused(log, err);
+    throw new HttpError(400, err.reason === "cancelled" ? "sso_cancelled" : "sso_failed");
+  }
+}
+
+/**
+ * One line for a trip the provider or its answer ended, by a reason from a
+ * fixed list (section 8). The hosts the settings do not name and another
+ * spelling of the issuer are what the owner needs to put it right, so those
+ * two are the only texts of the provider's that reach a line. A person who
+ * said no is nobody's failure.
+ */
+function logRefused(log: Pick<FastifyBaseLogger, "info" | "warn">, { reason, hosts, providerIssuer }: OidcRefused): void {
+  if (reason === "cancelled") {
+    log.info({ reason }, "sso failed");
+    return;
+  }
+  log.warn({ reason, ...(hosts.length === 0 ? {} : { hosts }), ...(providerIssuer === null ? {} : { providerIssuer }) }, "sso failed");
+}

@@ -1,0 +1,115 @@
+import { createHmac } from "node:crypto";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { isToken, sha256 } from "#core/server/tokens.ts";
+import type { Queryable } from "../auth/tx.ts";
+import type { Config } from "../config.ts";
+import type { Identity } from "./identities.ts";
+import type { TripSecrets } from "./oidc.ts";
+
+/**
+ * A trip to the sign-in provider and back (docs/design/sso.md, section 3).
+ * The browser that begins one holds its token in a cookie, and the database
+ * only the token's hash. `state`, the nonce and the PKCE verifier are all
+ * made from the token when they are needed, so no table, backup or page
+ * holds any of them, and only that browser can end the trip or answer the
+ * question it ends on.
+ */
+
+/** How long a trip lasts, by the database's clock and the cookie's own. */
+export const TRIP_SECONDS = 600;
+
+/** What a trip is for. Only signing in needs no account to begin with. */
+export type Trip = { kind: "sign_in" };
+
+/** Whom the provider sent back, while the page asks its question. */
+export type Named = Identity & {
+  /** What the provider calls them, for them to read. */
+  label: string;
+  /** The address of a new account: the provider's, when it calls it verified. */
+  email: string | null;
+};
+
+/** `__Host-` in production, as the session's cookie has, so no sibling subdomain can plant a trip of its own. */
+export function tripCookieName(config: Pick<Config, "production">): string {
+  return config.production ? "__Host-hoard-sso" : "hoard-sso";
+}
+
+const attributes = (config: Pick<Config, "production">) => ({ path: "/", httpOnly: true, secure: config.production, sameSite: "strict" }) as const;
+
+export function setTripCookie(reply: FastifyReply, config: Pick<Config, "production">, token: string): void {
+  reply.setCookie(tripCookieName(config), token, { ...attributes(config), maxAge: TRIP_SECONDS });
+}
+
+/** The token of the trip this browser is on, or null. */
+export function tripToken(req: Pick<FastifyRequest, "cookies">, config: Pick<Config, "production">): string | null {
+  const token = req.cookies[tripCookieName(config)];
+  return isToken(token) ? token : null;
+}
+
+/** What goes to the provider for the trip with this token, each under a word of its own, so none gives another away. */
+export function tripSecrets(token: string): TripSecrets {
+  const made = (word: string) => createHmac("sha256", Buffer.from(token, "base64url")).update(`hoard sso ${word}`).digest("base64url");
+  return { state: made("state"), nonce: made("nonce"), verifier: made("verifier") };
+}
+
+export async function beginTrip(q: Queryable, token: string, trip: Trip): Promise<void> {
+  await q.query("insert into sso_flows (token_hash, kind) values ($1, $2)", [sha256(token), trip.kind]);
+}
+
+/** A trip its finish took, and when it began. `live` is false for one past its 10 minutes. */
+export type Taken = { trip: Trip; begunAt: Date; live: boolean };
+
+/**
+ * Ends the trip as it reads it, so a second finish, or one at the same
+ * moment, finds none. A row is a trip until it has a subject and a question
+ * after, so a late finish never ends a question that waits.
+ */
+export async function takeTrip(q: Queryable, token: string): Promise<Taken | null> {
+  const { rows } = await q.query<{ kind: Trip["kind"]; created_at: Date; live: boolean }>(
+    "delete from sso_flows where token_hash = $1 and subject is null returning kind, created_at, created_at > now() - make_interval(secs => $2) as live",
+    [sha256(token), TRIP_SECONDS],
+  );
+  const row = rows[0];
+  return row ? { trip: { kind: row.kind }, begunAt: row.created_at, live: row.live } : null;
+}
+
+/**
+ * Puts a trip back to wait for its person's answer, under the same token
+ * and for the rest of its 10 minutes. Nothing is bound to anybody yet: on a
+ * shared browser the provider answers for whoever is signed in there
+ * (docs/design/sso.md, D-261223-508).
+ */
+export async function askAbout(q: Queryable, token: string, { trip, begunAt }: Taken, who: Named): Promise<void> {
+  await q.query("insert into sso_flows (token_hash, kind, issuer, subject, label, email, created_at) values ($1, $2, $3, $4, $5, $6, $7)", [
+    sha256(token),
+    trip.kind,
+    who.issuer,
+    who.subject,
+    who.label,
+    who.email,
+    begunAt,
+  ]);
+}
+
+/** The question that waits on this browser's answer, or null. The trip's own kind, never the answer, says what may be bound. */
+export async function readQuestion(q: Queryable, token: string): Promise<{ trip: Trip; who: Named } | null> {
+  const { rows } = await q.query<{ kind: Trip["kind"]; issuer: string; subject: string; label: string; email: string | null }>(
+    `select kind, issuer, subject, label, email from sso_flows
+     where token_hash = $1 and subject is not null and created_at > now() - make_interval(secs => $2)`,
+    [sha256(token), TRIP_SECONDS],
+  );
+  const row = rows[0];
+  return row ? { trip: { kind: row.kind }, who: { issuer: row.issuer, subject: row.subject, label: row.label, email: row.email } } : null;
+}
+
+/** Uses a question up, in the transaction that acts on its answer. False when another answer did. */
+export async function useQuestion(tx: Queryable, token: string): Promise<boolean> {
+  const { rowCount } = await tx.query("delete from sso_flows where token_hash = $1 and subject is not null", [sha256(token)]);
+  return rowCount === 1;
+}
+
+/** Deletes trips nobody finished, and questions nobody answered. */
+export async function pruneTrips(q: Queryable): Promise<number> {
+  const { rowCount } = await q.query("delete from sso_flows where created_at < now() - make_interval(secs => $1)", [TRIP_SECONDS]);
+  return rowCount ?? 0;
+}

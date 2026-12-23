@@ -29,11 +29,12 @@ export async function checkCurrentPassword(deps: Pick<AuthDeps, "pool" | "config
   enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.reauthTry(accountId), REAUTH_TRY.seconds, REAUTH_TRY.limit)), "reauth:try", req.log);
   enforce(await limits.growingDelay(limitKey.reauth(accountId)), "reauth", req.log);
   enforce(await limits.growingDelay(limitKey.signinIp(ip)), "signin:ip", req.log);
-  const { rows } = await pool.query<{ password_hash: string; auth_epoch: number }>("select password_hash, auth_epoch from users where id = $1", [accountId]);
+  const { rows } = await pool.query<{ password_hash: string | null; auth_epoch: number }>("select password_hash, auth_epoch from users where id = $1", [accountId]);
   const row = rows[0];
   // Deleting an account deletes its sessions, so this is a deletion committed since the session was read.
   if (!row) throw new HttpError(401, "no_session");
-  if (!(await verifyPassword(hasher, row.password_hash, password))) {
+  // An account with no password has none to match, whatever was typed.
+  if (row.password_hash === null || !(await verifyPassword(hasher, row.password_hash, password))) {
     await limits.record(pool, [limitKey.reauth(accountId), limitKey.signinIp(ip)]);
     // A wrong current password on a live session is the plainest sign of a
     // stolen cookie, so it leaves a line as a failed sign-in does.

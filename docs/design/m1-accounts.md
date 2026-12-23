@@ -809,13 +809,15 @@ The account words, beside ux-pass.md's glossary:
 | `link_gone` | 410 | An email link that is unknown, used, expired, voided or for another purpose, one code for all |
 | `signup_closed` | 403 | The sign-up mode does not let this request make an account |
 | `email_taken` | 409 | Without email, where section 4.8 accepts that the answer shows it, and wherever a write to `users.email` meets its unique key (rule 4 of section 4.9) |
+| `password_login_off` | 403 | A route that takes or sets a password to get in, on a server where only the sign-in provider does ([sso.md](sso.md#34-with-passwords-off)) |
+| `sso_...` | 400 to 503 | A trip to the sign-in provider, its question or its answer ([sso.md](sso.md#4-routes)) |
 
 ## Appendix I. Log lines
 
 | Message | Fields |
 | --- | --- |
-| `signed in`, `signed out` | `accountId`, `sessionId` |
-| `sign-in failed` | `accountId` when the address matches one, never the address typed, and `reason` (`wrong_password`, `no_account`, `challenge_failed`, `epoch_moved`) |
+| `signed in`, `signed out` | `accountId`, `sessionId`, and for the first `method`, `password` or `sso` |
+| `sign-in failed` | `accountId` when the address matches one, never the address typed, and `reason` (`wrong_password`, `no_password`, `no_account`, `challenge_failed`, `epoch_moved`) |
 | `sessions ended` | `accountId`, `count`, `reason` (section 4.4) |
 | `account created` | `accountId`, `inviteId` or `open: true` |
 | `email queued`, `email sent`, `email skipped`, `email dropped`, `email failed` | `kind`, `accountId` when known, and for a failure the SMTP response code |
@@ -826,3 +828,4 @@ The account words, beside ux-pass.md's glossary:
 | `CF-Connecting-IP ignored` | warn, with `setting: "TRUST_CF_CONNECTING_IP"`, once per process: the first request that carries the header while the setting is `0` |
 | `turnstile unavailable`, `breach check unavailable` | warn, with nothing else |
 | `sign-up mode` | at boot: the stored and the effective mode |
+| `sso failed` | `reason`, from the list in [server/sso/oidc.ts](../../server/sso/oidc.ts), and with it the `hosts` the settings do not name or the `providerIssuer` as the provider spells it ([sso.md](sso.md#8-limits-and-logs)) |

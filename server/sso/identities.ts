@@ -1,0 +1,58 @@
+import { DisplayName, hasVisibleCharacter, normalizeEmail } from "#shared/accounts.ts";
+import type { Queryable } from "../auth/tx.ts";
+import type { Profile } from "./oidc.ts";
+
+/**
+ * Which account a person at the provider signs in to (docs/design/sso.md,
+ * sections 2 and 3.1). The issuer and `sub` alone say it, never an address
+ * or a name, which a provider can give to somebody else.
+ */
+
+export type Identity = { issuer: string; subject: string };
+
+/** The account linked to this identity, or null. */
+export async function linkedAccount(q: Queryable, { issuer, subject }: Identity): Promise<string | null> {
+  const { rows } = await q.query<{ user_id: string }>("select user_id from sso_identities where issuer = $1 and subject = $2", [issuer, subject]);
+  return rows[0]?.user_id ?? null;
+}
+
+/**
+ * Links an identity to an account whose row the caller holds, or has just
+ * made. False when the identity is some account's already, which the
+ * table's key decides, whatever else was under way.
+ */
+export async function linkIdentity(tx: Queryable, { issuer, subject, label }: Identity & { label: string }, accountId: string): Promise<boolean> {
+  const { rowCount } = await tx.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $3, $4) on conflict (issuer, subject) do nothing", [issuer, subject, accountId, label]);
+  return rowCount === 1;
+}
+
+const LABEL_MAX = 200;
+/** Characters that draw nothing or turn the text around them, and halves of a pair, which Postgres would refuse. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * What the provider calls the person, for that person to read before they
+ * link it and in Account after: the name they sign in with there, else the
+ * address, the full name or the `sub`.
+ */
+export function labelOf(profile: Profile, subject: string): string {
+  for (const text of [profile.preferredUsername, profile.email, profile.name, subject]) {
+    const label = [...(text ?? "").replace(UNSEEN, "").trim()].slice(0, LABEL_MAX).join("");
+    if (hasVisibleCharacter(label)) return label;
+  }
+  return "?";
+}
+
+/** The address a new account gets: the provider's, when it calls it verified and it is one Hoard takes. */
+export function verifiedAddress(profile: Profile): string | null {
+  return profile.emailVerified && profile.email !== null ? normalizeEmail(profile.email) : null;
+}
+
+/** A display name to suggest, never saved unasked, since other members see it. Never an address, which they must not see. */
+export function suggestedName(profile: Profile): string {
+  for (const text of [profile.name, profile.preferredUsername]) {
+    const name = DisplayName.safeParse(text);
+    if (name.success && !name.data.includes("@")) return name.data;
+  }
+  return "";
+}

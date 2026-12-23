@@ -1,0 +1,501 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { after, before, beforeEach, describe, test } from "node:test";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import pg from "pg";
+import { randomToken, sha256 } from "#core/server/tokens.ts";
+import { buildApp } from "../app.ts";
+import { limitKey, SIGNIN_OK, SSO_FINISH, SSO_START } from "../auth/budgets.ts";
+import { withTx } from "../auth/tx.ts";
+import { loadConfig } from "../config.ts";
+import { startOidcProvider, type OidcProvider } from "../fixtures/oidcProvider.ts";
+import { answerTrip, finishTrip, followReturn, linkIdentity, ssoConfig, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
+import { accountWithPassword, emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { pruneTrips, TRIP_SECONDS, tripSecrets } from "../sso/trips.ts";
+import { LogCapture } from "../testing.ts";
+
+/**
+ * Signing in through the provider, over the server's own routes
+ * (docs/design/sso.md, sections 3.1, 4, 7 and 8), against a provider on
+ * this machine that signs real tokens and can lie. Each test comes from an
+ * address of its own, so the limits one test spends never reach another.
+ */
+
+const PASSWORD = "otter-lantern-maple-harbor-kettle";
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+let owner: pg.Pool;
+let app: FastifyInstance;
+let running: Awaited<ReturnType<typeof startOidcProvider>>;
+let provider: OidcProvider;
+const hasher = new TestHasher();
+const log = new LogCapture();
+// Everything a trip carries that no log line may: codes, tokens, states, people and the client's secret.
+const canaries: string[] = [PASSWORD];
+
+before(async () => {
+  db = await scratchDatabase();
+  pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
+  await prepareTestDatabase(db.url);
+  running = await startOidcProvider();
+  provider = running.provider;
+  canaries.push(provider.clientSecret ?? "");
+  app = await buildApp({ config: ssoConfig(db.url, provider), pool, log, dist: null, hasher });
+});
+
+/** A new person at the provider for each test, so no link of one test is met by another. */
+beforeEach(() => {
+  const name = `canary-${randomUUID().slice(0, 8)}`;
+  provider.person = { sub: `sub-${name}`, name: `Name ${name}`, preferred_username: `user-${name}`, email: `${name}@example.com`, email_verified: true };
+  canaries.push(name);
+  provider.lies = {
+    token: (jwt) => {
+      canaries.push(jwt, jwt.split(".")[1]!);
+      return jwt;
+    },
+  };
+});
+
+after(async () => {
+  await app?.close();
+  await running?.close();
+  await pool?.end();
+  await owner?.end();
+  await db?.drop();
+});
+
+/** An account linked to whoever the provider signs in now. */
+async function linked(): Promise<string> {
+  const id = await insertAccount(owner);
+  await linkIdentity(owner, provider, id);
+  return id;
+}
+
+async function trip(opts: Parameters<typeof tripTo>[2] = {}, on = app): ReturnType<typeof tripTo> {
+  const made = await tripTo(on, provider, opts);
+  const { state, nonce, verifier } = tripSecrets(made.token);
+  canaries.push(made.token, state, nonce, verifier, ...(made.returned.code ? [made.returned.code] : []));
+  return made;
+}
+
+const code = (res: LightMyRequestResponse): string => `${res.statusCode} ${res.json<{ error: string }>().error}`;
+const sessionOf = (res: LightMyRequestResponse): string | undefined => res.cookies.find((c) => c.name === "hoard")?.value;
+/** Whether an answer touches the trip's cookie, which only a start may, or a late answer would take a newer tab's. */
+const setsTrip = (res: LightMyRequestResponse): boolean => res.cookies.some((c) => c.name === "hoard-sso");
+
+async function count(sql: string, values: unknown[] = []): Promise<number> {
+  return (await owner.query<{ n: number }>(`select count(*)::int as n from ${sql}`, values)).rows[0]!.n;
+}
+const sessionsOf = (id: string) => count("auth_sessions where user_id = $1", [id]);
+const slots = (key: string) => count("rate_events where key = $1", [key]);
+const fill = (key: string, n: number) => owner.query("insert into rate_events (key, at) select $1, now() - interval '1 second' from generate_series(1, $2)", [key, n]);
+
+/** Every line written since `from`, but for the request's own, and without what the logger adds to each. */
+function linesSince(from: number): Record<string, unknown>[] {
+  const added = new Set(["level", "time", "pid", "hostname", "reqId"]);
+  return log.lines
+    .slice(from)
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((l) => l.req === undefined && l.res === undefined)
+    .map((l) => Object.fromEntries(Object.entries(l).filter(([key]) => !added.has(key))));
+}
+
+describe("signing in with the provider", () => {
+  test("signs a linked person in as after a password: the account, a session cookie, and one line that says how", async () => {
+    const id = await linked();
+    const made = await trip();
+    const from = log.lines.length;
+    const res = await finishTrip(app, made);
+    assert.equal(res.statusCode, 200, res.body);
+    const body = res.json<{ kind: string; account: { id: string } }>();
+    assert.equal(body.kind, "sign_in");
+    assert.equal(body.account.id, id);
+    const token = sessionOf(res);
+    assert.ok(token);
+    canaries.push(token);
+    const { rows } = await owner.query<{ id: string }>("select id from auth_sessions where token_hash = $1 and user_id = $2", [sha256(token), id]);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(linesSince(from), [{ accountId: id, sessionId: rows[0]!.id, method: "sso", msg: "signed in" }]);
+    assert.equal(setsTrip(res), false);
+    assert.equal(await count("sso_flows where token_hash = $1", [sha256(made.token)]), 0, "the trip is over");
+    const me = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${token}` } });
+    assert.deepEqual(me.json<{ account: unknown }>().account, body.account);
+  });
+
+  test("ends the session the device's cookie named, so none planted before survives", async () => {
+    const other = await linked();
+    const first = sessionOf(await finishTrip(app, await trip()));
+    assert.ok(first);
+    provider.person = { ...provider.person, sub: `${provider.person.sub}-2` };
+    const id = await linked();
+    const res = await finishTrip(app, await trip({ session: first }), { session: first });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual([await sessionsOf(other), await sessionsOf(id)], [0, 1]);
+  });
+
+  test("a person with no link is asked what they want and gets nothing else, even when an account here has their confirmed address", async () => {
+    const id = await insertAccount(owner, { email: provider.person.email! });
+    await owner.query("update users set email_confirmed_at = now() where id = $1", [id]);
+    const before = [await count("users"), await count("sso_identities"), await count("auth_sessions")];
+    const from = log.lines.length;
+    const res = await finishTrip(app, await trip());
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json(), { kind: "ask_new", label: provider.person.preferred_username, name: provider.person.name, email: provider.person.email });
+    assert.deepEqual([sessionOf(res), setsTrip(res)], [undefined, false]);
+    assert.deepEqual([await count("users"), await count("sso_identities"), await count("auth_sessions")], before);
+    assert.deepEqual(linesSince(from), []);
+  });
+
+  test("a person is known by issuer and sub together: the same sub from another issuer signs nobody in", async () => {
+    const id = await insertAccount(owner);
+    await owner.query("insert into sso_identities (issuer, subject, user_id, label) values ($1, $2, $3, 'bree')", [`${provider.issuer}/`, provider.person.sub, id]);
+    assert.equal((await finishTrip(app, await trip())).json<{ kind: string }>().kind, "ask_new");
+    assert.equal(await sessionsOf(id), 0);
+  });
+
+  test("an unlink that commits while the finish waits for the account wins, and the sign-in leaves no session and no slot", { timeout: 20_000 }, async () => {
+    const id = await linked();
+    const ip = freshIp();
+    const made = await trip({ ip });
+    let pending: Promise<LightMyRequestResponse> | undefined;
+    await withTx(owner, async (tx) => {
+      await tx.query("select 1 from users where id = $1 for update", [id]);
+      pending = finishTrip(app, made, { ip });
+      while ((await count("pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")) === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+      await tx.query("delete from sso_identities where user_id = $1", [id]);
+    });
+    const res = await pending!;
+    assert.equal(res.json<{ kind: string }>().kind, "ask_new");
+    assert.equal(sessionOf(res), undefined);
+    assert.equal(await sessionsOf(id), 0);
+    assert.equal(await slots(limitKey.signinOk(ip)), 0);
+  });
+});
+
+describe("the trip", () => {
+  test("starts with an address whose state, nonce and challenge the browser's own cookie makes, and the database holds only the cookie's hash", async () => {
+    const res = await startTrip(app);
+    assert.equal(res.statusCode, 200);
+    const cookie = res.cookies.find((c) => c.name === "hoard-sso");
+    assert.ok(cookie);
+    assert.deepEqual({ ...cookie, value: "" }, { name: "hoard-sso", value: "", maxAge: TRIP_SECONDS, path: "/", httpOnly: true, sameSite: "Strict" });
+    const secrets = tripSecrets(cookie.value);
+    assert.equal(new Set([...Object.values(secrets), cookie.value]).size, 4);
+    const { url } = res.json<{ url: string }>();
+    assert.equal(new URL(url).searchParams.get("state"), secrets.state);
+    assert.equal(new URL(url).searchParams.get("nonce"), secrets.nonce);
+    assert.deepEqual([new URL(url).searchParams.get("max_age"), new URL(url).searchParams.get("prompt")], [null, null], "a sign-in takes the provider's own session");
+    assert.ok(!res.body.includes(secrets.verifier) && !res.body.includes(cookie.value));
+    const { rows } = await owner.query("select * from sso_flows where token_hash = $1", [sha256(cookie.value)]);
+    const { created_at: _at, ...row } = rows[0] as Record<string, unknown>;
+    assert.deepEqual(row, { token_hash: sha256(cookie.value), kind: "sign_in", change: null, session_id: null, user_id: null, auth_epoch: null, issuer: null, subject: null, label: null, email: null });
+  });
+
+  test("a start for another account asks the provider to let the person choose, and signs in like any other", async () => {
+    const id = await linked();
+    const res = await startTrip(app, {}, { kind: "sign_in", another: true });
+    const { url } = res.json<{ url: string }>();
+    assert.deepEqual([new URL(url).searchParams.get("prompt"), new URL(url).searchParams.get("max_age")], ["select_account", "60"]);
+    const returned = await followReturn(app, provider.authorize(url));
+    assert.equal((await finishTrip(app, { token: res.cookies[0]!.value, returned })).statusCode, 200);
+    assert.equal(await sessionsOf(id), 1);
+  });
+
+  test("in production the cookie is Secure and __Host-", async () => {
+    const config = { ...ssoConfig(db.url, provider), production: true, publicOrigin: "https://hoard.example.com" };
+    const production = await buildApp({ config: { ...config, EGRESS_STRICT_PROXY: "http://egress:3128", EGRESS_PUBLIC_PROXY: "http://egress:3129" }, pool, log: new LogCapture(), dist: null, hasher });
+    try {
+      const cookie = (await startTrip(production)).cookies[0];
+      assert.deepEqual({ ...cookie, value: "" }, { name: "__Host-hoard-sso", value: "", maxAge: TRIP_SECONDS, path: "/", httpOnly: true, secure: true, sameSite: "Strict" });
+      const payload = JSON.stringify({ state: tripSecrets(cookie!.value).state, error: "access_denied" });
+      const finish = (cookieName: string) => production.inject({ method: "POST", url: "/api/sso/finish", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `${cookieName}=${cookie!.value}` }, payload });
+      assert.equal(code(await finish("hoard-sso")), "400 sso_expired", "a name a sibling subdomain could set is not read");
+      assert.equal(code(await finish("__Host-hoard-sso")), "400 sso_cancelled");
+    } finally {
+      await production.close();
+    }
+  });
+
+  test("the callback hands the page what the provider sent and nothing more, in a fragment, and does nothing itself", async () => {
+    const asked = provider.requests.length;
+    const trips = await count("sso_flows");
+    const sent = { code: "a b&c=d#é", state: "s".repeat(43), iss: provider.issuer, error: "access_denied" };
+    const query = new URLSearchParams({ ...sent, error_description: "x", next: "https://evil.example" });
+    const res = await app.inject({ url: `/api/sso/callback?${query.toString()}`, headers: { "sec-fetch-site": "cross-site" } });
+    assert.equal(res.statusCode, 303);
+    assert.equal(res.headers["cache-control"], "no-store");
+    assert.equal(res.headers["set-cookie"], undefined);
+    const location = new URL(String(res.headers.location), "https://hoard.example.com");
+    assert.equal(location.origin + location.pathname + location.search, "https://hoard.example.com/sso");
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(location.hash.slice(1))), sent);
+    for (const [url, fragment] of [
+      ["/api/sso/callback", ""],
+      ["/api/sso/callback?state=a&state=b&code=x", "code=x"],
+      [`/api/sso/callback?state=ok&code=${"x".repeat(4_097)}`, "state=ok"],
+    ] as const) {
+      assert.equal((await app.inject({ url })).headers.location, `/sso#${fragment}`, url.slice(0, 60));
+    }
+    assert.deepEqual([provider.requests.length, await count("sso_flows")], [asked, trips]);
+  });
+
+  test("works once: a second finish, and all but one of six at the same moment, answer sso_expired, and the provider is asked once", async () => {
+    const id = await linked();
+    const made = await trip();
+    const asked = provider.requests.filter((path) => path === "/token").length;
+    const all = await Promise.all(Array.from({ length: 6 }, () => finishTrip(app, made)));
+    assert.deepEqual(all.map((res) => (res.statusCode === 200 ? "200" : code(res))).sort(), ["200", ...Array.from({ length: 5 }, () => "400 sso_expired")]);
+    assert.equal(code(await finishTrip(app, made)), "400 sso_expired");
+    assert.equal(await sessionsOf(id), 1);
+    assert.equal(provider.requests.filter((path) => path === "/token").length - asked, 1);
+  });
+
+  test("ends only in the browser that began it, within 10 minutes", async () => {
+    const id = await linked();
+    const mine = await trip();
+    const theirs = await trip();
+    for (const [what, token, returned] of [
+      ["no cookie", null, mine.returned],
+      ["another browser's trip", theirs.token, mine.returned],
+      ["a cookie nobody was given", randomToken(), mine.returned],
+      ["a cookie that is no token", "x", mine.returned],
+      ["no state", mine.token, { code: mine.returned.code }],
+      ["a wrong state beside an error", mine.token, { state: "x", error: "access_denied" }],
+    ] as const) {
+      const res = await finishTrip(app, { token, returned });
+      assert.equal(code(res), "400 sso_expired", what);
+      assert.equal(setsTrip(res), false, what);
+    }
+    await owner.query("update sso_flows set created_at = now() - make_interval(secs => $2) where token_hash = $1", [sha256(theirs.token), TRIP_SECONDS + 1]);
+    const late = await finishTrip(app, theirs);
+    assert.equal(code(late), "400 sso_expired");
+    assert.equal(await sessionsOf(id), 0);
+    await owner.query("update sso_flows set created_at = now() - make_interval(secs => $2) where token_hash = $1", [sha256(mine.token), TRIP_SECONDS - 30]);
+    assert.equal((await finishTrip(app, mine)).statusCode, 200, "and none of them ended it");
+  });
+
+  test("a person who says no gets sso_cancelled, and every other failure sso_failed, each with one line by reason and the trip over", async () => {
+    await linked();
+    const failures: Array<[string, OidcProvider["lies"] | "cancel", string]> = [
+      ["400 sso_cancelled", "cancel", "cancelled"],
+      ["400 sso_failed", { returned: { code: undefined, error: "server_error" } }, "provider_error"],
+      ["400 sso_failed", { returned: { iss: "https://evil.example" } }, "wrong_return_issuer"],
+      ["400 sso_failed", { returned: { code: undefined } }, "no_code"],
+      ["400 sso_failed", { returned: { code: "made-up" } }, "code_refused"],
+      ["400 sso_failed", { key: "stranger" }, "bad_signature"],
+      ["400 sso_failed", { claims: { nonce: "x".repeat(43) } }, "wrong_nonce"],
+      ["400 sso_failed", { claims: { aud: "another-client" } }, "wrong_audience"],
+    ];
+    for (const [answer, lies, reason] of failures) {
+      provider.lies = lies === "cancel" ? {} : lies;
+      const made = await trip({ cancel: lies === "cancel" });
+      const from = log.lines.length;
+      const res = await finishTrip(app, made);
+      assert.equal(code(res), answer, reason);
+      assert.deepEqual([setsTrip(res), sessionOf(res)], [false, undefined], reason);
+      assert.deepEqual(linesSince(from), [{ reason, msg: "sso failed" }], reason);
+      provider.lies = {};
+      assert.equal(code(await finishTrip(app, made)), "400 sso_expired", `${reason}: the trip is over`);
+    }
+  });
+
+  test("a code another trip was given signs nobody in", async () => {
+    await linked();
+    const [mine, theirs] = [await trip(), await trip()];
+    assert.equal(code(await finishTrip(app, { token: mine.token, returned: { ...mine.returned, code: theirs.returned.code } })), "400 sso_failed");
+  });
+
+  test("a finish whose body fails its schema answers invalid_body and leaves the trip", async () => {
+    const id = await linked();
+    const made = await trip();
+    for (const [body, field] of [
+      [{ ...made.returned, code: "x".repeat(4_097) }, "code"],
+      [{ ...made.returned, state: "x".repeat(129) }, "state"],
+      [{ ...made.returned, iss: 1 }, "iss"],
+    ] as const) {
+      assert.deepEqual((await finishTrip(app, { token: made.token, returned: body })).json(), { error: "invalid_body", field });
+    }
+    for (const body of [{}, { kind: "sign_up" }, { kind: "link" }]) assert.deepEqual((await startTrip(app, {}, body)).json(), { error: "invalid_body", field: "kind" });
+    assert.equal((await finishTrip(app, made)).statusCode, 200);
+    assert.equal(await sessionsOf(id), 1);
+  });
+
+  test("the cleanup deletes trips past 10 minutes and keeps the others", async () => {
+    const [old, live] = [await trip(), await trip()];
+    await owner.query("update sso_flows set created_at = now() - make_interval(secs => $2) where token_hash = $1", [sha256(old.token), TRIP_SECONDS + 1]);
+    assert.ok((await pruneTrips(pool)) >= 1);
+    assert.equal(await count("sso_flows where token_hash = $1", [sha256(old.token)]), 0);
+    assert.equal(await count("sso_flows where token_hash = $1", [sha256(live.token)]), 1);
+  });
+});
+
+describe("a provider the server can't use", () => {
+  /** A server of its own, since each keeps the discovery document it read. */
+  async function startOn(env: Record<string, string>): Promise<{ res: LightMyRequestResponse; lines: Record<string, unknown>[] }> {
+    const lines = new LogCapture();
+    const other = await buildApp({ config: ssoConfig(db.url, provider, env), pool, log: lines, dist: null, hasher });
+    try {
+      const res = await startTrip(other);
+      return { res, lines: lines.lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.msg === "sso failed") };
+    } finally {
+      await other.close();
+    }
+  }
+
+  test("answers 503 sso_unavailable at the start, before any trip begins", async () => {
+    const trips = await count("sso_flows");
+    const { res, lines } = await startOn({ OIDC_ISSUER: "http://127.0.0.1:1" });
+    assert.equal(code(res), "503 sso_unavailable");
+    assert.equal(res.headers["set-cookie"], undefined);
+    assert.equal(await count("sso_flows"), trips);
+    assert.deepEqual(lines.map(({ level, reason }) => ({ level, reason })), [{ level: 40, reason: "unreachable" }]);
+  });
+
+  test("an issuer the provider spells another way is named in the log, since a slash at its end is the likely mistake", async () => {
+    const { res, lines } = await startOn({ OIDC_ISSUER: `${provider.issuer}/` });
+    assert.equal(code(res), "503 sso_unavailable");
+    assert.deepEqual(lines.map(({ reason, providerIssuer }) => ({ reason, providerIssuer })), [{ reason: "wrong_discovery_issuer", providerIssuer: provider.issuer }]);
+  });
+
+  test("endpoints at hosts the settings do not name are never asked, and the log names every one at once", async () => {
+    provider.lies = { discovery: { token_endpoint: "http://127.0.0.1:1/token", jwks_uri: "http://127.0.0.1:2/keys" } };
+    const asked = provider.requests.length;
+    const { res, lines } = await startOn({});
+    assert.equal(code(res), "503 sso_unavailable");
+    assert.deepEqual(lines.map(({ reason, hosts }) => ({ reason, hosts })), [{ reason: "endpoint_refused", hosts: ["127.0.0.1:1", "127.0.0.1:2"] }]);
+    assert.equal(provider.requests.length, asked + 1, "discovery alone");
+  });
+
+  test("without a provider set, the config says so and every route of single sign-on is a path that is not there", async () => {
+    const without = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
+    try {
+      const config = (await without.inject({ url: "/api/config" })).json<Record<string, unknown>>();
+      assert.deepEqual([config.sso, config.passwordLogin], [null, true]);
+      assert.equal(code(await startTrip(without)), "404 not_found");
+      assert.equal(code(await finishTrip(without, { token: randomToken(), returned: { state: "x" } })), "404 not_found");
+      assert.equal(code(await answerTrip(without, { token: randomToken(), returned: { state: "x" } }, { answer: "cancel" })), "404 not_found");
+      assert.equal(code(await without.inject({ url: "/api/sso/callback?code=x" })), "404 not_found");
+    } finally {
+      await without.close();
+    }
+  });
+});
+
+describe("limits", () => {
+  test("60 starts and 60 finishes an hour from one address, counted apart, and a refused one does nothing", async () => {
+    const ip = freshIp();
+    await linked();
+    const made = await trip();
+    await fill(limitKey.ssoStart(ip), SSO_START.limit);
+    await fill(limitKey.ssoFinish(ip), SSO_FINISH.limit - 1);
+    const from = log.lines.length;
+    const trips = await count("sso_flows");
+    assert.equal(code(await startTrip(app, { ip })), "429 rate_limited");
+    assert.equal(await count("sso_flows"), trips);
+    assert.equal(code(await finishTrip(app, { token: null, returned: { state: "" } }, { ip })), "400 sso_expired");
+    const refused = await finishTrip(app, made, { ip });
+    assert.equal(code(refused), "429 rate_limited");
+    assert.deepEqual(linesSince(from).map(({ limit }) => limit), ["sso:start", "sso:finish"]);
+    assert.equal((await finishTrip(app, made)).statusCode, 200, "the trip is still there for another address");
+  });
+
+  test("a sign-in takes one of the address's 30 an hour, whichever way it was made, and one past them never spends the code", async () => {
+    const id = await linked();
+    const ip = freshIp();
+    assert.equal((await finishTrip(app, await trip({ ip }), { ip })).statusCode, 200);
+    assert.equal(await slots(limitKey.signinOk(ip)), 1);
+    await fill(limitKey.signinOk(ip), SIGNIN_OK.limit - 1);
+    const made = await trip({ ip });
+    const asked = provider.requests.length;
+    assert.equal(code(await finishTrip(app, made, { ip })), "429 rate_limited");
+    assert.equal(provider.requests.length, asked);
+    assert.equal(await sessionsOf(id), 1);
+  });
+});
+
+describe("passwords beside it", () => {
+  test("with OIDC_PASSWORD_LOGIN=false, a password signs nobody in and Forgot password sends nothing, and the provider still works", async () => {
+    const off = await buildApp({ config: { ...emailConfig(db.url), ...pick(ssoConfig(db.url, provider, { OIDC_PASSWORD_LOGIN: "false" })) }, pool, log: new LogCapture(), dist: null, hasher });
+    try {
+      const email = `${randomUUID()}@example.com`;
+      await accountWithPassword(pool, hasher, { email, password: PASSWORD });
+      const verifies = hasher.verifies;
+      const mails = await count("rate_events where key like 'mail:%'");
+      const post = (url: string, body: unknown) => off.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify(body) });
+      assert.equal(code(await post("/api/sign-in", { email, password: PASSWORD })), "403 password_login_off");
+      assert.equal(code(await post("/api/password/forgot", { email })), "403 password_login_off");
+      assert.equal(hasher.verifies, verifies);
+      assert.equal(await count("rate_events where key like 'mail:%'"), mails);
+      const config = (await off.inject({ url: "/api/config" })).json<Record<string, unknown>>();
+      assert.deepEqual([config.sso, config.passwordLogin], [{ name: "Test provider", newAccounts: false }, false]);
+      await linked();
+      assert.equal((await finishTrip(off, await tripTo(off, provider))).statusCode, 200);
+    } finally {
+      await off.close();
+    }
+  });
+
+  test("an account with no password answers a password sign-in as an unknown address does: the same status, body, statements and one verify", async () => {
+    const statements: string[] = [];
+    const recorded = await buildApp({ config: ssoConfig(db.url, provider), pool: recordingPool(pool, statements), log: new LogCapture(), dist: null, hasher });
+    try {
+      const id = await insertAccount(owner);
+      await owner.query("update users set password_hash = null where id = $1", [id]);
+      const { rows } = await owner.query<{ email: string }>("select email from users where id = $1", [id]);
+      const run = async (email: string, password = PASSWORD) => {
+        statements.length = 0;
+        const verifies = hasher.verifies;
+        const res = await recorded.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email, password }) });
+        return { status: res.statusCode, body: res.body, statements: [...statements], verifies: hasher.verifies - verifies };
+      };
+      const without = await run(rows[0]!.email);
+      assert.deepEqual(without, await run(`${randomUUID()}@example.com`));
+      assert.deepEqual([without.status, without.body, without.verifies], [401, JSON.stringify({ error: "wrong_sign_in" }), 1]);
+      // Whatever the stand-in hash is of, a verify that says yes signs nobody in.
+      const verify = hasher.verify.bind(hasher);
+      hasher.verify = async (phc, password) => {
+        await verify(phc, password);
+        return true;
+      };
+      try {
+        assert.deepEqual(await run(rows[0]!.email), without);
+      } finally {
+        hasher.verify = verify;
+      }
+    } finally {
+      await recorded.close();
+    }
+  });
+});
+
+describe("an account with no password", () => {
+  test("refuses each change that asks for the current one, whatever is typed, with 403 wrong_password", async () => {
+    const id = await linked();
+    await owner.query("update users set password_hash = null where id = $1", [id]);
+    const session = sessionOf(await finishTrip(app, await trip()));
+    const send = (method: "POST" | "DELETE", url: string, body: unknown) => app.inject({ method, url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}` }, payload: JSON.stringify(body) });
+    assert.equal(code(await send("POST", "/api/account/password", { password: PASSWORD, newPassword: `${PASSWORD}-new` })), "403 wrong_password");
+    assert.equal(code(await send("POST", "/api/account/email", { password: PASSWORD, email: `${randomUUID()}@example.com` })), "403 wrong_password");
+    assert.equal(code(await send("DELETE", "/api/account", { password: PASSWORD })), "403 wrong_password");
+    assert.equal(await count("users where id = $1 and password_hash is null", [id]), 1);
+  });
+});
+
+describe("the log", () => {
+  test("holds no code, token, state, sub, name or address of any trip above, and not the client's secret", async () => {
+    await linked();
+    const made = await trip();
+    const stray = await followReturn(app, `http://localhost/api/sso/callback?code=canary-stray-code&state=canary-stray-state`);
+    canaries.push(stray.code!, stray.state);
+    assert.equal((await finishTrip(app, made)).statusCode, 200);
+    const written = log.lines.join("");
+    assert.ok(written.includes('"url":"/api/sso/callback"'), "requests are logged, by their route alone");
+    assert.ok(canaries.length > 50);
+    for (const canary of canaries) assert.ok(canary.length > 5 && !written.includes(canary), `the log holds a secret of ${canary.length} characters`);
+  });
+});
+
+function pick({ sso, passwordLogin }: ReturnType<typeof ssoConfig>): Pick<ReturnType<typeof ssoConfig>, "sso" | "passwordLogin"> {
+  return { sso, passwordLogin };
+}

@@ -77,6 +77,13 @@ export type ServerConfig = {
   turnstileSiteKey: string | null;
   /** Whether the server adds an image from its address (IMAGE_FETCH, docs/design/m4b-images.md, section 5.5). */
   imageFetch: boolean;
+  /**
+   * The provider people sign in with, by the name its buttons give it, and whether a person with no invite may make an
+   * account with it now, or null without single sign-on (docs/design/sso.md).
+   */
+  sso: { name: string; newAccounts: boolean } | null;
+  /** Whether people sign in with a password too. Only a server with single sign-on turns it off. */
+  passwordLogin: boolean;
 };
 
 /** The most bytes of UTF-8 a password field takes as sent, before anything else reads it (section 1). */
@@ -168,7 +175,7 @@ export function hasVisibleCharacter(text: string): boolean {
  * because node-postgres would store it in `text` as U+FFFD without a word.
  * Names already stored are not checked again: no fallback shows for them.
  */
-const DisplayName = z
+export const DisplayName = z
   .string()
   .max(1_024)
   .transform((text) => text.normalize("NFC").trim())
@@ -256,6 +263,53 @@ export const LinkCheckBody = z.object({ token: LinkToken, purpose: z.enum(LINK_K
 export const ForgotBody = z.object({ email: Address });
 export const ResetBody = z.object({ token: LinkToken, password: NewPassword });
 export const ConfirmBody = z.object({ token: LinkToken });
+
+/** What the provider's return may hold, and the most of each. The callback hands these on, and the finish takes them. */
+export const SSO_RETURNED = { code: 4_096, state: 128, iss: 512, error: 128 } as const;
+
+/** `another` asks the provider to let the person choose an account there. */
+export const SsoStartBody = z.object({ kind: z.literal("sign_in"), another: z.boolean().default(false) });
+export const SsoFinishBody = z.object({
+  state: z.string().max(SSO_RETURNED.state).default(""),
+  code: z.string().max(SSO_RETURNED.code).optional(),
+  iss: z.string().max(SSO_RETURNED.iss).optional(),
+  error: z.string().max(SSO_RETURNED.error).optional(),
+});
+
+/**
+ * What the provider's return leads to. `ask_new` is a person nobody here is
+ * linked to, whom the page asks what they want: `name` is a display name to
+ * suggest, and `email` the address a new account would get, null when the
+ * provider verified none, so none can be made.
+ */
+export type SsoFinished = { kind: "sign_in"; account: Account } | { kind: "ask_new"; label: string; name: string; email: string | null };
+
+/** The trip a question belongs to, by the `state` the provider's return carried, so an older tab's answer never answers a newer tab's question. */
+const answered = { state: z.string().max(SSO_RETURNED.state) };
+
+/**
+ * The answer to the page's question. A new account takes an invite as
+ * sign-up without email does, one at most, or none where the server lets
+ * anyone make one.
+ */
+export const SsoAnswerBody = z.discriminatedUnion("answer", [
+  z.object({ ...answered, answer: z.literal("cancel") }),
+  z
+    .object({
+      ...answered,
+      answer: z.literal("new"),
+      displayName: DisplayName,
+      invite: InviteToken.optional(),
+      ...CampaignInviteFields,
+      campaignId: z.string().max(64).optional(),
+      turnstileToken: TurnstileToken,
+    })
+    .refine((body) => invitesIn(body) <= 1, { path: ["invite"], message: "one invite at most" })
+    .refine((body) => (body.campaignId !== undefined) === carriesCampaignInvite(body), { path: ["campaignId"], message: "the campaign of a campaign invite" }),
+]);
+
+/** What a used answer gives. `campaignId` is the campaign a new account joined with its invite. */
+export type SsoAnswered = { kind: "sign_in"; account: Account; campaignId?: string };
 
 export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;

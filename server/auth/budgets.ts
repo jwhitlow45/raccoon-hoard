@@ -34,6 +34,10 @@ export const REAUTH_TRY: Budget = { seconds: HOUR, limit: 30 };
 /** Anonymous requests that may queue an email, sign-up and Forgot password, from one client address. */
 export const MAIL_IP: Budget = { seconds: HOUR, limit: 20 };
 
+/** Trips to the sign-in provider begun, and ended, from one client address (docs/design/sso.md, section 8). */
+export const SSO_START: Budget = { seconds: HOUR, limit: 60 };
+export const SSO_FINISH: Budget = { seconds: HOUR, limit: 60 };
+
 const DAY = 24 * HOUR;
 
 /** Accounts open sign-up makes from one client address, and across the server, each a day (SIGNUPS_PER_IP_PER_DAY and SIGNUPS_PER_DAY). */
@@ -61,13 +65,15 @@ export const limitKey = {
   /** Accounts made by open sign-up, from one client address and across the server. */
   signupIp: (ip: string) => `signup:ip:${ip}`,
   signupSite: () => "signup:site",
+  ssoStart: (ip: string) => `sso:start:ip:${ip}`,
+  ssoFinish: (ip: string) => `sso:finish:ip:${ip}`,
 } as const;
 
 /**
  * A key's family, as the `rate limited` line names it (Appendix I): the
  * key without its address, account or HMAC, which never reach the log.
  */
-export type LimitFamily = "signin:try" | "signin:ok" | "signin:ip" | "redeem:ip" | "reauth:try" | "reauth" | "signup:ip" | "signup:site" | "mail:ip" | "mail:account" | "mail:invite";
+export type LimitFamily = "signin:try" | "signin:ok" | "signin:ip" | "redeem:ip" | "reauth:try" | "reauth" | "signup:ip" | "signup:site" | "mail:ip" | "mail:account" | "mail:invite" | "sso:start" | "sso:finish";
 
 /** The client address as the slow limits count it: `clientIp()`, then an IPv6 /64 as one. */
 export function limitIp(req: FastifyRequest, config: Pick<Config, "TRUST_CF_CONNECTING_IP">): string {

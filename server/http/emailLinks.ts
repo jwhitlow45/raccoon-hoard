@@ -123,6 +123,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
     // looks it up, and sends a reset link only to an address with an
     // account (section 4.5).
     r.post("/api/password/forgot", async (req, reply) => {
+      if (!config.passwordLogin) throw new HttpError(403, "password_login_off");
       const { email } = parseBody(ForgotBody, req.body);
       const ip = limitIp(req, config);
       enforceNamed(await withTx(pool, (tx) => limits.reserve(tx, limitKey.mailIp(ip), MAIL_IP.seconds, MAIL_IP.limit)), "mail:ip", req.log);

@@ -33,10 +33,11 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       // Read on each request, since the admin command sets the mode while the server runs.
       const signup = effectiveSignupMode(await storedSignupMode(pool), deps.email);
       // The site key is public by design: the page needs it to show the check.
-      return { signup, email: deps.email, turnstileSiteKey: turnstileEnabled(config) ? (config.TURNSTILE_SITE_KEY ?? null) : null, imageFetch: config.IMAGE_FETCH === "1" };
+      return { signup, email: deps.email, turnstileSiteKey: turnstileEnabled(config) ? (config.TURNSTILE_SITE_KEY ?? null) : null, imageFetch: config.IMAGE_FETCH === "1", sso: config.sso === null ? null : { name: config.sso.name, newAccounts: config.sso.autoCreate && signup !== "closed" }, passwordLogin: config.passwordLogin };
     });
 
     r.post("/api/sign-in", async (req, reply): Promise<{ account: Account }> => {
+      if (!config.passwordLogin) throw new HttpError(403, "password_login_off");
       const { email, password, turnstileToken } = parseBody(SignInBody, req.body);
       const ip = limitIp(req, config);
       const typed = limitKey.signinAddr(addressHmac(addressKey, email));
@@ -69,9 +70,11 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
       // rule 1), and the session below is written only if it still holds.
       const found = await credentialsByEmail(pool, email);
       const matches = await verifyPassword(hasher, found?.passwordHash ?? unknownHash, password);
-      if (!found || !matches) {
+      // An account with no password is refused whatever was typed, also the text the stand-in hash was made of.
+      if (!found || found.passwordHash === null || !matches) {
         await limits.record(pool, [limitKey.signinIp(ip), typed]);
-        req.log.info(found ? { accountId: found.id, reason: "wrong_password" } : { reason: "no_account" }, "sign-in failed");
+        const reason = found?.passwordHash === null ? "no_password" : "wrong_password";
+        req.log.info(found ? { accountId: found.id, reason } : { reason: "no_account" }, "sign-in failed");
         throw new HttpError(401, "wrong_sign_in");
       }
 
@@ -92,7 +95,7 @@ export async function registerSignInRoutes(app: FastifyInstance, deps: AuthDeps)
         throw new HttpError(401, "wrong_sign_in");
       }
       sessions.setCookie(reply, signedIn.session.token);
-      req.log.info({ accountId: found.id, sessionId: signedIn.session.id }, "signed in");
+      req.log.info({ accountId: found.id, sessionId: signedIn.session.id, method: "password" }, "signed in");
       return { account: signedIn.account };
     });
   });

@@ -30,12 +30,16 @@ import { registerSecurity, securityHeaders } from "./http/security.ts";
 import { registerDeadCookieClear, registerSessionRoutes } from "./http/sessions.ts";
 import { registerSignInRoutes } from "./http/signIn.ts";
 import { registerSignUpRoutes } from "./http/signUp.ts";
+import { registerSsoRoutes } from "./http/sso.ts";
 import { registerStatic } from "./http/static.ts";
 import { ImageCleanup } from "./images/cleanup.ts";
 import { Images, type ImagesOptions } from "./images/upload.ts";
 import { loggerOptions, type LogDestination } from "./log.ts";
 import { MailQueue } from "./mail/queue.ts";
 import { createMailTransport, type MailTransport } from "./mail/transport.ts";
+import { OidcClient } from "./sso/oidc.ts";
+import { providerWay } from "./sso/providerWay.ts";
+import { pruneTrips } from "./sso/trips.ts";
 
 export type AppDeps = {
   config: Config;
@@ -275,7 +279,7 @@ export async function buildApp({
   cleanups.set(app, imageCleanup);
   app.addHook("onClose", () => imageCleanup.close());
   const runCleanup = () => {
-    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), imageCleanup.hourly()]).catch((err: unknown) =>
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), pruneTrips(pool), imageCleanup.hourly()]).catch((err: unknown) =>
       app.log.warn({ err }, "hourly cleanup failed"),
     );
   };
@@ -335,9 +339,11 @@ export async function buildApp({
     app.addHook("onClose", () => made.close());
   }
 
-  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, imageCleanup };
+  const sso = config.sso === null ? null : new OidcClient(config.sso, providerWay(config.sso, egress));
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, sso, imageCleanup };
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
+  await registerSsoRoutes(app, auth);
   await registerSignUpRoutes(app, auth);
   await registerEmailLinkRoutes(app, auth);
   await registerSessionRoutes(app, auth);

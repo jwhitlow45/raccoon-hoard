@@ -6,6 +6,7 @@ import type { SessionStore } from "../auth/sessions.ts";
 import type { Config } from "../config.ts";
 import type { ImageCleanup } from "../images/cleanup.ts";
 import type { MailQueue } from "../mail/queue.ts";
+import type { OidcClient } from "../sso/oidc.ts";
 
 /** What the account and sign-in routes share, made once by `buildApp()` (server/app.ts). */
 export type AuthDeps = {
@@ -23,6 +24,8 @@ export type AuthDeps = {
   mail: MailQueue | null;
   /** The strict egress port's dispatcher (server/egress.ts), for Turnstile and the breached-password check. */
   strict: Dispatcher;
+  /** The sign-in provider's client, or null on a server without single sign-on (docs/design/sso.md). */
+  sso: OidcClient | null;
   /** The image cleanup, whose mover a deletion of an account or a campaign starts once it commits (docs/design/m4b-images.md, section 5.10). */
   imageCleanup: Pick<ImageCleanup, "moveAfter">;
 };

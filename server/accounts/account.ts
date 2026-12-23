@@ -32,12 +32,12 @@ export async function setDisplayName(q: Queryable, id: string, displayName: stri
   return row ? accountOf(row, email) : null;
 }
 
-/** What a sign-in checks a password against: the hash, and the auth epoch read with it (section 4.9, rule 1). */
-export type Credentials = { id: string; passwordHash: string; authEpoch: number };
+/** What a sign-in checks a password against: the hash, null for an account without a password, and the auth epoch read with it (section 4.9, rule 1). */
+export type Credentials = { id: string; passwordHash: string | null; authEpoch: number };
 
 /** The account that uses this address, which the caller has normalized, or null. */
 export async function credentialsByEmail(q: Queryable, email: string): Promise<Credentials | null> {
-  const { rows } = await q.query<{ id: string; password_hash: string; auth_epoch: number }>("select id, password_hash, auth_epoch from users where email = $1", [email]);
+  const { rows } = await q.query<{ id: string; password_hash: string | null; auth_epoch: number }>("select id, password_hash, auth_epoch from users where email = $1", [email]);
   const row = rows[0];
   return row ? { id: row.id, passwordHash: row.password_hash, authEpoch: row.auth_epoch } : null;
 }
@@ -49,12 +49,13 @@ export async function emailInUse(q: Queryable, email: string): Promise<boolean> 
 
 /**
  * Makes an account, with its address confirmed when an emailed link made
- * it (section 4.2). An address that another account took first, such as
- * by a second tab racing this one, meets the unique key, which answers
- * `409 email_taken` (section 4.9, rule 4) and aborts the caller's
- * transaction, never a 500.
+ * it (section 4.2) or the sign-in provider verified it, and with no
+ * password when it signs in at the provider (docs/design/sso.md, section
+ * 3.1). An address that another account took first, such as by a second tab
+ * racing this one, meets the unique key, which answers `409 email_taken`
+ * (section 4.9, rule 4) and aborts the caller's transaction, never a 500.
  */
-export async function createAccount(tx: Queryable, opts: { email: string; displayName: string; passwordHash: string; confirmed?: boolean }): Promise<string> {
+export async function createAccount(tx: Queryable, opts: { email: string; displayName: string; passwordHash: string | null; confirmed?: boolean }): Promise<string> {
   const id = randomUUID();
   try {
     await tx.query("insert into users (id, email, display_name, password_hash, email_confirmed_at) values ($1, $2, $3, $4, case when $5 then now() end)", [
