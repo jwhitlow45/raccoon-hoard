@@ -787,7 +787,10 @@ sudo netfilter-persistent save
 
 `netfilter-persistent` comes with the `iptables-persistent` package and
 keeps the rules across reboots. Run them once: running them again adds
-duplicates. To see them:
+duplicates. Each `-I` also puts its rule ahead of the older ones. So where
+you accept [a provider on your network](#a-provider-on-your-network)
+already, delete its two rules first, by the same lines with `-D` in place
+of `-I` and no `1`, and add them again after these. To see the rules:
 
 ```bash
 sudo iptables -S INPUT | grep br-hoard-egress
@@ -798,10 +801,12 @@ sudo iptables -S DOCKER-USER | grep br-hoard-egress
 `DOCKER-USER` six rules: `-A DOCKER-USER -i br-hoard-egress -m conntrack
 --ctstate DNAT -j DROP` and one for each of the five private ranges, since
 iptables splits the list, such as `-A DOCKER-USER -d 10.0.0.0/8 -i
-br-hoard-egress -j DROP`. The bridge keeps its name when the network is
-recreated, so the rules stay valid across deploys. The proxy resolves
-names through Cloudflare's `1.1.1.1`, not through the host or the local
-network, so the rules never cut off its DNS.
+br-hoard-egress -j DROP`. Where you accept a provider on your network,
+each shows its `ACCEPT` too, ahead of the drops, so `DOCKER-USER` has
+seven. The bridge keeps its name when the network is recreated, so the
+rules stay valid across deploys. The proxy resolves names through
+Cloudflare's `1.1.1.1`, not through the host or the local network, so the
+rules never cut off its DNS.
 
 `DOCKER-USER` is the chain Docker keeps for the host's own rules under its
 default iptables backend. Under the nftables backend, which a host opts
@@ -1455,7 +1460,8 @@ sudo netfilter-persistent save
 
 The first covers a provider or a reverse proxy that runs on this host
 itself, and the second one on your network or in a container of this
-host. Both name the address and port the proxy asked for
+host. They work only ahead of the rules that drop, so add them after
+those. Both name the address and port the proxy asked for
 (`--ctorigdst`), since Docker rewrites them on the way to a published
 port. Under Docker's nftables backend, keep the `INPUT` line and put the
 other at the start of the table's chain:
@@ -1463,6 +1469,10 @@ other at the start of the table's chain:
 ```bash
 sudo nft insert rule inet hoard_egress forward iifname "br-hoard-egress" ct original ip daddr 192.168.1.20 ct original proto-dst 443 accept
 ```
+
+`netfilter-persistent` doesn't save that table. So put the line's rule
+into the host's own nftables configuration as well, ahead of the two that
+drop, or the provider can't be reached after the next reboot.
 
 Never accept a public address here. Images by address reach whatever a
 public address you accept leads to, and a private one gives them nothing,
@@ -1578,12 +1588,16 @@ of them in 10 seconds, beside the 30 sign-ins an hour under
 
 ### When somebody leaves, or the provider changes
 
-- **Removing a person at the provider** stops their next sign-in, not the
-  devices that are signed in to Hoard. Sign those out too:
+- **Removing a person at the provider** stops their next sign-in with it,
+  not the devices that are signed in to Hoard. Sign those out too:
 
   ```bash
   docker compose -f docker-compose.server.yml exec hoard node server/admin.ts sign-out bree@example.com
   ```
+
+  While passwords are on, a password they have still works, as `accounts`
+  shows, and **Forgot password** can set one. To keep somebody out for
+  good, delete the account with `delete-account`.
 
 - **Somebody made an account under another person's address**, which a
   provider that calls a typed address verified allows: give it to that
@@ -1594,20 +1608,31 @@ of them in 10 seconds, beside the 30 sign-ins an hour under
   with no password then can't sign in until it gets a `reset-link`, and
   each start logs how many can't. Unset `OIDC_PASSWORD_LOGIN` with
   `OIDC_ISSUER`, since the server refuses to start with neither way in.
-- **Another provider, or another `OIDC_ISSUER`**, knows nobody yet. A
-  person signs in with their password, or with a `reset-link` where they
-  have none, and links the new one, which replaces the link to the old.
-  Links nobody replaced count again if you go back to the old issuer.
+- **Another provider, or another `OIDC_ISSUER`**, knows nobody yet. When
+  passwords are off, turn them on before you change it, with
+  `OIDC_PASSWORD_LOGIN=true`, and off again once people have linked the new
+  one. Otherwise each person needs a `reset-link`, and so do you. A person
+  signs in with their password, or sets one with **Forgot password** or a
+  `reset-link` where they have none, and links the new one, which replaces
+  the link to the old. Links nobody replaced count again if you go back to
+  the old issuer.
 - **A provider whose people got new IDs**, as after it was rebuilt, needs
   every link removed, or an ID used again would open somebody else's
-  account. This removes them all, and can't be undone but by a restore:
+  account. This ends the sign-ins under way at the old provider, then
+  removes every link, and can't be undone but by a restore:
 
   ```bash
-  docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from sso_identities'
+  docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from sso_flows' -c 'delete from sso_identities'
   ```
 
-  It prints `DELETE` with the number of links. An account with no password
-  then needs a `reset-link`.
+  It prints `DELETE` with a number for each. People then get in and link
+  again as with another provider, so turn passwords on first here too. It
+  signs nobody out, since the old provider let the right people in. To
+  sign out every device of everybody as well:
+
+  ```bash
+  docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'delete from auth_sessions'
+  ```
 
 ## Sign-in limits
 
