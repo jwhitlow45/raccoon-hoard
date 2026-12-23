@@ -1,8 +1,10 @@
 import { useEffect, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject } from "react";
 import { generatePassphrase } from "#shared/passphrase.ts";
+import { WORDS } from "#shared/words.ts";
 import { cardPadding, color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
+import { Held } from "./Held.tsx";
 import { visuallyHidden } from "./Index.tsx";
 
 /**
@@ -90,11 +92,26 @@ export function TextField({ id, label, error, after, inputRef, ...input }: Input
 /** The fields an email address goes in: the phone's email keyboard, no capital first letter, no autocorrect. */
 export const emailInput = { type: "email", inputMode: "email", autoCapitalize: "none", autoCorrect: "off", spellCheck: false } as const;
 
+/** The suggestion that takes the most room. */
+const LONGEST = [...WORDS]
+  .sort((a, b) => b.length - a.length)
+  .slice(0, 5)
+  .join("-");
+
+function Suggested({ words }: { words: string }) {
+  return (
+    <>
+      Your password: <span style={{ color: color.text, fontFamily: font.mono }}>{words}</span>
+    </>
+  );
+}
+
 /**
  * A new password, with **Use a suggested password**, which fills the field
  * with five words and also shows them under it as text that wraps, so the
  * whole suggestion can be read and kept (section 7). The words stay shown
  * while the field still holds them, and a screen reader announces them.
+ * Their room is there from the start, so the form's main step never moves.
  */
 export function NewPasswordField({ id, label, value, onChange, error, inputRef }: { id: string; label: string; value: string; onChange: (value: string) => void; error?: FormError | null; inputRef?: Ref<HTMLInputElement> }) {
   const [suggested, setSuggested] = useState<string | null>(null);
@@ -112,6 +129,7 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
       after={
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, marginTop: gap.within - gap.line }}>
           <Button
+            kind="fillIn"
             onClick={() => {
               const words = generatePassphrase();
               setSuggested(words);
@@ -120,14 +138,13 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
           >
             Use a suggested password
           </Button>
-          {/* A live region from the first render, so a screen reader reads the words out as they appear, while focus stays on the button. */}
-          <p role="status" style={showing ? { ...muted, ...breaksAnywhere } : visuallyHidden}>
-            {showing && (
-              <>
-                Your password: <span style={{ color: color.text, fontFamily: font.mono }}>{suggested}</span>
-              </>
-            )}
-          </p>
+          <Held also={[<p style={{ ...muted, ...breaksAnywhere }}><Suggested words={LONGEST} /></p>]}>
+            {!showing && <p style={muted}>Five words that are easy to read and type.</p>}
+            {/* A live region from the first render, so a screen reader reads the words out as they appear, while focus stays on the button. */}
+            <p role="status" style={{ ...muted, ...breaksAnywhere }}>
+              {showing && <Suggested words={suggested} />}
+            </p>
+          </Held>
         </div>
       }
     />

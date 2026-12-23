@@ -108,11 +108,15 @@ describe("the owner's invite to a signed-in account", () => {
       await page.getByRole("heading", { name: "Sign up" }).waitFor();
       const email = newAddress("bree");
       await fill(page, { Email: email, "Display name": "Bree" });
+      await page.getByText("Five words that are easy to read and type.").waitFor();
+      const main = page.getByRole("button", { name: "Create account" });
+      const stood = await main.boundingBox();
       await page.getByRole("button", { name: "Use a suggested password" }).tap();
       const suggested = await page.getByLabel("Password", { exact: true }).inputValue();
       assert.match(suggested, /^[a-z]+(-[a-z]+){4}$/, "five words");
       // In a live region, so a screen reader reads the words out while focus stays on the button.
       await page.getByRole("status").filter({ hasText: `Your password: ${suggested}` }).waitFor();
+      assert.deepEqual(await main.boundingBox(), stood, "the main button never moves");
       await layoutOk(page, PHONE, "flow-sign-up-suggested");
       await page.getByRole("button", { name: "Create account" }).tap();
       await page.waitForURL(`${server.origin}/campaigns`);

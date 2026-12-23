@@ -5,8 +5,8 @@ import { layout, space } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 
-/** What a tap on a button does: the main step of its area, something else now, taking something away, or going without changing anything. */
-export type ButtonKind = "main" | "act" | "remove" | "leave";
+/** What a tap on a button does: the main step of its area, something else now, taking something away, going without changing anything, or typing into the field above. */
+export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
 
 /**
  * A button, of the kind its tap is (docs/design/ux-pass.md, section 6).
@@ -15,12 +15,14 @@ export type ButtonKind = "main" | "act" | "remove" | "leave";
  * acts, a red edge and tint as well, so the tap that acts never looks like
  * the tap that asks, as RaccoonVTT's `dangerLook` does. `leave` changes
  * nothing, such as **Cancel**: words without a box, which `Foot` puts in
- * their place. Every other button is an `act`. Labels never wrap: a label
- * that does not fit gets a shorter word, never a second line (rule 11). Only
- * where a larger interface size lays a small phone out under 320 px, which a
- * word like "password" fills half of, does a label wider than its whole row
- * take one. `sign` is an icon before the label that says what the tap does,
- * one meaning to each (Icon.tsx, `SignName`).
+ * their place. `fillIn` types a ready value into the field above it: a flat
+ * patch without an edge, since nothing is sent or saved. Every other button
+ * is an `act`. Labels never wrap: a label that does not fit gets a shorter
+ * word, never a second line (rule 11). Only where a larger interface size
+ * lays a small phone out under 320 px, which a word like "password" fills
+ * half of, does a label wider than its whole row take one. `sign` is an icon
+ * before the label that says what the tap does, one meaning to each
+ * (Icon.tsx, `SignName`).
  *
  * `disabled` takes no tap and has no color. The keyboard still reaches it,
  * so words beside it that say what is missing can be its description. While
