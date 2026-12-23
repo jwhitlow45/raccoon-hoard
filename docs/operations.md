@@ -1071,7 +1071,12 @@ shows. Then, in this order:
    the database is as it was, but for its large objects, which the app
    never makes and the restore deletes first. The only way on is to fix
    what the lines above it name, such as a full disk, and run the restore
-   again. The server never starts on a database that was not restored. When the
+   again. The server never starts on a database that was not restored. The
+   restore deletes large objects a thousand at a time, as many rounds as
+   it counted thousands and two more. If something connected to the
+   database keeps making them past that, it stops with `Something kept
+   making large objects`, restores nothing else, and asks you to stop
+   whatever is connected and run it again. When the
    image files fail, it names the first 10 that are not in place, each as
    missing or at another length than its copy. It never writes over a
    file already at its place, so it lists every one at another length in

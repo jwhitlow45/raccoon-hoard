@@ -914,8 +914,22 @@ restore_locked() {
   # of thousands a role that can only connect makes in a second overflow
   # the lock table in one (D-261218-18). The app never makes one, so these
   # go though the restore may fail later. The unlink in the transaction
-  # below takes any made since.
+  # below takes any made since. The count is read once, and the batches
+  # stop at one for each thousand it found and two more, so a role that
+  # still makes them as fast as they go, connected after the check above,
+  # cannot keep the restore here for good (M4BT-OPUS-08).
+  if ! held=$(sql -c "select count(*) from pg_catalog.pg_largeobject_metadata"); then
+    complain "The database's large objects, which the app never makes, could not be counted before the restore. Nothing else in the database was restored, and the server will not start until a restore runs whole. Fix what the lines above name, then run this restore again."
+    return 1
+  fi
+  test_pause counted
+  batches=$((held / 1000 + 2))
   while :; do
+    if [ "$batches" -eq 0 ]; then
+      complain "Something kept making large objects, which the app never makes, while the restore deleted them. Nothing else in the database was restored, and the server will not start until a restore runs whole. Stop whatever is connected to the database, then run this restore again."
+      return 1
+    fi
+    batches=$((batches - 1))
     if ! unlinked=$(sql -c "select count(pg_catalog.lo_unlink(oid)) from (select oid from pg_catalog.pg_largeobject_metadata limit 1000) u"); then
       complain "The database's large objects, which the app never makes, could not be deleted before the restore. Nothing else in the database was restored, and the server will not start until a restore runs whole. Fix what the lines above name, then run this restore again."
       return 1

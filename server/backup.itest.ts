@@ -1768,6 +1768,37 @@ describe("docker/backup-images.sh", { concurrency: false }, () => {
     assert.ok(await finishFromVolume());
     await startDb();
   });
+
+  test("a restore stops its batches at one for each thousand large objects it counted and two more, so something that keeps making them cannot hold it there, and restores nothing (M4BT-OPUS-08)", async () => {
+    const name = await goodOnce();
+    const after = await account();
+    const run = await Detached.start("restore", [name], { BACKUP_TEST_PAUSE: "counted" });
+    await run.pausedAt("counted");
+    // The count read none, so two batches. Made as the app's role, as a role connected after the restore's check could.
+    await withDb(async (db) => {
+      await db.query(`set role ${TEST_APP_ROLE}`);
+      await db.query("select count(lo_create(0)) from generate_series(1, 5000)");
+    });
+    await run.resume();
+    const { code, logs } = await run.done();
+    assert.equal(code, 1, logs);
+    assert.match(
+      logs,
+      /^Something kept making large objects, which the app never makes, while the restore deleted them\. Nothing else in the database was restored, and the server will not start until a restore runs whole\. Stop whatever is connected to the database, then run this restore again\.$/m,
+    );
+    assert.equal(await count("select 1 from pg_largeobject_metadata"), 3000, "two batches of a thousand, then it stopped");
+    assert.equal(await count("select 1 from users where id = $1", [after.id]), 1, "nothing of the dump went in");
+    assert.equal(await count("select 1 from restore_pending"), 1, "and the mark stays, so the server will not start");
+    await assert.rejects(startDb(), { message: RESTORE_UNFINISHED });
+
+    // Once nothing makes them, the restore runs whole.
+    const again = await restore(name);
+    assert.equal(again.code, 0, again.stdout + again.stderr);
+    assert.equal(await count("select 1 from pg_largeobject_metadata"), 0, "every one unlinked");
+    assert.equal(await count("select 1 from users where id = $1", [after.id]), 0, "the dump's database");
+    assert.ok(await finishFromVolume());
+    await startDb();
+  });
 });
 
 /** Polls until `check` answers true, or fails after 10 seconds. */
