@@ -275,20 +275,18 @@ describe("secrets in a DM's page", () => {
         await page.keyboard.type("second item");
         const second = editorOf(page).locator(":scope > ul > li", { hasText: "second item" });
         await second.waitFor();
-        for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
-        // Make secret is on while text is selected outside every secret. A full run of this file once left the four keys
-        // with no such selection, so the step selects the item's last word again, from the end of its line, until the
-        // button is on, rather than waiting on one try.
+        // Make secret is on while text is selected outside every secret, so the step waits for that state: the item's
+        // last word selected and the button on. When the selection is anything else it sets it again through the
+        // browser's own selection, since End does not move the cursor on every system the tests run on.
         const make = page.getByRole("button", { name: "Make secret", exact: true });
+        const lastWord = () => selectText(page, second.locator("p"), "second ".length);
+        await lastWord();
         await waitFor("Make secret for the selected item", async () => {
-          if (await isOn(make)) return true;
-          const selected = await page.evaluate(() => (globalThis as unknown as { getSelection(): { toString(): string } | null }).getSelection()?.toString() ?? "");
-          if (selected !== "item") {
-            await second.locator("p").click();
-            await page.keyboard.press("End");
-            for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowLeft");
+          if ((await selectedText(page)) !== "item") {
+            await lastWord();
+            return null;
           }
-          return null;
+          return (await isOn(make)) || null;
         });
         await layoutOk(page, size, "make-secret");
         await press(size, make);
@@ -592,6 +590,11 @@ async function selectText(page: Page, target: Locator, from = 0, to: number | nu
 /** Whether a button of the bar has something to do. One that has nothing stays in its place, `aria-disabled`. */
 async function isOn(button: Locator): Promise<boolean> {
   return (await button.getAttribute("aria-disabled")) !== "true";
+}
+
+/** The text of the browser's selection. */
+function selectedText(page: Page): Promise<string> {
+  return page.evaluate(() => (globalThis as unknown as { getSelection(): { toString(): string } | null }).getSelection()?.toString() ?? "");
 }
 
 /** Selects a public block's text and presses **Make secret** once it is on for it. */
