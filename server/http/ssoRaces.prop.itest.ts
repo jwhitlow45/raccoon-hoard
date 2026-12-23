@@ -4,7 +4,8 @@ import { after, before, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import fc from "fast-check";
 import { runSettings } from "#core/testing/property.ts";
-import type { Account, SensitiveChange, SsoAnswered, SsoFinished } from "#shared/accounts.ts";
+import { sha256 } from "#core/server/tokens.ts";
+import type { Account, SensitiveChange, SsoFinished } from "#shared/accounts.ts";
 import { mintResetLink } from "../accounts/emailLinks.ts";
 import { withTx } from "../auth/tx.ts";
 import type { OidcProvider } from "../fixtures/oidcProvider.ts";
@@ -13,18 +14,23 @@ import { answerTrip, finishTrip, followReturn, linkIdentity, startTrip, type Ret
 
 /**
  * Single sign-on under everything at once (docs/design/sso.md, section 10,
- * Races). Up to four of these run side by side, then the next four:
- * sign-ins at the provider with and without a new account, links, unlinks,
- * confirmed changes, one proof sent twice, changes by password, the owner's
- * resets, sign-ins by password and sign-outs, in three browsers, for two
- * accounts and three people at the provider, with passwords on or off. Its
- * invariants, checked after each batch:
+ * Races). Up to four of these run side by side, then the next four, and one
+ * batch in three is a pair chosen to meet: sign-ins at the provider with
+ * and without a new account, links, unlinks, confirmed changes, one proof
+ * sent twice, changes by password, the owner's resets, sign-ins by password
+ * and sign-outs, in three browsers, for two accounts and three people at
+ * the provider, with passwords on or off. Its invariants, checked after
+ * each batch:
  *
  * - **A person belongs to one account, and an account has one link**, and
  *   only a link or a new account that answered yes ever made one.
  * - **A sign-in at the provider opens only an account that was linked to
  *   that person** as its batch began, or that this batch linked to them or
- *   made for them.
+ *   made for them. A link that an unlink or a reset took opens nothing for
+ *   a sign-in that began after it was gone.
+ * - **An account made for a person is linked to them**, as its batch ends.
+ * - **An unlink or a reset ends the sessions from before it**, all but the
+ *   one that asked for the unlink.
  * - **Nobody loses the only way in**, but by a reset, which with passwords
  *   off signs its browser in instead.
  * - **A proof makes one change.**
@@ -36,6 +42,8 @@ const { seed, runs } = runSettings(process.env);
 const BROWSERS = 3;
 const ACCOUNTS = 2;
 const PEOPLE = 3;
+/** The account each browser is signed in to as a run begins, and so the person that account may be linked to. */
+const holderOf = (browser: number): number => (browser < 2 ? 0 : 1);
 
 let bench: SsoBench;
 
@@ -50,7 +58,7 @@ after(async () => {
 });
 
 type Step =
-  | { kind: "signIn"; browser: number; person: number; stranger: "new" | "cancel" | "leave" }
+  | { kind: "signIn"; browser: number; person: number; stranger: "new" | "cancel" | "leave"; /** Sends its finish once the unlinks beside it have answered. */ afterUnlinks?: true }
   | { kind: "link"; browser: number; person: number; twice: boolean }
   | { kind: "unlink"; browser: number }
   | { kind: "confirm"; browser: number; person: number; change: "password" | "email"; times: 1 | 2 }
@@ -73,19 +81,36 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("signInByPassword" as const), browser, account }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant("signOut" as const), browser }) },
 );
+/**
+ * Two steps that drawn one by one seldom meet, though each pair has a rule
+ * of its own to break: a new account and a link for one person, and an
+ * unlink with a sign-in by the person it unlinks, as the run began. That
+ * sign-in waits for the unlink, which checks a password first and so would
+ * nearly always come second.
+ */
+const pair: fc.Arbitrary<Step[]> = fc.oneof(
+  fc.record({ browser, person }).map(({ browser, person }): Step[] => [
+    { kind: "link", browser, person, twice: false },
+    { kind: "signIn", browser: (browser + 1) % BROWSERS, person, stranger: "new" },
+  ]),
+  browser.map((browser): Step[] => [
+    { kind: "unlink", browser },
+    { kind: "signIn", browser: (browser + 1) % BROWSERS, person: holderOf(browser), stranger: "leave", afterUnlinks: true },
+  ]),
+);
+const batch = fc.oneof({ weight: 2, arbitrary: fc.array(step, { minLength: 1, maxLength: 4 }) }, { weight: 1, arbitrary: pair });
 /** Each account as the run begins: with a password, a link to the person of its own number, or both. */
 const start = fc.constantFrom("password" as const, "link" as const, "both" as const);
 
 test("sign-ins, links, unlinks, proofs, changes, resets and sign-outs at once keep each person's one account and each account's way in", { timeout: 600_000 }, async () => {
   await fc.assert(
-    fc.asyncProperty(fc.boolean(), fc.tuple(start, start), fc.array(fc.array(step, { minLength: 1, maxLength: 4 }), { minLength: 1, maxLength: 8 }), async (passwordLogin, starts, batches) => {
+    fc.asyncProperty(fc.boolean(), fc.tuple(start, start), fc.array(batch, { minLength: 1, maxLength: 8 }), async (passwordLogin, starts, batches) => {
       const { app } = await bench.server({ autoCreate: true, passwordLogin });
       // The runs share the server-wide budgets, which are no part of this.
       await bench.owner.query("delete from rate_events");
       const world = await World.of(app, passwordLogin, starts);
       for (const batch of batches) {
-        const waysIn = await world.waysIn();
-        world.reset.clear();
+        const waysIn = await world.begin();
         await Promise.all(batch.map((one) => world.run(one)));
         await world.check(waysIn);
       }
@@ -112,16 +137,24 @@ class World {
   #links: Pair[] = [];
   /** What this batch's answers said yes to. */
   #linked: Pair[] = [];
-  /** What this batch's sign-ins at the provider opened. */
-  #opened: Pair[] = [];
+  /** What this batch's sign-ins at the provider opened, and when each sent the request that did. */
+  #opened: (Pair & { from: number })[] = [];
+  /** The accounts whose link an unlink or a reset of this batch took, when its answer was here, and the token of the one session it spares. */
+  #cut: { id: string; at: number; spares: string | null }[] = [];
+  /** The unlinks of this batch, each settled once its answer has been read. */
+  #unlinks: Promise<void>[] = [];
+  /** Every session of the run's accounts as this batch began. */
+  #before: { id: string; account: string; hash: Buffer }[] = [];
+  /** Counts up with each request sent and each answer read whose order matters. */
+  #now = 0;
   /** Accounts a reset of this batch took over. */
   readonly reset = new Set<string>();
 
   static async of(app: FastifyInstance, passwordLogin: boolean, starts: readonly ("password" | "link" | "both")[]): Promise<World> {
     const people = Array.from({ length: PEOPLE }, () => bench.someoneNew());
-    const accounts = [];
+    const accounts: Awaited<ReturnType<typeof bench.member>>[] = [];
     for (const begin of starts) accounts.push(await bench.member({ password: begin !== "link" }));
-    const world = new World(app, passwordLogin, people, accounts, [await bench.device(accounts[0]!), await bench.device(accounts[0]!), await bench.device(accounts[1]!)]);
+    const world = new World(app, passwordLogin, people, accounts, await Promise.all(Array.from({ length: BROWSERS }, (_, browser) => bench.device(accounts[holderOf(browser)]!))));
     for (const [i, begin] of starts.entries()) {
       if (begin === "password") continue;
       await linkIdentity(bench.owner, bench.provider, accounts[i]!.id, people[i]!.sub);
@@ -143,7 +176,7 @@ class World {
     const session = this.#sessions[one.browser];
     switch (one.kind) {
       case "signIn":
-        return this.#signIn(one.browser, this.#people[one.person]!, one.stranger);
+        return this.#signIn(one.browser, this.#people[one.person]!, one.stranger, one.afterUnlinks);
       case "link": {
         const person = this.#people[one.person]!;
         const trip = await this.#trip(session, { kind: "link", password: PASSWORD }, person);
@@ -155,9 +188,11 @@ class World {
         this.#linked.push({ sub: person.sub, id });
         return;
       }
-      case "unlink":
-        ok(await call(this.#app, "DELETE", "/api/account/sso", { session, body: { password: PASSWORD } }));
-        return;
+      case "unlink": {
+        const unlinked = this.#unlink(session);
+        this.#unlinks.push(unlinked);
+        return unlinked;
+      }
       case "confirm": {
         const trip = await this.#trip(session, { kind: "confirm", change: one.change }, this.#people[one.person]!);
         if (!trip) return;
@@ -179,6 +214,7 @@ class World {
         const res = ok(await call(this.#app, "POST", "/api/password/reset", { session, body: { token, password: PASSWORD } }));
         if (res.statusCode >= 300) return;
         this.reset.add(id);
+        this.#cut.push({ id, at: ++this.#now, spares: null });
         this.#keep(one.browser, res);
         return;
       }
@@ -205,23 +241,33 @@ class World {
     return { token, returned };
   }
 
-  async #signIn(browser: number, person: OidcProvider["person"], stranger: "new" | "cancel" | "leave"): Promise<void> {
+  async #unlink(session: string | undefined): Promise<void> {
+    const res = ok(await call(this.#app, "DELETE", "/api/account/sso", { session, body: { password: PASSWORD } }));
+    const id = this.#before.find(({ hash }) => session !== undefined && hash.equals(sha256(session)))?.account;
+    // One that found no link changes nothing and answers the same. A link from before the batch was there to take, since whatever else took it ended this session too.
+    if (res.statusCode === 204 && session !== undefined && this.#links.some((link) => link.id === id)) this.#cut.push({ id: id!, at: ++this.#now, spares: session });
+  }
+
+  async #signIn(browser: number, person: OidcProvider["person"], stranger: "new" | "cancel" | "leave", afterUnlinks = false): Promise<void> {
     const session = this.#sessions[browser];
     const from = session === undefined ? {} : { session };
     const trip = (await this.#trip(undefined, { kind: "sign_in" }, person))!;
+    if (afterUnlinks) await Promise.all(this.#unlinks);
+    const finishing = ++this.#now;
     const finished = ok(await finishTrip(this.#app, trip, from));
     const { kind } = finished.json<SsoFinished>();
-    if (kind === "sign_in") return this.#signedIn(browser, person, finished);
+    if (kind === "sign_in") return this.#signedIn(browser, person, finished, finishing);
     assert.equal(kind, "ask_new");
     if (stranger === "leave") return;
+    const answering = ++this.#now;
     const answered = ok(await answerTrip(this.#app, trip, stranger === "new" ? { answer: "new", displayName: this.#names[this.#people.indexOf(person)] } : { answer: "cancel" }, from));
     // A new account, or one another step linked to them since the finish.
-    if (answered.statusCode === 200) this.#signedIn(browser, person, answered);
+    if (answered.statusCode === 200) this.#signedIn(browser, person, answered, answering);
   }
 
-  #signedIn(browser: number, person: OidcProvider["person"], res: LightMyRequestResponse): void {
+  #signedIn(browser: number, person: OidcProvider["person"], res: LightMyRequestResponse, from: number): void {
     // Judged once the batch is over, since what another step linked or made may be used before that step's own answer is read.
-    this.#opened.push({ sub: person.sub, id: res.json<{ account: Account }>().account.id });
+    this.#opened.push({ sub: person.sub, id: res.json<{ account: Account }>().account.id, from });
     this.#keep(browser, res);
   }
 
@@ -255,6 +301,14 @@ class World {
     return new Set(rows.map((r) => r.id));
   }
 
+  /** The accounts that can sign in as a batch begins, which it also takes its other bearings from. */
+  async begin(): Promise<Set<string>> {
+    this.reset.clear();
+    [this.#linked, this.#opened, this.#cut, this.#unlinks] = [[], [], [], []];
+    this.#before = (await bench.owner.query<{ id: string; account: string; hash: Buffer }>("select id, user_id as account, token_hash as hash from auth_sessions where user_id = any($1)", [[...this.#known]])).rows;
+    return this.waysIn();
+  }
+
   async check(before: Set<string>): Promise<void> {
     const now = await this.waysIn();
     for (const id of before) {
@@ -268,12 +322,21 @@ class World {
     assert.equal(new Set(links.map((l) => l.id)).size, links.length);
 
     const { rows: made } = await bench.owner.query<{ id: string; name: string }>("select id, display_name as name from users where display_name = any($1) and not (id = any($2))", [this.#names, [...this.#known]]);
-    const expected = [...this.#links, ...this.#linked, ...made.map(({ id, name }) => ({ sub: this.#people[this.#names.indexOf(name)]!.sub, id }))];
-    const among = (one: Pair) => expected.some(({ sub, id }) => sub === one.sub && id === one.id);
-    for (const one of this.#opened) assert.ok(among(one), "a sign-in opened an account that person was not linked to");
-    for (const one of links) assert.ok(among(one), "a link nobody said yes to");
+    const madeFor = made.map(({ id, name }) => ({ sub: this.#people[this.#names.indexOf(name)]!.sub, id }));
+    const among = (pairs: Pair[], one: Pair) => pairs.some(({ sub, id }) => sub === one.sub && id === one.id);
+    /** Whether the person may be linked to the account at `when`, by an order the batch can have run in. */
+    const right = (one: Pair, when: number) => among([...this.#linked, ...madeFor], one) || (among(this.#links, one) && !this.#cut.some(({ id, at }) => id === one.id && at < when));
+    for (const one of this.#opened) assert.ok(right(one, one.from), "a sign-in opened an account that person was not linked to");
+    for (const one of links) assert.ok(right(one, Infinity), "a link nobody said yes to, or that was taken");
+    for (const one of madeFor) assert.ok(among(links, one), "an account was made and left with no link to its person");
+
+    const { rows: alive } = await bench.owner.query<{ id: string }>("select id from auth_sessions where id = any($1)", [this.#before.map(({ id }) => id)]);
+    for (const { id, spares } of this.#cut) {
+      const ended = this.#before.filter(({ account, hash }) => account === id && !(spares !== null && hash.equals(sha256(spares))));
+      assert.ok(!ended.some((session) => alive.some((row) => row.id === session.id)), "a session from before an unlink or a reset outlived it");
+    }
     for (const { id } of made) this.#known.add(id);
-    [this.#links, this.#linked, this.#opened] = [links, [], []];
+    this.#links = links;
   }
 }
 
