@@ -831,4 +831,4 @@ The account words, beside ux-pass.md's glossary:
 | `turnstile unavailable`, `breach check unavailable` | warn, with nothing else |
 | `sign-up mode` | at boot: the stored and the effective mode |
 | `sso linked`, `sso unlinked` | `accountId` |
-| `sso failed` | `reason`, from the list in [server/sso/oidc.ts](../../server/sso/oidc.ts), and with it the `hosts` the settings do not name or the `providerIssuer` as the provider spells it ([sso.md](sso.md#8-limits-and-logs)) |
+| `sso failed` | `reason`, from the list in [server/sso/oidc.ts](../../server/sso/oidc.ts), and with it the `hosts` the settings do not name or the `providerIssuer` as the provider spells it, or the `cause` a request got no answer for, by its code ([sso.md](sso.md#8-limits-and-logs)) |

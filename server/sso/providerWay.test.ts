@@ -70,7 +70,7 @@ describe("the way to the provider", () => {
       ["http://127.0.0.1:5432/", "127.0.0.1:5432"],
     ] as const) {
       assert.equal(way.refusedHost(url), host);
-      await assert.rejects(way.fetch(url, GET), /the settings do not name/, url);
+      await assert.rejects(way.fetch(url, GET), { code: "host_not_allowed" }, url);
     }
     assert.deepEqual(stub.tunnels, []);
   });
@@ -95,8 +95,20 @@ describe("the way to the provider", () => {
       res.end("a");
     });
     assert.equal((await fetch(`https://${HOST}/full`, GET)).text.length, ANSWER_MAX_BYTES);
-    await assert.rejects(fetch(`https://${HOST}/said`, GET), /too large/);
-    await assert.rejects(fetch(`https://${HOST}/unsaid`, GET), /too large/);
+    await assert.rejects(fetch(`https://${HOST}/said`, GET), { code: "answer_too_large" });
+    await assert.rejects(fetch(`https://${HOST}/unsaid`, GET), { code: "answer_too_large" });
+  });
+
+  // What an owner sees whose settings the proxy was not started with, or whose OIDC_ADDRESS is missing.
+  test("a tunnel the proxy refuses says so with the proxy's status, and a proxy that is not there with the connection's code", async () => {
+    stub.strictHosts.delete(HOST);
+    await assert.rejects(providerWay(SSO, egress.strict).fetch(`https://${HOST}/jwks`, GET), { code: "proxy_refused_403" });
+    const gone = createEgress({ production: false, EGRESS_STRICT_PROXY: "http://127.0.0.1:1" });
+    try {
+      await assert.rejects(providerWay(SSO, gone.strict).fetch(`https://${HOST}/jwks`, GET), { code: "ECONNREFUSED" });
+    } finally {
+      await gone.close();
+    }
   });
 
   test("gives up on a provider that never answers, and on one that stops halfway", { timeout: 10_000 }, async () => {
@@ -187,7 +199,7 @@ describe("requests at once", () => {
     );
   });
 
-  test("a proxy that leaves a tunnel unanswered keeps its slot until it gives up, and those that waited in vain take none", { timeout: 20_000 }, async () => {
+  test("a request whose tunnel the proxy leaves unanswered gives its slot back at its own limit, and those that waited in vain take none", { timeout: 20_000 }, async () => {
     let swallow = true;
     let connects = 0;
     const sockets = new Set<Socket>();

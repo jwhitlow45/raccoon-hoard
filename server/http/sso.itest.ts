@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, beforeEach, describe, test } from "node:test";
+import { after, before, beforeEach, describe, mock, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
@@ -11,6 +11,7 @@ import { loadConfig } from "../config.ts";
 import { startOidcProvider, type OidcProvider } from "../fixtures/oidcProvider.ts";
 import { answerTrip, finishTrip, followReturn, linkIdentity, ssoConfig, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
 import { accountWithPassword, emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { ANSWER_MAX_BYTES } from "../sso/providerWay.ts";
 import { pruneTrips, TRIP_SECONDS, tripSecrets } from "../sso/trips.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -349,7 +350,29 @@ describe("a provider the server can't use", () => {
     assert.equal(code(res), "503 sso_unavailable");
     assert.equal(res.headers["set-cookie"], undefined);
     assert.equal(await count("sso_flows"), trips);
-    assert.deepEqual(lines.map(({ level, reason }) => ({ level, reason })), [{ level: 40, reason: "unreachable" }]);
+    assert.deepEqual(lines.map(({ level, reason, cause }) => ({ level, reason, cause })), [{ level: 40, reason: "unreachable", cause: "ECONNREFUSED" }]);
+  });
+
+  test("a request that fails during a trip leaves its error's code in the log, or its name, and never its message", async () => {
+    await linked();
+    const made = await trip();
+    const late = await trip();
+    const from = log.lines.length;
+    provider.lies = { instead: { "/token": () => ({ status: 200, text: "x".repeat(ANSWER_MAX_BYTES + 1) }) } };
+    assert.equal(code(await finishTrip(app, made)), "400 sso_failed");
+    provider.lies = {};
+    // Every time limit runs out at once. A DOMException's `code` is a number, which would say nothing.
+    const limit = mock.method(AbortSignal, "timeout", () => AbortSignal.abort(new DOMException("canary-of-a-message", "TimeoutError")));
+    try {
+      assert.equal(code(await finishTrip(app, late)), "400 sso_failed");
+    } finally {
+      limit.mock.restore();
+    }
+    assert.deepEqual(linesSince(from), [
+      { reason: "unreachable", cause: "answer_too_large", msg: "sso failed" },
+      { reason: "unreachable", cause: "TimeoutError", msg: "sso failed" },
+    ]);
+    canaries.push("canary-of-a-message");
   });
 
   test("an issuer the provider spells another way is named in the log, since a slash at its end is the likely mistake", async () => {

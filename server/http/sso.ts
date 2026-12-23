@@ -162,13 +162,21 @@ async function ended<T>(log: Pick<FastifyBaseLogger, "info" | "warn">, work: Pro
  * One line for a trip the provider or its answer ended, by a reason from a
  * fixed list (section 8). The hosts the settings do not name and another
  * spelling of the issuer are what the owner needs to put it right, so those
- * two are the only texts of the provider's that reach a line. A person who
- * said no is nobody's failure.
+ * two are the only texts of the provider's that reach a line. The error
+ * under it says whether the proxy refused, a name did not resolve or time
+ * ran out, by its code, else its name: its message can repeat a header, and
+ * so an access token. A person who said no is nobody's failure.
  */
-function logRefused(log: Pick<FastifyBaseLogger, "info" | "warn">, { reason, hosts, providerIssuer }: OidcRefused): void {
+function logRefused(log: Pick<FastifyBaseLogger, "info" | "warn">, { reason, hosts, providerIssuer, cause }: OidcRefused): void {
   if (reason === "cancelled") {
     log.info({ reason }, "sso failed");
     return;
   }
-  log.warn({ reason, ...(hosts.length === 0 ? {} : { hosts }), ...(providerIssuer === null ? {} : { providerIssuer }) }, "sso failed");
+  log.warn({ reason, ...(hosts.length === 0 ? {} : { hosts }), ...(providerIssuer === null ? {} : { providerIssuer }), ...(cause instanceof Error ? { cause: codeOf(cause) } : {}) }, "sso failed");
+}
+
+function codeOf(cause: Error): string {
+  const { code } = cause as NodeJS.ErrnoException;
+  // A DOMException, such as a timeout's, has a number there.
+  return typeof code === "string" ? code : cause.name;
 }

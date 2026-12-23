@@ -1,5 +1,5 @@
 import { request, type Dispatcher } from "undici";
-import { drop } from "../egress.ts";
+import { drop, untilAborted } from "../egress.ts";
 import type { ProviderAnswer, ProviderWay } from "./oidc.ts";
 import type { SsoSettings } from "./settings.ts";
 
@@ -34,12 +34,15 @@ export function providerWay(sso: Pick<SsoSettings, "issuer" | "hosts">, strict: 
   return {
     refusedHost,
     fetch: async (address, { method, headers, body }) => {
-      if (refusedHost(address) !== null) throw new Error("the address is at a host the settings do not name");
+      if (refusedHost(address) !== null) throw refusal("host_not_allowed", "the address is at a host the settings do not name");
       const signal = AbortSignal.timeout(timeoutMs);
       await slots.take();
       try {
         // undici sends it once, and never on to where a redirect points.
-        return await read(await request(address, { method, headers, signal, ...(body === undefined ? {} : { body }), ...(loopback ? {} : { dispatcher: strict }) }));
+        const asked = request(address, { method, headers, signal, ...(body === undefined ? {} : { body }), ...(loopback ? {} : { dispatcher: strict }) });
+        return await read(await untilAborted(asked, signal, drop));
+      } catch (err) {
+        throw tunnelRefusal(err) ?? err;
       } finally {
         slots.give();
       }
@@ -47,10 +50,26 @@ export function providerWay(sso: Pick<SsoSettings, "issuer" | "hosts">, strict: 
   };
 }
 
+/**
+ * An error of this way's own, with a code for the log, where a message
+ * never goes, since one of undici's can repeat a header of the request.
+ */
+const refusal = (code: string, message: string, cause?: unknown): Error => Object.assign(new Error(message, cause === undefined ? undefined : { cause }), { code });
+
+/**
+ * undici gives a tunnel the egress proxy refused the code of any aborted
+ * request, and the proxy's status in words alone. An owner whose
+ * `OIDC_HOSTS` or `OIDC_ADDRESS` is wrong has only this to tell them.
+ */
+function tunnelRefusal(err: unknown): Error | null {
+  const status = err instanceof Error ? /^Proxy response \((\d{3})\)/.exec(err.message)?.[1] : undefined;
+  return status === undefined ? null : refusal(`proxy_refused_${status}`, `the proxy answered ${status} to the tunnel`, err);
+}
+
 async function read(res: Dispatcher.ResponseData): Promise<ProviderAnswer> {
   if (Number(res.headers["content-length"] ?? 0) > ANSWER_MAX_BYTES) {
     drop(res);
-    throw new Error("the provider's answer is too large");
+    throw refusal("answer_too_large", "the provider's answer is too large");
   }
   const chunks: Buffer[] = [];
   let size = 0;
@@ -58,7 +77,7 @@ async function read(res: Dispatcher.ResponseData): Promise<ProviderAnswer> {
     size += chunk.length;
     if (size > ANSWER_MAX_BYTES) {
       drop(res);
-      throw new Error("the provider's answer is too large");
+      throw refusal("answer_too_large", "the provider's answer is too large");
     }
     chunks.push(chunk);
   }
