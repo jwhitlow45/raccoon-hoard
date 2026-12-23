@@ -142,13 +142,13 @@ create table if not exists sso_flows (
   label text,
   email text,                             -- the person's address, when the provider verified it, for a new account
   created_at timestamptz not null default now(),
-  check ((kind = 'sign_in') = (session_id is null)),
-  check ((kind = 'sign_in') = (user_id is null)),
-  check ((kind = 'sign_in') = (auth_epoch is null)),
-  check ((kind = 'confirm') = (change is not null)),
-  check ((issuer is null) = (subject is null) and (issuer is null) = (label is null)),
-  check (issuer is null or kind <> 'confirm'),
-  check (email is null or (kind = 'sign_in' and issuer is not null))
+  constraint sso_flows_session_for_account check ((kind = 'sign_in') = (session_id is null)),
+  constraint sso_flows_user_for_account check ((kind = 'sign_in') = (user_id is null)),
+  constraint sso_flows_epoch_for_account check ((kind = 'sign_in') = (auth_epoch is null)),
+  constraint sso_flows_change_for_confirm check ((kind = 'confirm') = (change is not null)),
+  constraint sso_flows_question_whole check ((issuer is null) = (subject is null) and (issuer is null) = (label is null)),
+  constraint sso_flows_question_never_for_confirm check (issuer is null or kind <> 'confirm'),
+  constraint sso_flows_email_for_new_account check (email is null or (kind = 'sign_in' and issuer is not null))
 );
 create index if not exists sso_flows_session on sso_flows (session_id) where session_id is not null;
 create index if not exists sso_flows_user on sso_flows (user_id) where user_id is not null;
