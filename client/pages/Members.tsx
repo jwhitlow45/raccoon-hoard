@@ -17,6 +17,8 @@ import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeWords, roleHint } from "../lib/inviteWords.ts";
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
+import { focusWaits } from "../lib/outcomeFocus.ts";
+import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
 import { color, font, gap, leading, weight } from "../lib/theme.ts";
 
@@ -294,22 +296,35 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
  * until when and who made it, and whether its code still works or it went
  * by email, never a secret, with **New code** for a Player or Viewer
  * invite and **Revoke**, which asks on its own spot, since a new invite
- * takes one tap. A new code shows in its row once.
+ * takes one tap. A new code shows in its row once. Each row waits for
+ * itself, and a **Revoke** answered while the row's new code is out goes
+ * after it.
  */
 function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; state: InvitesState; reload: () => void; retry: () => void }) {
   const { codes } = useMadeInvites(campaign.id);
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, during } = useRowsBusy();
+  // Each row's last request, which the row's next one waits for.
+  const out = useRef(new Map<string, Promise<void>>());
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   // Once an invite is revoked, the next one's **Revoke** stands where its own did, and an invite's first new code brings
   // in a line that moves those under it. A later code moves nothing, so it guards its own button alone.
   const guard = usePressGuard([message?.text ?? "", ...(state.status === "ready" ? state.invites.map((invite) => `${invite.id} ${codes.has(invite.id) ? "code" : ""}`) : [])]);
 
-  async function act(invite: CampaignInvite, what: "code" | "revoke") {
-    if (busy !== null) return;
-    setBusy(`${invite.id} ${what}`);
-    setMessage(null);
+  function act(invite: CampaignInvite, what: "code" | "revoke") {
+    if (busy.has(`${invite.id} ${what}`) || busy.has(`${invite.id} revoke`)) return;
+    const before = out.current.get(invite.id);
+    const waits = focusWaits();
     const since = sessionGeneration();
+    const now = during(`${invite.id} ${what}`, async () => {
+      await before;
+      await send(invite, what, since, waits);
+    });
+    out.current.set(invite.id, now);
+  }
+
+  async function send(invite: CampaignInvite, what: "code" | "revoke", since: number, waits: () => boolean) {
+    setMessage(null);
     try {
       if (what === "revoke") {
         await revokeInvite(campaign.id, invite.id);
@@ -317,7 +332,7 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
         forgetInvite(campaign.id, invite.id, since);
         setMessage({ text: INVITE_WORDS.revoked, tone: "info" });
         // The row and its buttons go, so focus waits on the words.
-        statusRef.current?.focus();
+        if (waits()) statusRef.current?.focus();
       } else {
         const fresh = await replaceInviteCode(campaign.id, invite.id);
         if (since !== sessionGeneration()) return;
@@ -339,9 +354,7 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
         const words = inviteRefusal(err, since, retry);
         if (words !== null) setMessage({ text: words, tone: "error" });
       }
-      statusRef.current?.focus();
-    } finally {
-      setBusy(null);
+      if (waits()) statusRef.current?.focus();
     }
   }
 
@@ -371,8 +384,8 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
                   <span style={muted}>{inviteCodeWords(invite)}</span>
                 </div>
                 {fresh !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{newCodeWords(fresh)}</p>}
-                <Foot far={<AskTwiceButton word="Revoke" aria-busy={busy === `${invite.id} revoke` || undefined} onAct={() => void act(invite, "revoke")} />}>
-                  {canCode && <NewCode code={fresh} busy={busy === `${invite.id} code`} make={() => void act(invite, "code")} />}
+                <Foot far={<AskTwiceButton word="Revoke" aria-busy={busy.has(`${invite.id} revoke`) || undefined} onAct={() => act(invite, "revoke")} />}>
+                  {canCode && <NewCode code={fresh} busy={busy.has(`${invite.id} code`)} make={() => act(invite, "code")} />}
                 </Foot>
               </li>
             );

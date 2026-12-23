@@ -11,6 +11,7 @@ import { usePressGuard } from "../components/rowsInPlace.ts";
 import { ApiError, deletePageForGood, listTrash, restorePage } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
+import { focusWaits } from "../lib/outcomeFocus.ts";
 import { PAGE_WORDS, pageReadWords, pageRefusal } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
@@ -91,16 +92,16 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
   // **Delete for good** where the finger aimed.
   const guard = usePressGuard([step ?? "", message?.text ?? "", ...(listed.status === "ready" ? listed.rows.map((row) => row.id) : [])]);
 
-  function say(text: string, tone: "info" | "error") {
-    setMessage({ text, tone });
-    // The row and its buttons may go, so focus waits on the words.
-    statusRef.current?.focus();
-  }
-
   async function act(row: TrashRow, kind: "restore" | "delete") {
     if (busy.has(row.id)) return;
     setBusy((b) => new Map(b).set(row.id, kind));
     setMessage(null);
+    const waits = focusWaits();
+    const say = (text: string, tone: "info" | "error") => {
+      setMessage({ text, tone });
+      // The row and its buttons may go, so focus waits on the words.
+      if (waits()) statusRef.current?.focus();
+    };
     // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
     // is answered, those of the sign-in it began under, while its fence stands (docs/design/m3-pages.md, section 5.6).
     const fence = fenceNow();

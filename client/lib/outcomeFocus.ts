@@ -21,6 +21,20 @@ export function outcomeReplacesControl(): void {
 }
 
 /**
+ * Notes where the focus is as a tap goes out. What comes back says whether
+ * the words that answer may take it: it is still there, or fell to the page
+ * with its control. Someone who went on meanwhile, as to the next row's
+ * question, keeps it.
+ */
+export function focusWaits(): () => boolean {
+  const from = document.activeElement;
+  return () => {
+    const active = document.activeElement;
+    return active === from || active === null || active === document.body;
+  };
+}
+
+/**
  * Focuses `target` when it shows the outcome of an action that replaced
  * the focused control. `ready` is false for a step that is not the
  * outcome yet, such as "Checking your link…", which leaves the claim for

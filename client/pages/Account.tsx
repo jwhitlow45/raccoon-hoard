@@ -14,7 +14,8 @@ import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords,
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getAccountSso, getSessions, signOutOthers, unlinkSso } from "../lib/api.ts";
 import { navigate } from "../lib/navigation.ts";
-import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { focusWaits, outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
 import { screenSession, useSignInTakenOver, type ScreenSession } from "../lib/pageSession.ts";
@@ -658,7 +659,7 @@ const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle
 function DevicesCard({ version }: { version: number }) {
   const [devices, setDevices] = useState<SessionInfo[] | null>(null);
   const [message, setMessage] = useState<{ text: string; tone: "error" | "info" } | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const { busy, during } = useRowsBusy();
   const [reload, setReload] = useState(0);
   const statusRef = useRef<HTMLParagraphElement>(null);
 
@@ -677,9 +678,12 @@ function DevicesCard({ version }: { version: number }) {
     };
   }, [version, reload]);
 
-  async function act(key: string, action: () => Promise<void>, done: string | null) {
-    if (busy) return;
-    setBusy(key);
+  function act(key: string, action: () => Promise<void>, done: string | null) {
+    if (!busy.has(key)) void during(key, () => send(action, done));
+  }
+
+  async function send(action: () => Promise<void>, done: string | null) {
+    const waits = focusWaits();
     setMessage(null);
     const since = sessionGeneration();
     try {
@@ -690,11 +694,10 @@ function DevicesCard({ version }: { version: number }) {
       // A device another page signed out first is gone either way, so the fresh list says enough.
       if (!(err instanceof ApiError && err.code === "not_found")) setMessage({ text: commonWords(err), tone: "error" });
     } finally {
-      setBusy(null);
       // The button that acted goes with its row, or with the last other
       // device, once the list reloads, so focus waits on the status line
       // rather than dropping to the page.
-      statusRef.current?.focus();
+      if (waits()) statusRef.current?.focus();
       setReload((n) => n + 1);
     }
   }
@@ -714,7 +717,7 @@ function DevicesCard({ version }: { version: number }) {
                 <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
               </div>
               {!d.current && (
-                <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy === d.id || undefined} onClick={() => void act(d.id, () => endSession(d.id), WORDS.deviceSignedOut)}>
+                <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy.has(d.id) || undefined} onClick={() => act(d.id, () => endSession(d.id), WORDS.deviceSignedOut)}>
                   Sign out
                 </Button>
               )}
@@ -723,7 +726,7 @@ function DevicesCard({ version }: { version: number }) {
         </ul>
       )}
       {others.length > 0 && (
-        <Button {...guard} sign="log-out" aria-busy={busy === "others" || undefined} onClick={() => void act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
+        <Button {...guard} sign="log-out" aria-busy={busy.has("others") || undefined} onClick={() => act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
           Sign out all other devices
         </Button>
       )}
