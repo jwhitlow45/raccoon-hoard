@@ -365,7 +365,7 @@ async function main(argv: string[]): Promise<void> {
           await lockAtAddress(tx, accountId, email);
           return recoverAccount(tx, accountId, ADMIN_RESET_MINUTES, stderrLog, { email: own });
         }).catch((err: unknown) => {
-          if (err instanceof HttpError && err.code === "email_taken") throw new UsageError("Another account uses the new address, so nothing was changed.");
+          if (err instanceof HttpError && err.code === "email_taken") throw new UsageError("Another account uses the new address, so nothing was changed. If its person doesn't need that account, delete it first with `delete-account`. Otherwise use another address of theirs.");
           throw err;
         });
         console.log(`Ended every way into the account of ${email}: its password, its link to a sign-in provider, every link sent for it, and ${plural(done.devices, "signed-in device", "signed-in devices")}. Its pages and campaigns are as they were.`);

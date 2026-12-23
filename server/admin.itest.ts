@@ -1170,7 +1170,7 @@ describe("recover", () => {
       canaries.push(own);
       const before = await pool.query("select * from users where id = $1", [a.id]);
       for (const [typed, words] of [
-        [other.email, "Another account uses the new address, so nothing was changed."],
+        [other.email, "Another account uses the new address, so nothing was changed. If its person doesn't need that account, delete it first with `delete-account`. Otherwise use another address of theirs."],
         ["bree", "That is not an email address."],
         [` ${a.email.toUpperCase()}`, "Both addresses are the same. To keep the address the account has, give it once."],
       ] as const) {

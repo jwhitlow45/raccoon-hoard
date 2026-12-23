@@ -1326,13 +1326,18 @@ person. A `reset-link` isn't enough here, since whoever is in the account
 can change it and so end that link before it is used.
 
 A new address counts at once, and no mail goes to it or to the old one.
-You vouch that it is the person's, so check it with them. An address that
-another account uses is refused, and nothing changes. Without a new
-address, on a server that sends email and takes passwords, whoever reads
-the mail at the account's address can still get in with **Forgot
-password**, and the mail that says the link was used goes there too. The
-command says so. For an account that nobody wants, `delete-account` is
-the other way.
+You vouch that it is the person's, so check it with them. On a server
+that sends email, the person confirms it from the banner before they
+start a campaign, make an invite or join a campaign. An address that
+another account uses is refused, and nothing changes. When the person
+made that account themselves meanwhile, delete it first with
+`delete-account`, or keep it and delete the old one instead.
+
+Without a new address, on a server that sends email and takes passwords,
+whoever reads the mail at the account's address can still get in with
+**Forgot password**, and the mail that says the link was used goes there
+too. The command says so. For an account that nobody wants,
+`delete-account` is the other way.
 
 ## Email changes
 
