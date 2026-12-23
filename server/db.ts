@@ -769,7 +769,10 @@ export type StartOptions = {
  * serving lock up while it still holds the boot lock, the app's
  * connection takes it, and only then does the owner's connection end. A
  * start arriving meanwhile waits at the boot lock, so the serving lock is
- * never free for it between the two connections.
+ * never free for it between the two connections. Once the app's connection
+ * holds it, one query on the owner's connection shows that the boot lock
+ * was held throughout, and a start whose owner's connection died fails and
+ * lets the serving lock go.
  *
  * A start waits for the two locks together up to STARTUP_LOCK_WAIT_MS, for
  * a server that is still stopping, as a restart starts the new process
@@ -797,6 +800,10 @@ export async function startDatabase(settings: BootSettings, log: BootLog, opts: 
     await step("handed");
     const lock = await holdStartupLock(settings, { onLost: opts.onLost, waitMs: 0 });
     try {
+      // The boot lock lives as long as the owner's session, which drops its
+      // errors, so one that still answers held it through the hand-over and
+      // no other start can have run its schema meanwhile (M5A1-ASTRA-10).
+      await owner.query("select 1");
       await step("serving");
     } catch (err) {
       await lock.release();

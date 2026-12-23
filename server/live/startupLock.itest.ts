@@ -170,6 +170,30 @@ describe("the lock", () => {
   });
 });
 
+describe("the owner's connection through the hand-over", () => {
+  test("a start whose owner's connection died after it gave up the serving lock fails, and lets the serving lock go", async () => {
+    const pause = holdAt("handed");
+    const start = startDatabase(testSettings(db.url), QUIET, { onLost: lostNever, waitMs: 5_000, pollMs: 50, step: pause.step });
+    settle(start);
+    try {
+      await pause.reached(start);
+      // With its session gone the boot lock is gone, and another start could have taken both locks and run its schema by now.
+      const [boot] = await holders(db.url, "boot");
+      assert.ok(boot, "the owner's connection holds the boot lock at the hand-over");
+      await asOwner(db.url, (c) => c.query("select pg_terminate_backend($1)", [boot.pid]));
+      pause.go();
+      await assert.rejects(start);
+      await until("no lock left", async () => {
+        const now = await held(db.url);
+        return now.boot.length === 0 && now.serving.length === 0;
+      });
+    } finally {
+      pause.go();
+      await start.then((lock) => lock.release(), () => undefined);
+    }
+  });
+});
+
 /** A start's step hook that holds it at `at` until `go()`. */
 function holdAt(at: StartStep | null) {
   let arrive = () => {};
