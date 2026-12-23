@@ -137,7 +137,7 @@ test("an image draws as the editor's image does for a reader: sized from its fac
   const base = `/api/campaigns/${campaign}/images`;
   assert.equal(
     drawn(body),
-    `<div><div class="hoard-image" data-hoard-image="${a}"><img class="hoard-image-picture" alt="A rusted key" src="${base}/${a}/full" width="2048" height="1024" srcSet="${base}/${a}/phone 1024w, ${base}/${a}/full 2048w" sizes="(max-width: 800px) 100vw, 760px" loading="lazy" decoding="async"/></div>` +
+    `<div><div class="hoard-image" data-hoard-image="${a}"><img class="hoard-image-picture" alt="A rusted key" src="${base}/${a}/full" width="2048" height="1024" srcSet="${base}/${a}/phone 1024w, ${base}/${a}/full 2048w" sizes="(max-width: 800px) 100vw, 672px" loading="lazy" decoding="async"/></div>` +
       `<div class="hoard-image" data-hoard-image="${b}"><img class="hoard-image-picture" alt="" src="${base}/${b}/full" loading="lazy" decoding="async"/></div></div>`,
   );
   startPreview(campaign, { kind: "party" });

@@ -80,8 +80,10 @@ export const layout = {
   /** Below this width the index leaves the side and opens from a Menu button (docs/design/ux-pass.md, rule 11). */
   narrowBelow: 640,
   sidebarWidth: 256,
-  /** A page's text, a list and a campaign's Home. */
-  readingWidth: 760,
+  /** A list and a campaign's Home. */
+  listWidth: 760,
+  /** A page: about 85 of its text's letters to a line (client/body.css), past which the eye loses its place on the way back. The formatting bar still fits one row. */
+  textWidth: 672,
   /** Settings, forms and the campaign list. */
   formWidth: 560,
   /** What stands beside a page's text, as its details do. */

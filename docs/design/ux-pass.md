@@ -116,8 +116,10 @@ release.
   Join a campaign and a page not found. Nothing stands on its left, so at
   the edge it would leave the window lopsided. Its title stays at the
   column's left edge.
-- Text to read, a list and a campaign's Home are up to 760 px wide.
-  Settings, Members, Account and every form are up to 560 px.
+- A page is up to 672 px wide, a list and a campaign's Home up to 760 px,
+  and Settings, Members, Account and every form up to 560 px.
+- A page's title, chips, formatting bar and pictures end where its text
+  ends, so the page has one right edge.
 
 **The space between two things says how much they belong together.** The
 steps are `gap` in `client/lib/theme.ts`, and no other size stands between
@@ -141,6 +143,8 @@ its line with a negative margin, so the words keep their step.
 **A page's text has its own rhythm** (`client/body.css`), the same read and
 edited:
 
+- Letters of 17 px in lines 1.6 times as tall, and about 85 of them to a
+  full line. A longer line makes the eye lose its place on the way back.
 - 12 px between paragraphs, 4 px between a list's items, 16 px around a
   quote, a table, an image and a secret's box, 24 px around a divider.
 - A heading stands closer to what it heads than to what it follows: 8 px

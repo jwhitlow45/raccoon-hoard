@@ -2,6 +2,7 @@ import { coverPosition, IMAGE_PHONE_PX, smallSize, type ImageSize } from "#share
 import type { ListCover, PageCover } from "#shared/pages.ts";
 import { COVER_SHAPES, type CoverShape, type PageType } from "#shared/pageTypes.ts";
 import { imageAddress, phoneSize } from "./imageAddress.ts";
+import { layout } from "./theme.ts";
 
 /*
  * How a page's cover draws (docs/design/m4b-covers.md, sections 1, 5.3 and
@@ -101,13 +102,13 @@ export function headerFrame(type: PageType, wide: boolean): HeaderFrame {
  * The page's column as `sizes` gives it, from the campaign's layout: the
  * whole window less its padding on a phone, less the index beside it from
  * 640 px, and less the properties panel beside it from 1,024 px, at most
- * 760 px. Each band's width times `widen`, the share a cover frame widens
+ * the text's width. Each band's width times `widen`, the share a cover frame widens
  * the picture by. A hint for the browser's choice of file, never a size
  * drawn.
  */
 function columnSizes(widen: number): string {
   const k = round(widen);
-  return `(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: 1395px) calc((100vw - 636px) * ${k}), ${Math.round(760 * widen)}px`;
+  return `(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: ${layout.textWidth + 635}px) calc((100vw - 636px) * ${k}), ${Math.round(layout.textWidth * widen)}px`;
 }
 
 /** How much wider than its frame a picture draws at cover scale: 1 when it is no wider than the frame's aspect. */

@@ -16,8 +16,8 @@ import { color, font, gap, layout, leading, radius, space, touch, weight } from 
  */
 export const BesideIndex = createContext(false);
 
-/** `reading` for a page's text, a list and a campaign's Home, `form` for settings, forms and the campaign list. */
-const WIDTHS = { reading: layout.readingWidth, form: layout.formWidth } as const;
+/** `list` for a list and a campaign's Home, `text` for a page, all of it as wide as its text so it has one right edge, `form` for settings, forms and the campaign list. */
+const WIDTHS = { list: layout.listWidth, text: layout.textWidth, form: layout.formWidth } as const;
 
 /** Where a page's column stands in the window. A phone's column is as wide as the window lets it be. */
 function usePlace(narrow: boolean, width: keyof typeof WIDTHS): { frame: CSSProperties; widest: number | undefined } {
@@ -31,7 +31,7 @@ function usePlace(narrow: boolean, width: keyof typeof WIDTHS): { frame: CSSProp
  * leaves the column: with less, the aside goes under it, as wide as the
  * column is.
  */
-export function PageColumn({ narrow, width = "reading", as: Column = "div", aside, asideFrom, children }: { narrow: boolean; width?: keyof typeof WIDTHS; as?: "div" | "article"; aside?: ReactNode; asideFrom?: number; children: ReactNode }) {
+export function PageColumn({ narrow, width = "list", as: Column = "div", aside, asideFrom, children }: { narrow: boolean; width?: keyof typeof WIDTHS; as?: "div" | "article"; aside?: ReactNode; asideFrom?: number; children: ReactNode }) {
   const { frame, widest } = usePlace(narrow, width);
   const between = space(7);
   const own = layout.asideWidth;

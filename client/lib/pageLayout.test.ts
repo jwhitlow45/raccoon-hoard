@@ -70,5 +70,5 @@ test("the scan reads a width as a number, in a string and on either side of a co
     "const e = { maxWidth: layout.formWidth };",
   ].join("\n");
   assert.deepEqual(ownWidths("probe.tsx", probe), ["probe.tsx:1: maxWidth: 400", 'probe.tsx:2: width: "min(100%, 480px)"', "probe.tsx:3: maxWidth: on ? 560 : undefined"]);
-  assert.ok(layout.formWidth < layout.readingWidth);
+  assert.ok(layout.formWidth < layout.textWidth && layout.textWidth < layout.listWidth);
 });

@@ -378,7 +378,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // The budget a copied image's paste names, as the editor's does: the DMs' for a DM page, the writer's own for an only-me one.
   const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
-    <PageColumn narrow={narrow} as="article" aside={wide ? panel : undefined}>
+    <PageColumn narrow={narrow} width="text" as="article" aside={wide ? panel : undefined}>
       {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
       <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
         {page.cover !== null && coverFrame === "side" && coverWide && headerCover}

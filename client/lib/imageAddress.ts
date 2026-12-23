@@ -1,5 +1,6 @@
 import { IMAGE_PHONE_PX, IMAGE_PREVIEW_QUERY, type ImageSize, type PageImage } from "#shared/images.ts";
 import { headerValue, previewOf } from "./preview.ts";
+import { layout } from "./theme.ts";
 
 /*
  * An image's address and its `<img>` attributes (docs/design/m4b-images.md,
@@ -30,8 +31,8 @@ export function phoneSize(width: number, height: number): { width: number; heigh
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
-/** The width a picture takes: the whole window on a phone, else the page's column of at most 760 px. */
-export const IMAGE_COLUMN_SIZES = "(max-width: 800px) 100vw, 760px";
+/** The width a picture takes: the whole window on a phone, else at most the page's text's. */
+export const IMAGE_COLUMN_SIZES = `(max-width: 800px) 100vw, ${layout.textWidth}px`;
 
 /** What an `<img>` of an image holds beside its description. */
 export type ImageAttributes = { src: string; srcSet?: string; sizes?: string; width?: number; height?: number };
