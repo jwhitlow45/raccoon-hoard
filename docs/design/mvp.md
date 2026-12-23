@@ -82,7 +82,7 @@ Tiers:
 
 **MVP**
 
-- Everything in a campaign is a page with a type: Person, Place, Faction, Item, Quest, Session, Lore, Creature, Character, Handout or Map. A type adds fields and a place in the index, never a new kind of screen.
+- Everything in a campaign is a page with a type: Person, Place, Faction, Item, Quest, Session, Lore, Creature, Character, Handout, Map or Journal entry, the last added by milestone 6 for the Journal ([D-261222-209](m6-players.md#15-decisions)). A type adds fields and a place in the index, never a new kind of screen.
 - Fields hold text, a number, a choice, a date or links to other pages. Each type starts with a few, such as a Person's Location, Faction and Status. An empty field shows only to people who can edit the page.
   - A date field takes a real date. In-world dates are text until the calendar arrives (section 9).
 - A Status of Dead, Missing or Destroyed marks the page's name wherever it appears: links, lists and search (Fantasia Archive). The mark follows the value each reader sees, so a death the DM keeps secret shows no mark to players.
@@ -542,7 +542,7 @@ J: "each campaign should support a data export so people own their data even if 
 - Every image that ships comes from an openly licensed source and is credited in the app and in CREDITS.md. None of the art is AI generated.
 - The first release waits on the moderated test with three DMs and three players in ux-pass.md section 4.
 - An interface size setting (85%, 100%, 115% or 130%), as RaccoonVTT has, and an easy-read font (ScribesBlade).
-  - The font is one of Atkinson Hyperlegible or OpenDyslexic, both under the SIL Open Font License, picked by milestone 6's design and credited in CREDITS.md.
+  - The font is Atkinson Hyperlegible Next, under the SIL Open Font License, picked by milestone 6's design over OpenDyslexic ([D-261222-224](m6-players.md#15-decisions)) and credited in CREDITS.md.
 
 **Later**
 
