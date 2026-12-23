@@ -169,6 +169,10 @@ something that can't be taken back. So:
   place is as tall as the longest words any choice there can bring, at any
   width and with any names, and says what is so while there is nothing
   else to say: "Nothing changed yet." (`client/components/HeldRoom.tsx`)
+- What a control brings in comes on the side where it moves neither the
+  control nor the ones beside it. The formatting bar's rows, a link's
+  address or the table's menu, stand under its buttons, and over them where
+  the bar rides above a phone's keyboard, since either way the buttons stay.
 - What an answer moves can't hold room, such as a list whose row goes or a
   refusal that comes in. Where the next tap could then show, give back or
   delete something else, no press there does anything for half a second

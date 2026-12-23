@@ -91,6 +91,9 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
   return ((await (await api(account, "POST", `/api/campaigns/${campaignId}/pages`, { type, title })).json()) as { page: PageAnswer }).page;
 }
 
+type Node = { type: string; attrs?: Record<string, unknown>; content?: Node[]; text?: string; marks?: Array<{ type: string; attrs?: Record<string, unknown> }> };
+const words = (text: string, href?: string): Node => ({ type: "paragraph", content: [{ type: "text", text, ...(href === undefined ? {} : { marks: [{ type: "link", attrs: { href } }] }) }] });
+
 type Behind = { behind: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
 
 /** Counts the clicks that reach the page outside any sheet from here on. */
@@ -133,6 +136,8 @@ async function closesAlone(page: Page, size: Size, sheet: Locator, button: Locat
 
 /** A DM with a campaign of their own. */
 async function table(): Promise<{ dm: TestAccount; id: string }> {
+  // This suite makes more accounts than an hour allows one address.
+  await clearLoopbackLimits();
   const dm = await signedUpAccount(server, { displayName: "Ash" });
   return { dm, id: (await newCampaign(server, dm, "Lanterns of Vel")).id };
 }
@@ -327,6 +332,157 @@ describe("a page", () => {
       await context.close();
     }
   });
+});
+
+/** Whether the body being written has the focus. */
+function inText(page: Page): Promise<boolean> {
+  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { matches(s: string): boolean } | null } }).document.activeElement?.matches("[contenteditable=true]") ?? false);
+}
+
+describe("the text bar", () => {
+  /** A page of its own text, open to write, with the cursor in its first line. */
+  async function writing(size: Size, content: Node[]) {
+    const w = await table();
+    const made = await newPage(w.dm, w.id, "lore", "The Harbor's Ledger");
+    await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content }, newLinks: {} });
+    const opened = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+    const bar = opened.page.getByRole("toolbar", { name: "Formatting" });
+    await bar.waitFor();
+    const text = opened.page.locator(".hoard-editor");
+    await press(size, text.locator("p").first());
+    await waitFor("the cursor in the text", async () => (await inText(opened.page)) || null);
+    return { ...opened, bar, text };
+  }
+
+  for (const size of [SMALL, PHONE, TABLET, LAPTOP]) {
+    test(`a double tap on Table makes one table and takes no row from it, and the button stays under the finger, at ${size.width} px`, async () => {
+      const { context, page, bar, text } = await writing(size, [words("Kept by Mira."), words("Every barrel, by its mark.")]);
+      try {
+        const icon = bar.getByRole("button", { name: "Table", exact: true });
+        const spot = await spotOf(icon);
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await bar.getByRole("group", { name: "Table" }).waitFor();
+        const box = (await icon.boundingBox())!;
+        assert.deepEqual({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, spot);
+        await pressSpot(page, size, spot);
+        await sleep(200);
+        assert.equal(await text.locator("table").count(), 1);
+        assert.equal(await text.locator("tr").count(), 3);
+        // Its own menu takes one tap after another once a double tap is over.
+        await pastDoubleTap(page);
+        const add = await spotOf(bar.getByRole("button", { name: "Add row below", exact: true }));
+        await pressSpot(page, size, add);
+        await pressSpot(page, size, add);
+        await waitFor("two more rows", async () => (await text.locator("tr").count()) === 5 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const size of [{ ...TABLET, width: 1024, height: 768 }, LAPTOP]) {
+    test(`a double tap on Link or Image leaves open the row that the first one opened, at ${size.width} px`, async () => {
+      const { context, page, bar } = await writing(size, [words("Kept by Mira.")]);
+      try {
+        let picking = 0;
+        page.on("filechooser", () => picking++);
+        await holdClock(page);
+        for (const [name, opens] of [["Link", "Save link"], ["Image", "Choose a picture"]] as const) {
+          const spot = await spotOf(bar.getByRole("button", { name, exact: true }));
+          const inRow = bar.getByRole("button", { name: opens, exact: true });
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          await inRow.waitFor();
+          await pressSpot(page, size, spot);
+          await sleep(200);
+          assert.equal(await inRow.count(), 1, `${name}'s row stays open`);
+          assert.equal(picking, 0);
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          await inRow.waitFor({ state: "hidden" });
+        }
+        await pastDoubleTap(page);
+        // Neither row moves a button of the bar, so a press on the next one counts at once.
+        const image = await spotOf(bar.getByRole("button", { name: "Image", exact: true }));
+        await pressSpot(page, size, await spotOf(bar.getByRole("button", { name: "Link", exact: true })));
+        await bar.getByRole("button", { name: "Save link", exact: true }).waitFor();
+        await pressSpot(page, size, image);
+        await bar.getByRole("button", { name: "Choose a picture", exact: true }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const size of [SMALL, PHONE]) {
+    test(`a double tap on a link low on the window leaves it as it was, whatever the bar brings over it, at ${size.width} px`, async () => {
+      const many = Array.from({ length: 30 }, (_, i) => words(`Barrel ${i + 1}.`));
+      const { context, page, bar, text } = await writing(size, [words("Kept by Mira."), ...many, words("The Docks and every harbor along the coast", "https://example.com/docks"), ...many]);
+      try {
+        const link = text.locator("a");
+        const remove = bar.getByRole("button", { name: "Remove", exact: true });
+        // Its last line just over the bar, where the row with its address comes in.
+        const foot = async () => {
+          const box = (await link.boundingBox())!;
+          return { x: box.x, right: box.x + box.width, y: box.y + box.height };
+        };
+        const barTop = (await bar.boundingBox())!.y;
+        await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), (await foot()).y - barTop + 8);
+        await holdClock(page);
+        const at = await foot();
+        // Every 40 px along it, so each button that comes there is met.
+        for (let x = at.x + 12; x < at.right - 4; x += 40) {
+          const spot = { x, y: at.y - 14 };
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          if (!(await remove.isVisible())) await remove.waitFor({ timeout: 2_000 }).catch(() => undefined);
+          if (!(await remove.isVisible())) continue; // Past the words of its last line.
+          await pressSpot(page, size, spot);
+          await sleep(100);
+          assert.equal(await link.count(), 1, `the link stands after two taps at ${Math.round(x)} px`);
+          assert.equal(await bar.getByRole("button", { name: "Save link", exact: true }).count(), 0);
+          assert.equal(context.pages().length, 1);
+          assert.equal(await inText(page), true, `the cursor stays in the text after two taps at ${Math.round(x)} px`);
+          await pastDoubleTap(page);
+          await pressSpot(page, size, { x: 60, y: 200 });
+          await remove.waitFor({ state: "hidden" });
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on a word low on the window, over which the bar comes as the text takes the cursor, adds nothing to the text, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "lore", "The Harbor's Ledger");
+      await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: Array.from({ length: 40 }, () => words("Every barrel, by its mark and its owner.")) }, newLinks: {} });
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await bar.waitFor();
+        const text = page.locator(".hoard-editor");
+        await page.evaluate(() => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, 400));
+        // Where **Divider** comes to stand once the text has the cursor, and lines of the text before.
+        const divider = bar.getByRole("button", { name: "Divider", exact: true });
+        const floats = async () => (await bar.evaluate((el) => (globalThis as unknown as { getComputedStyle(el: unknown): { position: string } }).getComputedStyle(el).position)) === "fixed";
+        await press(size, text.locator("p").nth(16));
+        await waitFor("the bar over the window's foot", async () => (await floats()) || null);
+        const spot = await spotOf(divider);
+        await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
+        await waitFor("the bar back in the page", async () => !(await floats()) || null);
+        await holdClock(page);
+        const html = await text.innerHTML();
+        await pressSpot(page, size, spot);
+        await waitFor("the bar over the spot", async () => (await floats()) || null);
+        await pressSpot(page, size, spot);
+        await sleep(200);
+        assert.equal(await text.innerHTML(), html);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
 
 describe("a sheet", () => {

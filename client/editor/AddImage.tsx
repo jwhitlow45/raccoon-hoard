@@ -89,7 +89,7 @@ export function AddImage({ close, choose, address = null }: { close: () => void;
   return <Sheet close={close}>{content}</Sheet>;
 }
 
-const row: CSSProperties = { display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px ${space(3)}px`, borderBottom: `1px solid ${color.border}` };
+const row: CSSProperties = { display: "flex", flexDirection: "column", gap: space(2), padding: `${space(2)}px ${space(3)}px`, borderTop: `1px solid ${color.border}` };
 
 /**
  * A modal sheet from the window's bottom: showModal gives it the browser's

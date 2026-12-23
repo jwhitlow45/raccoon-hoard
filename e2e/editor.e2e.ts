@@ -2400,7 +2400,7 @@ async function iconAlignment(page: Page): Promise<Array<{ name: string; text: st
     type Svg = { getBoundingClientRect(): R; getBBox(): R };
     type B = { getAttribute(n: string): string | null; textContent: string | null; getBoundingClientRect(): R; querySelectorAll(s: string): ArrayLike<Svg> };
     const bar = (globalThis as unknown as { document: { querySelector(s: string): { querySelectorAll(s: string): ArrayLike<B> } } }).document.querySelector('[role="toolbar"][aria-label="Formatting"]');
-    return Array.from(bar.querySelectorAll(":scope > div:last-child > button")).map((b) => {
+    return Array.from(bar.querySelectorAll(":scope > div:first-child > button")).map((b) => {
       const svgs = Array.from(b.querySelectorAll("svg"));
       const r = b.getBoundingClientRect();
       const svg = svgs[0];
@@ -2517,7 +2517,7 @@ describe("the bar's icons and their names", () => {
         const text = editorOf(page).getByText("The end.");
         // The buttons in the bar's rows, top to bottom, and the text's place down the page.
         const read = async () => {
-          const boxes = await Promise.all((await page.locator('[role="toolbar"][aria-label="Formatting"] > div:last-child > :is(button, select)').all()).map((l) => l.boundingBox()));
+          const boxes = await Promise.all((await page.locator('[role="toolbar"][aria-label="Formatting"] > div:first-child > :is(button, select)').all()).map((l) => l.boundingBox()));
           const scrolled = await page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
           const tops = boxes.map((b) => Math.round(b!.y));
           return { rows: new Set(tops).size, buttons: boxes.length, text: Math.round((await text.boundingBox())!.y + scrolled) };
