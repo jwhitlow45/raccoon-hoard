@@ -459,6 +459,33 @@ describe("a history that comes in late", () => {
       await done(context);
     }
   });
+
+  test("holds the picker back for 300 ms at most, the Players' answer within them or not", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const held: Route[] = [];
+      await context.route(`**/pages/${made.id}/history`, () => undefined);
+      await context.route(`**/api/campaigns/${w.id}/members`, (route) => void held.push(route));
+      await page.reload();
+      const chip = await middleOf(chipButton(page, "Only you"));
+      await holdClock(page);
+      await pressSpot(page, PHONE, chip);
+      const picker = page.locator("dialog").filter({ hasText: "Who sees Ledger" });
+      await picker.waitFor({ state: "attached" });
+      await page.clock.runFor(250);
+      assert.equal(await picker.isVisible(), false);
+      await waitFor("the Players asked for", () => held.length > 0 || null);
+      for (const route of held) await route.continue();
+      await picker.locator("input[type=checkbox]").first().waitFor({ state: "attached" });
+      assert.equal(await picker.isVisible(), false);
+      await page.clock.runFor(50);
+      await picker.waitFor();
+    } finally {
+      await done(context);
+    }
+  });
 });
 
 describe("what comes in while the audience picker is open", () => {

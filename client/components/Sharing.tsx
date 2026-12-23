@@ -274,11 +274,11 @@ export function AudiencePicker({
   const ready = state.players !== null || state.playersError !== null;
   const told = state.history !== null || state.historyError !== null;
   const [late, setLate] = useState(false);
+  // One wait for both, so the first answer never starts it anew.
   useEffect(() => {
-    if (ready && told) return;
     const timer = setTimeout(() => setLate(true), 300);
     return () => clearTimeout(timer);
-  }, [ready, told]);
+  }, []);
   const opens = (ready && told) || late;
   useLayoutEffect(() => {
     const dialog = ref.current;
