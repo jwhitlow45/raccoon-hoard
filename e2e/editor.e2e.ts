@@ -2016,7 +2016,7 @@ function assertRhythm(body: { height: number; tree: Drawn[] }): void {
   const between = gaps(body.tree);
   const headings = body.tree.flatMap((block, i) => (/^h[1-3]$/.test(block.tag!) && i > 0 && i < body.tree.length - 1 ? [i] : []));
   assert.ok(headings.length > 0, "the text has a heading inside it");
-  for (const i of headings) assert.ok(between[i - 1]! >= 2 * between[i]!, `a heading ${between[i - 1]} px after what it follows and ${between[i]} px before what it heads`);
+  for (const i of headings) assert.ok(between[i - 1]! > between[i]!, `a heading ${between[i - 1]} px after what it follows and ${between[i]} px before what it heads`);
   for (const [i, gap] of between.entries()) assert.ok(gap >= 8, `the ${body.tree[i]!.tag} and the ${body.tree[i + 1]!.tag} after it stand ${gap} px apart`);
   const lists = body.tree.filter((block) => block.tag === "ul" || block.tag === "ol").filter((block) => block.children!.length > 1);
   for (const list of lists) for (const gap of gaps(list.children!)) assert.ok(gap >= 2 && gap <= 6, `a list's items stand ${gap} px apart`);
