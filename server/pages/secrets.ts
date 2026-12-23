@@ -331,7 +331,7 @@ const SECRETS_CAP = "page_secrets_per_campaign";
  * comes here, so each meets the database's bound of 50,100, which the
  * insert's trigger counts under the campaign's secrets lock
  * (`hoard_secrets_capped()`), as `409 secret_limit`. Each caller then asks
- * `holdSecretsCap()` once its deletions are done (server/source.test.ts).
+ * `holdSecretsCap()` once its deletions are done (server/pages/secretCap.test.ts).
  */
 export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>, at: string | null = null): Promise<void> {
   if (secrets.length === 0) return;

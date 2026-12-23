@@ -262,10 +262,20 @@ describe("a campaign's secrets at their cap", () => {
     assert.ok(over instanceof HttpError && over.status === 409 && over.code === "secret_limit", String(over));
     assert.equal(await secretsIn(campaign), SECRETS_PER_CAMPAIGN_MAX);
 
-    // The count answers yes at the cap for the scope's campaign, and no with no campaign in scope.
-    const ask = (scope: { account: string; campaign?: string }) => withScope(pool, scope, async (tx) => (await tx.query<{ within: boolean }>("select hoard_secrets_within_cap() as within")).rows[0]!.within);
+    // The count answers yes at the cap only to whoever may add a secret, a DM outside a preview, for the scope's
+    // campaign, and no with no campaign in scope, to a Player, to a nonmember and to a DM in a preview (CSL-SOL-08).
+    const ask = (scope: { account: string; campaign?: string }, preview = "") =>
+      withScope(pool, scope, async (tx) => {
+        await tx.query("select set_config('hoard.preview', $1, true)", [preview]);
+        return (await tx.query<{ within: boolean | null }>("select hoard_secrets_within_cap() as within")).rows[0]!.within;
+      });
     assert.equal(await ask(scope), true);
     assert.equal(await ask({ account: dm.id }), false);
+    const player = await member();
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, player.id]);
+    assert.equal(await ask({ account: player.id, campaign }), false, "a Player");
+    assert.equal(await ask({ account: (await member()).id, campaign }), false, "a nonmember");
+    for (const preview of ["party", player.id]) assert.equal(await ask(scope, preview), false, `a DM in a preview of ${preview === "party" ? "the party" : "the Player"}`);
   });
 
   test("three savers and a duplicator at once, ten secrets short of the cap, adding and deleting: the campaign ends within the cap, and each refused save stored nothing", async () => {

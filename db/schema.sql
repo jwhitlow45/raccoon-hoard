@@ -1570,15 +1570,20 @@ create trigger secrets_capped after insert on page_secrets referencing new table
 -- The route's bound (above): whether the scope's campaign holds at most 50,000 secrets, asked by a write that added
 -- more than it deleted, once its deletions are done, under the secrets lock its insert's trigger took. It is stable,
 -- so it reads in the snapshot of the statement that calls it, which began after that lock was granted and so sees
--- every write that held the lock before. It answers for the scope's campaign alone, and false with no campaign in
--- scope, so the route refuses on anything but a clear yes. It runs as the owner, so it counts every secret whatever
--- the policies show, and tells the app's role nothing but the one answer.
+-- every write that held the lock before. It answers for the scope's campaign alone, and only to whoever may add a
+-- secret there, today a DM outside a preview, as the policy secrets_make asks, so whoever widens that policy moves
+-- this with it. Anyone else, a scope with no campaign and anything unclear read false, never null, so the route
+-- refuses on anything but a clear yes, and a Player or a nonmember learns nothing of secrets they cannot read
+-- (CSL-SOL-08). It runs as the owner, so it counts every secret whatever the policies show, and tells the app's role
+-- nothing but the one answer.
 create or replace function hoard_secrets_within_cap() returns boolean language sql stable security definer
   set search_path = pg_catalog, public, pg_temp
-  as $$ select public.hoard_campaign_id() is not null
-           and (select count(*) from public.page_secrets s where s.campaign_id = public.hoard_campaign_id() and cardinality(s.readers) > 0)
-             + (select count(*) from public.page_secrets s where s.campaign_id = public.hoard_campaign_id() and cardinality(s.readers) = 0)
-               <= 50000 $$;
+  as $$ select coalesce(public.hoard_campaign_id() is not null
+                        and public.hoard_role(public.hoard_campaign_id()) = 'dm'
+                        and public.hoard_no_preview()
+                        and (select count(*) from public.page_secrets s where s.campaign_id = public.hoard_campaign_id() and cardinality(s.readers) > 0)
+                          + (select count(*) from public.page_secrets s where s.campaign_id = public.hoard_campaign_id() and cardinality(s.readers) = 0)
+                            <= 50000, false) $$;
 
 -- Secrets' and true values' row-level security (docs/design/m4-audiences.md, section 2 and Appendix B). A secret or
 -- a true value reads under its page's R and then its own audience, read as R reads a page's, so neither reaches past
