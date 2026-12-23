@@ -229,6 +229,106 @@ describe("Members", () => {
   });
 });
 
+describe("invites", () => {
+  const live = (page: Page) => page.getByRole("region", { name: "Invites that still work" });
+
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on New code makes one code and leaves it working, at ${size.width} px`, async () => {
+      const w = await table();
+      const { invite } = await newInvite(server, w.dm, w.id);
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        const button = live(page).getByRole("button", { name: "New code", exact: true });
+        const line = live(page).getByText(/^New code: /);
+        const requests = `POST /api/campaigns/${w.id}/invites/${invite.id}/code`;
+        await button.waitFor();
+        await holdClock(page);
+        // The first brings the line with the code in over the button, and the next leaves the button where it is.
+        for (const made of [1, 2]) {
+          await pastDoubleTap(page);
+          const was = made === 1 ? null : await line.textContent();
+          const spot = await spotOf(button);
+          await pressSpot(page, size, spot);
+          await waitFor("a new code", async () => ((await line.count()) === 1 && (await line.textContent()) !== was) || null);
+          const shown = await line.textContent();
+          await pressSpot(page, size, spot);
+          await sleep(300);
+          assert.deepEqual(asked, Array.from({ length: made }, () => requests));
+          assert.equal(await line.textContent(), shown);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a later code in one invite's row holds back no press in another's, at ${size.width} px`, async () => {
+      const w = await table();
+      for (let i = 0; i < 2; i++) await newInvite(server, w.dm, w.id);
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        const buttons = live(page).getByRole("button", { name: "New code", exact: true });
+        const lines = live(page).getByText(/^New code: /);
+        for (const made of [1, 2]) {
+          await press(size, buttons.nth(made - 1));
+          await waitFor(`${made} new codes`, async () => (await lines.count()) === made || null);
+        }
+        await holdClock(page);
+        const was = await lines.first().textContent();
+        await pressSpot(page, size, await spotOf(buttons.nth(0)));
+        await waitFor("another code", async () => (await lines.first().textContent()) !== was || null);
+        // At once by the clock held, however long the phone takes to scroll to it.
+        await pressSpot(page, size, await spotOf(buttons.nth(1)));
+        await waitFor("the other invite's code", async () => asked.length === 4 || null);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on Revoke ends that invite and never the next one, at ${size.width} px`, async () => {
+      const w = await table();
+      // Enough that the page still fills the window with fewer, so the next row comes under the finger.
+      for (let i = 0; i < 8; i++) await newInvite(server, w.dm, w.id);
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        const revokes = live(page).getByRole("button", { name: "Revoke", exact: true });
+        // The first one brings the line over the list, so the next goes with no line to make up for its row.
+        await press(size, revokes.first());
+        await waitFor("seven invites", async () => (await revokes.count()) === 7 || null);
+        const spot = await spotOf(revokes.first());
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await waitFor("six invites", async () => (await revokes.count()) === 6 || null);
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.equal(asked.length, 2, asked.join());
+        assert.equal(await revokes.count(), 6);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on Make invite makes one invite, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        const spot = await spotOf(page.getByRole("button", { name: "Make invite", exact: true }));
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await page.getByRole("button", { name: "Copy link", exact: true }).waitFor();
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.deepEqual(asked, [`POST /api/campaigns/${w.id}/invites`]);
+        // Nothing above the button moved, so the next invite's role counts at once.
+        const viewer = page.getByRole("button", { name: "Viewer", exact: true });
+        await pressSpot(page, size, await spotOf(viewer));
+        await waitFor("Viewer chosen", async () => (await viewer.getAttribute("aria-pressed")) === "true" || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
 describe("a page", () => {
   for (const size of [PHONE, LAPTOP]) {
     test(`Change type and Delete page keep their places whatever type is chosen, at ${size.width} px`, async () => {

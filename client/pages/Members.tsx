@@ -116,6 +116,8 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
   const usesRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const madeRef = useRef<HTMLParagraphElement>(null);
+  // **Make invite** stays where it is, so pressed twice it would make two, the first with a link nobody ever saw.
+  const guard = usePressGuard([held?.invite.id ?? ""]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -203,7 +205,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
           </Field>
         </div>
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
+        <Button {...guard} kind="primary" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
           Make invite
         </Button>
       </form>
@@ -308,8 +310,9 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  // Once an invite is revoked, the next one's **Revoke** stands where its own did.
-  const guard = usePressGuard([message?.text ?? "", ...(state.status === "ready" ? state.invites.map((invite) => invite.id) : [])]);
+  // Once an invite is revoked, the next one's **Revoke** stands where its own did, and an invite's first new code brings
+  // in a line that moves those under it. A later code moves nothing, so it guards its own button alone.
+  const guard = usePressGuard([message?.text ?? "", ...(state.status === "ready" ? state.invites.map((invite) => `${invite.id} ${codes.has(invite.id) ? "code" : ""}`) : [])]);
 
   async function act(invite: CampaignInvite, what: "code" | "revoke") {
     if (busy !== null) return;
@@ -378,11 +381,7 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
                 </div>
                 {fresh !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{newCodeWords(fresh)}</p>}
                 <div style={buttonRow}>
-                  {canCode && (
-                    <Button aria-busy={busy === `${invite.id} code` || undefined} onClick={() => void act(invite, "code")}>
-                      New code
-                    </Button>
-                  )}
+                  {canCode && <NewCode code={fresh} busy={busy === `${invite.id} code`} make={() => void act(invite, "code")} />}
                   <Button kind="danger" aria-busy={busy === `${invite.id} revoke` || undefined} onClick={() => void act(invite, "revoke")}>
                     Revoke
                   </Button>
@@ -393,5 +392,15 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
         </ul>
       )}
     </>
+  );
+}
+
+/** An invite's **New code**. Pressed again as `code` comes, it would end that one before anyone could read it. */
+function NewCode({ code, busy, make }: { code: string | undefined; busy: boolean; make: () => void }) {
+  const guard = usePressGuard([code ?? ""]);
+  return (
+    <Button {...guard} aria-busy={busy || undefined} onClick={make}>
+      New code
+    </Button>
   );
 }
