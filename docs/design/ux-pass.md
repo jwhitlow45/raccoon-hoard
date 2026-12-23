@@ -214,3 +214,83 @@ letters.** The browser rounds each size's letters to whole pixels inside
 its line, so lines of 15, 16 and 17 px in one row stand up to 1.4 px apart.
 Lines of one height stand level. Text that runs over several lines keeps
 1.5 times its size, and a heading 1.2.
+
+## 6. Controls
+
+**A control's look says what a tap does, before the tap.** There are eleven
+kinds, each named for what it does, and each has one sign that no other kind
+uses. `client/lib/kindLooks.ts` holds how every kind looks in every state.
+RaccoonVTT has the same file, so someone who uses both apps learns it once.
+`client/lib/kinds.ts` gives it Hoard's colors and sizes, and the parts in
+`client/components` draw from it.
+
+| Kind | A tap | Its sign | Part |
+| --- | --- | --- | --- |
+| **Main** | does what this area is for | Solid yellow | `Button kind="main"` |
+| **Act** | does something now, beside the main step | A box | `Button` |
+| **Remove** | takes something away | A box with red words after a red bin, or a red door where somebody or a device leaves and nothing is deleted | `Button kind="remove"`, `AskTwice.tsx` |
+| **Leave** | backs out and changes nothing | Words alone, an arrow left or a cross | `Button kind="leave"` |
+| **Add** | puts in an empty place to fill, and saves nothing yet | A plus before quiet words, no box | `Add` in an `AddLine` |
+| **Open** | shows or hides more, right here | An arrow down, turned up while open | `OpenButton`, `ShowMore` |
+| **Go** | takes you somewhere else | An underline in a sentence, an arrow right at the end of a row | `Link`, `GoRow` |
+| **Choose** | picks one of a few | One frame around all of them, a yellow ring on the one picked | `Choose` |
+| **Turn on** | turns one thing on or off | A box with a check, or an icon with a yellow ring | a checkbox, a button of the formatting bar |
+| **Type** | takes words | A dark field with a bright edge | `Field.tsx` |
+| **Fill in** | types a ready value into the field above it, and saves nothing | A flat gray patch with no edge | `NewPasswordField` in `Form.tsx` |
+
+- **A solid yellow button is Main and nothing else.** What is chosen or on
+  has a ring. Color is never alone: every kind keeps a box, a sign, an
+  underline or its words beside it.
+- **A sign means one thing.** The eye shows something to players, the lock
+  hides it from them again, the bin deletes, the door lets somebody or a
+  device leave, the mask is the name players see in place of the real one,
+  and the person is the app as one person sees it.
+- **Three dots after the words** say that the tap asks for something first,
+  as **Reveal…** does. A Remove has none, since its red already says that a
+  question or an Undo follows.
+- **An icon alone** is a shape a kind can take, not a kind. It has a name for
+  a screen reader and a target of 44 px.
+- **A link is a real link,** so it opens in a new tab when asked to, also
+  where a whole row taps.
+
+**Every kind has the same states.**
+
+- **Under a mouse** a box gets a brighter edge and a kind without a box the
+  raised fill. Yellow never means "under the mouse". A finger leaves no such
+  mark behind.
+- **Focus** is the yellow ring, 2 px wide and 2 px out, and inside the edge
+  where the parts of a frame touch.
+- **Off** has no color: no yellow, no red and dim words. The button stays in
+  reach of the keyboard, and words near it say what is missing.
+- **Busy** keeps the color, the words and the width, and shows a spinner
+  before the words once the wait passes 300 ms.
+- **A Remove that asks on its own spot** says "Revoke?" for 4 seconds with a
+  red edge, as wide as before. The next tap acts, though not within the first
+  half second, so a double tap never answers its own question. A tap
+  elsewhere, Escape and the focus leaving put it back. Rule 8 says which ones
+  open a step instead.
+
+**Where a control stands says as much as its look.**
+
+- **What stands over the page ends at the right,** Cancel and then Main, where
+  a thumb is. What stands in the page ends at the left, Main and then Cancel,
+  under its fields. `Foot` knows both. On a phone the Main of a sheet fills
+  what Cancel leaves. Anywhere else a button is as wide as its words, but for
+  a Main alone in the card of a page before sign-in.
+- **A Remove that starts something stands at the far end,** never beside
+  Main.
+- **An Add stands where what it adds will appear,** on the same left edge:
+  its words 8 px under other words, and 16 px under something with a target
+  of its own. Two Adds of one place share a line.
+- **Words and icons without a box hang.** Their letters or their drawing stand
+  on the column's edge, and the target reaches past it. `data-hangs` marks
+  them for the layout checks (`e2e/layout.ts`).
+- **A row's arrow comes last,** with the value or the count right before it.
+- **44 px to tap, and 4 px between two targets.** Three places keep a size of
+  their own: the icons of the formatting bar touch, as one set, the index's
+  rows on a wide window are 36 px, and a checklist's box is as tall as its
+  line.
+- **Nothing moves under the finger.** The test: a second tap in the same
+  place, half a second later, hits the same control or nothing. Words that a
+  tap or a choice changes have the room of the longest of them from the
+  start. What a line, a fold or a menu opens may push what is below it.
