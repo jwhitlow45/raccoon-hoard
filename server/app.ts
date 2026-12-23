@@ -202,9 +202,17 @@ export async function buildApp({
     // drained after a refusal, holds a socket longer.
     requestTimeout: REQUEST_TIMEOUT_MS,
     bodyLimit: 64 * 1024,
-    // A URL Fastify cannot decode is refused before any hook runs, so this
-    // answer sets the security headers itself and never echoes the path.
-    frameworkErrors: (_err, _req, reply: FastifyReply) => {
+    // A URL Fastify cannot decode, or a parameter past its length, is
+    // refused before any hook runs, so this answer sets the security
+    // headers itself and never echoes the path. No hook of the WebSocket
+    // plugin runs either, which closes a refused upgrade's connection, so
+    // an upgrade's is closed here once its answer is out (D-261223-101).
+    frameworkErrors: (_err, req, reply: FastifyReply) => {
+      if (req.headers.upgrade !== undefined) {
+        const socket = req.raw.socket;
+        reply.header("connection", "close");
+        reply.raw.once("finish", () => socket.destroy());
+      }
       void reply
         .code(400)
         .headers(securityHeaders(config))

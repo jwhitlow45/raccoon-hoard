@@ -121,6 +121,9 @@ export type Live = {
 
 const lives = new WeakMap<FastifyInstance, Live>();
 
+/** The socket's route, as Fastify names it once routed. */
+const LIVE_ROUTE = "/api/campaigns/:id/live";
+
 /** The app's live sockets, for the tests. */
 export function liveOf(app: FastifyInstance): Live {
   const live = lives.get(app);
@@ -255,11 +258,24 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     },
   });
 
+  // An upgrade anywhere but the socket's route is refused before it can
+  // become a socket, by the routed path and method, so no encoding of the
+  // path and no other route reaches the plugin's own upgrade, which would
+  // answer `101` and log the URL. Before the limiter: it reads nothing. The
+  // plugin's close of a refused upgrade's connection then runs
+  // (D-261223-101).
+  app.addHook("onRequest", async (req, reply) => {
+    if (!req.ws || (req.method === "GET" && req.routeOptions.url === LIVE_ROUTE)) return undefined;
+    return refuse(req, reply, 404, "not_found");
+  });
+
   const route = () => app.get(
-    "/api/campaigns/:id/live",
+    LIVE_ROUTE,
     {
       websocket: true,
       preHandler: async (req, reply) => {
+        // A request that is no upgrade becomes no socket, so it takes no seat and reads nothing.
+        if (!req.ws) return reply.code(404).send({ error: "not_found" satisfies ApiErrorCode });
         if (req.headers.origin !== config.publicOrigin) return refuse(req, reply, 403, "cross_origin");
         const session = await sessions.session(req);
         if (!session) return refuse(req, reply, 401, "no_session");
@@ -272,8 +288,16 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         const address = ipKey(clientIp(req, trustCf));
         const seat = registry.take({ session: session.sessionId, account: session.accountId, campaign, address });
         if (!seat) return refuse(req, reply, 429, "too_many_sockets", campaign);
-        // However the upgrade ends, its seat goes with its connection.
-        req.raw.socket.once("close", () => registry.release(seat));
+        // However the upgrade ends, its seat goes with its connection. One
+        // reset during an earlier wait has closed already, and its close
+        // will not come again (D-261223-102).
+        const connection = req.raw.socket;
+        connection.once("close", () => registry.release(seat));
+        if (connection.destroyed) {
+          registry.release(seat);
+          reply.hijack();
+          return undefined;
+        }
         const last = await readActor(pool, session.sessionId, session.accountId, campaign);
         if (!last.live || seat.ended) {
           registry.release(seat);

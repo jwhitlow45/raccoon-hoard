@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
+import fc from "fast-check";
 import WebSocket from "ws";
-import { CLOSE } from "#shared/live/limits.ts";
+import { runSettings } from "#core/testing/property.ts";
+import { CLOSE, livePath } from "#shared/live/limits.ts";
 import { buildApp } from "../app.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { insertSession, liveConfig, openSocket, refusedUpgrade, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { insertSession, liveConfig, openSocket, ORIGIN, rawUpgrade, refusedUpgrade, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { accountWithPassword, freshIp, linkToken, mailSettled, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { liveOf } from "./socket.ts";
@@ -56,7 +59,8 @@ const readsEnded = new Map<string, number>();
  * it go.
  */
 function pausing(inner: pg.Pool): pg.Pool {
-  const reads = new Map<string, number>();
+  // Counted for each pause, so one session can be paused at its first read more than once.
+  const reads = new WeakMap<NonNullable<typeof pauseRead>, number>();
   return new Proxy(inner, {
     get(target, prop, receiver) {
       if (prop !== "connect") return Reflect.get(target, prop, receiver);
@@ -85,8 +89,8 @@ function pausing(inner: pg.Pool): pg.Pool {
                 return (c.query as (...a: unknown[]) => unknown).apply(c, args);
               }
               readOf = pause.session;
-              const n = (reads.get(pause.session) ?? 0) + 1;
-              reads.set(pause.session, n);
+              const n = (reads.get(pause) ?? 0) + 1;
+              reads.set(pause, n);
               const held = n === (pause.at ?? 2);
               if (held && !pause.afterQuery) {
                 pause.reached();
@@ -386,5 +390,106 @@ describe("a change of membership reads the named members again", () => {
     assert.equal(await call("DELETE", `/api/campaigns/${campaign}`, dm.session, { name: rows[0]!.name }), 204);
     await endedNow(dmSocket);
     await endedNow(playerSocket);
+  });
+});
+
+describe("a seat goes with its connection, however the upgrade ends", () => {
+  /** An upgrade for `p` whose connection is reset while the upgrade's `at`th read of the session waits. */
+  async function resetAt(p: Person, campaign: string, at: number): Promise<void> {
+    let reached!: () => void;
+    const atRead = new Promise<void>((resolve) => (reached = resolve));
+    let resume!: () => void;
+    pauseRead = { session: p.session.id, at, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
+    // Every earlier connection gone first, so the class's count tells when the server saw this one's reset.
+    await until("no other connection in the HTTP class", () => liveOf(app).connections.size === 0);
+    const upgrade = await rawUpgrade(port, livePath(campaign), { cookie: p.session.cookie, headers: { "cf-connecting-ip": freshIp() } });
+    // A session already ended is refused before either read.
+    if ((await Promise.race([atRead.then(() => "read"), upgrade.status.then(() => "answered")])) === "answered") {
+      pauseRead = null;
+      upgrade.socket.destroy();
+      return;
+    }
+    const ended = readsEnded.get(p.session.id) ?? 0;
+    upgrade.socket.resetAndDestroy();
+    try {
+      await until("the server saw the reset", () => liveOf(app).connections.size === 0);
+    } finally {
+      resume();
+      pauseRead = null;
+    }
+    // The upgrade goes on past the read it waited in, and takes its seat or not, before any seat is counted.
+    await until("the paused read ended", () => (readsEnded.get(p.session.id) ?? 0) > ended);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  /** A plain request of the live route, no upgrade, answered and read, on a connection kept open when `keep`. */
+  async function plain(method: "GET" | "HEAD", campaign: string, session: TestSession, keep: boolean): Promise<{ status: number; agent: http.Agent }> {
+    const agent = new http.Agent({ keepAlive: keep });
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, method, path: livePath(campaign), agent, headers: { cookie: session.cookie, origin: ORIGIN, "cf-connecting-ip": freshIp() } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    return { status, agent };
+  }
+
+  test("a plain GET or HEAD of the live route answers 404 and takes no seat, its connection kept open", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    for (const method of ["GET", "HEAD"] as const) {
+      const { status, agent } = await plain(method, campaign, p.session, true);
+      try {
+        assert.equal(status, 404, method);
+        assert.equal(liveOf(app).registry.sessionCount(p.session.id), 0, `${method} took no seat`);
+      } finally {
+        agent.destroy();
+      }
+    }
+  });
+
+  test("a connection reset during either read leaves no seat", async () => {
+    for (const at of [1, 2]) {
+      const p = await person();
+      const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+      await resetAt(p, campaign, at);
+      await until(`a reset at read ${at} leaves no seat`, () => liveOf(app).registry.sessionCount(p.session.id) === 0);
+      const s = await socket(p.session, campaign);
+      s.ws.close();
+      await s.closed;
+    }
+  });
+
+  test("over random orders of opens, resets at each read, plain GETs and a sign-out, no seat is left once every connection closed", async () => {
+    const { seed, runs } = runSettings(process.env);
+    const step = fc.constantFrom("open", "reset at 1", "reset at 2", "plain GET", "sign-out") as fc.Arbitrary<"open" | "reset at 1" | "reset at 2" | "plain GET" | "sign-out">;
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 5 }), async (steps) => {
+        const p = await person();
+        const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+        const sockets: TestSocket[] = [];
+        for (const what of steps) {
+          if (what === "open") {
+            try {
+              sockets.push(await socket(p.session, campaign));
+            } catch {
+              // Refused once the session ended: that takes no seat either.
+            }
+          } else if (what === "reset at 1" || what === "reset at 2") {
+            await resetAt(p, campaign, what === "reset at 1" ? 1 : 2);
+          } else if (what === "plain GET") {
+            await plain("GET", campaign, p.session, false);
+          } else {
+            await call("DELETE", "/api/session", p.session);
+          }
+        }
+        for (const s of sockets) s.ws.close();
+        await Promise.all(sockets.map((s) => s.closed));
+        await until("no seat left", () => liveOf(app).registry.sessionCount(p.session.id) === 0);
+      }),
+      { seed, numRuns: runs ?? 12 },
+    );
   });
 });

@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
+import net from "node:net";
 import type pg from "pg";
 import WebSocket from "ws";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
@@ -148,6 +149,57 @@ export function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error:
       res.on("error", () => resolve({ status: res.statusCode ?? 0, error: null }));
     });
   });
+}
+
+/** An upgrade written by hand on a raw connection, by a client that answers nothing it is sent. */
+export type RawUpgrade = {
+  socket: net.Socket;
+  /** The answer's status, or 0 when the connection closed before one. */
+  status: Promise<number>;
+  closed: Promise<void>;
+  isClosed(): boolean;
+};
+
+/** Sends an upgrade to `target`, a path with any query, which may be one no client library would send. */
+export async function rawUpgrade(port: number, target: string, opts: { method?: string; cookie?: string; origin?: string | null; headers?: Record<string, string> } = {}): Promise<RawUpgrade> {
+  const socket = net.connect(port, "127.0.0.1");
+  socket.on("error", () => undefined);
+  let isClosed = false;
+  const closed = new Promise<void>((resolve) =>
+    socket.once("close", () => {
+      isClosed = true;
+      resolve();
+    }),
+  );
+  await new Promise<void>((resolve, reject) => {
+    socket.once("connect", () => resolve());
+    void closed.then(() => reject(new Error("closed before it connected")));
+  });
+  const headers: Record<string, string> = {
+    host: `127.0.0.1:${port}`,
+    connection: "Upgrade",
+    upgrade: "websocket",
+    "sec-websocket-version": "13",
+    "sec-websocket-key": randomBytes(16).toString("base64"),
+    ...(opts.origin === null ? {} : { origin: opts.origin ?? ORIGIN }),
+    ...(opts.cookie ? { cookie: opts.cookie } : {}),
+    ...opts.headers,
+  };
+  const status = new Promise<number>((resolve) => {
+    let seen = "";
+    const onData = (b: Buffer) => {
+      seen += b.toString("latin1");
+      const line = /^HTTP\/1\.1 (\d{3})/.exec(seen);
+      if (line) {
+        socket.off("data", onData);
+        resolve(Number(line[1]));
+      }
+    };
+    socket.on("data", onData);
+    void closed.then(() => resolve(0));
+  });
+  socket.write(`${opts.method ?? "GET"} ${target} HTTP/1.1\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n`);
+  return { socket, status, closed, isClosed: () => isClosed };
 }
 
 /** Waits until `check` holds, or fails after `ms`. */
