@@ -629,13 +629,18 @@ describe("Reload's question and the reload itself", () => {
       stand.latest()!.close({ code: CLOSE.version });
       // The reload's own request for the page is held, so the old page stays, as on a link that stalls.
       await page.route(`${server.origin}${path}`, () => undefined);
+      // The browser answers nothing from the page while its reload is pending, so the page notes what it was at the reload's start.
+      await page.evaluate((reloading) => {
+        const w = globalThis as unknown as { addEventListener: (type: string, run: () => void) => void; document: { body: { inert: boolean; innerText: string } }; atReload?: unknown };
+        w.addEventListener("beforeunload", () => (w.atReload = { inert: w.document.body.inert, reloading: w.document.body.innerText.includes(reloading) }));
+      }, LIVE_WORDS.reloading);
       const watch = reloadWatch(page);
       await banner(page).getByRole("button", { name: "Reload" }).click();
       const at = await waitFor("the reload", () => watch.reloadedAt(), 10_000);
-      assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { body: { inert: boolean } } }).document.body.inert), true, "no input after the decision");
-      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.reloading}`, { exact: true }).waitFor();
       await waitFor("the page given back", async () => !(await page.evaluate(() => (globalThis as unknown as { document: { body: { inert: boolean } } }).document.body.inert)), RELOAD_STUCK_MS + 5_000);
       assert.ok(Date.now() - at >= RELOAD_STUCK_MS - 500, "not before its bound");
+      const atReload = await page.evaluate(() => (globalThis as unknown as { atReload?: unknown }).atReload ?? null);
+      assert.deepEqual(atReload, { inert: true, reloading: true }, "no input from the reload's start, and the banner said it reloads");
       await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
       assert.equal(await page.getByRole("textbox", { name: "Page text" }).getAttribute("contenteditable"), "true");
       await page.unroute(`${server.origin}${path}`);
