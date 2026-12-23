@@ -1467,9 +1467,13 @@ function EditorSurface({
           {SECRET_WORDS.deleted}
         </Line>
       )}
-      {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
-      <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
-        <EditorContent editor={editor} />
+      {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
+          text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
+      <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
+        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
+        <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body, paddingBottom: editable ? barBelow : 0 }}>
+          <EditorContent editor={editor} />
+        </div>
       </div>
       {editable && (
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, color: color.textMuted, fontSize: font.small }}>

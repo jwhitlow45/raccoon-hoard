@@ -2331,6 +2331,50 @@ describe("the bar in view", () => {
   });
 });
 
+describe("the bar at the text's end", () => {
+  test("the bar leaves the window with the end of the text, so a tap on Add text or Add a secret reaches it wherever the page is scrolled", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "person", "Mira Vell");
+    await seedBody(made.id, LONG_BODY);
+    for (const size of [...WIDTHS, LAPTOP]) {
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        await editorOf(page).getByText("Paragraph 120.").waitFor();
+        await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+        await page.getByRole("button", { name: "Add a secret" }).waitFor();
+        // Room to scroll the row past the window's top, which a page with nothing under its text has not.
+        await page.addStyleTag({ content: "body { padding-bottom: 100vh; }" });
+        // What stands at each button's middle, at every other pixel the page scrolls as the row goes out at the window's top.
+        const { met, seen } = await page.evaluate(() => {
+          type El = { textContent: string; contains(o: unknown): boolean; getBoundingClientRect(): { top: number; left: number; width: number; height: number } };
+          const w = globalThis as unknown as Scroller & { document: { querySelectorAll(s: string): ArrayLike<El>; elementFromPoint(x: number, y: number): El | null } };
+          const buttons = Array.from(w.document.querySelectorAll("button")).filter((b) => b.textContent === "Add text" || b.textContent === "Add a secret");
+          const start = w.scrollY + Math.min(...buttons.map((b) => b.getBoundingClientRect().top)) - 300;
+          const met: string[] = [];
+          let seen = 0;
+          for (let y = start; y < start + 400; y += 2) {
+            w.scrollTo(0, y);
+            for (const b of buttons) {
+              const box = b.getBoundingClientRect();
+              const middle = box.top + box.height / 2;
+              if (middle < 0) continue;
+              seen++;
+              if (!b.contains(w.document.elementFromPoint(box.left + box.width / 2, middle))) met.push(`${b.textContent} at ${Math.round(middle)} px`);
+            }
+          }
+          return { met, seen };
+        });
+        assert.ok(seen > 200, `both buttons went up the window at ${size.width} px (${seen})`);
+        assert.deepEqual(met, [], `at ${size.width} px`);
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    }
+  });
+});
+
 /** The bar's buttons, by their names, in Appendix G's words and order. */
 const BAR_NAMES = ["Undo", "Redo", "Bold", "Italic", "Bulleted list", "Numbered list", "Checklist", "Quote", "Link", "Make secret", "Table", "Image", "Divider"];
 
