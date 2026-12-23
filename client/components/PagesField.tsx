@@ -13,6 +13,7 @@ import { pagePath } from "../lib/router.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
 import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
+import { AskStep } from "./AskStep.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { MentionCover } from "./coverAvatar.ts";
@@ -57,7 +58,7 @@ export function PagesField({
   adding,
   setAdding,
   write,
-  lastAsks = false,
+  lastStep = null,
 }: {
   field: Extract<Field, { kind: "pages" }>;
   value: FieldValue | undefined;
@@ -72,8 +73,8 @@ export function PagesField({
   adding: boolean;
   setAdding: (on: boolean) => void;
   write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
-  /** Whether `write` asks in a step of its own before the last page goes, so its bin asks nothing first. */
-  lastAsks?: boolean;
+  /** What the last page's removal asks in a step under the pages, in place of its bin's own question. */
+  lastStep?: string | null;
 }) {
   const named = pagesEntries(value, field.key, links, labels);
   const [text, setText] = useState("");
@@ -112,6 +113,11 @@ export function PagesField({
   const single = field.max === 1;
   const opener = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(opener, !adding && named.length > 0);
+  // Whether the last page's step is open, and its bin, which opened it.
+  const [asking, setAsking] = useState(false);
+  const bin = useRef<HTMLButtonElement>(null);
+  const asks = canEdit && lastStep !== null && named.length === 1;
+  if (asking && !asks) setAsking(false);
   // The field goes with the focus in it, which goes to what opens it again.
   const close = () => {
     outcomeReplacesControl();
@@ -208,24 +214,49 @@ export function PagesField({
                     Change
                   </Button>
                 )}
-                {canEdit && (
-                  <RemoveEntry
-                    label={`Remove ${shown} from ${field.label}`}
-                    of={shown}
-                    asksLater={lastAsks && named.length === 1}
-                    busy={busy}
-                    act={() => {
-                      // The last one takes the whole list with it, and what adds one comes in its place.
-                      if (named.length === 1 && !lastAsks) outcomeReplacesControl();
-                      else removes(i);
-                      send(named.filter((other) => other.link !== n.link).map(kept));
-                    }}
-                  />
+                {asks ? (
+                  <IconButton ref={bin} icon="trash-2" kind="remove" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking} disabled={busy} onClick={() => setAsking(!asking)} />
+                ) : (
+                  canEdit && (
+                    <AskTwiceIcon
+                      label={`Remove ${shown} from ${field.label}`}
+                      of={shown}
+                      disabled={busy}
+                      onAct={() => {
+                        // The last one takes the whole list with it, and what adds one comes in its place.
+                        if (named.length === 1) outcomeReplacesControl();
+                        else removes(i);
+                        send(named.filter((other) => other.link !== n.link).map(kept));
+                      }}
+                    />
+                  )
                 )}
               </li>
             );
           })}
         </ul>
+      )}
+      {asking && (
+        <AskStep
+          question={lastStep}
+          opener={bin}
+          onLeave={() => setAsking(false)}
+          act={
+            <Button
+              kind="remove"
+              armed
+              sign="trash-2"
+              onClick={() => {
+                setAsking(false);
+                bin.current?.focus();
+                outcomeReplacesControl();
+                send([]);
+              }}
+            >
+              Remove
+            </Button>
+          }
+        />
       )}
       {canEdit &&
         (adding ? (
@@ -281,10 +312,4 @@ export function PagesField({
       )}
     </div>
   );
-}
-
-/** The bin beside a page. It asks on its own spot, unless what it calls asks in a step of its own. */
-function RemoveEntry({ label, of, asksLater, busy, act }: { label: string; of: string; asksLater: boolean; busy: boolean; act: () => void }) {
-  if (asksLater) return <IconButton icon="trash-2" kind="remove" label={label} disabled={busy} onClick={act} />;
-  return <AskTwiceIcon label={label} of={of} disabled={busy} onAct={act} />;
 }

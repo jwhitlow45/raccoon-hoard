@@ -875,7 +875,8 @@ served("with passwords on", {}, () => {
       await page.reload();
       await said(card(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
       await button(deletion, "Delete account").tap();
-      assert.equal(await focused(page), "Confirmed. Make this change within 5 minutes.");
+      assert.equal(await focused(page), "Delete your account?");
+      await said(deletion, "Confirmed. Make this change within 5 minutes.");
       await button(deletion, "Delete my account").tap();
       await page.waitForURL(`${server.origin}/signin`);
       assert.equal((await db.query("select 1 from users where email = $1", [gone.email])).rowCount, 0);
@@ -894,7 +895,7 @@ served("with passwords on", {}, () => {
       await button(deletion, "Delete account").tap();
       const unread = "Can't tell how you sign in right now. Try again under Single sign-on.";
       for (const at of [card(page, "Email"), card(page, "Password"), deletion]) await said(at, unread);
-      assert.equal(await focused(page), unread);
+      assert.equal(await focused(page), "Delete your account?");
       assert.equal(await page.getByText("Checking how you sign in…").count(), 0);
       await layoutOk(page, PHONE, "account-unread");
 
@@ -905,10 +906,11 @@ served("with passwords on", {}, () => {
       });
       await page.reload();
       await button(deletion, "Delete account").tap();
-      assert.equal(await focused(page), "Checking how you sign in…");
+      await said(deletion, "Checking how you sign in…");
       answer!();
       await button(deletion, "Confirm with Example ID").waitFor();
-      assert.equal(await focused(page), "Confirm it's you by signing in to Example ID again.");
+      await said(deletion, "Confirm it's you by signing in to Example ID again.");
+      assert.equal(await focused(page), "Delete your account?");
     });
   });
 

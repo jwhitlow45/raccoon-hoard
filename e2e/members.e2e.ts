@@ -102,11 +102,6 @@ async function focusedDescription(page: Page): Promise<string | undefined> {
   });
 }
 
-/** The ID of the element that has focus. */
-async function focusedId(page: Page): Promise<string | undefined> {
-  return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { id: string } | null } }).document.activeElement?.id);
-}
-
 /** What this device keeps as the campaign `/` opens. */
 function lastOpened(page: Page): Promise<string | null> {
   return page.evaluate(() => (globalThis as unknown as { localStorage: { getItem(k: string): string | null } }).localStorage.getItem("hoard.lastCampaign"));
@@ -302,7 +297,7 @@ describe("Leave campaign, end to end", () => {
       await dCard.getByText("You lose access at once. To come back you need an invite that still works.").waitFor();
       assert.equal(await lastOpened(danaDevice.page), campaign.id);
       await dCard.getByRole("button", { name: "Leave campaign" }).tap();
-      assert.equal(await focusedText(danaDevice.page), "Leave");
+      assert.equal(await focusedText(danaDevice.page), "Leave Lanterns of Vel? You lose access at once.", "the question has the focus, never the button that answers it");
       await dCard.getByRole("button", { name: "Leave", exact: true }).tap();
       await danaDevice.page.waitForURL(`${server.origin}/campaigns`);
       await danaDevice.page.getByText("You left Lanterns of Vel.").waitFor();
@@ -315,7 +310,7 @@ describe("Leave campaign, end to end", () => {
       await card.getByRole("button", { name: "Leave campaign" }).tap();
       await card.getByText("You're the only DM. Pick who runs it next.").waitFor();
       const heir = card.getByLabel("Who runs it next");
-      assert.equal(await focusedId(page), "leaveHeir");
+      assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       await card.getByRole("button", { name: "Make DM and leave" }).tap();
       await card.locator("#leaveHeir-error").getByText("Pick who runs it next.").waitFor();
       // Dana left after this page read its members, and the step asks again when it opens, so only Corin is offered.
@@ -364,7 +359,7 @@ describe("Leave campaign, end to end", () => {
       assert.equal((await refused).status(), 409);
       await card.getByText("You're the only DM. Pick who runs it next.").waitFor();
       await card.getByLabel("Who runs it next").waitFor();
-      assert.equal(await focusedId(page), "leaveHeir");
+      assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       assert.equal(page.url(), `${server.origin}/c/${campaign.id}/settings`);
       assert.equal((await roles(campaign.id)).Bree, "dm");
     } finally {
@@ -396,11 +391,11 @@ describe("Leave campaign, end to end", () => {
       assert.equal(await card.getByLabel("Who runs it next").count(), 0);
       await card.getByText("Something went wrong. Try again in a moment.").waitFor();
 
-      // The reads recover: Try again shows the picker, whose words replace the refusal's, with focus on it.
+      // The reads recover: Try again shows the picker, whose question replaces the refusal's words and takes the focus.
       await page.unroute(members);
       await card.getByRole("button", { name: "Try again" }).tap();
       await card.getByLabel("Who runs it next").waitFor();
-      assert.equal(await focusedId(page), "leaveHeir");
+      assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       await card.getByText("Something went wrong. Try again in a moment.").waitFor({ state: "detached" });
       assert.equal(await card.getByText("You're the only DM. Pick who runs it next.").count(), 1);
       await card.getByLabel("Who runs it next").selectOption({ label: "Corin" });
@@ -412,7 +407,7 @@ describe("Leave campaign, end to end", () => {
     }
   });
 
-  test("a DM whose member read fails as the step opens gets Try again, which hands focus to Leave once the read answers", async () => {
+  test("a DM whose member read fails as the step opens gets Try again, which hands focus to the question once the read answers", async () => {
     const bree = await signedUpAccount(server, { displayName: "Bree" });
     const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
     const campaign = await newCampaign(server, bree, "The Long Road");
@@ -428,7 +423,7 @@ describe("Leave campaign, end to end", () => {
       await page.unroute(members);
       await card.getByRole("button", { name: "Try again" }).tap();
       await card.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
-      assert.equal(await focusedText(page), "Leave");
+      assert.equal(await focusedText(page), "Leave The Long Road? You lose access at once.");
       assert.equal(await card.getByLabel("Who runs it next").count(), 0);
     } finally {
       await context.close();
@@ -463,7 +458,7 @@ describe("Leave campaign, end to end", () => {
       await page.unroute(members);
       await card.getByRole("button", { name: "Try again" }).tap();
       await card.getByLabel("Who runs it next").waitFor();
-      assert.equal(await focusedId(page), "leaveHeir");
+      assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       assert.deepEqual(await card.getByLabel("Who runs it next").locator("option:not([disabled])").allTextContents(), ["Corin", "Dana"]);
       assert.equal((await roles(campaign.id)).Bree, "dm");
     } finally {

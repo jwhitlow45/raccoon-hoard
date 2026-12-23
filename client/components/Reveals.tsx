@@ -8,8 +8,10 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { ItemReveals, itemKey, storeReveals } from "../lib/reveals.ts";
 import { itemAudience, itemChips, itemName, itemSubject, REVEAL_WORDS, revealHeading } from "../lib/revealWords.ts";
 import { signedOut } from "../lib/session.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { idsOf, namesFrom, sharesPage, type Sharing, type SharingState } from "../lib/sharing.ts";
 import { color, gap, leading } from "../lib/theme.ts";
+import { AskStep } from "./AskStep.tsx";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -165,6 +167,10 @@ export function RevealPicker({ reveals, page, dmCount, wide, onClose }: { reveal
  */
 export function ValueReveal({ item, page, reveals, open, far }: { item: Exclude<RevealItem, { kind: "page" | "secret" }>; page: Page; reveals: ItemReveals; open: (item: RevealItem) => void; far?: ReactNode }) {
   const [asking, setAsking] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const revealer = useRef<HTMLButtonElement>(null);
+  // Once the value is hidden its step goes, and what hides it.
+  useOutcomeFocus(revealer, !asking);
   const current = useCurrent(reveals);
   const shown = itemAudience(page, item);
   if (shown === null) return null;
@@ -175,37 +181,37 @@ export function ValueReveal({ item, page, reveals, open, far }: { item: Exclude<
   return (
     <div style={{ ...column, alignSelf: "stretch" }}>
       <Foot far={far}>
-        <Button aria-label={`${REVEAL_WORDS.reveal} ${name}`} onClick={() => open(item)}>
+        <Button ref={revealer} aria-label={`${REVEAL_WORDS.reveal} ${name}`} onClick={() => open(item)}>
           {REVEAL_WORDS.reveal}
         </Button>
-        {shown.kind !== "dms" && !asking && (
-          <Button aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} onClick={() => setAsking(true)}>
+        {shown.kind !== "dms" && (
+          <Button ref={opener} aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} aria-expanded={asking} onClick={() => setAsking(!asking)}>
             {REVEAL_WORDS.hideAgain}
           </Button>
         )}
       </Foot>
       {asking && step !== null && (
-        <div role="group" aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} style={{ ...column, gap: gap.between }}>
-          <p style={line}>{step}</p>
-          <Foot
-            leave={
-              <Button kind="leave" onClick={() => setAsking(false)}>
-                {REVEAL_WORDS.cancel}
-              </Button>
-            }
-          >
+        <AskStep
+          question={step}
+          opener={opener}
+          leave={REVEAL_WORDS.cancel}
+          onLeave={() => setAsking(false)}
+          act={
             <Button
               kind="main"
               aria-busy={busy || undefined}
               onClick={() => {
                 const sharing = reveals.open(item);
-                void sharing.share(only, shown).then(() => setAsking(false));
+                void sharing.share(only, shown).then(() => {
+                  outcomeReplacesControl();
+                  setAsking(false);
+                });
               }}
             >
               {REVEAL_WORDS.hideAgain}
             </Button>
-          </Foot>
-        </div>
+          }
+        />
       )}
     </div>
   );

@@ -129,6 +129,9 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
   return ((await res.json()) as { page: PageAnswer }).page;
 }
 
+/** The name of what has the focus, as its label gives it. */
+const focusedName = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label"));
+
 const panelOf = (page: Page) => page.getByRole("complementary", { name: "Properties" });
 const pickerOf = (page: Page) => page.getByRole("dialog");
 
@@ -272,8 +275,11 @@ describe("revealing and hiding again", () => {
       try {
         const panel = panelOf(again.page);
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: the real name`, exact: true }));
-        const step = panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: the real name` });
+        const step = panel.getByRole("group", { name: /^Hide the real name from / });
         await step.getByText(`Hide the real name from ${LONG_NAME}? Anyone who already read it may remember it.`, { exact: true }).waitFor();
+        await press(size, step.getByRole("button", { name: REVEAL_WORDS.cancel, exact: true }));
+        assert.equal(await focusedName(again.page), `${REVEAL_WORDS.hideAgain}: the real name`, "Cancel gives the focus back to what asked");
+        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: the real name`, exact: true }));
         await layoutOk(again.page, size, "hide-again-step");
         await press(size, step.getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
         const hidden = again.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` });
@@ -410,7 +416,7 @@ describe("a widening while the page's last save waits on a conflict", () => {
         // Hide again narrows, which publishes nothing, so it goes at once.
         const panel = panelOf(dm.page);
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Status`, exact: true }));
-        const step = panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Status` });
+        const step = panel.getByRole("group", { name: /^Hide Status from / });
         await press(size, step.getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
         await dm.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
         assert.deepEqual(await audiences(w.mira.id), [["secret", "dms"], ["status", "dms"], ["title", "dms"]]);
@@ -483,7 +489,7 @@ describe("a list of Other names only the DM sees", () => {
 
         // Hide again asks first, then Undo brings the reveal back.
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Other names`, exact: true }));
-        const step = panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Other names` });
+        const step = panel.getByRole("group", { name: /^Hide Other names from / });
         await step.getByText(`Hide Other names from ${LONG_NAME}? Anyone who already read it may remember it.`, { exact: true }).waitFor();
         await press(size, step.getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
         const hidden = dm.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` });
@@ -549,7 +555,7 @@ describe("removing a value that was shared", () => {
         // None empties the value, which removes it, so it asks first too, and Cancel shows the value again.
         const choice = panel.getByLabel("Status, only you", { exact: true });
         await choice.selectOption("");
-        const step = panel.getByRole("group", { name: `${valueWords.remove} Status, only you` });
+        const step = panel.getByRole("group", { name: valueWords.removeValueStep });
         await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
         await waitFor("Dead shown again", async () => (await choice.inputValue()) === "dead" || null);
@@ -558,16 +564,18 @@ describe("removing a value that was shared", () => {
         await layoutOk(dm.page, size, "remove-value-step");
         await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
         await step.waitFor({ state: "hidden" });
+        assert.equal(await focusedName(dm.page), `${valueWords.remove} Status, only you`, "Cancel gives the focus back to what asked");
         assert.deepEqual((await audiences(w.mira.id)).find(([what]) => what === "status"), ["status", "dms"], "Cancel keeps it");
         await press(size, panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true }));
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
         // A pages field's last entry removed removes its value, which asks the same.
         await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks from Location, only you", exact: true }));
-        const pagesStep = panel.getByRole("group", { name: `${valueWords.remove} Location, only you` });
+        const pagesStep = panel.getByRole("group", { name: valueWords.removeValueStep });
         await pagesStep.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await press(size, pagesStep.getByRole("button", { name: valueWords.cancel, exact: true }));
         await pagesStep.waitFor({ state: "hidden" });
+        assert.equal(await focusedName(dm.page), "Remove Saltmere Docks from Location, only you");
         assert.ok((await audiences(w.mira.id)).some(([what]) => what === "location"), "Cancel keeps it");
         await press(size, panel.getByRole("button", { name: "Remove Saltmere Docks from Location, only you", exact: true }));
         await press(size, pagesStep.getByRole("button", { name: valueWords.remove, exact: true }));
@@ -604,11 +612,11 @@ describe("removing a value that was shared", () => {
           if (new URL(response.url()).pathname.endsWith(`/pages/${kestrel.id}/history`)) histories += 1;
         });
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Played by`, exact: true }));
-        await press(size, panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Played by` }).getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        await press(size, panel.getByRole("group", { name: /^Hide Played by from / }).getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
         await never.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
         await waitFor("the page's history read again", async () => histories >= 2 || null);
         await press(size, panel.getByRole("button", { name: `${valueWords.remove} Played by, only you`, exact: true }));
-        const step = panel.getByRole("group", { name: `${valueWords.remove} Played by, only you` });
+        const step = panel.getByRole("group", { name: valueWords.removeValueStep });
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Played by removed", async () => (await audiences(kestrel.id)).length === 0 || null);
         // Removing the value took its changes, which leaves the history whole. Once a trim has taken a change, marked here
@@ -646,7 +654,7 @@ describe("removing a value while the page's history cannot tell", () => {
         await editorReady(dm.page);
         const panel = panelOf(dm.page);
         const remove = panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true });
-        const step = panel.getByRole("group", { name: `${valueWords.remove} Status, only you` });
+        const step = panel.getByRole("group", { name: valueWords.removeValueStep });
         await remove.waitFor();
         await waitFor("the history's read held", () => held.length > 0 || null);
         for (const phase of ["out", "failed"] as const) {
@@ -701,11 +709,11 @@ describe("removing a value while the page's history cannot tell", () => {
         await press(size, picker.getByRole("button", { name: REVEAL_WORDS.revealNow, exact: true }));
         await picker.waitFor({ state: "hidden" });
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Played by`, exact: true }));
-        await press(size, panel.getByRole("group", { name: `${REVEAL_WORDS.hideAgain}: Played by` }).getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
+        await press(size, panel.getByRole("group", { name: /^Hide Played by from / }).getByRole("button", { name: REVEAL_WORDS.hideAgain, exact: true }));
         await again.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
         await waitFor("the page's history read after the hide, held", () => later.length >= 2 || null);
         await press(size, panel.getByRole("button", { name: `${valueWords.remove} Played by, only you`, exact: true }));
-        const step = panel.getByRole("group", { name: `${valueWords.remove} Played by, only you` });
+        const step = panel.getByRole("group", { name: valueWords.removeValueStep });
         await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await layoutOk(again.page, size, "remove-value-history-behind");
         await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));

@@ -34,6 +34,11 @@ export const MEMBER_WORDS = {
   freeSeat: "Free seat",
 } as const;
 
+/** **Leave campaign**'s step: "Leave Lanterns of Vel? You lose access at once.", or for the last DM who runs it next. */
+export function leaveWords(name: string, lastDm: boolean): string {
+  return `Leave ${name}? ${lastDm ? MEMBER_WORDS.lastDmLeave : "You lose access at once."}`;
+}
+
 /** The role picker's name for a member's row: "Role of Corin". Appendix F leaves it out. */
 export function roleLabel(name: string): string {
   return `Role of ${name}`;

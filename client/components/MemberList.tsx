@@ -23,10 +23,10 @@ import {
   seatFreedWords,
 } from "../lib/memberWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, space, touch, weight } from "../lib/theme.ts";
 import { shortDayWords } from "../lib/trashWords.ts";
+import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
-import { Foot } from "./Foot.tsx";
 import { selectStyle } from "./Field.tsx";
 import { breaksAnywhere, card, cardRow, Checkbox, muted, StatusLine } from "./Form.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
@@ -66,10 +66,8 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const questionRef = useRef<HTMLParagraphElement>(null);
   // The control that opened the step, which focus goes back to when it closes with Cancel.
   const opener = useRef<HTMLElement | null>(null);
-  const cancelled = useRef(false);
 
   const load = useCallback(() => {
     const since = sessionGeneration();
@@ -86,20 +84,11 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
   }, [campaign.id, retry]);
   useEffect(load, [load, campaign.memberCount]);
 
-  const stepKey = step !== null ? `${step.accountId} ${step.kind}` : freeing !== null ? `${freeing} free` : null;
-  useEffect(() => {
-    // A role picker keeps focus as its step opens, since a select's change that moved focus would pull it off the picker
-    // at the first arrow key, so its question reaches it as the picker's description. Remove's and Free's buttons move focus to it.
-    if (step?.kind === "remove" || freeing !== null) questionRef.current?.focus();
-    else if (stepKey === null && cancelled.current && opener.current?.isConnected) opener.current.focus();
-    cancelled.current = false;
-  }, [stepKey]);
-
   const members = state.status === "ready" ? state.members : [];
   const heldSeats = dm && state.status === "ready" ? state.heldSeats : [];
   // A step that opens closes the one above it, and a row that goes or the line over the rows moves them, which each put a
   // step's own **Free seat** or another member's button where the finger aimed.
-  const guard = usePressGuard([stepKey ?? "", message?.text ?? "", ...members.map((m) => m.accountId), ...heldSeats.map((seat) => seat.id)]);
+  const guard = usePressGuard([step !== null ? `${step.accountId} ${step.kind}` : (freeing ?? ""), message?.text ?? "", ...members.map((m) => m.accountId), ...heldSeats.map((seat) => seat.id)]);
 
   // A DM who is no longer one sees the list alone.
   if (!dm && (step !== null || freeing !== null)) {
@@ -121,8 +110,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
     setFreeing(seat.id);
   }
 
-  function cancel() {
-    cancelled.current = true;
+  function close() {
     setStep(null);
     setFreeing(null);
   }
@@ -265,7 +253,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                         ))}
                       </select>
                       {!m.you && (
-                        <Button kind="remove" sign="log-out" aria-expanded={mine?.kind === "remove"} onClick={(e) => open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget)}>
+                        <Button kind="remove" sign="log-out" aria-expanded={mine?.kind === "remove"} onClick={(e) => (mine?.kind === "remove" ? close() : open({ accountId: m.accountId, kind: "remove", endShared: true }, e.currentTarget))}>
                           {MEMBER_WORDS.remove}
                         </Button>
                       )}
@@ -276,15 +264,16 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                 </div>
                 {dm && mine !== null && (
                   <ConfirmStep
+                    key={mine.kind}
                     member={m}
                     step={mine}
                     lastDm={mine.kind === "role" && m.role === "dm" && mine.to !== "dm" && !otherDm(m)}
                     invites={invites}
                     busy={busy}
-                    questionRef={questionRef}
+                    opener={opener}
                     onEndShared={(endShared) => setStep({ accountId: m.accountId, kind: "remove", endShared })}
                     onAct={() => void act(m, mine)}
-                    onCancel={cancel}
+                    onCancel={close}
                   />
                 )}
               </li>
@@ -302,27 +291,21 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                 <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, heldSeats.length) }}>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: touch }}>
                     <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
-                    <Button kind="remove" sign="log-out" aria-expanded={opened} onClick={(e) => (opened ? cancel() : openFree(seat, e.currentTarget))}>
+                    <Button kind="remove" sign="log-out" aria-expanded={opened} onClick={(e) => (opened ? close() : openFree(seat, e.currentTarget))}>
                       {MEMBER_WORDS.freeSeatNow}
                     </Button>
                   </div>
                   {opened && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
-                      <p id={questionId(seat.id)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
-                        {freeSeatWords(seat.displayName)}
-                      </p>
-                      <Foot
-                        leave={
-                          <Button kind="leave" onClick={cancel}>
-                            Cancel
-                          </Button>
-                        }
-                      >
+                    <AskStep
+                      question={freeSeatWords(seat.displayName)}
+                      opener={opener}
+                      onLeave={close}
+                      act={
                         <Button kind="remove" armed sign="log-out" aria-busy={busy || undefined} onClick={() => void free(seat)}>
                           {MEMBER_WORDS.freeSeat}
                         </Button>
-                      </Foot>
-                    </div>
+                      }
+                    />
                   )}
                 </li>
               );
@@ -348,7 +331,7 @@ function ConfirmStep({
   lastDm,
   invites,
   busy,
-  questionRef,
+  opener,
   onEndShared,
   onAct,
   onCancel,
@@ -358,7 +341,7 @@ function ConfirmStep({
   lastDm: boolean;
   invites: InvitesState | null;
   busy: boolean;
-  questionRef: RefObject<HTMLParagraphElement | null>;
+  opener: RefObject<HTMLElement | null>;
   onEndShared: (endShared: boolean) => void;
   onAct: () => void;
   onCancel: () => void;
@@ -372,26 +355,16 @@ function ConfirmStep({
   const boxId = `end-shared-${member.accountId}`;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
-      <p id={questionId(member.accountId)} ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
-        {question}
-      </p>
-      {step.kind === "remove" && shared !== 0 && (
-        <Checkbox id={boxId} checked={step.endShared} onChange={onEndShared}>
-          {endSharedWords(shared)}
-        </Checkbox>
-      )}
-      {step.kind === "remove" && shared !== 0 && !step.endShared && <p style={{ ...muted, ...breaksAnywhere }}>{keepSharedWords(name)}</p>}
-      {step.kind === "remove" && forOne && <p style={{ ...muted, ...breaksAnywhere }}>{onePersonWords(name)}</p>}
-      {step.kind === "remove" && <p style={{ ...muted, ...breaksAnywhere }}>{removePagesWords(name)}</p>}
-      <Foot
-        leave={
-          <Button kind="leave" onClick={onCancel}>
-            Cancel
-          </Button>
-        }
-      >
-        {step.kind === "remove" ? (
+    <AskStep
+      question={question}
+      questionId={questionId(member.accountId)}
+      opener={opener}
+      // A role picker keeps the focus as its step opens, since a select's change that moved it would pull it off the picker
+      // at the first arrow key, so the question reaches it as the picker's description.
+      takesFocus={step.kind === "remove"}
+      onLeave={onCancel}
+      act={
+        step.kind === "remove" ? (
           <Button kind="remove" armed sign="log-out" aria-busy={busy || undefined} onClick={onAct}>
             {MEMBER_WORDS.remove}
           </Button>
@@ -402,8 +375,17 @@ function ConfirmStep({
               {roleChangeAction(step.to)}
             </Button>
           )
-        )}
-      </Foot>
-    </div>
+        )
+      }
+    >
+      {step.kind === "remove" && shared !== 0 && (
+        <Checkbox id={boxId} checked={step.endShared} onChange={onEndShared}>
+          {endSharedWords(shared)}
+        </Checkbox>
+      )}
+      {step.kind === "remove" && shared !== 0 && !step.endShared && <p style={{ ...muted, ...breaksAnywhere }}>{keepSharedWords(name)}</p>}
+      {step.kind === "remove" && forOne && <p style={{ ...muted, ...breaksAnywhere }}>{onePersonWords(name)}</p>}
+      {step.kind === "remove" && <p style={{ ...muted, ...breaksAnywhere }}>{removePagesWords(name)}</p>}
+    </AskStep>
   );
 }

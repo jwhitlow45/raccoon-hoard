@@ -269,6 +269,15 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   Three dots stand still in place of the spinner for whoever asked for less
   motion. Numbers of a wait, as an upload's, stand beside the button and
   never in it.
+- **A Remove that asks in a step** opens it under itself and stays where it
+  is, open as **Open** is, so a double tap closes the step again and never
+  answers it (D-261223-49). `AskStep.tsx` is that step, for every place that
+  asks. It always says its question in words, "Leave Lanterns of Vel? You
+  lose access at once.", the red button under the words at the left and
+  **Cancel** after it. The focus goes to the question and not to the button
+  that acts, and **Cancel** gives it back to the button that asked. A step
+  that opens past the window's edge scrolls into view, as far as leaves none
+  of its controls where the finger was (`client/lib/stepScroll.ts`).
 - **A Remove that asks on its own spot** says "Revoke?" for 4 seconds with a
   red edge, as wide as before. The next tap acts, though not within the first
   half second, so a double tap never answers its own question. A tap

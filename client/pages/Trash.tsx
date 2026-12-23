@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { TrashRow } from "#shared/pages.ts";
+import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { StatusLine } from "../components/Form.tsx";
@@ -39,7 +40,8 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
   const [busy, setBusy] = useState<ReadonlyMap<string, "restore" | "delete">>(() => new Map());
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const questionRef = useRef<HTMLParagraphElement>(null);
+  // The row's button that opened the step, which Cancel gives the focus back to.
+  const opener = useRef<HTMLButtonElement | null>(null);
   const stopped = useRef(false);
   // Each read's number, so only the newest answer shows.
   const asked = useRef(0);
@@ -84,10 +86,6 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
       asked.current++;
     };
   }, [campaign.id]);
-
-  useEffect(() => {
-    if (step !== null) questionRef.current?.focus();
-  }, [step]);
 
   // A step that opens or closes, a row that goes and the line over the rows each put another row's **Restore** or
   // **Delete for good** where the finger aimed.
@@ -187,7 +185,15 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                 // On a line of their own, since the arrow ends the title's, and one at each end.
                 <Foot
                   far={
-                    <Button kind="remove" sign="trash-2" aria-expanded={step === row.id} onClick={() => setStep(step === row.id ? null : row.id)}>
+                    <Button
+                      kind="remove"
+                      sign="trash-2"
+                      aria-expanded={step === row.id}
+                      onClick={(e) => {
+                        opener.current = e.currentTarget;
+                        setStep(step === row.id ? null : row.id);
+                      }}
+                    >
                       {TRASH_WORDS.deleteNow}
                     </Button>
                   }
@@ -198,22 +204,17 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
                 </Foot>
               )}
               {acts && step === row.id && (
-                <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, background: color.surfaceRaised, border: `1px solid ${color.border}` }}>
-                  <p ref={questionRef} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", overflowWrap: "anywhere" }}>
-                    {deleteNowWords(row.title)}
-                  </p>
-                  <Foot
-                    leave={
-                      <Button kind="leave" onClick={() => setStep(null)}>
-                        Cancel
-                      </Button>
-                    }
-                  >
+                <AskStep
+                  key={row.id}
+                  question={deleteNowWords(row.title)}
+                  opener={opener}
+                  onLeave={() => setStep(null)}
+                  act={
                     <Button kind="remove" armed sign="trash-2" aria-busy={busy.get(row.id) === "delete" || undefined} doing={DOING.delete} onClick={() => void act(row, "delete")}>
                       {TRASH_WORDS.deleteForGood}
                     </Button>
-                  </Foot>
-                </div>
+                  }
+                />
               )}
             </li>
           ))}

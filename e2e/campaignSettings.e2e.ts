@@ -208,7 +208,7 @@ describe("a DM's Settings, end to end", () => {
       await deleteCard.getByRole("button", { name: "Delete campaign" }).tap();
       const typed = deleteCard.getByLabel("Type the campaign's name to confirm");
       await typed.waitFor();
-      assert.equal(await focusedId(page), "deleteName");
+      assert.equal(await focusedText(page), "Delete The Long Road for everyone?");
       // Cancel takes the step away and focus back to its button.
       await deleteCard.getByRole("button", { name: "Cancel" }).tap();
       await deleteCard.getByRole("button", { name: "Delete campaign" }).waitFor();

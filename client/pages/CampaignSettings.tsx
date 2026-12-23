@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
+import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
-import { Foot } from "../components/Foot.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
 import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
-import { CAMPAIGN_WORDS, deleteWarning, nameProblemWords } from "../lib/campaignWords.ts";
+import { CAMPAIGN_WORDS, deleteCampaignQuestion, deleteWarning, nameProblemWords } from "../lib/campaignWords.ts";
 import { fenceNow, forgetCopies } from "../lib/fence.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
-import { leavePagesWords, MEMBER_WORDS } from "../lib/memberWords.ts";
+import { leavePagesWords, leaveWords, MEMBER_WORDS } from "../lib/memberWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { parseRoute } from "../lib/router.ts";
@@ -241,9 +241,8 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
   const heirRef = useRef<HTMLSelectElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
-  const actRef = useRef<HTMLButtonElement>(null);
+  const questionRef = useRef<HTMLParagraphElement>(null);
   const aloneRef = useRef<HTMLParagraphElement>(null);
-  const cancelled = useRef(false);
   const retried = useRef(false);
   useFocusOnError(error, { leaveHeir: heirRef }, statusRef);
 
@@ -274,24 +273,18 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
   const alone = dm && (campaign.memberCount <= 1 || (members !== null && readAt === campaign.memberCount && others.length === 0));
   // A picked member who has left since is no choice.
   const picked = others.some((m) => m.accountId === heir) ? heir : "";
-  // A last_dm refusal's words stand until the picker shows, which says the same above it.
+  // A last_dm refusal's words stand until the picker shows, under a question that says the same.
   const shown = lastDm && error?.field === null && error.text === MEMBER_WORDS.lastDmLeave ? null : error;
 
+  // The question changes once the members say this account is the last DM, as after a refusal, so it is asked again.
   useEffect(() => {
-    if (confirming) (lastDm ? heirRef.current : actRef.current)?.focus();
-    // Cancel unmounts the step that holds focus, so focus goes back to the button that opened it.
-    else if (cancelled.current) openRef.current?.focus();
-    cancelled.current = false;
-  }, [confirming]);
-  // The picker shows once the members say this account is the last DM, as after a refusal.
-  useEffect(() => {
-    if (confirming && lastDm) heirRef.current?.focus();
+    if (confirming && lastDm) questionRef.current?.focus();
   }, [lastDm]);
-  // Try again goes once a read answers, so focus moves to what the step now asks for.
+  // Try again goes once a read answers, and the focus with it.
   useEffect(() => {
     if (readFailed !== null || !retried.current) return;
     retried.current = false;
-    (lastDm ? heirRef.current : actRef.current)?.focus();
+    questionRef.current?.focus();
   }, [readFailed]);
   // Every other member left while the step was open: the step goes, and focus waits on the words that say why.
   useEffect(() => {
@@ -301,6 +294,13 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
     setError(null);
     aloneRef.current?.focus();
   }, [alone]);
+
+  function close() {
+    setConfirming(false);
+    setHeir("");
+    setDeletePages(false);
+    setError(null);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -328,7 +328,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
         return;
       }
       // The other DMs left, or the member picked did, so the step asks again who is left and says what that means.
-      // A last_dm says so from the answer itself, whatever the list holds, until the picker shows and takes focus.
+      // A last_dm says so from the answer itself, whatever the list holds, until the question says it and takes the focus.
       if (err instanceof ApiError && (err.code === "last_dm" || err.code === "invalid_hand_to")) {
         load();
         retry();
@@ -357,25 +357,35 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
       ) : (
         <>
           <p style={muted}>{MEMBER_WORDS.leaveHint}</p>
-          {!confirming ? (
-            <Button
-              ref={openRef}
-              kind="remove"
-              sign="log-out"
-              onClick={() => {
-                setConfirming(true);
-                // Whom a last DM can hand it to may have changed since the page read the members.
-                load();
-              }}
-              style={{ alignSelf: "flex-start" }}
-            >
-              {MEMBER_WORDS.leaveTitle}
-            </Button>
-          ) : (
-            <form noValidate onSubmit={submit} style={formFields}>
-              {lastDm && (
-                <>
-                  <p style={{ margin: 0, lineHeight: leading.body }}>{MEMBER_WORDS.lastDmLeave}</p>
+          <Button
+            ref={openRef}
+            kind="remove"
+            sign="log-out"
+            aria-expanded={confirming}
+            onClick={() => {
+              if (confirming) return close();
+              setConfirming(true);
+              // Whom a last DM can hand it to may have changed since the page read the members.
+              load();
+            }}
+            style={{ alignSelf: "flex-start" }}
+          >
+            {MEMBER_WORDS.leaveTitle}
+          </Button>
+          {confirming && (
+            <form noValidate onSubmit={submit}>
+              <AskStep
+                question={leaveWords(campaign.name, lastDm)}
+                questionRef={questionRef}
+                opener={openRef}
+                onLeave={close}
+                act={
+                  <Button kind="remove" armed sign="log-out" type="submit" aria-busy={busy || undefined}>
+                    {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
+                  </Button>
+                }
+              >
+                {lastDm && (
                   <Field id="leaveHeir" label={MEMBER_WORDS.heirLabel}>
                     <select
                       id="leaveHeir"
@@ -404,53 +414,33 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
                       </p>
                     )}
                   </Field>
-                </>
-              )}
-              {onlyMePages > 0 && (
-                <>
-                  <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{leavePagesWords(onlyMePages)}</p>
-                  <Checkbox id="leave-delete-pages" checked={deletePages} onChange={setDeletePages}>
-                    {MEMBER_WORDS.deletePrivatePages}
-                  </Checkbox>
-                </>
-              )}
-              {readFailed !== null && (
-                <>
-                  <p role="status" style={muted}>
-                    {commonWords(readFailed.error)}
-                  </p>
-                  <Button
-                    onClick={() => {
-                      retried.current = true;
-                      load();
-                    }}
-                    style={{ alignSelf: "flex-start" }}
-                  >
-                    Try again
-                  </Button>
-                </>
-              )}
-              <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
-              <Foot
-                leave={
-                  <Button
-                    kind="leave"
-                    onClick={() => {
-                      cancelled.current = true;
-                      setConfirming(false);
-                      setHeir("");
-                      setDeletePages(false);
-                      setError(null);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                }
-              >
-                <Button ref={actRef} kind="remove" armed sign="log-out" type="submit" aria-busy={busy || undefined}>
-                  {lastDm ? MEMBER_WORDS.handOver : MEMBER_WORDS.leave}
-                </Button>
-              </Foot>
+                )}
+                {onlyMePages > 0 && (
+                  <>
+                    <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{leavePagesWords(onlyMePages)}</p>
+                    <Checkbox id="leave-delete-pages" checked={deletePages} onChange={setDeletePages}>
+                      {MEMBER_WORDS.deletePrivatePages}
+                    </Checkbox>
+                  </>
+                )}
+                {readFailed !== null && (
+                  <>
+                    <p role="status" style={muted}>
+                      {commonWords(readFailed.error)}
+                    </p>
+                    <Button
+                      onClick={() => {
+                        retried.current = true;
+                        load();
+                      }}
+                      style={{ alignSelf: "flex-start" }}
+                    >
+                      Try again
+                    </Button>
+                  </>
+                )}
+                <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
+              </AskStep>
             </form>
           )}
         </>
@@ -473,16 +463,13 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
   const typedRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
-  // Set by Cancel only, so the first render leaves focus where it is.
-  const cancelled = useRef(false);
   useFocusOnError(error, { deleteName: typedRef }, statusRef);
 
-  useEffect(() => {
-    if (confirming) typedRef.current?.focus();
-    // Cancel unmounts the form that holds focus, so focus goes back to the button that opened it.
-    else if (cancelled.current) openRef.current?.focus();
-    cancelled.current = false;
-  }, [confirming]);
+  function close() {
+    setConfirming(false);
+    setTyped("");
+    setError(null);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -528,33 +515,24 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
   return (
     <Card id="settings-delete" title="Delete campaign">
       <p style={{ ...muted, ...breaksAnywhere }}>{deleteWarning(campaign.name)}</p>
-      {!confirming ? (
-        <Button ref={openRef} kind="remove" sign="trash-2" onClick={() => setConfirming(true)} style={{ alignSelf: "flex-start" }}>
-          Delete campaign
-        </Button>
-      ) : (
-        <form noValidate onSubmit={submit} style={formFields}>
-          <TextField id="deleteName" label={CAMPAIGN_WORDS.confirmName} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} error={error} inputRef={typedRef} />
-          <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-          <Foot
-            leave={
-              <Button
-                kind="leave"
-                onClick={() => {
-                  cancelled.current = true;
-                  setConfirming(false);
-                  setTyped("");
-                  setError(null);
-                }}
-              >
-                Cancel
+      <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming} onClick={() => (confirming ? close() : setConfirming(true))} style={{ alignSelf: "flex-start" }}>
+        Delete campaign
+      </Button>
+      {confirming && (
+        <form noValidate onSubmit={submit}>
+          <AskStep
+            question={deleteCampaignQuestion(campaign.name)}
+            opener={openRef}
+            onLeave={close}
+            act={
+              <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
+                Delete for everyone
               </Button>
             }
           >
-            <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
-              Delete for everyone
-            </Button>
-          </Foot>
+            <TextField id="deleteName" label={CAMPAIGN_WORDS.confirmName} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} error={error} inputRef={typedRef} />
+            <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
+          </AskStep>
         </form>
       )}
     </Card>

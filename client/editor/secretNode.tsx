@@ -1,13 +1,13 @@
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type ReactNodeViewProps } from "@tiptap/react";
-import { useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { SecretBlock } from "#shared/editor/extensions.ts";
+import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
-import { Foot } from "../components/Foot.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { secretBox } from "../components/secretBox.ts";
 import { SecretHead, SecretLine } from "../components/SecretFrame.tsx";
 import { pastPageWords, SECRET_WORDS, secretLabel } from "../lib/secretWords.ts";
-import { color, font, gap, leading, radius } from "../lib/theme.ts";
+import { font, gap } from "../lib/theme.ts";
 import type { SecretFacts } from "./secretFacts.ts";
 
 /*
@@ -58,6 +58,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
   const label = secretLabel(secret);
   const editable = useEditorState({ editor, selector: ({ editor: e }) => e.isEditable });
   const [menu, setMenu] = useState<"closed" | "open" | "step">("closed");
+  const opener = useRef<HTMLButtonElement>(null);
   if (label === null) {
     return (
       <NodeViewWrapper className="hoard-secret hoard-secret-plain" data-hoard-secret={id}>
@@ -75,7 +76,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
         )}
       </SecretHead>
       {past !== null && <SecretLine>{past}</SecretLine>}
-      {editable && menu === "open" && (
+      {editable && menu !== "closed" && (
         <div contentEditable={false} suppressContentEditableWarning data-secret-control role="group" aria-label={SECRET_WORDS.menu} onMouseDown={keepFocus} style={row}>
           {/* Only a secret the page's answer carries is stored, so only it has an audience to change. */}
           {reveal !== null && secret !== undefined && (
@@ -88,25 +89,33 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
               {SECRET_WORDS.reveal}
             </Button>
           )}
-          <Button kind="remove" sign="trash-2" onClick={() => setMenu("step")} style={{ marginLeft: "auto" }}>
+          <Button ref={opener} kind="remove" sign="trash-2" aria-expanded={menu === "step"} onClick={() => setMenu(menu === "step" ? "open" : "step")} style={{ marginLeft: "auto" }}>
             {SECRET_WORDS.deleteSecret}
           </Button>
         </div>
       )}
       {editable && menu === "step" && (
-        <div contentEditable={false} suppressContentEditableWarning data-secret-control role="group" aria-label={SECRET_WORDS.deleteSecret} onMouseDown={keepFocus} style={step}>
-          <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{SECRET_WORDS.deleteStep}</p>
-          <Foot
-            leave={
-              <Button kind="leave" onClick={() => setMenu("closed")}>
-                {SECRET_WORDS.cancel}
+        <div contentEditable={false} suppressContentEditableWarning data-secret-control style={step}>
+          <AskStep
+            question={SECRET_WORDS.deleteStep}
+            opener={opener}
+            leave={SECRET_WORDS.cancel}
+            onLeave={() => setMenu("open")}
+            act={
+              <Button
+                kind="remove"
+                armed
+                sign="trash-2"
+                onClick={() => {
+                  deps.remove(id);
+                  // The step goes with the secret, so the writing goes on from where it stood.
+                  editor.view.focus();
+                }}
+              >
+                {SECRET_WORDS.deleteSecret}
               </Button>
             }
-          >
-            <Button kind="remove" armed sign="trash-2" onClick={() => deps.remove(id)}>
-              {SECRET_WORDS.deleteSecret}
-            </Button>
-          </Foot>
+          />
         </div>
       )}
       <NodeViewContent className="hoard-secret-content" />
@@ -116,15 +125,4 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
 
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", gap: gap.within, marginTop: gap.within };
 
-const step: CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  alignItems: "center",
-  gap: gap.between,
-  marginTop: gap.within,
-  padding: gap.between,
-  borderRadius: radius.md,
-  border: `1px solid ${color.controlBorder}`,
-  background: color.surfaceRaised,
-  fontSize: font.body14,
-};
+const step: CSSProperties = { marginTop: gap.within, fontSize: font.body14 };

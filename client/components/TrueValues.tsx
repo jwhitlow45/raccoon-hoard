@@ -13,6 +13,7 @@ import { titleProblemWords } from "../lib/pageWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { Add, AddLine } from "./Add.tsx";
+import { AskStep } from "./AskStep.tsx";
 import { AskTwiceButton } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -185,26 +186,12 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
       </div>
       {reveal === null ? <Foot far={removes} /> : reveal(removes)}
       {open === "remove" && (
-        <div role="group" aria-label={valueWords.removeAlias} style={asks}>
-          <p style={line}>{valueWords.removeStep(page.title)}</p>
-          {error !== null && (
-            <p role="status" style={{ ...line, color: color.dangerText }}>
-              {error}
-            </p>
-          )}
-          <Foot
-            leave={
-              <Button
-                kind="leave"
-                onClick={() => {
-                  setOpen(null);
-                  remover.current?.focus();
-                }}
-              >
-                {valueWords.cancel}
-              </Button>
-            }
-          >
+        <AskStep
+          question={valueWords.removeStep(page.title)}
+          opener={remover}
+          leave={valueWords.cancel}
+          onLeave={() => setOpen(null)}
+          act={
             <Button
               kind="remove"
               armed
@@ -216,8 +203,14 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
             >
               {valueWords.removeAlias}
             </Button>
-          </Foot>
-        </div>
+          }
+        >
+          {error !== null && (
+            <p role="status" style={{ ...line, color: color.dangerText }}>
+              {error}
+            </p>
+          )}
+        </AskStep>
       )}
     </div>
   );
@@ -260,25 +253,10 @@ export function OnlyYouPages({
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
-  // The last entry's removal removes the value, which asks first while it has a reveal history (B4-FABLE-4).
-  const [asking, setAsking] = useState<((go: boolean) => void) | null>(null);
   useEffect(() => {
     if (held) setAdding(false);
   }, [held]);
-  const write = (value: PagesFieldEntry[] | null): Promise<boolean> => {
-    if (values === null) return Promise.resolve(false);
-    if (value !== null || part === undefined || !everShared(part, history)) return values.setValue(field.key, value);
-    return new Promise((settle) =>
-      setAsking(() => (go: boolean) => {
-        setAsking(null);
-        if (go) {
-          outcomeReplacesControl();
-          void values.setValue(field.key, null).then(settle);
-        }
-        else settle(false);
-      }),
-    );
-  };
+  const write = (value: PagesFieldEntry[] | null): Promise<boolean> => (values === null ? Promise.resolve(false) : values.setValue(field.key, value));
   const writes = values !== null && state !== null;
   if (!held && !(writes && adding)) return null;
   const id = `only-${field.key}`;
@@ -304,9 +282,9 @@ export function OnlyYouPages({
         adding={adding}
         setAdding={setAdding}
         write={write}
-        lastAsks={part !== undefined && everShared(part, history)}
+        // The last page's removal removes the value, which asks first while it has a reveal history (B4-FABLE-4).
+        lastStep={part !== undefined && everShared(part, history) ? valueWords.removeValueStep : null}
       />
-      {asking !== null && <RemoveStep name={named.label} go={asking} />}
       {error !== null && (
         <p role="status" style={{ ...line, color: color.dangerText }}>
           {error}
@@ -349,7 +327,8 @@ export function OnlyYouValue({
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
   // A value with a reveal history asks before it is removed, by **Remove** or by emptying its field (B4-FABLE-4).
-  const [removing, setRemoving] = useState(false);
+  // What opened the step: **Remove** or Enter in the emptied field, whose question then takes the focus, or the field left empty.
+  const [removing, setRemoving] = useState<"asked" | "left" | null>(null);
   const remover = useRef<HTMLButtonElement>(null);
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
   const [draft] = useState(() => new FieldDraft(asText(stored)));
@@ -364,7 +343,7 @@ export function OnlyYouValue({
   }, [stored]);
   useEffect(() => {
     if (held) setAdding(false);
-    setRemoving(false);
+    setRemoving(null);
   }, [held]);
   // A widening waits until the field shows what is stored (B4-FABLE-2).
   useEffect(() => values?.track(draft), [values, draft]);
@@ -381,23 +360,19 @@ export function OnlyYouValue({
     void values.setValue(field.key, value).then(settle);
   };
   const asks = part !== undefined && everShared(part, history);
-  const remove = () => {
-    if (asks) setRemoving(true);
-    else write(null);
-  };
-  // Cancel keeps the value, and the field shows it again, emptied as it may have been.
+  // Backing out keeps the value, and the field shows it again, emptied as it may have been.
   const keep = () => {
-    setRemoving(false);
-    remover.current?.focus();
+    setRemoving(null);
     draft.kept();
     draft.stored(asText(stored));
     setShown(draft.text);
   };
-  const send = (raw: string) => {
+  const send = (raw: string, how: "asked" | "left" = "left") => {
     const value = parsed(field, raw);
     if (value === undefined) return;
     if (value === null) {
-      if (held) remove();
+      if (held && asks) setRemoving(how);
+      else if (held) write(null);
       else {
         draft.kept();
         setAdding(false);
@@ -412,15 +387,16 @@ export function OnlyYouValue({
     write(value);
   };
   const id = `only-${field.key}`;
+  const question = `${id}-question`;
   // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12).
   const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
   const label = `${valueWords.remove} ${field.label}, ${whom}`;
   const removes = asks ? (
-    <Button ref={remover} kind="remove" sign="trash-2" aria-expanded={removing} aria-label={label} onClick={() => !state.busy && remove()}>
+    <Button ref={remover} kind="remove" sign="trash-2" aria-expanded={removing !== null} aria-label={label} onClick={() => (removing === "asked" ? keep() : setRemoving("asked"))}>
       {valueWords.remove}
     </Button>
   ) : (
-    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} lost={valueWords.lost} aria-label={label} onAct={() => !state.busy && remove()} />
+    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} lost={valueWords.lost} aria-label={label} onAct={() => write(null)} />
   );
   return (
     <div style={{ ...column, width: "100%" }}>
@@ -431,6 +407,7 @@ export function OnlyYouValue({
         {field.kind === "choice" ? (
           <select
             id={id}
+            aria-describedby={removing === null ? undefined : question}
             value={text}
             autoFocus={!held}
             disabled={state.busy}
@@ -450,6 +427,7 @@ export function OnlyYouValue({
         ) : (
           <input
             id={id}
+            aria-describedby={removing === null ? undefined : question}
             type={field.kind === "date" ? "date" : "text"}
             inputMode={field.kind === "number" ? "numeric" : undefined}
             autoComplete="off"
@@ -460,7 +438,7 @@ export function OnlyYouValue({
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
-                send(text);
+                send(text, "asked");
               }
             }}
             style={{ ...fieldStyle, flex: 1 }}
@@ -468,14 +446,30 @@ export function OnlyYouValue({
         )}
       </div>
       {held && (reveal === null ? <Foot far={removes} /> : reveal(removes))}
-      {removing && (
-        <RemoveStep
-          name={`${field.label}, ${whom}`}
-          go={(go) => {
-            if (!go) return keep();
-            setRemoving(false);
-            write(null);
-          }}
+      {removing !== null && (
+        <AskStep
+          key={removing}
+          question={valueWords.removeValueStep}
+          questionId={question}
+          opener={remover}
+          // A field left empty gave the focus to wherever the person went on to, and a list keeps it for the next arrow key.
+          takesFocus={removing === "asked"}
+          leave={valueWords.cancel}
+          onLeave={keep}
+          act={
+            <Button
+              kind="remove"
+              armed
+              sign="trash-2"
+              onClick={() => {
+                setRemoving(null);
+                remover.current?.focus();
+                write(null);
+              }}
+            >
+              {valueWords.remove}
+            </Button>
+          }
         />
       )}
       {error !== null && (
@@ -483,26 +477,6 @@ export function OnlyYouValue({
           {error}
         </p>
       )}
-    </div>
-  );
-}
-
-/** The step before a value with a reveal history is removed: its words, **Remove** and **Cancel** (B4-FABLE-4). */
-function RemoveStep({ name, go }: { name: string; go: (go: boolean) => void }) {
-  return (
-    <div role="group" aria-label={`${valueWords.remove} ${name}`} style={asks}>
-      <p style={line}>{valueWords.removeValueStep}</p>
-      <Foot
-        leave={
-          <Button kind="leave" onClick={() => go(false)}>
-            {valueWords.cancel}
-          </Button>
-        }
-      >
-        <Button kind="remove" armed sign="trash-2" onClick={() => go(true)}>
-          {valueWords.remove}
-        </Button>
-      </Foot>
     </div>
   );
 }
@@ -526,7 +500,5 @@ export function shown(field: TypeField, value: FieldValue): string {
 }
 
 const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 };
-/** A step that asks: its words, then its buttons a step further off. */
-const asks: CSSProperties = { ...column, gap: gap.between };
 const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, width: "100%" };
 const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" };

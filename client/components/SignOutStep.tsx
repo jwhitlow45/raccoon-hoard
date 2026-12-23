@@ -1,8 +1,7 @@
+import type { RefObject } from "react";
 import { signOutStepWords } from "../lib/pageWords.ts";
-import { leading, space } from "../lib/theme.ts";
+import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
-import { Foot } from "./Foot.tsx";
-import { breaksAnywhere } from "./Form.tsx";
 
 /**
  * The step **Sign out** shows first while this device keeps copies of
@@ -12,21 +11,19 @@ import { breaksAnywhere } from "./Form.tsx";
  * **Stay**. Every **Sign out** shows it: the account menu's, a failed
  * sign-out's and the one a sign-up page offers a device already signed in.
  */
-export function SignOutStep({ titles, busy, onAnyway, onStay }: { titles: readonly string[]; busy: boolean; onAnyway: () => void; onStay: () => void }) {
+export function SignOutStep({ titles, busy, opener, inside, onAnyway, onStay }: { titles: readonly string[]; busy: boolean; opener: RefObject<HTMLElement | null>; inside?: boolean; onAnyway: () => void; onStay: () => void }) {
   return (
-    <div role="group" aria-label="Sign out" style={{ display: "flex", flexDirection: "column", gap: space(2), minWidth: 0 }}>
-      <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{signOutStepWords(titles)}</p>
-      <Foot
-        leave={
-          <Button kind="leave" onClick={onStay}>
-            Stay
-          </Button>
-        }
-      >
+    <AskStep
+      question={signOutStepWords(titles)}
+      opener={opener}
+      inside={inside}
+      leave="Stay"
+      onLeave={onStay}
+      act={
         <Button kind="remove" armed sign="log-out" onClick={onAnyway} aria-busy={busy || undefined}>
           Sign out anyway
         </Button>
-      </Foot>
-    </div>
+      }
+    />
   );
 }

@@ -357,7 +357,7 @@ describe("the keyboard alone", () => {
       assert.equal(at, wanted.length, `every control in order: ${stops.join(" | ")}`);
 
       await page.keyboard.press("Enter");
-      assert.equal(await focusedId(page), "deletePassword", "the confirm step opens on its password");
+      assert.equal(await focused(page), "p: Delete your account? Your password confirms it.", "the step opens on its question");
       await tabTo(page, /^button: Cancel$/, 3);
       await page.keyboard.press("Enter");
       await area(page, "Delete account").getByRole("button", { name: "Delete my account" }).waitFor({ state: "detached" });

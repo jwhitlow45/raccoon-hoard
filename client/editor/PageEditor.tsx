@@ -2,12 +2,13 @@ import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
 import { OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { Add, AddLine } from "../components/Add.tsx";
+import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
@@ -1031,10 +1032,8 @@ type Removes = { word: string; question: string; act: string; onAct: () => void 
 function Line({ children, actions, removes = null, tone = "warning" }: { children: ReactNode; actions?: ReactNode; removes?: Removes | null; tone?: "warning" | "quiet" }) {
   const [asking, setAsking] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  const close = () => {
-    setAsking(false);
-    opener.current?.focus({ preventScroll: true });
-  };
+  // One line can say one thing after another, and a question asked of what is gone must not come up again by itself.
+  if (asking && removes === null) setAsking(false);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
       <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between }}>
@@ -1058,40 +1057,26 @@ function Line({ children, actions, removes = null, tone = "warning" }: { childre
       </div>
       {asking && removes !== null && (
         <AskStep
+          inside
           question={removes.question}
-          act={removes.act}
-          onAct={() => {
-            close();
-            removes.onAct();
-          }}
-          onCancel={close}
+          opener={opener}
+          onLeave={() => setAsking(false)}
+          act={
+            <Button
+              kind="remove"
+              armed
+              sign="trash-2"
+              onClick={() => {
+                setAsking(false);
+                opener.current?.focus({ preventScroll: true });
+                removes.onAct();
+              }}
+            >
+              {removes.act}
+            </Button>
+          }
         />
       )}
-    </div>
-  );
-}
-
-/** The step before something goes for good. Its question takes the focus, which the button that asked had, so a keyboard and a screen reader go on from it. */
-function AskStep({ question, act, onAct, onCancel }: { question: string; act: string; onAct: () => void; onCancel: () => void }) {
-  const id = useId();
-  const words = useRef<HTMLParagraphElement>(null);
-  useEffect(() => words.current?.focus({ preventScroll: true }), []);
-  return (
-    <div role="group" aria-labelledby={id} style={{ display: "flex", flexDirection: "column", gap: gap.between, paddingTop: gap.between, borderTop: `1px solid ${color.border}` }}>
-      <p ref={words} id={id} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere", outline: "none" }}>
-        {question}
-      </p>
-      <Foot
-        leave={
-          <Button kind="leave" onClick={onCancel}>
-            Cancel
-          </Button>
-        }
-      >
-        <Button kind="remove" armed sign="trash-2" onClick={onAct}>
-          {act}
-        </Button>
-      </Foot>
     </div>
   );
 }

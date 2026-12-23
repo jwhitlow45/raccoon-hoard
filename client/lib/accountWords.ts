@@ -27,6 +27,9 @@ export const WORDS = {
   // The first password of an account made with the sign-in provider, which m1's words leave out.
   passwordSet: "Password set. Every other device is signed out.",
   deleteWarning: "This deletes your account and signs out every device. It can't be undone.",
+  deleteQuestion: "Delete your account? Your password confirms it.",
+  /** Where the step's next line says what confirms it. */
+  deleteAsk: "Delete your account?",
   // Outcomes Appendix F leaves out.
   nameSaved: "Name saved.",
   // The look (docs/design/m6-players.md, section 5.12 and Appendix C).

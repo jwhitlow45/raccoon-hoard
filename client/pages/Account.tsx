@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref, type RefObject } from "react";
 import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type AccountSso, type SensitiveChange, type ServerConfig, type SessionInfo } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
+import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Link } from "../components/Link.tsx";
@@ -144,19 +145,18 @@ function focusInCard(words: HTMLElement | null): void {
  * What stands above a sensitive change's form when the current password
  * alone does not settle who is here: **Confirm with {name}**, what it led
  * to, or that this account has no way yet. `lapsed` says the server no
- * longer took the fresh sign-in the form was shown for. `wordsRef` is for a
- * card that moves the focus to these words. They are one element whatever
- * they say, so the focus stays on them when the server's answer changes them.
+ * longer took the fresh sign-in the form was shown for. The words are one
+ * element whatever they say, so the focus stays on them when the server's
+ * answer changes them.
  */
-function ProveHere({ proving, lapsed, wordsRef }: { proving: Proving; lapsed: boolean; wordsRef?: RefObject<HTMLParagraphElement | null> }) {
+function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
   const { change, proof, unread, account, config, notice } = proving;
   const name = config.sso?.name ?? "";
   const ways = { password: account.hasPassword, forgot: canForgot(config) };
   const trip = useTrip({ kind: "confirm", change }, name, ways);
   const said = lapsed ? SSO_WORDS.confirmAgain : notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "confirm", change }, name, ways) : null;
   const saidRef = useRef<HTMLParagraphElement>(null);
-  const ownRef = useRef<HTMLParagraphElement>(null);
-  const words = wordsRef ?? ownRef;
+  const words = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (said !== null) focusInCard(saidRef.current);
   }, [said]);
@@ -735,11 +735,8 @@ function DevicesCard({ version }: { version: number }) {
 function DeleteCard({ proving }: { proving: Proving }) {
   const { proof } = proving;
   const [lapsed, setLapsed] = useState(false);
-  // A trip that confirmed it, or failed to, comes back to the step it left.
-  const [confirming, setConfirming] = useState(proving.notice !== null);
-  const proveRef = useRef<HTMLParagraphElement>(null);
-  // Set by a press of Delete account, so a return from the provider keeps its focus on what the trip led to.
-  const pressed = useRef(false);
+  // A trip that confirmed it, or failed to, comes back to the step it left, where the focus is for what the trip led to.
+  const [confirming, setConfirming] = useState<"asked" | "back" | null>(proving.notice !== null ? "back" : null);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -749,22 +746,18 @@ function DeleteCard({ proving }: { proving: Proving }) {
   const statusRef = useRef<HTMLParagraphElement>(null);
   const onlyDmRef = useRef<HTMLParagraphElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
-  // Set by Cancel only, so the first render leaves focus where it is.
-  const cancelled = useRef(false);
   useFocusOnError(error, { deletePassword: passwordRef }, statusRef);
   useEffect(() => {
     if (onlyDm) onlyDmRef.current?.focus();
   }, [onlyDm]);
 
-  useEffect(() => {
-    if (confirming) {
-      if (pressed.current) (proof === "password" ? passwordRef.current : proveRef.current)?.focus();
-      pressed.current = false;
-    }
-    // Cancel unmounts the form that holds focus, so focus goes back to the button that opened it.
-    else if (cancelled.current) openRef.current?.focus();
-    cancelled.current = false;
-  }, [confirming]);
+  function close() {
+    setConfirming(null);
+    setPassword("");
+    setError(null);
+    setOnlyDm(null);
+    setLapsed(false);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -798,53 +791,32 @@ function DeleteCard({ proving }: { proving: Proving }) {
   return (
     <Card id="account-delete" title="Delete account">
       <p style={muted}>{WORDS.deleteWarning}</p>
-      {!confirming ? (
-        <Button
-          ref={openRef}
-          kind="remove"
-          sign="trash-2"
-          onClick={() => {
-            pressed.current = true;
-            setConfirming(true);
-          }}
-          style={{ alignSelf: "flex-start" }}
-        >
-          Delete account
-        </Button>
-      ) : (
-        <>
-          <ProveHere proving={proving} lapsed={lapsed} wordsRef={proveRef} />
-          <form noValidate onSubmit={submit} style={formFields}>
+      <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming !== null} onClick={() => (confirming !== null ? close() : setConfirming("asked"))} style={{ alignSelf: "flex-start" }}>
+        Delete account
+      </Button>
+      {confirming !== null && (
+        <form noValidate onSubmit={submit}>
+          <AskStep
+            question={proof === "password" ? WORDS.deleteQuestion : WORDS.deleteAsk}
+            opener={openRef}
+            takesFocus={confirming === "asked"}
+            onLeave={close}
+            act={
+              formShows(proof) && (
+                <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
+                  Delete my account
+                </Button>
+              )
+            }
+          >
+            <ProveHere proving={proving} lapsed={lapsed} />
             {formShows(proof) && proof !== "confirmed" && (
               <TextField id="deletePassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
             )}
             <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
             {onlyDm && <OnlyDmWords campaigns={onlyDm} wordsRef={onlyDmRef} />}
-            <Foot
-              leave={
-                <Button
-                  kind="leave"
-                  onClick={() => {
-                    cancelled.current = true;
-                    setConfirming(false);
-                    setPassword("");
-                    setError(null);
-                    setOnlyDm(null);
-                    setLapsed(false);
-                  }}
-                >
-                  Cancel
-                </Button>
-              }
-            >
-              {formShows(proof) && (
-                <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
-                  Delete my account
-                </Button>
-              )}
-            </Foot>
-          </form>
-        </>
+          </AskStep>
+        </form>
       )}
     </Card>
   );

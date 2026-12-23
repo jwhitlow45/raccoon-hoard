@@ -249,7 +249,7 @@ describe("an alias and a value only you see", () => {
       try {
         const panel = panelOf(again.page);
         await press(size, panel.getByRole("button", { name: valueWords.removeAlias, exact: true }));
-        const step = panel.getByRole("group", { name: valueWords.removeAlias });
+        const step = panel.getByRole("group", { name: valueWords.removeStep(real) });
         await step.getByText(valueWords.removeStep(real), { exact: true }).waitFor();
         await layoutOk(again.page, size, "remove-alias-step");
         await press(size, step.getByRole("button", { name: valueWords.removeAlias, exact: true }));
@@ -613,7 +613,7 @@ describe("names in text a DM's editor turns into words", () => {
       const frame = dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "knows." });
       await frame.getByRole("button", { name: "Secret's menu", exact: true }).click();
       await frame.getByRole("button", { name: "Delete secret", exact: true }).click();
-      await frame.getByRole("group", { name: "Delete secret" }).getByRole("button", { name: "Delete secret", exact: true }).click();
+      await frame.getByRole("group", { name: "Delete this secret? Its reveal history goes with it." }).getByRole("button", { name: "Delete secret", exact: true }).click();
       const deleted = dm.page.getByRole("status").filter({ hasText: "Secret deleted." });
       await savedNow(dm.page);
       await deleted.getByRole("button", { name: "Undo", exact: true }).click();

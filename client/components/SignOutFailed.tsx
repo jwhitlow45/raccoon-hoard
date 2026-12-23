@@ -32,11 +32,12 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
 
   const copies = useCopies(account.id);
   const [asking, setAsking] = useState(false);
+  const signOut = useRef<HTMLButtonElement>(null);
 
   async function again(anyway: boolean) {
     if (busy) return;
     if (!anyway && copies.length > 0) {
-      setAsking(true);
+      setAsking(!asking);
       return;
     }
     setBusy(true);
@@ -59,13 +60,10 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
         {stillSignedIn(account.email)} {words}
       </p>
       <StatusLine message={failed} drawn={failed !== null} tone="error" statusRef={statusRef} />
-      {asking ? (
-        <SignOutStep titles={copies.map((c) => c.title)} busy={busy} onAnyway={() => void again(true)} onStay={() => setAsking(false)} />
-      ) : (
-        <Button kind="main" aria-busy={busy || undefined} onClick={() => void again(false)} style={{ alignSelf: "flex-start" }}>
-          Sign out
-        </Button>
-      )}
+      <Button ref={signOut} kind="main" aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} onClick={() => void again(false)} style={{ alignSelf: "flex-start" }}>
+        Sign out
+      </Button>
+      {asking && <SignOutStep inside titles={copies.map((c) => c.title)} busy={busy} opener={signOut} onAnyway={() => void again(true)} onStay={() => setAsking(false)} />}
     </Banner>
   );
 }

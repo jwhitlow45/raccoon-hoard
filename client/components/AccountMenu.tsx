@@ -44,6 +44,7 @@ export function AccountMenu({ account }: { account: Account }) {
   const [asking, setAsking] = useState(false);
   const narrowest = useNarrowest();
   const button = useRef<HTMLButtonElement>(null);
+  const signOut = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
 
@@ -125,7 +126,7 @@ export function AccountMenu({ account }: { account: Account }) {
   async function signOutNow(anyway: boolean) {
     if (busy) return;
     if (!anyway && copies.length > 0) {
-      setAsking(true);
+      setAsking(!asking);
       return;
     }
     setBusy(true);
@@ -136,6 +137,8 @@ export function AccountMenu({ account }: { account: Account }) {
     } catch (err) {
       setAsking(false);
       setFailed(commonWords(err));
+      // The step goes, and the focus with it.
+      signOut.current?.focus();
     } finally {
       setBusy(false);
     }
@@ -181,14 +184,13 @@ export function AccountMenu({ account }: { account: Account }) {
             <Link href="/account" onClick={() => close(true)} style={menuItem}>
               Account
             </Link>
-            {asking ? (
-              <div style={{ padding: `${space(2)}px ${space(2.5)}px` }}>
-                <SignOutStep titles={copies.map((c) => c.title)} busy={busy} onAnyway={() => void signOutNow(true)} onStay={() => setAsking(false)} />
+            <button ref={signOut} type="button" onClick={() => void signOutNow(false)} aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} style={menuItem}>
+              Sign out
+            </button>
+            {asking && (
+              <div style={{ padding: `0 ${space(2.5)}px ${space(2)}px` }}>
+                <SignOutStep inside titles={copies.map((c) => c.title)} busy={busy} opener={signOut} onAnyway={() => void signOutNow(true)} onStay={() => setAsking(false)} />
               </div>
-            ) : (
-              <button type="button" onClick={() => void signOutNow(false)} aria-busy={busy || undefined} style={menuItem}>
-                Sign out
-              </button>
             )}
             {failed && (
               <p role="status" style={{ margin: 0, padding: `0 ${space(2.5)}px ${space(2)}px`, color: color.dangerText }}>

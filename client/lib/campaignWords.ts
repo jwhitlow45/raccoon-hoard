@@ -29,6 +29,11 @@ export const CAMPAIGN_WORDS = {
   settingsNotDm: "Only a DM can rename, archive or delete this campaign.",
 } as const;
 
+/** **Delete campaign**'s step: "Delete Lanterns of Vel for everyone?" */
+export function deleteCampaignQuestion(name: string): string {
+  return `Delete ${name} for everyone?`;
+}
+
 /** "This deletes Lanterns of Vel for everyone, with everything in it. It can't be undone." */
 export function deleteWarning(name: string): string {
   return `This deletes ${name} for everyone, with everything in it. It can't be undone.`;

@@ -312,7 +312,7 @@ describe("secrets in a DM's page", () => {
         await press(size, spyFrame.getByRole("button", { name: "Delete secret", exact: true }));
         await spyFrame.getByText("Delete this secret? Its reveal history goes with it.", { exact: true }).waitFor();
         await layoutOk(page, size, "delete-secret-step");
-        await press(size, spyFrame.getByRole("group", { name: "Delete secret" }).getByRole("button", { name: "Delete secret", exact: true }));
+        await press(size, spyFrame.getByRole("group", { name: "Delete this secret? Its reveal history goes with it." }).getByRole("button", { name: "Delete secret", exact: true }));
         const deleted = page.getByRole("status").filter({ hasText: "Secret deleted." });
         await deleted.getByRole("button", { name: "Undo", exact: true }).waitFor();
         assert.equal(await page.getByText("The harbormaster is a spy.").count(), 0);
