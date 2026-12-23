@@ -470,15 +470,16 @@ describe("passwords beside it", () => {
 });
 
 describe("an account with no password", () => {
-  test("refuses each change that asks for the current one, whatever is typed, with 403 wrong_password", async () => {
+  test("is asked for a fresh sign-in for each change that takes the current one, whatever is typed, and no try of a password is counted", async () => {
     const id = await linked();
     await owner.query("update users set password_hash = null where id = $1", [id]);
     const session = sessionOf(await finishTrip(app, await trip()));
     const send = (method: "POST" | "DELETE", url: string, body: unknown) => app.inject({ method, url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}` }, payload: JSON.stringify(body) });
-    assert.equal(code(await send("POST", "/api/account/password", { password: PASSWORD, newPassword: `${PASSWORD}-new` })), "403 wrong_password");
-    assert.equal(code(await send("POST", "/api/account/email", { password: PASSWORD, email: `${randomUUID()}@example.com` })), "403 wrong_password");
-    assert.equal(code(await send("DELETE", "/api/account", { password: PASSWORD })), "403 wrong_password");
+    assert.equal(code(await send("POST", "/api/account/password", { password: PASSWORD, newPassword: `${PASSWORD}-new` })), "403 sso_confirm_needed");
+    assert.equal(code(await send("POST", "/api/account/email", { password: PASSWORD, email: `${randomUUID()}@example.com` })), "403 sso_confirm_needed");
+    assert.equal(code(await send("DELETE", "/api/account", { password: PASSWORD })), "403 sso_confirm_needed");
     assert.equal(await count("users where id = $1 and password_hash is null", [id]), 1);
+    assert.equal(await count("rate_events where key = $1", [limitKey.reauthTry(id)]), 0);
   });
 });
 

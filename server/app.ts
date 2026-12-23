@@ -39,6 +39,7 @@ import { MailQueue } from "./mail/queue.ts";
 import { createMailTransport, type MailTransport } from "./mail/transport.ts";
 import { OidcClient } from "./sso/oidc.ts";
 import { providerWay } from "./sso/providerWay.ts";
+import { pruneProofs } from "./sso/proofs.ts";
 import { pruneTrips } from "./sso/trips.ts";
 
 export type AppDeps = {
@@ -279,7 +280,7 @@ export async function buildApp({
   cleanups.set(app, imageCleanup);
   app.addHook("onClose", () => imageCleanup.close());
   const runCleanup = () => {
-    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), pruneTrips(pool), imageCleanup.hourly()]).catch((err: unknown) =>
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), pruneTrips(pool), pruneProofs(pool), imageCleanup.hourly()]).catch((err: unknown) =>
       app.log.warn({ err }, "hourly cleanup failed"),
     );
   };

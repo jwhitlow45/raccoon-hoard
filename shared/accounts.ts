@@ -238,9 +238,17 @@ export const InviteSignUpBody = z
   .refine((body) => (body.campaignId !== undefined) === carriesCampaignInvite(body), { path: ["campaignId"], message: "the campaign of a campaign invite" });
 
 export const NameBody = z.object({ displayName: DisplayName });
-export const PasswordChangeBody = z.object({ password: CurrentPassword, newPassword: NewPassword });
-export const EmailChangeBody = z.object({ password: CurrentPassword, email: Address });
-export const DeleteAccountBody = z.object({ password: CurrentPassword });
+/**
+ * The changes that ask who is there again. Each takes the current password,
+ * or none when a fresh sign-in at the provider stands in for it
+ * (docs/design/sso.md, section 3.3), which the server decides, so a missing
+ * password is an invalid body only where nothing stands in.
+ */
+export const SENSITIVE_CHANGES = ["password", "email", "delete"] as const;
+export type SensitiveChange = (typeof SENSITIVE_CHANGES)[number];
+export const PasswordChangeBody = z.object({ password: CurrentPassword.optional(), newPassword: NewPassword });
+export const EmailChangeBody = z.object({ password: CurrentPassword.optional(), email: Address });
+export const DeleteAccountBody = z.object({ password: CurrentPassword.optional() });
 
 /**
  * An email link's token as its link carries it. As with an invite, the
@@ -269,10 +277,11 @@ export const ConfirmBody = z.object({ token: LinkToken });
 /** What the provider's return may hold, and the most of each. The callback hands these on, and the finish takes them. */
 export const SSO_RETURNED = { code: 4_096, state: 128, iss: 512, error: 128 } as const;
 
-/** `another` asks the provider to let the person choose an account there. A link takes the current password before the trip. */
+/** `another` asks the provider to let the person choose an account there. A link takes the current password before the trip, and a confirm names the one change its sign-in is for. */
 export const SsoStartBody = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("sign_in"), another: z.boolean().default(false) }),
   z.object({ kind: z.literal("link"), password: CurrentPassword }),
+  z.object({ kind: z.literal("confirm"), change: z.enum(SENSITIVE_CHANGES) }),
 ]);
 export const UnlinkBody = z.object({ password: CurrentPassword });
 export const SsoFinishBody = z.object({
@@ -288,9 +297,10 @@ export const SsoFinishBody = z.object({
  * suggest, and `email` the address a new account would get, null when the
  * provider verified none, so none can be made. `ask_link` asks whether the
  * person at the provider is the one to link, whose `email` there is only
- * for reading.
+ * for reading. `confirm` is a fresh sign-in, which this browser may now use
+ * for its change once.
  */
-export type SsoFinished = { kind: "sign_in"; account: Account } | { kind: "ask_new"; label: string; name: string; email: string | null } | { kind: "ask_link"; label: string; email: string | null };
+export type SsoFinished = { kind: "sign_in"; account: Account } | { kind: "confirm"; change: SensitiveChange } | { kind: "ask_new"; label: string; name: string; email: string | null } | { kind: "ask_link"; label: string; email: string | null };
 
 /** The trip a question belongs to, by the `state` the provider's return carried, so an older tab's answer never answers a newer tab's question. */
 const answered = { state: z.string().max(SSO_RETURNED.state) };
@@ -320,8 +330,8 @@ export const SsoAnswerBody = z.discriminatedUnion("answer", [
 /** What a used answer gives. `campaignId` is the campaign a new account joined with its invite. */
 export type SsoAnswered = { kind: "sign_in"; account: Account; campaignId?: string } | { kind: "link" };
 
-/** `GET /api/account/sso`: whom the account is linked to at the provider, by the name the provider gives them. */
-export type AccountSso = { link: { label: string; linkedAt: string } | null };
+/** `GET /api/account/sso`: whom the account is linked to at the provider, by the name the provider gives them, and the change this browser has a fresh sign-in for. */
+export type AccountSso = { link: { label: string; linkedAt: string } | null; confirmed: SensitiveChange | null };
 
 export type SignInInput = z.input<typeof SignInBody>;
 export type InviteSignUpInput = z.input<typeof InviteSignUpBody>;

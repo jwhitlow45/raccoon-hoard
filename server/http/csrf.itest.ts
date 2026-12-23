@@ -7,6 +7,7 @@ import { sha256 } from "#core/server/tokens.ts";
 import { mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
+import { hashPassword } from "../auth/passwords.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedInvite } from "../campaigns/fixtures.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
@@ -73,6 +74,15 @@ async function strangersQuestion(): ReturnType<typeof tripTo> {
   const trip = await tripTo(ssoApp, sso.provider);
   assert.equal((await finishTrip(ssoApp, trip)).statusCode, 200);
   return trip;
+}
+
+/** A device of an account with no password, linked to the person the provider signs in now. */
+async function linkedDevice(): Promise<string> {
+  const { cookie } = await devices();
+  sso.provider.person = { sub: randomUUID() };
+  const { rows } = await owner.query<{ id: string }>("update users set password_hash = null where id = (select user_id from auth_sessions where token_hash = $1) returning id", [sha256(cookie)]);
+  await linkIdentity(owner, sso.provider, rows[0]!.id);
+  return cookie;
 }
 
 /** An account that can sign in, by its ID and address. */
@@ -165,6 +175,17 @@ const ROUTES: Route[] = [
   },
   {
     method: "POST",
+    url: "/api/sso/finish",
+    what: "confirming a change",
+    sso: true,
+    body: async () => {
+      const cookie = await linkedDevice();
+      const { token, returned } = await tripTo(ssoApp, sso.provider, { session: cookie, start: { kind: "confirm", change: "delete" } });
+      return { body: returned, cookie, trip: token };
+    },
+  },
+  {
+    method: "POST",
     url: "/api/sso/answer",
     what: "linking",
     sso: true,
@@ -181,10 +202,8 @@ const ROUTES: Route[] = [
     url: "/api/account/sso",
     sso: true,
     body: async () => {
-      const { cookie } = await devices();
-      sso.provider.person = { sub: randomUUID() };
-      const { rows } = await owner.query<{ user_id: string }>("select user_id from auth_sessions where token_hash = $1", [sha256(cookie)]);
-      await linkIdentity(owner, sso.provider, rows[0]!.user_id);
+      const cookie = await linkedDevice();
+      await owner.query("update users set password_hash = $2 where id = (select user_id from auth_sessions where token_hash = $1)", [sha256(cookie), await hashPassword(hasher, PASSWORD)]);
       return { body: { password: PASSWORD }, cookie };
     },
   },
@@ -444,7 +463,8 @@ async function counts(): Promise<Record<string, unknown>> {
        (select string_agg(campaign_id::text || account_id::text || role, ',' order by campaign_id, account_id) from campaign_members) as members,
        (select string_agg(id::text || coalesce(encode(code_hash, 'hex'), '-') || uses || coalesce(revoked_at::text, '-'), ',' order by id) from campaign_invites) as invites,
        (select string_agg(issuer || subject || user_id || label, ',' order by issuer, subject) from sso_identities) as identities,
-       (select string_agg(encode(token_hash, 'hex') || kind || coalesce(subject, '-'), ',' order by token_hash) from sso_flows) as trips`,
+       (select string_agg(encode(token_hash, 'hex') || kind || coalesce(subject, '-'), ',' order by token_hash) from sso_flows) as trips,
+       (select string_agg(encode(token_hash, 'hex') || change, ',' order by token_hash) from sso_proofs) as proofs`,
   );
   return rows[0]!;
 }

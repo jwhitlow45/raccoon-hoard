@@ -1,11 +1,13 @@
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { z } from "zod";
 import { randomToken } from "#core/server/tokens.ts";
 import { SSO_RETURNED, SsoAnswerBody, SsoFinishBody, SsoStartBody, type SsoAnswered, type SsoFinished } from "#shared/accounts.ts";
 import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SSO_FINISH, SSO_START } from "../auth/budgets.ts";
 import { enforce, HttpError, parseBody } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
 import { labelOf, shownAddress, suggestedName, verifiedAddress } from "../sso/identities.ts";
-import { OidcRefused, sameText } from "../sso/oidc.ts";
+import { OidcRefused, sameText, type OidcClient, type OidcReason } from "../sso/oidc.ts";
+import { setProofCookie } from "../sso/proofs.ts";
 import { askAbout, beginTrip, readQuestion, setTripCookie, takeTrip, tripSecrets, tripToken, useQuestion } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 import { ssoAccounts } from "./ssoAccounts.ts";
@@ -38,17 +40,17 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
       const body = parseBody(SsoStartBody, req.body);
       const ip = limitIp(req, config);
       enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoStart(ip), SSO_START.seconds, SSO_START.limit)), "sso:start", req.log);
-      const trip = body.kind === "link" ? await links.authorize(req, body.password) : { kind: body.kind };
+      const trip = body.kind === "link" ? await links.toLink(req, body.password) : body.kind === "confirm" ? await links.toConfirm(req, body.change) : { kind: body.kind };
       const token = randomToken();
       let url: string;
       try {
-        url = await sso.authorizationUrl(tripSecrets(token), body.kind === "link" ? { fresh: "asked" } : body.another ? { fresh: "asked", choose: true } : {});
+        url = await sso.authorizationUrl(tripSecrets(token), asks(body));
       } catch (err) {
         if (!(err instanceof OidcRefused)) throw err;
         logRefused(req.log, err);
         throw new HttpError(503, "sso_unavailable");
       }
-      await (trip.kind === "link" ? links.begin(token, trip) : beginTrip(pool, token, trip));
+      await (trip.kind === "sign_in" ? beginTrip(pool, token, trip) : links.begin(token, trip));
       setTripCookie(reply, config, token);
       return { url };
     });
@@ -89,6 +91,13 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
         return { kind: "ask_link", label, email: shownAddress(profile) };
       }
 
+      if (trip.kind === "confirm") {
+        await links.sameSession(req, trip);
+        const person = await ended(req.log, sso.finish(answer, secrets, { freshSince: taken.begunAt.getTime() }));
+        setProofCookie(reply, config, await links.confirm(req, trip, person));
+        return { kind: "confirm", change: trip.change };
+      }
+
       // Read now, so a sign-in the budget would refuse never spends the provider's code.
       enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
       const person = await ended(req.log, sso.finish(answer, secrets));
@@ -98,7 +107,7 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
 
       const profile = await ended(req.log, person.profile());
       const [label, email] = [labelOf(profile, who.subject), verifiedAddress(profile)];
-      await askAbout(pool, token, taken, { ...who, label, email });
+      await askAbout(pool, token, { ...taken, trip }, { ...who, label, email });
       return { kind: "ask_new", label, name: suggestedName(profile), email };
     });
 
@@ -127,6 +136,16 @@ export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): P
   });
 }
 
+/** What each kind of trip asks the provider for beside the person: a new sign-in for a link, one it proves for a confirm, and a choice of account for a person who wants another. */
+function asks(body: z.output<typeof SsoStartBody>): Parameters<OidcClient["authorizationUrl"]>[1] {
+  if (body.kind === "link") return { fresh: "asked" };
+  if (body.kind === "confirm") return { fresh: "proven" };
+  return body.another ? { fresh: "asked", choose: true } : {};
+}
+
+/** A sign-in the provider answered for with one too old to prove who is there now, or with none it gives the time of. */
+const NOT_FRESH: ReadonlySet<OidcReason> = new Set(["no_auth_time", "stale_auth_time", "future_auth_time"]);
+
 /** What the provider answered, or its refusal as the page's code, with a line in the log. */
 async function ended<T>(log: Pick<FastifyBaseLogger, "info" | "warn">, work: Promise<T>): Promise<T> {
   try {
@@ -134,6 +153,7 @@ async function ended<T>(log: Pick<FastifyBaseLogger, "info" | "warn">, work: Pro
   } catch (err) {
     if (!(err instanceof OidcRefused)) throw err;
     logRefused(log, err);
+    if (NOT_FRESH.has(err.reason)) throw new HttpError(403, "sso_not_fresh");
     throw new HttpError(400, err.reason === "cancelled" ? "sso_cancelled" : "sso_failed");
   }
 }

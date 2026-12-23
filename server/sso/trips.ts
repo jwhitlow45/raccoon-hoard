@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { isToken, sha256 } from "#core/server/tokens.ts";
+import type { SensitiveChange } from "#shared/accounts.ts";
 import type { SessionContext } from "../auth/sessions.ts";
 import type { Queryable } from "../auth/tx.ts";
 import type { Config } from "../config.ts";
@@ -22,8 +23,10 @@ export const TRIP_SECONDS = 600;
 /** Who began a trip that is for an account: the session that alone may end it, and the account's auth epoch then, so a password change voids it. */
 export type Began = { session: SessionContext; epoch: number };
 
+export type LinkTrip = Began & { kind: "link" };
+export type ConfirmTrip = Began & { kind: "confirm"; change: SensitiveChange };
 /** What a trip is for. Only signing in needs no account to begin with. */
-export type Trip = { kind: "sign_in" } | ({ kind: "link" } & Began);
+export type Trip = { kind: "sign_in" } | LinkTrip | ConfirmTrip;
 
 /** Whom the provider sent back, while the page asks its question. */
 export type Named = Identity & {
@@ -58,23 +61,27 @@ export function tripSecrets(token: string): TripSecrets {
 
 export async function beginTrip(q: Queryable, token: string, trip: Trip): Promise<void> {
   const began = trip.kind === "sign_in" ? null : trip;
-  await q.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch) values ($1, $2, $3, $4, $5)", [
+  await q.query("insert into sso_flows (token_hash, kind, change, session_id, user_id, auth_epoch) values ($1, $2, $3, $4, $5, $6)", [
     sha256(token),
     trip.kind,
+    trip.kind === "confirm" ? trip.change : null,
     began?.session.sessionId ?? null,
     began?.session.accountId ?? null,
     began?.epoch ?? null,
   ]);
 }
 
-type TripRow = { kind: Trip["kind"]; session_id: string | null; user_id: string | null; auth_epoch: number | null };
-const TRIP_COLUMNS = "kind, session_id, user_id, auth_epoch";
+type TripRow = { kind: Trip["kind"]; change: SensitiveChange | null; session_id: string | null; user_id: string | null; auth_epoch: number | null };
+const TRIP_COLUMNS = "kind, change, session_id, user_id, auth_epoch";
 
 function tripOf(row: TripRow): Trip {
   if (row.kind === "sign_in") return { kind: "sign_in" };
   // The table's checks hold them to it.
   if (row.session_id === null || row.user_id === null || row.auth_epoch === null) throw new Error("a trip for an account names none");
-  return { kind: row.kind, session: { sessionId: row.session_id, accountId: row.user_id }, epoch: row.auth_epoch };
+  const began: Began = { session: { sessionId: row.session_id, accountId: row.user_id }, epoch: row.auth_epoch };
+  if (row.kind === "link") return { ...began, kind: "link" };
+  if (row.change === null) throw new Error("a trip to confirm a change names none");
+  return { ...began, kind: "confirm", change: row.change };
 }
 
 /** A trip its finish took, and when it began. `live` is false for one past its 10 minutes. */
@@ -100,7 +107,7 @@ export async function takeTrip(q: Queryable, token: string): Promise<Taken | nul
  * shared browser the provider answers for whoever is signed in there
  * (docs/design/sso.md, D-261223-508).
  */
-export async function askAbout(q: Queryable, token: string, { trip, begunAt }: Taken, who: Named): Promise<void> {
+export async function askAbout(q: Queryable, token: string, { trip, begunAt }: Taken & { trip: { kind: "sign_in" } | LinkTrip }, who: Named): Promise<void> {
   const began = trip.kind === "sign_in" ? null : trip;
   await q.query("insert into sso_flows (token_hash, kind, session_id, user_id, auth_epoch, issuer, subject, label, email, created_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
     sha256(token),

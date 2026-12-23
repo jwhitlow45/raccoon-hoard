@@ -1,24 +1,26 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { UnlinkBody, type AccountSso } from "#shared/accounts.ts";
+import { UnlinkBody, type AccountSso, type SensitiveChange } from "#shared/accounts.ts";
 import { readAccount } from "../accounts/account.ts";
-import { checkCurrentPassword, lockForChange } from "../accounts/reauth.ts";
+import { checkCurrentPassword, lockForChange, proofCounts } from "../accounts/reauth.ts";
 import { HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { endSessions, type SessionContext } from "../auth/sessions.ts";
 import { afterCommit, withTx, type Queryable } from "../auth/tx.ts";
 import { noticeJob } from "../mail/jobs.ts";
 import { linkedAccount, linkIdentity, linkOf, unlink, type Identity } from "../sso/identities.ts";
-import { askAbout, beginTrip, useQuestion, type Began, type Named, type Taken, type Trip } from "../sso/trips.ts";
+import { heldProof, saveProof } from "../sso/proofs.ts";
+import { askAbout, beginTrip, useQuestion, type Began, type ConfirmTrip, type LinkTrip, type Named, type Taken } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** One code for every way a trip or its question is not this browser's to end, or not any more. */
 export const expired = () => new HttpError(400, "sso_expired");
 
 /**
- * Linking an account to its person at the provider, and unlinking it
- * (docs/design/sso.md, section 3.2). The current password comes before the
- * trip, and the session that gave it ends the trip and answers its
- * question, with the account's auth epoch unmoved, so a stolen session
- * cookie links nobody.
+ * What a signed-in account does with its person at the provider
+ * (docs/design/sso.md, sections 3.2 and 3.3): linking them, unlinking them,
+ * and confirming a sensitive change with a fresh sign-in as them. A link
+ * takes the current password before the trip. The session that began a
+ * trip ends it and answers its question, with the account's auth epoch
+ * unmoved, so a stolen session cookie links nobody.
  */
 export function ssoLinks(deps: AuthDeps, issuer: string) {
   const { pool, config, sessions, mail } = deps;
@@ -33,7 +35,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
   /** The account's row lock with its epoch and session as the trip's start left them, or `400 sso_expired`. */
   async function lockAsBegun(tx: Queryable, { session, epoch }: Began): Promise<void> {
     try {
-      await lockForChange(tx, session, epoch);
+      await lockForChange(tx, session, { epoch });
     } catch (err) {
       throw err instanceof HttpError ? expired() : err;
     }
@@ -46,8 +48,8 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
   }
   const taken = ({ label }: { label: string }) => new HttpError(409, "sso_taken", { extra: { label } });
 
-  /** Checks the current password and gives the trip that link needs, which `begin()` stores. */
-  async function authorize(req: FastifyRequest, password: string): Promise<Extract<Trip, { kind: "link" }>> {
+  /** Checks the current password and gives the trip a link needs, which `begin()` stores. */
+  async function toLink(req: FastifyRequest, password: string): Promise<LinkTrip> {
     const session = await requireSession(sessions, req);
     // Before the password, so a page behind another tab's link costs no try of it.
     if (await linkOf(pool, session.accountId, issuer)) throw new HttpError(409, "sso_linked");
@@ -55,16 +57,50 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
     return { kind: "link", session, epoch };
   }
 
+  /**
+   * The trip that confirms one change, for an account whose proof would
+   * count. With passwords on, an account that has one uses it.
+   */
+  async function toConfirm(req: FastifyRequest, change: SensitiveChange): Promise<ConfirmTrip> {
+    const session = await requireSession(sessions, req);
+    const { rows } = await pool.query<{ has_password: boolean; auth_epoch: number }>("select password_hash is not null as has_password, auth_epoch from users where id = $1", [session.accountId]);
+    const row = rows[0];
+    if (!row) throw new HttpError(401, "no_session");
+    if (!proofCounts(config, row.has_password)) throw new HttpError(409, "sso_use_password");
+    if (!(await linkOf(pool, session.accountId, issuer))) throw new HttpError(409, "sso_not_linked");
+    return { kind: "confirm", change, session, epoch: row.auth_epoch };
+  }
+
   /** Stores the trip under the account's lock, so a session that ended meanwhile answers as one, never as a broken reference. */
-  async function begin(token: string, trip: Extract<Trip, { kind: "link" }>): Promise<void> {
+  async function begin(token: string, trip: LinkTrip | ConfirmTrip): Promise<void> {
     await withTx(pool, async (tx) => {
-      await lockForChange(tx, trip.session, trip.epoch);
+      await lockForChange(tx, trip.session, trip);
       await beginTrip(tx, token, trip);
     });
   }
 
+  /**
+   * Saves the proof a fresh sign-in gives, and its token for this browser's
+   * cookie. The link is read under the account's lock, so the person is the
+   * one linked now, not the one linked as the trip began.
+   */
+  async function confirm(req: FastifyRequest, trip: ConfirmTrip, who: Identity): Promise<string> {
+    const { accountId } = trip.session;
+    return withTx(pool, async (tx) => {
+      await lockAsBegun(tx, trip);
+      const link = await linkOf(tx, accountId, issuer);
+      if (link === null) throw new HttpError(409, "sso_not_linked");
+      if (link.subject !== who.subject) {
+        req.log.info({ accountId, reason: "wrong_person" }, "sso failed");
+        throw new HttpError(403, "sso_wrong_person");
+      }
+      afterCommit(tx, () => req.log.info({ accountId, change: trip.change }, "sso confirmed"));
+      return saveProof(tx, trip.change, trip.session, trip.epoch);
+    });
+  }
+
   /** Puts the question whether this is the person to link, or says at once why they can't be. */
-  async function ask(token: string, trip: Taken & { trip: Began }, who: Named): Promise<void> {
+  async function ask(token: string, trip: Taken & { trip: LinkTrip }, who: Named): Promise<void> {
     await withTx(pool, async (tx) => {
       await lockAsBegun(tx, trip.trip);
       await requireFree(tx, trip.trip.session.accountId, who);
@@ -97,9 +133,10 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
   async function register(app: FastifyInstance): Promise<void> {
     await app.register(async (r) => {
       r.get("/api/account/sso", async (req): Promise<AccountSso> => {
-        const { accountId } = await requireSession(sessions, req);
-        const link = await linkOf(pool, accountId, issuer);
-        return { link: link && { label: link.label, linkedAt: link.linkedAt.toISOString() } };
+        const session = await requireSession(sessions, req);
+        const link = await linkOf(pool, session.accountId, issuer);
+        const held = await heldProof(pool, req, config, session);
+        return { link: link && { label: link.label, linkedAt: link.linkedAt.toISOString() }, confirmed: held?.change ?? null };
       });
 
       // Every other device goes, since one of them may be why the person unlinks (D-261223-512).
@@ -113,7 +150,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
         if (!current.hasPassword || !config.passwordLogin) throw new HttpError(409, "sso_only_way_in");
         const { epoch } = await checkCurrentPassword(deps, req, accountId, password);
         await withTx(pool, async (tx) => {
-          await lockForChange(tx, session, epoch);
+          await lockForChange(tx, session, { epoch });
           if (!(await unlink(tx, accountId))) return;
           await endSessions(tx, accountId, { allBut: session.sessionId }, "unlinked", req.log);
           const account = await readAccount(tx, accountId, deps.email);
@@ -126,5 +163,5 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
     });
   }
 
-  return { authorize, begin, sameSession, ask, link, register };
+  return { toLink, toConfirm, begin, sameSession, ask, link, confirm, register };
 }

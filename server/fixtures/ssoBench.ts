@@ -5,6 +5,7 @@ import type pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { buildApp } from "../app.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
+import type { Config } from "../config.ts";
 import { accountWithPassword, emailConfig, freshIp, mailSettled, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import type { OutgoingMail } from "../mail/transport.ts";
 import { LogCapture } from "../testing.ts";
@@ -37,17 +38,19 @@ export async function startSsoBench() {
   /** Everything of a trip that no log line may hold. */
   const canaries: string[] = [PASSWORD, provider.clientSecret ?? ""];
 
+  function configOf({ email = false, passwordLogin = true, autoCreate = false }: ServerKind = {}): Config {
+    const sso = ssoConfig(db.url, provider, { OIDC_AUTO_CREATE: String(autoCreate), OIDC_PASSWORD_LOGIN: String(passwordLogin) });
+    return email ? { ...emailConfig(db.url), sso: sso.sso, passwordLogin } : sso;
+  }
+
   /** A server of that kind, made once. Without a word: no email, passwords on, and accounts by invite alone. */
-  async function server(kind: ServerKind = {}): Promise<{ app: FastifyInstance; transport: FakeTransport }> {
-    const { email = false, passwordLogin = true, autoCreate = false } = kind;
+  async function server({ email = false, passwordLogin = true, autoCreate = false }: ServerKind = {}): Promise<{ app: FastifyInstance; transport: FakeTransport }> {
     const key = JSON.stringify([email, passwordLogin, autoCreate]);
     const found = servers.get(key);
     if (found) return found;
-    const sso = ssoConfig(db.url, provider, { OIDC_AUTO_CREATE: String(autoCreate), OIDC_PASSWORD_LOGIN: String(passwordLogin) });
-    const config = email ? { ...emailConfig(db.url), sso: sso.sso, passwordLogin } : sso;
     const transport = new FakeTransport();
     transport.auto = true;
-    const made = { app: await buildApp({ config, pool, log, dist: null, hasher, transport }), transport };
+    const made = { app: await buildApp({ config: configOf({ email, passwordLogin, autoCreate }), pool, log, dist: null, hasher, transport }), transport };
     servers.set(key, made);
     return made;
   }
@@ -102,6 +105,7 @@ export async function startSsoBench() {
     hasher,
     log,
     canaries,
+    configOf,
     server,
     someoneNew,
     member,

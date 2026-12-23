@@ -313,14 +313,14 @@ describe("the change's lock", () => {
     const holding = new Promise<void>((resolve) => (release = resolve));
     let locked!: () => void;
     const first = withTx(pool, async (tx) => {
-      await lockForChange(tx, session, 1);
+      await lockForChange(tx, session, { epoch: 1 });
       locked();
       await holding;
       await tx.query("update users set auth_epoch = auth_epoch + 1 where id = $1", [who.id]);
     });
     await new Promise<void>((resolve) => (locked = resolve));
     let settled = false;
-    const second = withTx(pool, (tx) => lockForChange(tx, session, 1)).finally(() => (settled = true));
+    const second = withTx(pool, (tx) => lockForChange(tx, session, { epoch: 1 })).finally(() => (settled = true));
     try {
       await new Promise((resolve) => setTimeout(resolve, 150));
       assert.equal(settled, false, "the second waits on the account's row lock");

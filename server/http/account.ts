@@ -3,7 +3,7 @@ import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type 
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { emailInUse, readAccount, setDisplayName, setEmail } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
-import { checkCurrentPassword, lockForChange } from "../accounts/reauth.ts";
+import { authorizeChange, lockForChange } from "../accounts/reauth.ts";
 import { addressHmac } from "../auth/addressKey.ts";
 import { budgetSpent, limitIp, limitKey } from "../auth/budgets.ts";
 import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
@@ -36,7 +36,7 @@ function onlyDmRefusal(campaigns: OnlyDmCampaign[]): HttpError {
  * follow them to the request limiter.
  *
  * A password change, an email change and **Delete account** need the
- * current password (`checkCurrentPassword()`), and each writes only under
+ * current password or what stands in for it (`authorizeChange()`), and each writes only under
  * the account's row lock, with the epoch that check read still current
  * and this session still there (`lockForChange()`), so a check made before
  * another change cannot finish after it. With email, an email change
@@ -69,14 +69,14 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     r.post("/api/account/password", async (req, reply) => {
       const body = parseBody(PasswordChangeBody, req.body);
       const session = await requireSession(sessions, req);
-      const { epoch } = await checkCurrentPassword(deps, req, session.accountId, body.password);
+      const by = await authorizeChange(deps, req, session, "password", body.password);
       const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
       await requireNewPassword(deps, body.newPassword, { email: current.email, displayName: current.displayName }, req.log);
       const passwordHash = await hashPassword(hasher, body.newPassword);
 
       const changed = await withTx(pool, async (tx) => {
-        await lockForChange(tx, session, epoch);
+        await lockForChange(tx, session, by);
         // A new epoch voids every link and every check made before this one (section 4.1).
         await tx.query("update users set password_hash = $2, auth_epoch = auth_epoch + 1 where id = $1", [session.accountId, passwordHash]);
         await tx.query("delete from email_tokens where user_id = $1 and purpose in ('reset', 'email_change') and used_at is null", [session.accountId]);
@@ -118,11 +118,13 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
       if (body.email === current.email) throw new HttpError(400, "invalid_body", { extra: { field: "email" } });
-      const { epoch } = await checkCurrentPassword(deps, req, session.accountId, body.password);
+      const by = await authorizeChange(deps, req, session, "email", body.password);
 
       if (mail) {
+        // The change itself waits for the link, so a proof is used up by asking for it, before the job can run.
+        if (by.proof) await withTx(pool, (tx) => lockForChange(tx, session, by));
         req.log.info({ accountId: session.accountId }, "email change requested");
-        const job = emailChangeJob(config.publicOrigin, { id: current.id, email: current.email }, { accountId: current.id, epoch, sessionId: session.sessionId }, body.email);
+        const job = emailChangeJob(config.publicOrigin, { id: current.id, email: current.email }, { accountId: current.id, epoch: by.epoch, sessionId: session.sessionId }, body.email);
         return answerThenQueue(reply, mail, job, 202);
       }
 
@@ -133,7 +135,8 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
         changed = await withTx(pool, async (tx) => {
           // The failure count's lock before the account's row (section 4.9, rule 5).
           enforce(await limits.lockedDelay(tx, limitKey.signinIp(ip)), "signin:ip", req.log);
-          await lockForChange(tx, session, epoch);
+          await lockForChange(tx, session, by);
+          // The answer commits, so it uses a proof up, and each address tried that way costs a sign-in at the provider.
           if (await emailInUse(tx, body.email)) {
             await limits.record(tx, [limitKey.signinIp(ip)]);
             return null;
@@ -171,12 +174,12 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       const account = { account: session.accountId };
       const sole = await withScope(pool, account, (tx) => onlyDmCampaigns(tx, session.accountId));
       if (sole.length > 0) throw onlyDmRefusal(sole);
-      const { epoch } = await checkCurrentPassword(deps, req, session.accountId, password);
+      const by = await authorizeChange(deps, req, session, "delete", password);
       let campaigns: string[];
       try {
         campaigns = await retryIfMemberSetGrew(() =>
           withScope(pool, account, async (tx) => {
-            const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, epoch));
+            const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, by));
             await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
             return locked;
           }),
