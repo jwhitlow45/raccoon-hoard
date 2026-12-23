@@ -11,6 +11,10 @@ import { afterCommit, inTx, type Queryable } from "../auth/tx.ts";
  * with it. It takes the account's row lock
  * first (section 4.9, rule 2), so a sign-in, a change or the admin command
  * acting on the same account waits for it or goes first, never between.
+ * Its caller has run `lockForDeletion()` in the same transaction, which
+ * locks every campaign the account is in or named in, in order, before
+ * that row, so the walk of `leaveEachCampaign()` meets only campaigns it
+ * holds already.
  *
  * It has two callers: **Delete account**, after the current password
  * (`by: "self"`), and the admin command's `delete-account`, without it

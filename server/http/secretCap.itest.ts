@@ -441,8 +441,8 @@ describe("an account's deletion, one campaign at a time", () => {
 
   /**
    * A Player who can sign in, a member of `count` campaigns, each of its own DM, each with one secret shared with
-   * them, and in each the maker of a page of their own, of an image, and of a change of history, and the maker and
-   * trasher of a DM page.
+   * them, and in each the maker of a page of their own, of an image in the DM's budget and one in their own, and of a
+   * change of history, and the maker and trasher of a DM page.
    */
   async function playerOfEach(count: number): Promise<{ player: Who & { email: string }; campaigns: { id: string; secret: string }[] }> {
     const email = `cap-${randomUUID().slice(0, 8)}@example.com`;
@@ -461,7 +461,10 @@ describe("an account's deletion, one campaign at a time", () => {
     return { player, campaigns: campaigns.sort((a, b) => a.id.localeCompare(b.id)) };
   }
 
-  /** Makes `account` the maker of a page of its own, an image and a change of history, and the maker and trasher of the campaign's DM pages. */
+  /**
+   * Makes `account` the maker of a page of its own, an image in the DM's budget, an image in its own and a change of
+   * history, and the maker and trasher of the campaign's DM pages.
+   */
   async function names(campaign: string, account: string): Promise<void> {
     await owner.query(
       `insert into pages (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body)
@@ -475,6 +478,7 @@ describe("an account's deletion, one campaign at a time", () => {
       [campaign, account],
     );
     await insertImage(owner, { campaign, createdBy: account });
+    await insertImage(owner, { campaign, owner: account });
   }
 
   /** The rows that still name `account` in any campaign, by kind. */
@@ -482,7 +486,9 @@ describe("an account's deletion, one campaign at a time", () => {
                          (select count(*) from page_secrets where $1 = any(readers))::int as lists,
                          (select count(*) from pages where owner_id = $1 or created_by = $1 or trashed_by = $1)::int as pages,
                          (select count(*) from reveals where by_id = $1)::int as changes,
-                         (select count(*) from assets where created_by = $1)::int as images`;
+                         (select count(*) from assets where created_by = $1)::int as images,
+                         (select count(*) from assets where owner_id = $1)::int as "ownImages",
+                         (select coalesce(sum(bytes), 0) from image_bytes where owner_id = $1)::int as "ownBytes"`;
 
   function deleteOwn(who: { cookie: string }): Promise<LightMyRequestResponse> {
     return app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${who.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
@@ -506,21 +512,28 @@ describe("an account's deletion, one campaign at a time", () => {
     // A campaign the account left, whose pages, history and images still name it.
     const left = await campaignWith(await member(), 1);
     await names(left, player.id);
-    assert.deepEqual((await owner.query(NAMING, [player.id])).rows, [{ members: 2, lists: 2, pages: 6, changes: 3, images: 3 }]);
+    const before = (await owner.query<Record<string, number>>(NAMING, [player.id])).rows[0]!;
+    assert.ok(before.ownBytes! > 0, "the images of its own budget count there");
+    assert.deepEqual(before, { members: 2, lists: 2, pages: 6, changes: 3, images: 6, ownImages: 3, ownBytes: before.ownBytes });
+    // The images of its own budget, whose files each campaign's part queues once their rows go (CSL-OPUS-9).
+    const own = (await owner.query<{ id: string }>("select id from assets where owner_id = $1", [player.id])).rows.map((r) => r.id);
+    const queued = `(select count(*) from image_files_gone where id in (${own.map((id) => `'${id}'`).join(", ")}))::int as queued`;
     await owner.query("create table deletion_seen (account uuid, naming jsonb)");
     try {
       const res = await withWatch(
         "deletion_seen_now",
         `create function deletion_seen_now() returns trigger language plpgsql security definer set search_path = public as $$
          begin
-           insert into deletion_seen select old.id, to_jsonb(n) from (${NAMING.replaceAll("$1", "old.id")}) n;
+           insert into deletion_seen select old.id, to_jsonb(n) from (${NAMING.replaceAll("$1", "old.id").replace(" as \"ownBytes\"", ` as "ownBytes", ${queued}`)}) n;
            return old;
          end $$;
          create trigger deletion_seen_now before delete on users for each row execute function deletion_seen_now();`,
         () => deleteOwn(player),
       );
       assert.equal(res.statusCode, 204, res.body);
-      assert.deepEqual((await owner.query("select account, naming from deletion_seen")).rows, [{ account: player.id, naming: { members: 0, lists: 0, pages: 0, changes: 0, images: 0 } }]);
+      assert.deepEqual((await owner.query("select account, naming from deletion_seen")).rows, [
+        { account: player.id, naming: { members: 0, lists: 0, pages: 0, changes: 0, images: 0, ownImages: 0, ownBytes: 0, queued: 3 } },
+      ]);
     } finally {
       await owner.query("drop table deletion_seen");
     }
@@ -548,7 +561,7 @@ describe("an account's deletion, one campaign at a time", () => {
     for (const c of campaigns) assert.equal(await named(c.secret, player.id), true, c.id);
   });
 
-  test("hoard_forget_account() refuses an account with a session or a membership in the scope's campaign, and a missing scope, so no signed-in member takes their name off history", async () => {
+  test("hoard_forget_account() refuses an account with a session or a membership in the scope's campaign, and a missing scope, so a signed-in member's request takes no name off history, while a former member with no session looks to it as a deletion does", async () => {
     const { player, campaigns } = await playerOfEach(1);
     const campaign = campaigns[0]!.id;
     const forget = (scope: { account: string; campaign?: string }, first?: string) =>
@@ -565,7 +578,7 @@ describe("an account's deletion, one campaign at a time", () => {
     await names(left, player.id);
     assert.equal(await forget({ account: player.id, campaign: left }), "42501", "a former member with a session");
     assert.equal(await forget({ account: player.id }, "delete from auth_sessions where user_id = $1"), "42501", "no campaign in scope");
-    assert.equal(await forget({ account: player.id, campaign: left }, "delete from auth_sessions where user_id = $1"), "done", "as the deletion leaves it");
+    assert.equal(await forget({ account: player.id, campaign: left }, "delete from auth_sessions where user_id = $1"), "done", "a former member with no session, as the deletion leaves it");
     assert.equal((await owner.query(NAMING, [player.id])).rows[0]!.changes, 1, "every transaction above rolled back but the last, which cleared its campaign alone");
   });
 

@@ -2195,14 +2195,18 @@ create or replace function hoard_named_campaigns(account uuid) returns setof uui
         order by 1 $$;
 
 -- An account's deletion, one campaign at a time (deleteAccount(), CSL-SOL-05): what the account's own delete would
--- do in the scope's campaign, done there first, for the scope's account. Its only-me pages go, and it stops being
--- named as a page's maker or trasher, a change's author or an image's maker, in the order the account's cascade
--- takes them. The pool gives each query 30 seconds, and a campaign's history alone can name the account 131,072
--- times, so each campaign is a query of its own and the account's delete is left with what is its own. It acts only
--- for an account with no session and no membership in the campaign, which only its deletion leaves, after
--- endSessions() and the membership's delete in the same transaction, so no signed-in member can take their name off
--- history. It runs as the owner, since the app's role may not update history or an image, and refuses a preview and
--- a missing scope. The deletion holds the campaign's lock already.
+-- do in the scope's campaign, done there first, for the scope's account. Its only-me pages go, then the images of
+-- its own budget, whose bytes leave the budget's total and whose files are queued as the cascade would do it
+-- (CSL-OPUS-9), and it stops being named as a page's maker or trasher, a change's author or an image's maker, in
+-- the order the account's cascade takes them. The pool gives each query 30 seconds, and a campaign's history alone
+-- can name the account 131,072 times, so each campaign is a query of its own and the account's delete is left with
+-- what is its own. It acts only for an account with no session and no membership in the campaign, as its deletion
+-- leaves it after endSessions() and the membership's delete in the same transaction, so a signed-in member's request
+-- cannot take their name off history. A former member signed out everywhere looks the same, so the guard does not
+-- prove a deletion: deleteAccount() is its only caller, which a source test holds
+-- (server/accounts/deleteAccount.test.ts), and the app's role may delete the account itself anyway, which does this
+-- and more (CSL-OPUS-8). It runs as the owner, since the app's role may not update history or an image, and refuses
+-- a preview and a missing scope. The deletion holds the campaign's lock already.
 create or replace function hoard_forget_account() returns void language plpgsql volatile security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -2215,6 +2219,7 @@ begin
     raise exception 'hoard_forget_account() runs only in the account''s deletion' using errcode = 'insufficient_privilege';
   end if;
   delete from public.pages where campaign_id = c and owner_id = a;
+  delete from public.assets where campaign_id = c and owner_id = a;
   update public.pages set created_by = null where campaign_id = c and created_by = a;
   update public.pages set trashed_by = null where campaign_id = c and trashed_by = a;
   update public.reveals set by_id = null where campaign_id = c and by_id = a;
