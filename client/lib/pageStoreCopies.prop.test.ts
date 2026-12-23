@@ -78,6 +78,9 @@ type Pending = { kind: "read" | "write" | "body"; body?: PropertiesInput; req?: 
 /** How a request is answered: stored and heard, no answer, an answer lost after the server stored it, or a server error. */
 type How = "ok" | "network" | "lost" | "server";
 
+/** What a copy's title was typed over in these tests: the title the model's page starts with. */
+const OVER_CORIN = { title: ["Corin"] };
+
 class Model {
   title = "Corin";
   cls = "F1";
@@ -240,6 +243,18 @@ class Model {
 
   /** The fields of the last write that met no answer while the copy was kept. */
   lostWhileKept: string[] = [];
+  /** How many times another DM renamed the page, and the names they gave it that this screen has read. */
+  renames = 0;
+  readonly read = new Set<string>();
+  /** How many of a copy's titles met `409 title_changed`. */
+  titlesChanged = 0;
+
+  /** Another DM gives the page a name nobody here typed. A title of this screen's stored by then is no longer the last. */
+  rename(): void {
+    if (this.submitted.title?.value === this.title) delete this.submitted.title;
+    this.title = `Theirs ${++this.renames}`;
+  }
+
   /** How many names writes met `409 names_changed`. */
   namesChanged = 0;
   /** The names' refusal words before the last answer, which an earlier refusal may have left. */
@@ -260,6 +275,18 @@ class Model {
       p.reject(new ApiError(400, "invalid_body", null, { field: "fields.standing" }));
       await flush();
       return;
+    }
+    // A copy's title goes only with the titles it knows of, and never over another (D-261223-47).
+    const known = p.body?.base?.title;
+    if (p.kind === "write" && p.body?.title !== undefined && how !== "network" && how !== "server" && this.online) {
+      assert.equal(known !== undefined, p.fromCopy === true, "a copy's title alone goes with the titles it knows of");
+      if (known !== undefined && this.title !== p.body.title && !known.includes(this.title)) {
+        this.titlesChanged++;
+        assert.ok(this.renames > 0, "this device's own title was taken for another writer's");
+        p.reject(new ApiError(409, "title_changed", null));
+        await flush();
+        return;
+      }
     }
     // The lists a device keeps of its own sends never go to the server (M4-NAMES-BASE).
     assert.equal((p.body as CopyProps | undefined)?.otherNamesSent, undefined, "a copy's sent lists went to the server");
@@ -292,7 +319,10 @@ class Model {
     } else if (how === "server") {
       p.reject(new ApiError(500, undefined, null));
     }
-    else if (p.kind === "read") p.resolve(this.page());
+    else if (p.kind === "read") {
+      this.read.add(this.title);
+      p.resolve(this.page());
+    }
     else if (p.kind === "body" && p.req) {
       if (p.req.baseRev !== this.rev && !(p.req.saveId === this.lastSave && this.rev === p.req.baseRev + 1)) p.reject(new ApiError(409, "page_changed", null, { bodyRev: this.rev, secrets: [] }));
       else {
@@ -304,6 +334,7 @@ class Model {
       }
     } else {
       this.#write(p);
+      this.read.add(this.title);
       const page = this.page();
       p.resolve({ properties: { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: "" }, links: {} });
     }
@@ -325,7 +356,7 @@ class Model {
   }
 
   /** A copy taken up again sends its properties: they count as the newest written, until the person writes over them. */
-  replay(title: string | null, cls: string | null, gone: boolean, names: readonly string[] | null = null): void {
+  replay(title: string | null, cls: string | null, gone: boolean, names: readonly string[] | null = null, based = true): void {
     const s = this.store.snapshot();
     // A copy is taken up with the page's lock, so the store keeps it as its properties go again.
     if (s.view !== "ready" || s.ended || s.closing || !this.keeps) return;
@@ -333,7 +364,11 @@ class Model {
     // submissions interleave after it.
     if (s.names !== null || [...s.held, ...s.sent, ...s.queue].some((op) => op.kind === "set" || op.kind === "names" || op.kind === "props")) return;
     const props: CopyProps = {};
-    if (title !== null) props.title = title;
+    if (title !== null) {
+      props.title = title;
+      // Typed over the title this screen last read, unless the copy is from before copies kept it.
+      if (based) props.base = { title: [s.server?.title ?? ""] };
+    }
     const fields: Record<string, string> = {};
     if (cls !== null) fields.class = cls;
     if (gone) fields.standing = "Ruined";
@@ -343,6 +378,8 @@ class Model {
     // A key the person wrote since the store began is newer than the copy's value, which never goes (M3D-R4-OPUS-2).
     const written = this.store.supersededSince().keys;
     if (written.includes("title")) title = null;
+    // A copy from before copies kept a title's base is done once the page as read holds its title.
+    if (!based && title === s.server?.title) title = null;
     if (written.includes("class")) cls = null;
     // A value an earlier copy still holds unstored would go again with this one at a real opening; this model's copy
     // starts from the values the event names, so the earlier ones are no longer this model's to check.
@@ -389,6 +426,12 @@ class Model {
         assert.equal(kept, last.value, `${key}'s last submission is not in the copy`);
       }
     }
+    // What the copy keeps of its title's base: never a name another DM gave that this screen has not read, and, while
+    // none did, always the title the server holds, though its answer was lost (D-261223-47).
+    if (unsent?.title !== undefined && unsent.base?.title !== undefined) {
+      for (const title of unsent.base.title) if (title.startsWith("Theirs")) assert.ok(this.read.has(title), `the copy knows of ${title}, which no answer here said`);
+      if (this.renames === 0) assert.ok(this.title === unsent.title || unsent.base.title.includes(this.title), "the copy does not know this device's own title");
+    }
     if (this.lostWhileKept.includes("names") && s.namesError !== null && this.namesErrorBefore === null) throw new Error("an Other name was refused for a lost connection while the copy was kept");
     // While they wait, the names show the copy's list.
     if (namesLocked(s)) assert.deepEqual(namesOf(s), s.namesWait?.list);
@@ -404,7 +447,8 @@ class Model {
 type Ev =
   | { e: "submit"; key: "title" | "class"; v: number }
   | { e: "addName" | "removeName"; v: number }
-  | { e: "replay"; t: number | null; c: number | null; gone: boolean; n: string[] | null }
+  | { e: "replay"; t: number | null; c: number | null; gone: boolean; n: string[] | null; based: boolean }
+  | { e: "rename" }
   | { e: "replace" }
   | { e: "answer"; how: How }
   | { e: "online"; on: boolean }
@@ -415,7 +459,8 @@ type Ev =
 const EV: fc.Arbitrary<Ev> = fc.oneof(
   { weight: 5, arbitrary: fc.record({ e: fc.constant("submit" as const), key: fc.constantFrom<"title" | "class">("title", "class"), v: fc.nat({ max: 2 }) }) },
   { weight: 3, arbitrary: fc.record({ e: fc.constantFrom<"addName" | "removeName">("addName", "removeName"), v: fc.nat({ max: 1 }) }) },
-  { weight: 2, arbitrary: fc.record({ e: fc.constant("replay" as const), t: fc.option(fc.nat({ max: 2 })), c: fc.option(fc.nat({ max: 2 })), gone: fc.boolean(), n: fc.option(fc.subarray(NAMES)) }) },
+  { weight: 2, arbitrary: fc.record({ e: fc.constant("replay" as const), t: fc.option(fc.nat({ max: 2 })), c: fc.option(fc.nat({ max: 2 })), gone: fc.boolean(), n: fc.option(fc.subarray(NAMES)), based: fc.boolean() }) },
+  { weight: 1, arbitrary: fc.constant<Ev>({ e: "rename" }) },
   { weight: 1, arbitrary: fc.constant<Ev>({ e: "replace" }) },
   { weight: 8, arbitrary: fc.record({ e: fc.constant("answer" as const), how: fc.constantFrom<How>("ok", "ok", "network", "lost", "server") }) },
   { weight: 2, arbitrary: fc.record({ e: fc.constant("online" as const), on: fc.boolean() }) },
@@ -440,7 +485,10 @@ async function run(events: readonly Ev[]): Promise<void> {
         m.addName(NAMES[ev.v % NAMES.length]!);
         break;
       case "replay":
-        m.replay(ev.t === null ? null : TITLES[ev.t % TITLES.length]!, ev.c === null ? null : CLASSES[ev.c % CLASSES.length]!, ev.gone, ev.n);
+        m.replay(ev.t === null ? null : TITLES[ev.t % TITLES.length]!, ev.c === null ? null : CLASSES[ev.c % CLASSES.length]!, ev.gone, ev.n, ev.based);
+        break;
+      case "rename":
+        m.rename();
         break;
       case "replace":
         m.replace();
@@ -485,7 +533,9 @@ async function run(events: readonly Ev[]): Promise<void> {
     if (last?.replay === true) {
       // Sent again, stored or kept: a refusal or a copy let go leaves the value in the copy for its next opening.
       const kept = (props: CopyProps | null) => (key === "title" ? props?.title : props?.fields?.class) === last.value;
-      assert.ok(stored === last.value || kept(m.copy?.props ?? null) || kept(m.follower?.replay.input() ?? null) || m.handedOver.has(key), `sent again, stored or kept: ${key} ${last.value} is neither stored nor in the copy`);
+      // A title is kept apart instead once another DM renamed the page, or when its copy could not say what it went over.
+      const aside = key === "title" && (m.copy?.kept.some((k) => k.key === "title" && k.value === last.value) ?? false);
+      assert.ok(stored === last.value || aside || kept(m.copy?.props ?? null) || kept(m.follower?.replay.input() ?? null) || m.handedOver.has(key), `sent again, stored or kept: ${key} ${last.value} is neither stored nor in the copy`);
       continue;
     }
     // A submission refused by a server error says so and waits for the person, as before copies, and one let go
@@ -520,7 +570,7 @@ test("a title changed offline is held, not refused, kept in the copy, and stored
   const s = m.store.snapshot();
   assert.equal(s.drafts.title?.state, "submitted");
   assert.equal(s.held.length, 1);
-  assert.deepEqual(unsentProperties(s), { title: "Birch" });
+  assert.deepEqual(unsentProperties(s), { title: "Birch", base: { title: ["Corin", "Birch"] } });
   m.store.resend();
   await flush();
   await m.answer("ok");
@@ -637,13 +687,13 @@ test("a title answered after its page closed leaves the copy when it was stored,
     m.submit("title", "Birch");
     m.store.close();
     await flush();
-    assert.deepEqual(copy.props, { title: "Birch" }, "kept while its write is out");
+    assert.deepEqual(copy.props, { title: "Birch", base: { title: ["Corin", "Birch"] } }, "kept while its write is out");
     if (how === "refused") m.pending.shift()!.reject(new ApiError(409, "page_in_trash", null));
     else await m.answer(how === "stored" ? "ok" : "network");
     await flush();
     assert.equal(m.store.snapshot().ended, true);
     assert.equal(m.title, how === "stored" ? "Birch" : "Corin");
-    assert.deepEqual(copy.props, how === "stored" ? null : { title: "Birch" }, how);
+    assert.deepEqual(copy.props, how === "stored" ? null : { title: "Birch", base: { title: ["Corin", "Birch"] } }, how);
     assert.equal(copy.drafts, null);
   }
 });
@@ -670,11 +720,11 @@ test("Other names answered after their page closed leave the copy when they were
 test("a copy's properties sent again that meet no answer are held for the connection, stay in the copy, and go once it is back (M3D-ASTRA-04)", async () => {
   const m = await opened();
   const copy = new FakeCopy();
-  followProps(m.store, copy.hooks(), { props: { title: "Birch" }, drafts: null });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   await m.answer("network");
   assert.equal(m.store.snapshot().held.length, 1, "held, not refused");
-  assert.deepEqual(copy.props, { title: "Birch" }, "the copy keeps them");
+  assert.deepEqual(copy.props, { title: "Birch", base: OVER_CORIN }, "the copy keeps them");
   m.store.resend();
   await flush();
   await m.answer("ok");
@@ -689,7 +739,7 @@ test("a copy's properties sent again with Other names another device changed sin
   m.names = ["Vell"];
   const copy = new FakeCopy();
   let settled = false;
-  const { replay } = followProps(m.store, copy.hooks(), { props: { title: "Birch", otherNames: ["Mira"], otherNamesBase: [] }, drafts: null });
+  const { replay } = followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, otherNames: ["Mira"], otherNamesBase: [] }, drafts: null });
   replay.listen(() => (settled = replay.input() === null));
   await flush();
   await m.answer("ok");
@@ -734,10 +784,10 @@ test("a copy's Other names the server holds already go nowhere, and its title go
   m.keep(true);
   await m.answer("ok");
   const copy = new FakeCopy();
-  followProps(m.store, copy.hooks(), { props: { title: "Birch", otherNames: ["Old"], otherNamesBase: [] }, drafts: null });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, otherNames: ["Old"], otherNamesBase: [] }, drafts: null });
   await m.answer("ok");
   for (let i = 0; i < 3; i++) await flush();
-  assert.deepEqual(m.writes.at(-1), { title: "Birch" });
+  assert.deepEqual(m.writes.at(-1), { title: "Birch", base: OVER_CORIN });
   assert.equal(m.title, "Birch");
   assert.equal(copy.props, null);
 });
@@ -772,7 +822,7 @@ test("OPUS-1: a copy's Other names given up at a second names_changed are kept a
   const m = await opened();
   m.names = ["Vell"];
   const copy = new FakeCopy();
-  followProps(m.store, copy.hooks(), { props: { title: "Birch", otherNames: ["Mira"], otherNamesBase: [] }, drafts: null });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, otherNames: ["Mira"], otherNamesBase: [] }, drafts: null });
   await flush();
   await m.answer("ok");
   for (let i = 0; i < 3; i++) await flush();
@@ -817,12 +867,12 @@ for (const [name, error] of [["read_only", new ApiError(403, "read_only", null)]
   test(`a copy's properties sent again and refused with ${name} stay in the copy for the page's next opening (M3D-ASTRA-04)`, async () => {
     const m = await opened();
     const copy = new FakeCopy();
-    followProps(m.store, copy.hooks(), { props: { title: "Birch", fields: { class: "F2" } }, drafts: null });
+    followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, fields: { class: "F2" } }, drafts: null });
     await flush();
     m.pending.shift()?.reject(error);
     await flush();
     await flush();
-    assert.deepEqual(copy.props, { title: "Birch", fields: { class: "F2" } });
+    assert.deepEqual(copy.props, { title: "Birch", base: OVER_CORIN, fields: { class: "F2" } });
     assert.equal(m.store.snapshot().held.length, 0);
     // Closed and opened again: the copy's properties go again, and this time they are stored.
     m.store.close();
@@ -847,7 +897,7 @@ for (const [name, error] of [
   test(`a copy's properties sent again and refused for now with ${name} are held on the store's clock, as on no answer, and go again (M3D-R4-OPUS-4)`, async () => {
     const m = await opened();
     const copy = new FakeCopy();
-    followProps(m.store, copy.hooks(), { props: { title: "Birch", otherNames: ["Old"] }, drafts: null });
+    followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, otherNames: ["Old"] }, drafts: null });
     await flush();
     m.pending.shift()?.reject(error);
     for (let i = 0; i < 3; i++) await flush();
@@ -856,7 +906,7 @@ for (const [name, error] of [
     assert.deepEqual(namesOf(s), ["Old"], "the copy's names still show");
     // On the list the screen read, as the copy kept no base of its own, and recorded as sent, since a write that met
     // no answer may be stored (M4-NAMES-BASE).
-    assert.deepEqual(copy.props, { title: "Birch", otherNames: ["Old"], otherNamesBase: [], otherNamesSent: [["Old"]] });
+    assert.deepEqual(copy.props, { title: "Birch", base: OVER_CORIN, otherNames: ["Old"], otherNamesBase: [], otherNamesSent: [["Old"]] });
     assert.equal(m.timers.length > 0, true, "the store's clock tries again");
     m.timers.shift()?.run();
     await flush();
@@ -874,7 +924,7 @@ for (const how of ["signed out", "taken over"] as const) {
     m.submit("class", "F2");
     await flush();
     const copy = new FakeCopy();
-    followProps(m.store, copy.hooks(), { props: { title: "Birch" }, drafts: null });
+    followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
     await flush();
     if (how === "signed out") m.keep(false);
     else m.copyCurrent = false;
@@ -943,19 +993,19 @@ test("a write held for the connection tries again on autosave's steps while the 
   assert.equal(m.timers.at(-1)?.ms, 2_000);
 });
 
-test("a copy's drafts show in their fields at once and go once its properties are settled: one that parses is submitted, one that does not stays a draft, and one the type lacks is kept apart (M3D-ASTRA-06)", async () => {
+test("a copy's drafts show in their fields at once and go once its properties are settled, the title with those: one that parses is submitted, one that does not stays a draft, and one the type lacks is kept apart (M3D-ASTRA-06)", async () => {
   const m = await opened();
   const copy = new FakeCopy();
   // Class and level takes at most 200 characters, and a Character has no Standing.
   const long = "x".repeat(201);
-  followProps(m.store, copy.hooks(), { props: { fields: { class: "F2" } }, drafts: { fields: { title: "Birch", class: long, standing: "Ruined" }, name: "Ash" } });
+  followProps(m.store, copy.hooks(), { props: { fields: { class: "F2" } }, drafts: { fields: { title: "Birch", class: long, standing: "Ruined" }, name: "Ash", base: OVER_CORIN } });
   const shown = m.store.snapshot();
-  assert.equal(shown.drafts.title?.value, "Birch");
+  assert.equal(shown.drafts.class?.value, long);
   assert.equal(shown.nameDraft?.value, "Ash");
   assert.deepEqual(copy.kept, [{ key: "standing", label: "Standing", value: "Ruined" }]);
   await flush();
-  // Nothing typed goes before the copy's own properties are stored.
-  assert.deepEqual(m.pending.map((p) => p.body), [{ fields: { class: "F2" } }]);
+  // Nothing typed goes before the copy's own properties are stored, but the title, checked and sent with them.
+  assert.deepEqual(m.pending.map((p) => p.body), [{ title: "Birch", base: OVER_CORIN, fields: { class: "F2" } }]);
   await m.answer("ok");
   for (let i = 0; i < 3; i++) await flush();
   assert.equal(m.cls, "F2");
@@ -988,7 +1038,7 @@ test("a copy's properties queued as the tab lets the copy go never go under the 
   m.submit("class", "F2");
   await flush();
   const copy = new FakeCopy();
-  followProps(m.store, copy.hooks(), { props: { title: "Birch" }, drafts: null });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   // Another tab takes the page, and this one takes it back, with a copy of its own, before the request ahead answers.
   m.keep(false);
@@ -1005,7 +1055,7 @@ test("a copy's properties queued as the tab lets the copy go never go under the 
 test("a copy made for another body on the same hold keeps the properties sent again and not yet stored, until a 200 takes them out (M3D-ASTRA-03, M3D-ASTRA-04)", async () => {
   const m = await opened();
   const first = new FakeCopy();
-  const follower = followProps(m.store, first.hooks(), { props: { title: "Birch" }, drafts: null });
+  const follower = followProps(m.store, first.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   m.pending.shift()?.reject(new ApiError(500, undefined, null));
   for (let i = 0; i < 3; i++) await flush();
@@ -1015,12 +1065,12 @@ test("a copy made for another body on the same hold keeps the properties sent ag
   next.props = first.props;
   followProps(m.store, next.hooks(), { props: null, drafts: null }, follower.replay);
   await flush();
-  assert.deepEqual(next.props, { title: "Birch" }, "a refusal's input stays");
+  assert.deepEqual(next.props, { title: "Birch", base: OVER_CORIN }, "a refusal's input stays");
   assert.equal(m.pending.length, 0, "nothing is sent again");
   // Held for the connection instead, then stored after the body changed: the new copy lets it go.
   const m2 = await opened();
   const before = new FakeCopy();
-  const held = followProps(m2.store, before.hooks(), { props: { title: "Birch" }, drafts: null });
+  const held = followProps(m2.store, before.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   await m2.answer("network");
   held.stop();
@@ -1044,7 +1094,7 @@ for (const [name, fail] of [
   test(`a copy's title sent again that meets ${name}, then a newer title, never lands over it, now or at the next opening (M3D-ASTRA-10)`, async () => {
     const m = await opened();
     const copy = new FakeCopy();
-    followProps(m.store, copy.hooks(), { props: { title: "Birch" }, drafts: null });
+    followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
     await flush();
     if (fail === "network") await m.answer("network");
     else m.pending.shift()?.reject(fail);
@@ -1083,7 +1133,7 @@ test("a copy's properties sent again never go once a sign-out in this tab ends t
     copy.end();
     m.store.keepCopies(null);
   });
-  followProps(m.store, copy, { props: { title: "Birch" }, drafts: null });
+  followProps(m.store, copy, { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   // The replay's check is queued for hoard.storage; the sign-out comes before it is granted.
   await epochs.retire();
   for (let i = 0; i < 6; i++) await flush();
@@ -1120,7 +1170,7 @@ test("a field the type lost, refused after the editor loaded another body on the
 test("a copy's properties refused by a refusal no edit fixes are kept apart with its words at the opening, not held unseen (M3D-R2-OPUS-2)", async () => {
   const m = await opened();
   const copy = new FakeCopy();
-  followProps(m.store, copy.hooks(), { props: { title: "Birch", fields: { class: "F2" } }, drafts: null });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, fields: { class: "F2" } }, drafts: null });
   await flush();
   m.pending.shift()?.reject(new ApiError(409, "page_space", null, { cap: "dm", max: 268435456 }));
   for (let i = 0; i < 4; i++) await flush();
@@ -1153,7 +1203,7 @@ test("a pages field a refusal keeps apart for its page says so in the field's ow
   const m = await opened();
   const copy = new FakeCopy();
   const link = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
-  followProps(m.store, copy.hooks(), { props: { title: "Birch", fields: { factions: [{ link }] } }, drafts: null, titles: { factions: "Tide Wardens" } });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN, fields: { factions: [{ link }] } }, drafts: null, titles: { factions: "Tide Wardens" } });
   await flush();
   m.pending.shift()?.reject(new ApiError(400, "link_refused", null, { field: "fields.factions" }));
   for (let i = 0; i < 4; i++) await flush();
@@ -1171,11 +1221,11 @@ test("a copy's properties refused for a reason that may pass, or that the page s
   for (const error of [new ApiError(500, undefined, null), new ApiError(403, "read_only", null)]) {
     const m = await opened();
     const copy = new FakeCopy();
-    followProps(m.store, copy.hooks(), { props: { title: "Birch" }, drafts: null });
+    followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
     await flush();
     m.pending.shift()?.reject(error);
     for (let i = 0; i < 4; i++) await flush();
-    assert.deepEqual(copy.props, { title: "Birch" });
+    assert.deepEqual(copy.props, { title: "Birch", base: OVER_CORIN });
     assert.deepEqual(copy.kept, []);
   }
 });
@@ -1235,7 +1285,7 @@ test("a copy's properties sent again whose copy the store let go while its check
   const m = await opened();
   const slow = slowHooks();
   m.store.keepCopies(slow.hooks);
-  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Birch" }, drafts: null });
+  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   assert.equal(slow.checks.length, 1, "the check waits");
   m.store.keepCopies(null);
@@ -1246,7 +1296,7 @@ test("a copy's properties sent again whose copy the store let go while its check
 
 test("a copy's properties sent again carry a signal that letting the copy go aborts while the request is out (M3D-ASTRA-13)", async () => {
   const m = await opened();
-  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Birch" }, drafts: null });
+  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   assert.equal(m.writes.length, 1);
   const signal = m.signals.at(-1);
@@ -1259,7 +1309,7 @@ test("a copy's properties sent again whose copy another on the same hold replace
   const m = await opened();
   const first = slowHooks();
   m.store.keepCopies(first.hooks);
-  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Birch" }, drafts: null });
+  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   const next = slowHooks();
   m.store.keepCopies(next.hooks);
@@ -2062,7 +2112,7 @@ test("a title submitted while the editor loads, before a copy is taken up, is ne
   const m = await opened();
   m.submit("title", "Birch");
   await m.answer("ok");
-  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Corin Ash", fields: { class: "F2" } }, drafts: null });
+  followProps(m.store, new FakeCopy().hooks(), { props: { title: "Corin Ash", base: OVER_CORIN, fields: { class: "F2" } }, drafts: null });
   for (let i = 0; i < 3 && (await flush(), m.pending.length > 0); i++) await m.answer("ok");
   assert.equal(m.title, "Birch");
   assert.equal(m.cls, "F2");
@@ -2089,11 +2139,11 @@ for (const how of ["left empty", "refused as written"] as const) {
 test("a title typed while a copy's title sent again waits, submitted as the screen closes, takes the older one out of the copy (M3D-ASTRA-10)", async () => {
   const m = await opened();
   const copy = new FakeCopy();
-  const { replay } = followProps(m.store, copy.hooks(), { props: { title: "Birch" }, drafts: null });
+  const { replay } = followProps(m.store, copy.hooks(), { props: { title: "Birch", base: OVER_CORIN }, drafts: null });
   await flush();
   m.pending.shift()?.reject(new ApiError(500, undefined, null));
   for (let i = 0; i < 3; i++) await flush();
-  assert.deepEqual(replay.input(), { title: "Birch" });
+  assert.deepEqual(replay.input(), { title: "Birch", base: OVER_CORIN });
   m.store.dispatch({ type: "type", key: "title", value: "Corin Ash" });
   m.store.close();
   await flush();
@@ -2188,7 +2238,7 @@ test("a copy's properties refused by a refusal no edit fixes keep a field cleare
   m.keep(true);
   await m.answer("ok");
   const copy = new FakeCopy();
-  followProps(m.store, copy.hooks(), { props: { title: "Birch of the Long Road", otherNames: ["Birch", "Elm"], fields: { class: null } }, drafts: null });
+  followProps(m.store, copy.hooks(), { props: { title: "Birch of the Long Road", base: OVER_CORIN, otherNames: ["Birch", "Elm"], fields: { class: null } }, drafts: null });
   await flush();
   m.pending.shift()?.reject(new ApiError(409, "page_space", null, { cap: "dm", max: 268435456 }));
   for (let i = 0; i < 4; i++) await flush();
@@ -2318,8 +2368,8 @@ test("a copy's title draft taken up goes with what its own screen showed, never 
   for (const saw of [true, false]) {
     const m = await opened();
     const copy = new FakeCopy();
-    followProps(m.store, copy.hooks(), { props: null, drafts: { fields: { title: "Birch" }, ...(saw ? { sawAlias: true } : {}) } });
+    followProps(m.store, copy.hooks(), { props: null, drafts: { fields: { title: "Birch" }, base: OVER_CORIN, ...(saw ? { sawAlias: true } : {}) } });
     for (let i = 0; i < 3; i++) await flush();
-    assert.deepEqual(m.writes.at(-1), { title: "Birch", ...(saw ? { sawAlias: true } : {}) });
+    assert.deepEqual(m.writes.at(-1), { title: "Birch", base: OVER_CORIN, ...(saw ? { sawAlias: true } : {}) });
   }
 });

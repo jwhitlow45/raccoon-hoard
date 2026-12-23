@@ -5,11 +5,11 @@ import type { Page } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, withTitle, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
-import { keptLabel, keptNames, stuckBy, withKept } from "./pageCopy.ts";
+import { keptLabel, keptNames, keptTitle, stuckBy, titleRefusal, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
@@ -406,6 +406,20 @@ export class CopySender {
       if (stored.props === null) return { next: null, edits: current };
       let input = withNamesBase(stored.props, page);
       const written = { edits: current };
+      // The copy without its title, kept apart for the person with `why`, unless that is null.
+      const untitled =
+        (why: string | null) =>
+        (props: CopyProps | null, titles: Titles): Edits => {
+          const bounded = why !== null && props?.title !== undefined ? withKept(current.kept, current.lines, [keptTitle(props.title, why)]) : { kept: current.kept, lines: current.lines };
+          return (written.edits = withTitles({ ...current, props: props === null ? null : withoutTitle(props), ...bounded }, titles));
+        };
+      // A copy written before copies kept what their title was typed over cannot be checked by the server, so its title
+      // goes nowhere: it is the page's already, or waits for the person (D-261223-47).
+      if (input.title !== undefined && input.base?.title === undefined) {
+        if (!(await this.#write(guard, untitled(input.title === page.title ? null : PAGE_WORDS.titleChanged)))) return { next: "next", edits: written.edits };
+        current = written.edits;
+        continue;
+      }
       if (input.otherNames !== undefined) {
         // What goes is taken under the same lock as the write that records the names sent, from the properties stored
         // then: a page screen that wrote a newer title or field while this write waited took it out of the copy, and
@@ -441,6 +455,13 @@ export class CopySender {
         }
         if (err.code === "session_changed") return { next: "stop", edits: current };
         if (saveFailure(err).kind === "temporary") return { next: this.#stopFor(err), edits: current };
+        // Only the title waits for the person: the rest of the copy goes on (D-261223-47).
+        const why = input.title === undefined ? null : titleRefusal(err);
+        if (why !== null) {
+          if (!(await this.#write(guard, untitled(why)))) return { next: "next", edits: written.edits };
+          current = written.edits;
+          continue;
+        }
         const now = err.code === "names_changed" ? changedNames(err.detail) : null;
         // The stored list is one this device sent before, which no other writer changed since: it is the base.
         if (now !== null && list !== undefined && (input.otherNamesSent ?? []).some((l) => sameValue(l, now))) {
@@ -543,6 +564,12 @@ export function namesOnto(props: CopyProps, sentBase: readonly string[], now: re
   return { props: namesOn({ ...props, otherNames: merged.slice(0, NAMES_MAX) }, now), over: merged.slice(NAMES_MAX) };
 }
 
+/** `props` without the title and what goes with it, or null once nothing is left. */
+function withoutTitle(props: CopyProps): CopyProps | null {
+  const { title: _title, sawAlias: _saw, base: _base, ...left } = props;
+  return Object.keys(left).length === 0 ? null : left;
+}
+
 /** `props` without the field `key`, or null once nothing is left. */
 function withoutField(props: CopyProps, key: string): CopyProps | null {
   const left: CopyProps = { ...props };
@@ -558,7 +585,12 @@ function withoutField(props: CopyProps, key: string): CopyProps | null {
 /** What `props` holds that `sent` did not carry as it is now, or null once nothing is left. */
 export function unsent(props: CopyProps, sent: CopyProps): CopyProps | null {
   const left: CopyProps = {};
-  if (props.title !== undefined && props.title !== sent.title) left.title = props.title;
+  // A title goes with what its screen showed and the titles it goes over, which the one sent joined.
+  if (props.title !== undefined && props.title !== sent.title) {
+    left.title = props.title;
+    if (props.sawAlias !== undefined) left.sawAlias = props.sawAlias;
+    if (props.base?.title !== undefined) left.base = { title: sent.title === undefined ? props.base.title : withTitle(props.base.title, sent.title) };
+  }
   // A list goes with the base it was built on, and the lists sent before it that may be stored.
   if (props.otherNames !== undefined && !sameValue(props.otherNames, sent.otherNames)) {
     left.otherNames = props.otherNames;

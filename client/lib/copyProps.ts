@@ -1,7 +1,7 @@
 import { ApiError } from "./api.ts";
 import { editsChanging, KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
-import { keptLabel, keptNames } from "./pageCopy.ts";
+import { keptLabel, keptNames, keptTitle, titleRefusal } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { mergeProps, namesEdits, namesOnTheirWay, otherNamesOf, pageSays, parseDraft, storedLabel, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, wordsShow, type PageState, type Superseded } from "./pageState.ts";
@@ -148,7 +148,12 @@ export function pagesTitles(store: PageStore, props: CopyProps | null, before: R
  * after one typed since, as the rest sent again after a field's refusal
  * would. Each is checked as a blur checks it: one that does not parse
  * stays a draft with its problem, and one for a field the type no longer
- * has moves to the kept values (M3D-ASTRA-06).
+ * has moves to the kept values (M3D-ASTRA-06). The title's goes with the
+ * properties instead, so the page's title is checked for it too.
+ *
+ * A title goes with the titles the copy knows of (`CopyBase`). When the
+ * page was given another since, it moves to the kept values with its words
+ * and the rest goes on (D-261223-47).
  *
  * A copy made on the same hold for another body passes the `Replay` of
  * the one before as `carried`: nothing is sent again, and what is still
@@ -167,7 +172,10 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   // never go over it (M3D-R4-OPUS-2). The copy's Other names join the list the store intends, with the person's edits
   // made before over them (M3D-R4-OPUS-1).
   const names = carried === undefined ? (taken.props?.otherNames ?? null) : null;
-  const input = taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES, ...store.supersededSince().keys]);
+  const own = taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES, ...store.supersededSince().keys]);
+  // The title's text joins them after that: one typed over since is left out on its own, and the write that says it is
+  // superseded may be this very text's, sent by its pause once the copy was let go and given up since.
+  const { props: input, drafts } = carried === undefined ? withTitleDraft(store, { ...taken, props: own }) : { props: own, drafts: taken.drafts };
   const replay = carried ?? new Replay(input, names !== null);
   // On the base the copy kept with them, so a list another device changed since merges rather than goes over it (M4-NAMES-BASE).
   const base = taken.props?.otherNamesBase;
@@ -208,7 +216,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
     follow();
     return { stop, replay };
   }
-  const restored = restoreDrafts(store, copy, taken.drafts);
+  const restored = restoreDrafts(store, copy, drafts);
   // The titles a pages field showed, for one kept apart as text (B5-OPUS-16).
   const titles = taken.titles ?? null;
   const settled: Promise<ReplayResult> = replay.input() === null && !replay.names ? Promise.resolve({ stored: true }) : replayProperties(store, replay, titles);
@@ -284,6 +292,29 @@ export function namesKept(state: PageState, why: string): KeptField[] {
   return keptNames([...edits.filter((edit) => !("remove" in edit)), ...edits.filter((edit) => "remove" in edit)], why);
 }
 
+/**
+ * What a copy held, its title typed and never submitted moved among its
+ * properties, over an older title there, once it parses. One that does not
+ * stays a draft, for the person to mend in its field.
+ */
+function withTitleDraft(store: PageStore, taken: CopyReplay): Pick<CopyReplay, "props" | "drafts"> {
+  const { props, drafts } = taken;
+  const page = store.snapshot().server;
+  const typed = drafts?.fields?.[TITLE];
+  if (drafts === null || typed === undefined || page === null) return taken;
+  // One the person typed over since, or that is on its way already, is left to `restoreDrafts()`, which drops it.
+  const shown = store.snapshot().drafts[TITLE];
+  if (store.typedAlone(TITLE) || (shown?.state === "submitted" && shown.value === typed)) return taken;
+  const parsed = parseDraft(page.type, TITLE, typed);
+  if (!("ok" in parsed) || typeof parsed.ok !== "string") return taken;
+  // A store that kept its page open still shows the text it left in the copy, which would be in the copy twice.
+  store.dispatch({ type: "dropDraft", key: TITLE });
+  const { [TITLE]: _typed, ...fields } = drafts.fields ?? {};
+  const { sawAlias, base, ...rest } = drafts;
+  const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(base === undefined ? {} : { base }) };
+  return { props: { ...(props === null ? null : withoutKeys(props, [TITLE])), ...title }, drafts: { ...rest, fields } };
+}
+
 /** A draft as a copy restored it to the store: the key, or the name, and the version the store gave it. */
 type Restored = { key: string; version: number } | { name: true; version: number };
 
@@ -336,23 +367,39 @@ export type ReplayResult = { stored: true } | { stored: false; error: unknown };
  * the person wrote since never goes with it (M3D-ASTRA-10). A field value
  * the page's type no longer has comes back as `400 invalid_body` naming
  * the field: it is kept apart, through the replay to the hold's copy now
- * (M3D-ASTRA-11), and the rest goes again (M3-ASTRA-10). Any other refusal
- * answers with its error, the input still in the replay, and so does every
- * refusal nobody reads.
+ * (M3D-ASTRA-11), and the rest goes again (M3-ASTRA-10). So does a title
+ * refused for itself (`titleRefusal()`), and one whose copy kept no titles
+ * to check it by while the page holds another (D-261223-47). Any other
+ * refusal answers with its error, the input still in the replay, and so
+ * does every refusal nobody reads.
  */
 export async function replayProperties(store: PageStore, replay: Replay, titles: Readonly<Record<string, string>> | null = null): Promise<ReplayResult> {
   for (let tries = 0; tries <= 20; tries++) {
     const input = replay.input();
     if (input === null && !replay.names) return { stored: true };
+    if (input?.title !== undefined && input.base?.title === undefined) {
+      if (input.title !== store.snapshot().server?.title) replay.keep([keptTitle(input.title)]);
+      replay.set(withoutKeys(input, [TITLE]));
+      continue;
+    }
     try {
       await store.sendProperties(input ?? {}, { names: replay.names, stored: () => replay.stored() });
       return { stored: true };
     } catch (err) {
       // Kept apart, it would show its words to nobody now, and still be in the copy of a store that ended.
       if (!wordsShow(store.snapshot())) return { stored: false, error: err };
+      const now = replay.input();
+      const why = input?.title === undefined ? null : titleRefusal(err);
+      if (why !== null) {
+        // One the person wrote over meanwhile is no longer in the replay, and is not kept.
+        if (now?.title !== undefined) {
+          replay.keep([keptTitle(now.title, why)]);
+          replay.set(withoutKeys(now, [TITLE]));
+        }
+        continue;
+      }
       const field = err instanceof ApiError && err.code === "invalid_body" ? err.detail.field : undefined;
       const key = typeof field === "string" && field.startsWith("fields.") ? field.slice("fields.".length) : null;
-      const now = replay.input();
       const value = key === null ? undefined : (now?.fields?.[key] ?? input?.fields?.[key]);
       if (key === null || value === undefined) return { stored: false, error: err };
       // A pages field's list is kept as the titles its entries showed (B5-OPUS-16).

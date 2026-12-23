@@ -568,6 +568,9 @@ const FieldInput = z.union([z.null(), z.string().max(1_024), z.number().int().mi
 /** A field's value as the properties route takes it: text, a number, a pages field's list, or null to delete it. */
 export type FieldInputValue = z.input<typeof FieldInput>;
 
+/** The most titles a write's `base` names. */
+export const TITLE_BASE_MAX = 10;
+
 /**
  * `POST .../pages/:pageId/properties`: a new title, Other names (none
  * deletes them), and fields by key, null deleting one. Other names come
@@ -586,11 +589,19 @@ export type FieldInputValue = z.input<typeof FieldInput>;
  * showed an alias, absent read as none, and a title whose screen saw
  * otherwise than the page holds now answers `409 alias_changed`, so it
  * never lands on the other name (B3-FABLE-17).
+ *
+ * `base` comes from a device's copy alone (docs/design/m3-pages.md,
+ * D-261223-47): the titles the copy knows of, the one its title was typed
+ * over and those it sent since whose answers may have been lost. A title
+ * whose page holds none of them, nor the title sent, answers `409
+ * title_changed`. Fields can join it, each under its own key. A write with
+ * no `base`, as an open page sends, is the last one and wins.
  */
 export const PropertiesBody = z
   .object({
     title: PageTitle.optional(),
     sawAlias: z.boolean().optional(),
+    base: z.object({ title: z.array(z.string().max(1_024)).min(1).max(TITLE_BASE_MAX).optional() }).optional(),
     otherNames: z.array(z.string().max(1_024)).max(10).optional(),
     otherNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
     fields: z

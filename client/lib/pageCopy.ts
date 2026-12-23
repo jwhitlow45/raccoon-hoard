@@ -1,8 +1,10 @@
 import type { BodyJson } from "#shared/editor/check.ts";
 import { matchKey } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
+import { ApiError } from "./api.ts";
 import type { SaveOutcome, SaveRequest } from "./autosave.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
+import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
@@ -477,6 +479,20 @@ export function keptLabel(key: string): string {
   }
   const words = key.replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** A copy's title as a value kept apart with `why`, by default that the page was given another (D-261223-47). */
+export function keptTitle(title: string, why: string = PAGE_WORDS.titleChanged): KeptField {
+  return { key: "title", label: keptLabel("title"), value: title, why };
+}
+
+/**
+ * The words of a refusal that is about a copy's title alone, the page
+ * given another title or its alias set or removed since, or null for any
+ * other. The title is then kept apart and the rest of the copy goes on.
+ */
+export function titleRefusal(err: unknown): string | null {
+  return err instanceof ApiError && (err.code === "title_changed" || err.code === "alias_changed") ? pageRefusal(err, { change: true }) : null;
 }
 
 /**

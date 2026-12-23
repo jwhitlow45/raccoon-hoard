@@ -10,6 +10,7 @@ import { DeviceStore, MAX_KEPT, waitsOnPerson, type CopyProps, type Edits, type 
 import { EDITOR_WORDS } from "./editorWords.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
+import { PAGE_WORDS } from "./pageWords.ts";
 
 /*
  * Sending the copies kept on a device (docs/design/m3-pages.md, section
@@ -38,8 +39,12 @@ function textOf(doc: unknown): string {
 /**
  * A server of one campaign's pages, as the routes answer: saves by revision
  * and save ID, and properties last write wins, except Other names, which go
- * only over the list they were built on (M4-NAMES-BASE).
+ * only over the list they were built on (M4-NAMES-BASE), and a title that
+ * says which it knows of, which goes over no other (D-261223-47).
  */
+/** What a copy's title was typed over in these tests: the title every page starts with. */
+const OVER_SALTMERE = { title: ["Saltmere"] };
+
 class Server {
   readonly pages = new Map<string, { rev: number; body: string; lastSave: string | null; type: string; fields: Record<string, unknown>; title: string; names: string[]; canEdit: boolean; secrets: string[] }>();
   readonly sent: string[] = [];
@@ -51,6 +56,8 @@ class Server {
   refuseAlways: string | null = null;
   /** Fields the page's type no longer has. */
   readonly gone = new Set(["status"]);
+  /** Every title refused, as one written before another DM set or removed the page's alias. */
+  aliasChanged = false;
   /** Every save refused as past its audience's bytes. */
   spaceFull = false;
   /** Each save's `newLinks`, in the order they came. */
@@ -111,6 +118,9 @@ class Server {
       const same = (a: readonly string[], b: readonly string[]) => JSON.stringify(a) === JSON.stringify(b);
       if (!same(p.names, props.otherNamesBase) && !same(p.names, props.otherNames)) throw new ApiError(409, "names_changed", null, { names: [...p.names] });
     }
+    const known = props.base?.title;
+    if (props.title !== undefined && known !== undefined && p.title !== props.title && !known.includes(p.title)) throw new ApiError(409, "title_changed", null);
+    if (this.aliasChanged && props.title !== undefined) throw new ApiError(409, "alias_changed", null);
     if (props.title !== undefined) p.title = props.title;
     if (props.otherNames !== undefined) p.names = [...props.otherNames];
     Object.assign(p.fields, props.fields ?? {});
@@ -294,7 +304,7 @@ test("a field value the page's type no longer has is kept apart, and the rest of
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
-  await keep(store, epochs, P1, edits({ props: { title: "Saltmere Docks", fields: { status: "destroyed", population: 40 } } }));
+  await keep(store, epochs, P1, edits({ props: { title: "Saltmere Docks", base: OVER_SALTMERE, fields: { status: "destroyed", population: 40 } } }));
   await sender.run();
   assert.equal(server.pages.get(P1)?.title, "Saltmere Docks");
   assert.equal(server.pages.get(P1)?.fields.population, 40);
@@ -345,7 +355,7 @@ test("a takeover while the run's read is out sends nothing of the copy, its pend
       const { store, epochs, server, sender, lost } = setUp();
       await epochs.adopt(epochs.ticket(), BREE, S1);
       server.add(P1);
-      await keep(store, epochs, P1, what === "pending" ? edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("one"), newLinks: {} } }) : edits({ props: { title: "Saltmere Docks" } }));
+      await keep(store, epochs, P1, what === "pending" ? edits({ pending: { baseRev: 0, saveId: SAVE_A, doc: body("one"), newLinks: {} } }) : edits({ props: { title: "Saltmere Docks", base: OVER_SALTMERE } }));
       const read = server.page.bind(server);
       server.page = (id) => {
         const page = read(id);
@@ -410,7 +420,7 @@ test("an answer that cannot be read, to the read or to the properties, fails for
     const { store, epochs, server, sender } = setUp();
     await epochs.adopt(epochs.ticket(), BREE, S1);
     server.add(P1);
-    await keep(store, epochs, P1, edits({ props: { title: "Birch" } }));
+    await keep(store, epochs, P1, edits({ props: { title: "Birch", base: OVER_SALTMERE } }));
     // An answer that is not JSON, as `api.ts` meets it: a SyntaxError, not an ApiError.
     if (where === "read") {
       const page = server.page.bind(server);
@@ -496,7 +506,7 @@ test("a key the person wrote in another tab while the run sends the body is read
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
-  await keep(store, epochs, P1, edits({ body: body("since"), props: { title: "Older", fields: { class: "F1" } } }));
+  await keep(store, epochs, P1, edits({ body: body("since"), props: { title: "Older", base: OVER_SALTMERE, fields: { class: "F1" } } }));
   const save = server.save.bind(server);
   server.save = (id, req) => {
     // While the body goes, the person writes the title in a page screen that keeps no copy, which takes it from the copy.
@@ -512,6 +522,71 @@ test("a key the person wrote in another tab while the run sends the body is read
   assert.equal(server.pages.get(P1)?.title, "Saltmere");
 });
 
+test("a copy's title goes over the titles the copy knows of alone: over another it is kept apart with its words, and the body, the fields and the Other names of the copy still go (D-261223-47)", async () => {
+  const everything = { body: body("mine"), props: { title: "Birch", base: OVER_SALTMERE, otherNames: ["Ash"], otherNamesBase: [], fields: { class: "F1" } } };
+  for (const [now, title, kept] of [
+    // The title it was typed over, as also once another DM renamed the page and named it back.
+    ["Saltmere", "Birch", null],
+    // The server has it already, its answer lost.
+    ["Birch", "Birch", null],
+    // Another DM's name, given since.
+    ["Drowned Saltmere", "Drowned Saltmere", { key: "title", label: "Title", value: "Birch", why: PAGE_WORDS.titleChanged }],
+  ] as const) {
+    const { server, store, epochs, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    server.pages.get(P1)!.title = now;
+    await keep(store, epochs, P1, edits(everything));
+    await sender.run();
+    const page = server.pages.get(P1)!;
+    assert.deepEqual([page.title, page.body, page.fields, page.names], [title, "mine", { class: "F1" }, ["Ash"]], now);
+    assert.deepEqual(store.record(BREE, P1)?.edits?.kept ?? [], kept === null ? [] : [kept], now);
+    assert.equal(store.record(BREE, P1)?.edits?.props ?? null, null, "nothing left to send");
+    // Kept apart, it waits for the person: no later run sends it.
+    server.sent.length = 0;
+    await sender.run();
+    assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [], now);
+  }
+});
+
+test("a title sent before another whose answer was lost is one the copy knows of, so the later title goes over it (D-261223-47)", async () => {
+  const { server, store, epochs, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.pages.get(P1)!.title = "Bir";
+  await keep(store, epochs, P1, edits({ props: { title: "Birch", base: { title: ["Saltmere", "Bir"] } } }));
+  await sender.run();
+  assert.equal(server.pages.get(P1)?.title, "Birch");
+  assert.equal(store.record(BREE, P1)?.edits ?? null, null);
+});
+
+test("a title in a copy from before copies kept what it was typed over is never sent: done when the page holds it, else kept apart, and the rest goes (D-261223-47)", async () => {
+  for (const now of ["Birch", "Saltmere"]) {
+    const { server, store, epochs, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    server.pages.get(P1)!.title = now;
+    await keep(store, epochs, P1, edits({ props: { title: "Birch", fields: { class: "F1" } } }));
+    await sender.run();
+    assert.equal(server.pages.get(P1)?.title, now);
+    assert.deepEqual(server.pages.get(P1)?.fields, { class: "F1" });
+    assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [`props ${P1} {"fields":{"class":"F1"}}`], now);
+    assert.deepEqual((store.record(BREE, P1)?.edits?.kept ?? []).map((k) => [k.key, k.value]), now === "Birch" ? [] : [["title", "Birch"]], now);
+  }
+});
+
+test("a copy's title refused because the page's alias changed is kept apart with those words, and the rest goes (D-261223-47)", async () => {
+  const { server, store, epochs, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.aliasChanged = true;
+  await keep(store, epochs, P1, edits({ props: { title: "Birch", base: OVER_SALTMERE, fields: { class: "F1" } } }));
+  await sender.run();
+  assert.equal(server.pages.get(P1)?.title, "Saltmere");
+  assert.deepEqual(server.pages.get(P1)?.fields, { class: "F1" });
+  assert.deepEqual(store.record(BREE, P1)?.edits?.kept, [{ key: "title", label: "Title", value: "Birch", why: PAGE_WORDS.aliasChanged }]);
+});
+
 test("a copy's Other names, after another device changed the list, merge once onto it by key, and go with its title (M4-NAMES-BASE)", async () => {
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
@@ -519,11 +594,11 @@ test("a copy's Other names, after another device changed the list, merge once on
   // Built on Old and Ash: this device added Mira and spelled Ash as ASH. Another device since removed Old and added
   // Vell. The merge takes Old's removal and Vell, and this device's Mira and ASH.
   server.pages.get(P1)!.names = ["Vell", "Ash"];
-  await keep(store, epochs, P1, edits({ props: { title: "Birch", otherNames: ["Old", "Mira", "ASH"], otherNamesBase: ["Old", "Ash"] } }));
+  await keep(store, epochs, P1, edits({ props: { title: "Birch", base: OVER_SALTMERE, otherNames: ["Old", "Mira", "ASH"], otherNamesBase: ["Old", "Ash"] } }));
   await sender.run();
   assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [
-    `props ${P1} {"title":"Birch","otherNames":["Old","Mira","ASH"],"otherNamesBase":["Old","Ash"]}`,
-    `props ${P1} {"title":"Birch","otherNames":["Vell","Mira","ASH"],"otherNamesBase":["Vell","Ash"]}`,
+    `props ${P1} {"title":"Birch","base":{"title":["Saltmere"]},"otherNames":["Old","Mira","ASH"],"otherNamesBase":["Old","Ash"]}`,
+    `props ${P1} {"title":"Birch","base":{"title":["Saltmere"]},"otherNames":["Vell","Mira","ASH"],"otherNamesBase":["Vell","Ash"]}`,
   ]);
   assert.deepEqual(server.pages.get(P1)?.names, ["Vell", "Mira", "ASH"]);
   assert.equal(server.pages.get(P1)?.title, "Birch");
@@ -557,12 +632,12 @@ test("a copy's Other names the server holds already, as after an answer lost, st
   server.pages.get(P1)!.names = ["Ash"];
   server.pages.get(P2)!.names = ["ash", "Vell"];
   await keep(store, epochs, P1, edits({ at: 1, props: { otherNames: ["Ash"], otherNamesBase: [] } }));
-  await keep(store, epochs, P2, edits({ at: 2, props: { title: "Birch", otherNames: ["Ash"], otherNamesBase: [] } }));
+  await keep(store, epochs, P2, edits({ at: 2, props: { title: "Birch", base: OVER_SALTMERE, otherNames: ["Ash"], otherNamesBase: [] } }));
   await sender.run();
   assert.deepEqual(server.sent.filter((line) => line.startsWith("props")), [
     `props ${P1} {"otherNames":["Ash"],"otherNamesBase":[]}`,
-    `props ${P2} {"title":"Birch","otherNames":["Ash"],"otherNamesBase":[]}`,
-    `props ${P2} {"title":"Birch"}`,
+    `props ${P2} {"title":"Birch","base":{"title":["Saltmere"]},"otherNames":["Ash"],"otherNamesBase":[]}`,
+    `props ${P2} {"title":"Birch","base":{"title":["Saltmere"]}}`,
   ]);
   assert.deepEqual(server.pages.get(P2)?.names, ["ash", "Vell"]);
   assert.equal(store.record(BREE, P1), null);
@@ -633,7 +708,7 @@ test("ASTRA-03: a title a page screen wrote over while the names were being reco
   const { store, epochs, server, sender } = setUp(lock);
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
-  await keep(store, epochs, P1, edits({ props: { title: "Old", otherNames: ["Ash"], otherNamesBase: [] } }));
+  await keep(store, epochs, P1, edits({ props: { title: "Old", base: OVER_SALTMERE, otherNames: ["Ash"], otherNamesBase: [] } }));
   strip = async () => {
     server.pages.get(P1)!.title = "New";
     await store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
@@ -685,7 +760,7 @@ for (const [name, stored, mine, sent, over] of [
     await epochs.adopt(epochs.ticket(), BREE, S1);
     server.add(P1);
     server.pages.get(P1)!.names = [...stored];
-    await keep(store, epochs, P1, edits({ props: { title: "Birch", otherNames: [...mine], otherNamesBase: [] } }));
+    await keep(store, epochs, P1, edits({ props: { title: "Birch", base: OVER_SALTMERE, otherNames: [...mine], otherNamesBase: [] } }));
     await sender.run();
     assert.equal(server.sent.filter((line) => line.startsWith("props")).length, 1, "nothing more went");
     assert.deepEqual(server.pages.get(P1)?.names, stored);
@@ -695,7 +770,7 @@ for (const [name, stored, mine, sent, over] of [
       left?.kept.map((k) => [k.value, k.why]),
       over.map((n) => [n, "Up to 10 names."]),
     );
-    assert.deepEqual(left?.props, { title: "Birch", ...(sent === null ? {} : { otherNames: [...sent], otherNamesBase: [...stored] }) });
+    assert.deepEqual(left?.props, { title: "Birch", base: OVER_SALTMERE, ...(sent === null ? {} : { otherNames: [...sent], otherNamesBase: [...stored] }) });
   });
 }
 
@@ -726,7 +801,7 @@ test("a field refused by name is taken out of the properties stored now, so a ti
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
-  await keep(store, epochs, P1, edits({ props: { title: "Older", fields: { status: "Ruined", class: "F1" } } }));
+  await keep(store, epochs, P1, edits({ props: { title: "Older", base: OVER_SALTMERE, fields: { status: "Ruined", class: "F1" } } }));
   const sending = gate();
   const props = server.props.bind(server);
   let first = true;
@@ -746,7 +821,7 @@ test("a field refused by name is taken out of the properties stored now, so a ti
   assert.deepEqual(server.pages.get(P1)?.fields, { class: "F1" });
   assert.deepEqual(
     server.sent.filter((line) => line.startsWith("props")),
-    [`props ${P1} {"title":"Older","fields":{"status":"Ruined","class":"F1"}}`, `props ${P1} {"fields":{"class":"F1"}}`],
+    [`props ${P1} {"title":"Older","base":{"title":["Saltmere"]},"fields":{"status":"Ruined","class":"F1"}}`, `props ${P1} {"fields":{"class":"F1"}}`],
   );
   assert.deepEqual(
     store.record(BREE, P1)?.edits?.kept.map((k) => [k.key, k.value]),
@@ -759,7 +834,7 @@ test("the run reads a properties-only copy under hoard.storage, after a page scr
   const { store, epochs, server, sender } = setUp(storage.lock);
   await epochs.adopt(epochs.ticket(), BREE, S1);
   server.add(P1);
-  await keep(store, epochs, P1, edits({ props: { title: "Older" } }));
+  await keep(store, epochs, P1, edits({ props: { title: "Older", base: OVER_SALTMERE } }));
   const reading = gate();
   const read = server.page.bind(server);
   server.page = ((id: string) => reading.wait().then(() => read(id))) as unknown as Server["page"];
@@ -871,7 +946,7 @@ test("a pages field held in a copy goes from the sender, and one the page's type
   assert.ok(server.sent.includes(`props ${P1} ${JSON.stringify({ fields: { location: [{ link: kept }] } })}`), "the list goes as written");
   assert.equal(store.copies(BREE).length, 0, "and the copy goes once stored");
   server.gone.add("factions");
-  await keep(store, epochs, P1, edits({ props: { title: "Mira", fields: { factions: [{ link: kept }, { pageId: added }] } }, titles: { factions: "Tide Wardens, Lamplighters" } }));
+  await keep(store, epochs, P1, edits({ props: { title: "Mira", base: OVER_SALTMERE, fields: { factions: [{ link: kept }, { pageId: added }] } }, titles: { factions: "Tide Wardens, Lamplighters" } }));
   await sender.run();
   const [left] = store.copies(BREE);
   assert.deepEqual(left?.edits.kept, [{ key: "factions", label: "Factions", value: "Tide Wardens, Lamplighters" }]);
@@ -1021,7 +1096,7 @@ test("a DM page's copy whose properties answer read only goes as a former DM's",
   server.beforeProps = () => {
     throw new ApiError(403, "read_only", null);
   };
-  await keep(store, epochs, P1, edits({ props: { title: "Saltmere Docks" }, dm: true }));
+  await keep(store, epochs, P1, edits({ props: { title: "Saltmere Docks", base: OVER_SALTMERE }, dm: true }));
   await sender.run();
   assert.deepEqual(formerDm, [P1]);
   assert.equal(store.copies(BREE).length, 0);

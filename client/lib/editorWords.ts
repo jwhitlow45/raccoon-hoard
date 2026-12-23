@@ -142,6 +142,11 @@ function sizeWords(bytes: number, part: "document" | "secret" | undefined): stri
   return pageTooBig(bytes);
 }
 
+/** A title a refusal kept apart, which says the title, as the page's heading shows another (D-261223-47). */
+export function keptTitleWords(title: string, why: string): string {
+  return `Changing the title to ${title} wasn't saved. ${why} It's kept on this device.`;
+}
+
 /**
  * A field value the page's type no longer has, kept apart (Appendix G): "Status isn't part of a Place any more, so your
  * change to it wasn't saved. It's kept on this device." Or a copy's property a refusal kept, with its words

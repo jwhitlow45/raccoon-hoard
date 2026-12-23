@@ -630,6 +630,12 @@ describe("an alias", () => {
     assert.equal((await stored(t.mira.id)).title, "Mira the Elder");
     // A copy made before the flag existed has none, which reads as no alias, so with no alias standing it applies.
     assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira Vell Again" })).title, "Mira Vell Again");
+    // The titles a device knows of are held against the name its title goes to: the real one while an alias stands (D-261223-47).
+    await written(t.codm, t.campaign, t.mira.id, { alias: ALIAS });
+    const known = await properties(t.dm, t.campaign, t.mira.id, { title: "Mira Kept", sawAlias: true, base: { title: [ALIAS] } });
+    assert.deepEqual([known.statusCode, known.json()], [409, { error: "title_changed" }]);
+    assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira Kept", sawAlias: true, base: { title: ["Mira Vell Again"] } })).title, "Mira Kept");
+    await written(t.codm, t.campaign, t.mira.id, { alias: null });
     // A title sent with an alias decides which name it is, whatever the screen saw.
     assert.equal((await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS, title: "Mira at Last", sawAlias: false })).title, "Mira at Last");
   });

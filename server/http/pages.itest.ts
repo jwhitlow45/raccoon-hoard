@@ -576,6 +576,63 @@ describe("Other names across writers", () => {
     assert.deepEqual([(await pageRows(campaign))[0]?.title, await storedNames(page.id)], [page.title, null]);
   });
 
+  test("a title sent with the titles its device knows of is written over one of them, is done when the page holds it, and over any other answers 409 title_changed with nothing of the write stored, while one sent with none is the last and wins (D-261223-47)", async () => {
+    const [dm, codm] = [await member(), await member()];
+    const campaign = await seeded([
+      [dm, "dm"],
+      [codm, "dm"],
+    ]);
+    const page = await made(dm, campaign);
+    const titleNow = async () => (await pageRows(campaign)).find((r) => r.id === page.id)?.title;
+    const [mine, theirs, name] = [canary("Mine"), canary("Theirs"), canary("Mira")];
+    const copy = { title: mine, base: { title: [page.title] }, otherNames: [name], otherNamesBase: [] };
+    // Renamed since: refused whole, so the rest goes again without the title.
+    assert.equal((await properties(codm, campaign, page.id, { title: theirs })).statusCode, 200);
+    const stale = await properties(dm, campaign, page.id, copy);
+    assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "title_changed" }]);
+    assert.deepEqual([await titleNow(), await storedNames(page.id)], [theirs, null]);
+    // Renamed back to a title the device knows of is no change.
+    assert.equal((await properties(codm, campaign, page.id, { title: page.title })).statusCode, 200);
+    assert.equal((await properties(dm, campaign, page.id, copy)).statusCode, 200);
+    assert.deepEqual([await titleNow(), await storedNames(page.id)], [mine, [name]]);
+    // Sent again after a lost answer, the page holds it already.
+    assert.equal((await properties(dm, campaign, page.id, { title: mine, base: { title: [page.title] } })).statusCode, 200);
+    // Over any of the titles named, as one this device sent whose answer was lost.
+    const last = canary("Last");
+    assert.equal((await properties(dm, campaign, page.id, { title: last, base: { title: [page.title, mine] } })).statusCode, 200);
+    assert.equal(await titleNow(), last);
+    // An open page sends no base: its title is the last one, and wins.
+    assert.equal((await properties(codm, campaign, page.id, { title: theirs })).statusCode, 200);
+    assert.equal(await titleNow(), theirs);
+    // A base without its title says nothing, and one past its bound is refused.
+    assert.equal((await properties(dm, campaign, page.id, { otherNames: [], otherNamesBase: [name], base: { title: [mine] } })).statusCode, 200);
+    for (const title of [[], Array.from({ length: 11 }, (_, i) => `Name ${i}`)]) assert.equal((await properties(dm, campaign, page.id, { title: mine, base: { title } })).statusCode, 400);
+    await bytesHold(campaign);
+  });
+
+  test("a title sent with the titles its device knows of, waiting on the page's row behind another DM's rename, answers 409 title_changed (D-261223-47)", async () => {
+    const [dm, codm] = [await member(), await member()];
+    const campaign = await seeded([
+      [dm, "dm"],
+      [codm, "dm"],
+    ]);
+    const page = await made(dm, campaign);
+    const theirs = canary("Theirs");
+    const holder = await owner.connect();
+    try {
+      await holder.query("begin");
+      await holder.query("update pages set title = $2 where id = $1", [page.id, theirs]);
+      const waiting = properties(dm, campaign, page.id, { title: canary("Mine"), base: { title: [page.title] } });
+      await waitForRowWaiters(1);
+      await holder.query("commit");
+      const res = await waiting;
+      assert.deepEqual([res.statusCode, res.json()], [409, { error: "title_changed" }]);
+    } finally {
+      holder.release();
+    }
+    assert.equal((await pageRows(campaign)).find((r) => r.id === page.id)?.title, theirs);
+  });
+
   test("two writes from one base, waiting on the page's row together, make one write and one 409 names_changed", async () => {
     for (let round = 0; round < 3; round++) {
       const [dm, codm] = [await member(), await member()];

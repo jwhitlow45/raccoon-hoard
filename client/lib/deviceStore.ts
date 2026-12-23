@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
-import { matchKey, type FieldInputValue } from "#shared/pages.ts";
+import { matchKey, TITLE_BASE_MAX, type FieldInputValue } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 
 /*
@@ -102,7 +102,22 @@ export const KEPT_TEXT_MAX = 1_024;
  * from another writer's (docs/design/m4-audiences.md, section 5.8).
  * `otherNamesSent` never goes to the server (`propertiesInput()`).
  */
-export type CopyProps = { title?: string; sawAlias?: boolean; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue> };
+export type CopyProps = { title?: string; sawAlias?: boolean; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue> };
+
+/**
+ * What a copy's values were written over, as the properties route takes it
+ * (docs/design/m3-pages.md, D-261223-47). `title`: the title its own was
+ * typed over, then each title this device sent since, whose answer may
+ * have been lost. A copy written before copies kept one has none, so its
+ * title waits for the person unless the page holds it already.
+ */
+export type CopyBase = { title?: string[] };
+
+/** `titles` with `title` as the newest, once, within the route's bound, the title first typed over always among them. */
+export function withTitle(titles: readonly string[], title: string): string[] {
+  const all = [...titles.filter((t, i) => i === 0 || t !== title), ...(titles[0] === title ? [] : [title])];
+  return all.length <= TITLE_BASE_MAX ? all : [...all.slice(0, 1), ...all.slice(1 - TITLE_BASE_MAX)];
+}
 
 /** The most lists `otherNamesSent` keeps, the newest, as a device offline for long sends its list again and again. */
 export const SENT_MAX = 10;
@@ -265,6 +280,8 @@ export type CopyDrafts = {
   name?: string;
   /** Whether the screen showed an alias when the title's draft was typed (M4C3-ASTRA-08). A copy with none saw no alias. */
   sawAlias?: boolean;
+  /** What the title's draft was typed over, as `CopyProps` keeps it. */
+  base?: CopyBase;
 };
 
 /** The longest draft a copy keeps: the most any value the properties route takes may hold. */
@@ -368,6 +385,8 @@ const SaveShape = z.object({
   deleted: DeletedShape.optional(),
 });
 
+const BaseShape = z.object({ title: z.array(z.string().max(1_024)).max(TITLE_BASE_MAX).optional() });
+
 const EditsShape = z.object({
   campaign: UUID,
   title: z.string().max(1_024),
@@ -384,6 +403,7 @@ const EditsShape = z.object({
       title: z.string().max(1_024).optional(),
       // Whether the screen showed an alias when the title was typed. A copy made before it existed has none, read as no alias.
       sawAlias: z.boolean().optional(),
+      base: BaseShape.optional(),
       otherNames: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesBase: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesSent: z.array(z.array(z.string().max(1_024)).max(NAMES_MAX)).max(SENT_MAX).optional(),
@@ -396,6 +416,7 @@ const EditsShape = z.object({
       fields: z.record(z.string().max(32), z.string().max(DRAFT_MAX)).optional(),
       name: z.string().max(DRAFT_MAX).optional(),
       sawAlias: z.boolean().optional(),
+      base: BaseShape.optional(),
     })
     .nullable()
     .optional(),
@@ -832,6 +853,7 @@ export class DeviceStore {
       if (by.keys.includes("title")) {
         delete left.title;
         delete left.sawAlias;
+        delete left.base;
       }
       if (left.fields !== undefined) {
         const fields = { ...left.fields };

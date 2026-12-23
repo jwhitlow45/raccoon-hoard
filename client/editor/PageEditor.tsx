@@ -16,7 +16,7 @@ import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
-import { EDITOR_WORDS, haltWords, keptFieldWords, statusWords, waitingWords } from "../lib/editorWords.ts";
+import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
 import type { SecretDeletes } from "../lib/secretDeletes.ts";
 import { holdsDeletionsAlone, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
@@ -32,7 +32,7 @@ import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
-import { unsentDrafts, unsentProperties } from "../lib/pageState.ts";
+import { TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
@@ -1532,7 +1532,10 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
   const cleared = field.value === null;
   // An Other name kept apart to add again (`keptNames()`), said by its name.
   const added = field.key.startsWith(`${OTHER_NAMES}+`) && typeof field.value === "string" ? field.value : undefined;
-  const words = keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled);
+  const words =
+    field.key === TITLE && typeof field.value === "string" && field.why !== undefined
+      ? keptTitleWords(field.value, field.why)
+      : keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled);
   return (
     <Line
       actions={

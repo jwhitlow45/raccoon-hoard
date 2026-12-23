@@ -33,6 +33,7 @@ export const PAGE_WORDS = {
   // docs/design/m4-audiences.md, section 5.8: a names write refused a second time for another device's change.
   namesChanged: "Other names changed on another device. Check them, then add yours again.",
   /** A title or cover write made while the screen showed an alias that no longer stands, or none where one now does (B3-FABLE-17). */
+  titleChanged: "This page's title changed on another device.",
   aliasChanged: "This page's alias changed on another device. Check it, then make your change again.",
   /** In the room of **Change type**'s step while the page's own type is chosen, and for a type that keeps every field. */
   typeUnchanged: "Nothing changed yet.",
@@ -213,6 +214,7 @@ export function pageRefusal(err: unknown, opts: { change: boolean }): string {
   if (err.code === "invalid_body" && err.detail.field === "title") return titleProblemWords("characters");
   if (err.code === "names_changed") return PAGE_WORDS.namesChanged;
   if (err.code === "alias_changed") return PAGE_WORDS.aliasChanged;
+  if (err.code === "title_changed") return PAGE_WORDS.titleChanged;
   return commonWords(err);
 }
 

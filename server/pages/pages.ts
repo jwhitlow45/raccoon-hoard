@@ -584,10 +584,12 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * last write winning (section 5.3): `requireWriter()` and the campaign's
  * lock first, then the page's row, the checks against its type, Other
  * names against their base (`checkNamesBase()`, milestone 4's section
- * 5.8), each pages field's targets under the policies, and the free-disk
- * stop when the disk is short and the change would grow the page. A value of null deletes its field with
- * its links, and a pages field's new value replaces its links. When
- * anything changed, `updated_at` rises and the counted bytes are stored
+ * 5.8), a title a device's copy kept against the titles that copy knows
+ * of (`409 title_changed`, D-261223-47), each pages field's targets under
+ * the policies, and the free-disk stop when the disk is short and the
+ * change would grow the page. A value of null deletes its field with its
+ * links, and a pages field's new value replaces its links. When anything
+ * changed, `updated_at` rises and the counted bytes are stored
  * again.
  *
  * Since milestone 4c, on a DM's page (docs/design/m4-audiences.md,
@@ -650,6 +652,11 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // saw the other state, an alias set or removed elsewhere since, is refused rather than landing on the wrong name. An
   // alias written with it decides which name it is, and a flag that is absent reads as no alias (B3-FABLE-17).
   if (input.title !== undefined && input.alias === undefined && (input.sawAlias ?? false) !== (names?.realName != null)) throw new HttpError(409, "alias_changed");
+  // A device's copy names the titles it knows of, so one sent long after it was typed never goes over a newer name
+  // without a word (D-261223-47). Read under the page's lock, so a rename either came before or waits.
+  const knownTitles = input.title === undefined ? undefined : input.base?.title;
+  const titleNow = names?.realName ?? names?.title ?? "";
+  if (knownTitles !== undefined && titleNow !== input.title && !knownTitles.includes(titleNow)) throw new HttpError(409, "title_changed");
   // A title written while an alias stands, or set with one, is the real name, a value only the DMs read that the page
   // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
   const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];

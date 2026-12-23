@@ -754,6 +754,49 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
+  for (const next of ["the background send", "the page's next opening"] as const) {
+    test(`a title whose answer never came before its tab closed waits beside the page once another DM renamed it, by ${next}, while the text and fields typed with it are saved`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "place", "Saltmere");
+      const path = `/c/${campaign.id}/pages/${made.id}`;
+      const context = await newContext(PHONE, dm);
+      try {
+        const first = await openPage(context, path);
+        await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await adopted(first);
+        // Nothing this tab sends is ever answered, nor reaches the server.
+        for (const route of ["**/body", "**/properties"]) await first.route(route, () => undefined);
+        await addField(first, "Status");
+        await first.getByLabel("Status", { exact: true }).selectOption("destroyed");
+        await editorOf(first).tap();
+        await first.keyboard.type("Typed with the title.");
+        await first.getByRole("textbox", { name: "Title" }).fill("Saltmere Ruins");
+        await first.getByRole("textbox", { name: "Title" }).blur();
+        for (const typed of ["Typed with the title.", '"status":"destroyed"', "Saltmere Ruins"]) await waitFor(`${typed} in the copy`, () => copyHolds(first, typed));
+        await first.close({ runBeforeUnload: false });
+        await db.query("update pages set title = 'Drowned Saltmere' where id = $1", [made.id]);
+        const page = await openPage(context, next === "the background send" ? `/c/${campaign.id}` : path);
+        await waitFor("the text stored", async () => (await storedText(made.id)).text.includes("Typed with the title.") || null);
+        await waitFor("the field stored", async () => (await storedField(made.id, "status")) === "destroyed" || null);
+        if (next === "the background send") {
+          await waitFor("the title kept apart", () => copyHolds(page, "changed on another device"));
+          await goWithin(page, path);
+        }
+        const words = "Changing the title to Saltmere Ruins wasn't saved. This page's title changed on another device. It's kept on this device.";
+        await page.getByText(words).waitFor();
+        assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "Drowned Saltmere");
+        assert.equal((await db.query<{ title: string }>("select title from pages where id = $1", [made.id])).rows[0]?.title, "Drowned Saltmere");
+        await layoutOk(page, PHONE, `title-changed-${next === "the background send" ? "sent" : "opened"}`);
+        await page.getByRole("button", { name: "Discard", exact: true }).tap();
+        await waitFor("nothing kept on the device", async () => (await kept(page)).copies.length === 0 || null);
+        assert.equal(await page.getByText(words).count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a background send that meets a conflict leaves 1 page not saved in the header, whose link opens the page with Keep my version", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

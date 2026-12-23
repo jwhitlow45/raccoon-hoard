@@ -100,11 +100,11 @@ test("the next opening's replay keeps a pages field the page's type dropped as i
     },
   } as unknown as PageStore;
   const kept: KeptField[] = [];
-  const replay = new Replay({ title: "Mira", fields: { factions: [{ link: A }, { pageId: B }] } });
+  const replay = new Replay({ title: "Mira", base: { title: ["Mira Vell"] }, fields: { factions: [{ link: A }, { pageId: B }] } });
   replay.attach({ props: () => undefined, drafts: () => undefined, keep: (fields) => kept.push(...fields), ended: () => false });
   assert.deepEqual(await replayProperties(store, replay, { factions: "Tide Wardens, Lamplighters" }), { stored: true });
   assert.deepEqual(kept, [{ key: "factions", label: "Factions", value: "Tide Wardens, Lamplighters" }]);
-  assert.deepEqual(sent.at(-1), { title: "Mira" });
+  assert.deepEqual(sent.at(-1), { title: "Mira", base: { title: ["Mira Vell"] } });
 });
 
 test("a pages field change not yet answered is among the properties the copy keeps, as the route takes it (B5-OPUS-16)", () => {
