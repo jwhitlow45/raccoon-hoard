@@ -42,7 +42,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius } from "../lib/theme.ts";
-import { useUnsaved } from "../live/reload.ts";
+import { addUnsaved, useUnsaved } from "../live/reload.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
@@ -467,6 +467,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       copyRef.current = null;
       const unfollow = unfollowRef.current;
       unfollowRef.current = null;
+      // **Reload** counts the text this session held unsaved until its last saves are answered, however they end, so
+      // no check lands between the session leaving and the editor's stop, or the kept text, taking it up (M5A1-ASTRA-14).
+      const handing = leaving !== null && !leaving.settled() ? addUnsaved({ unsaved: () => true }) : null;
       const sent = leaving ? leaving.close() : Promise.resolve(null);
       // The copy keeps what the last writes leave unacknowledged, once the store has sent them, then lets the page go.
       // Edits still unsent then stay in the copy, behind the save it records as going, and never go after it is let go.
@@ -490,12 +493,18 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       lock.closeAfter(closing);
       // An editor still on screen, as when the page turned read only under it, says why the last edits it handed
       // over were refused, as for any refused save, and keeps them on screen to copy.
-      void sent.then((outcome) => {
-        if (!mounted.current || outcome?.kind !== "refused") return;
-        keptBase.current = leaving?.storedRevision() ?? null;
-        tellKept(copy !== null && copy.state() !== "unkept");
-        setStopped(keptHalt(outcome, null));
-      });
+      void sent
+        .then((outcome) => {
+          if (!mounted.current || outcome?.kind !== "refused") return;
+          keptBase.current = leaving?.storedRevision() ?? null;
+          tellKept(copy !== null && copy.state() !== "unkept");
+          // The ref at once, not at the next render, so the check counts the stop from this moment.
+          const halt = keptHalt(outcome, null);
+          stoppedRef.current = halt;
+          setStopped(halt);
+        })
+        .catch(() => undefined)
+        .finally(() => handing?.());
     };
   }, [canEdit, latest.id]);
 
@@ -516,6 +525,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       keptBase.current = entry.baseRev;
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
       tellKept(entry.inCopy && copyHeld(latest.id));
+      // The ref before the kept entry goes, so the check never finds the text in neither.
+      stoppedRef.current = entry.halt;
       setStopped(entry.halt);
       dropKept(keepKey, signIn);
     });
@@ -530,12 +541,19 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       const halt = held ?? leaving?.view().halt ?? null;
       const base = keptBase.current;
       const fallback = known.current;
-      // Its base is read once its last saves are answered: the highest revision they stored (M3C-OPUS-12).
-      void closingRef.current.then((outcome) => {
-        const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
-        // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
-        keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: stoppedKeptRef.current }, signIn);
-      });
+      // The editor's own count ends with this cleanup, and the text reaches the kept map only once the last saves are
+      // answered, after the device's copy closes where there is one. **Reload** counts it in between (M5A1-ASTRA-14).
+      const handing = addUnsaved({ unsaved: () => true });
+      // Its base is read once its last saves are answered: the highest revision they stored (M3C-OPUS-12). A closing
+      // that failed stored nothing it can tell, so the text is kept as unsaved.
+      void closingRef.current
+        .catch(() => null)
+        .then((outcome) => {
+          const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
+          // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
+          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: stoppedKeptRef.current }, signIn);
+        })
+        .finally(handing);
     };
   }, []);
 
