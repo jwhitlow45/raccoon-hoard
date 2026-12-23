@@ -367,9 +367,9 @@ describe("the trash, end to end", () => {
       assert.equal((await restore.boundingBox())?.width, wide, "and its width");
       await layoutOk(page, PHONE, "trash-restoring");
       answer();
-      await page.getByText("Saltmere is back.").waitFor();
+      await page.getByText("Saltmere is restored.").waitFor();
       await waitFor("the word gone", async () => (await page.locator("[data-hoard-working]").textContent()) === "" || null);
-      assert.deepEqual(await page.evaluate(() => (globalThis as unknown as { __heard: string[] }).__heard), ["Restoring", "Saltmere is back."]);
+      assert.deepEqual(await page.evaluate(() => (globalThis as unknown as { __heard: string[] }).__heard), ["Restoring", "Saltmere is restored."]);
     } finally {
       await done(context);
     }
