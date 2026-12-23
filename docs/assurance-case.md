@@ -1353,7 +1353,12 @@ itself, these must not leak:
   [tests](../server/http/pageLinks.itest.ts)).
 - **Search**, indexed per audience, so results, snippets, counts and
   ranking come only from text the viewer can read, and a true name never
-  matches for a player who sees the alias.
+  matches for a player who sees the alias. Each key of the index starts
+  with its entry's audience, so a search reads only its viewer's entries
+  and its time follows them alone. It reads the index through definers
+  that name only the viewer's tags, then reads each row back under the
+  policies
+  ([design](design/m8-search.md#54-who-reads-an-entry-and-what-a-search-reads)).
 - **Mention suggestions, the quick switcher and stub pages.** For a player,
   a name that matches only a hidden page behaves as if no page had it. The
   `@` menu's matches run under the pages policies and never name a page

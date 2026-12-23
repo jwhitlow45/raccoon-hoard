@@ -350,7 +350,7 @@ would add a second server model with nothing to share.
 | Client | React 19, Vite 8, zustand | Inline styles from a `theme.ts`, as in RaccoonVTT |
 | Validation | zod 4, shared by client and server | |
 | Database | Postgres 17 with `pg` and a self-applying `db/schema.sql` | Relational tables, not RaccoonVTT's one jsonb snapshot per room, because Hoard filters rows per viewer, searches and builds backlinks across thousands of pages |
-| Search | Postgres full text search and `pg_trgm` | Indexed per audience, so a search never matches text the viewer cannot read |
+| Search | Postgres full text search, one GIN index whose keys each start with their entry's audience | Indexed per audience, so a search never matches text the viewer cannot read and reads only its viewer's entries ([m8-search.md](m8-search.md)) |
 | Editor | TipTap 3 (MIT) on ProseMirror (MIT) | Custom nodes for secret blocks, mentions, dice and stat blocks. TipTap's paid extensions are not used |
 | Co-editing | Yjs (MIT) with `y-prosemirror` | One document per page body and one per secret block, so a connection only syncs documents its viewer may read. The body holds no marker of a secret ([section 4](#4-the-visibility-model), rule 2) |
 | Auth | RaccoonVTT's `tokens.ts`, `passwords.ts`, `SlowLimits`, `security.ts` plus a `users` table | Hashed session tokens in a `__Host-` cookie, argon2id, CSRF by Sec-Fetch-Site and Origin, strict CSP. SMTP through nodemailer (MIT-0) when configured |

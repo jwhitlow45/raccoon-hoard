@@ -651,7 +651,7 @@ Maps with tokens, initiative, combat and dice everyone sees belong to RaccoonVTT
   - A reveal is one row update, not a rewrite of the page.
   - A player who deletes the text around a secret cannot delete the secret: its anchor falls back to the nearest position left.
 - **Yjs only for documents every reader may read whole.** Each page body, secret block and note is its own document, and a connection syncs only the documents its viewer may read. Audiences, roles and secret anchors sit in rows only the server writes. RaccoonVTT's design notes say a shared document cannot keep secrets from players, and this split is how Hoard keeps them anyway.
-- **Relational tables.** Hoard keeps Postgres rows rather than RaccoonVTT's one snapshot per room, because it filters rows per viewer and searches and builds **Linked from** across thousands of pages. Links are kept per source block, so a link inside a secret stays secret. Search is indexed per audience, with Postgres full text search and `pg_trgm`.
+- **Relational tables.** Hoard keeps Postgres rows rather than RaccoonVTT's one snapshot per room, because it filters rows per viewer and searches and builds **Linked from** across thousands of pages. Links are kept per source block, so a link inside a secret stays secret. Search is indexed per audience, with Postgres full text search whose keys each start with their entry's audience ([m8-search.md](m8-search.md)).
 - **Stack.**
   - Node 24 with Fastify 5 and WebSockets, serving the app, the JSON API and the co-editing connection from one process.
   - React 19 built with Vite 8, zustand for client state, and zod 4 schemas shared by the client and the server.

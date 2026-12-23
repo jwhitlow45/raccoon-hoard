@@ -9,10 +9,11 @@ UX rules in [ux-pass.md](ux-pass.md).
 
 - Each milestone is one branch and one pull request. A milestone that adds
   a larger feature starts with its design note in `docs/design/`, as
-  GOVERNANCE.md asks. Milestones 5 and 6 are the exceptions: each has one
-  design note and two pull requests, each its own reviewed stack, 5a and
-  5b ([D-261222-101](m5-coediting.md#15-decisions)), and 6a and 6b
-  ([D-261222-201](m6-players.md#15-decisions)).
+  GOVERNANCE.md asks. Milestones 5, 6 and 8 are the exceptions: each has
+  one design note and two pull requests, each its own reviewed stack, 5a
+  and 5b ([D-261222-101](m5-coediting.md#15-decisions)), 6a and 6b
+  ([D-261222-201](m6-players.md#15-decisions)), and 8a and 8b
+  ([D-261222-416](m8-search.md#15-decisions)).
 - A pull request opens as a draft. It leaves draft or merges only after J's
   review routine reaches agreement on every commit it carries, or J skips
   review. Since 2026-11-29 a review starts without asking J first, and
@@ -43,7 +44,7 @@ UX rules in [ux-pass.md](ux-pass.md).
 | 6 | Players | Player notes and their audiences, the journal, party pages, Pin and Favorite, the DM's and players' homes, and the interface size and easy-read font settings, in two pull requests: 6a what players write (players' audiences, notes, Journal entries, party pages and players' Character pages, a DM's take-down of a player's page or note, and live editing by writers who do not read every part of a page) and 6b Pin, Favorite, the homes and the look ([m6-players.md](m6-players.md)) |
 | 7 | Sessions | The session lane, plan with its scenes in order, a main encounter and Where we stop, live log with its audience switch, reveals that roll forward, the recap drafted from the log, Start session and End session, and Open beside |
 | 7b | Maps | Map pages with an image up to 8,192 px under its own pipeline limits, and pan and zoom, pins that link a page or another map with a label, an icon and a color, pin audiences that follow the linked page, Place on a map, players' own pins, and paths with distance and travel time |
-| 8 | Search | Full text search of pages and pins per audience, the `⌘K` jump box, and Mentioned without a link |
+| 8 | Search | Full text search of pages and pins per audience, the `⌘K` jump box, and Mentioned without a link. 8a: the index, ranking, the jump box, full results and find in the open document. 8b: Mentioned without a link ([design](m8-search.md)) |
 | 9 | Bestiary | The SRD 5.2.1 monsters with their notice, stat blocks, and the paste parser, from core |
 | 10 | First release | Export and import, the demo campaign, backups, the self-hosting guide, and release signing |
 
