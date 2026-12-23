@@ -23,6 +23,8 @@ export const AUDIENCE_WORDS = {
   pickOne: "Pick at least one player.",
   share: "Share",
   hideAgain: "Hide again",
+  /** The action of a change that shares with some Players and hides from others: a button that named one half would keep quiet about the other. */
+  shareAndHide: "Share and hide",
   readOnly: "You can read this page but not change it.",
   /** Only the DMs read it now and none of its changes is kept, while the campaign's history never lost one to its trim (B4-FABLE-20). */
   notShared: "Not shared yet.",
@@ -137,6 +139,11 @@ function losersWords(from: AudienceIds, to: AudienceIds, names: Names): string |
   return playersWords(dropped.map((id) => nameOf(names, id)));
 }
 
+/** Whether a change shares with some Players and hides from others, as from Bree to Corin. */
+export function changesBoth(from: AudienceIds, to: AudienceIds): boolean {
+  return widens(from, to) && narrows(from, to);
+}
+
 /** What a change does, for the picker's primary action: **Share** for a widening, a change that also hides from someone included, **Hide again** for a narrowing, or nothing for the audience the page has. */
 export function changeKind(from: AudienceIds, to: AudienceIds): "share" | "hide" | null {
   if (widens(from, to)) return "share";
@@ -148,23 +155,31 @@ export function changeKind(from: AudienceIds, to: AudienceIds): "share" | "hide"
  * The picker's line for the audience picked (section 5.2, D-261206-10): a
  * widening says when its readers see it, since nothing reaches a device
  * before its next read until milestone 5, and that anyone who read it will
- * remember, and a narrowing asks first. Null when nothing changes.
+ * remember, and a narrowing asks first. A change that does both names
+ * those who get it and those who lose it. Null when nothing changes.
  */
 export function changeLine(from: AudienceIds, to: AudienceIds, names: Names, title: string): string | null {
   const gain = gainers(from, to, names);
-  const remember = "You can hide it again, but anyone who read it will remember.";
+  const lose = losersWords(from, to, names);
+  const one = from.readers.filter((id) => !to.readers.includes(id)).length === 1;
+  const remember = lose === null ? "You can hide it again, but anyone who read it will remember." : `${capital(lose)} no longer ${one ? "sees" : "see"} it. Anyone who read it will remember.`;
   if (gain !== null) {
     if ("party" in gain) return `The party sees it the next time each player opens a page or comes back to the app. ${remember}`;
     const [first] = gain.players;
     if (gain.players.length === 1 && first !== undefined) return `${first} sees it the next time ${first} opens a page or comes back to the app. ${remember}`;
     return `${playersWords(gain.players)} see it the next time they open a page or come back to the app. ${remember}`;
   }
-  const lose = losersWords(from, to, names);
   return lose === null ? null : `Hide ${title} from ${lose}? Anyone who already read it may remember it.`;
 }
 
-/** How many names `eachFew()` pairs. */
+/** The words with a capital first letter, as "A former member" starts a sentence. */
+function capital(words: string): string {
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** How many names `eachFew()` pairs, and how many on each side of a change that shares and hides, whose words name both. */
 const NAMES_PAIRED = 8;
+const NAMES_PAIRED_BOTH = 4;
 
 /**
  * The groups of Players whose words can be the longest a choice brings:
@@ -172,8 +187,8 @@ const NAMES_PAIRED = 8;
  * it takes the eight longest names, since the pairs of a large group
  * would be hundreds and a shorter name needs no more lines.
  */
-function eachFew(ids: readonly string[], names: Names): string[][] {
-  const longest = [...ids].sort((a, b) => nameOf(names, b).length - nameOf(names, a).length).slice(0, NAMES_PAIRED);
+function eachFew(ids: readonly string[], names: Names, most = NAMES_PAIRED): string[][] {
+  const longest = [...ids].sort((a, b) => nameOf(names, b).length - nameOf(names, a).length).slice(0, most);
   // In the order a choice sends them, since two names the other way around may break into other lines.
   longest.sort();
   const pairs = longest.flatMap((a, i) => longest.slice(i + 1).map((b) => [a, b]));
@@ -194,6 +209,7 @@ export function choiceRoom(from: AudienceIds, listed: readonly string[], names: 
     { kind: "party", readers: [] },
     ...eachFew(others, names).map((ids) => chosen([...from.readers, ...ids])),
     ...eachFew(from.readers, names).map((ids) => chosen(from.readers.filter((id) => !ids.includes(id)))),
+    ...eachFew(others, names, NAMES_PAIRED_BOTH).flatMap((get) => eachFew(from.readers, names, NAMES_PAIRED_BOTH).map((lose) => chosen([...from.readers.filter((id) => !lose.includes(id)), ...get]))),
   ];
   return choices.map((to) => (to.kind === "chosen" && to.readers.length === 0 ? null : say(to))).filter((words) => words !== null);
 }
@@ -203,18 +219,19 @@ export function fewChosen(listed: readonly string[], names: Names): AudienceIds[
   return eachFew(listed, names).map((readers) => ({ kind: "chosen", readers }));
 }
 
-/** The primary action where the button itself names who gets it (D-261223-41): "Share with the party", "Share with Tamsin". **Hide again** for a narrowing, and **Share** while nothing changes. */
+/** The primary action where the button itself names who gets it (D-261223-41): "Share with the party", "Share with Tamsin". **Share and hide** for a change that does both, **Hide again** for a narrowing, and **Share** while nothing changes. */
 export function shareWithWords(from: AudienceIds, to: AudienceIds, names: Names): string {
+  if (changesBoth(from, to)) return AUDIENCE_WORDS.shareAndHide;
   const gain = gainers(from, to, names);
   if (gain === null) return changeKind(from, to) === "hide" ? AUDIENCE_WORDS.hideAgain : AUDIENCE_WORDS.share;
   return `${AUDIENCE_WORDS.share} with ${"party" in gain ? "the party" : playersWords(gain.players)}`;
 }
 
-/** The line a change leaves by the chip, with **Undo**: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.". */
+/** The line a change leaves by the chip, with **Undo**: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.", "Shared with Bree and hidden from Corin.". */
 export function doneWords(from: AudienceIds, to: AudienceIds, names: Names): string {
   const gain = gainers(from, to, names);
-  if (gain !== null) return "party" in gain ? "Shared with the party." : `Shared with ${playersWords(gain.players)}.`;
   const lose = losersWords(from, to, names);
+  if (gain !== null) return "party" in gain ? "Shared with the party." : `Shared with ${playersWords(gain.players)}${lose === null ? "" : ` and hidden from ${lose}`}.`;
   return lose === null ? "Nothing changed." : `Hidden from ${lose}.`;
 }
 

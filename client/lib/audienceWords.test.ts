@@ -7,6 +7,7 @@ import {
   audienceLook,
   changeKind,
   changeLine,
+  changesBoth,
   chipButtonName,
   choiceRoom,
   doneWords,
@@ -98,7 +99,17 @@ test("a widening says when its readers see it, and that anyone who read it remem
   assert.equal(changeLine(dms, chosen("b", "c"), names, "Mira Vell"), `Bree and Corin see it the next time they open a page or come back to the app. ${remember}`);
   assert.equal(changeLine(dms, chosen("a", "b", "c"), names, "Mira Vell"), `3 players see it the next time they open a page or come back to the app. ${remember}`);
   assert.equal(changeLine(chosen("b"), chosen("b", "c"), names, "Mira Vell"), `Corin sees it the next time Corin opens a page or comes back to the app. ${remember}`, "only the Player added");
-  assert.equal(changeLine(chosen("b"), chosen("c"), names, "Mira Vell"), `Corin sees it the next time Corin opens a page or comes back to the app. ${remember}`);
+});
+
+test("a change that shares with some and hides from others names both, in its line, on its button and in the line it leaves", () => {
+  const sees = "Corin sees it the next time Corin opens a page or comes back to the app.";
+  assert.equal(changesBoth(chosen("b"), chosen("c")), true);
+  assert.equal(changeLine(chosen("b"), chosen("c"), names, "Mira Vell"), `${sees} Bree no longer sees it. Anyone who read it will remember.`);
+  assert.equal(changeLine(chosen("a", "b"), chosen("c"), names, "Mira Vell"), `${sees} Ash and Bree no longer see it. Anyone who read it will remember.`);
+  assert.equal(changeLine(chosen("z"), chosen("c"), names, "Mira Vell"), `${sees} A former member no longer sees it. Anyone who read it will remember.`);
+  assert.equal(shareWithWords(chosen("b"), chosen("c"), names), "Share and hide");
+  assert.equal(doneWords(chosen("b"), chosen("c"), names), "Shared with Corin and hidden from Bree.");
+  for (const [from, to] of [[dms, chosen("b")], [chosen("b"), party], [chosen("b"), chosen("b", "c")], [party, chosen("b")], [chosen("b", "c"), chosen("b")], [chosen("b"), dms], [party, party]] as const) assert.equal(changesBoth(from, to), false);
 });
 
 test("a narrowing asks first, naming who it hides from", () => {

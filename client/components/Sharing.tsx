@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, chipButtonName, choiceRoom, historyLine, onlyYouLine, pickerHeading, shareWithWords } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, changesBoth, chipButtonName, choiceRoom, historyLine, onlyYouLine, pickerHeading, shareWithWords } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
@@ -210,14 +210,14 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  * a popover under the chip from 1,024 px, a modal dialog either way, so it
  * takes the browser's own focus trap and Escape. **Only you**, **The
  * party** and **Chosen players** with a box for each Player, the line for
- * the audience picked, **Share** for a widening or **Hide again** for a
- * narrowing, **Cancel**, and the page's history below. It is the
- * **Reveal…** panel of every item too (section 5.12, D-261206-33): `shown`
- * is the item's audience, `subject` names it in the lines, `page` is the
- * page's audience, for the line that says who cannot read the page yet,
- * and `item` picks its history. **Share again** opens it with its choice
- * made (`start`) and a button that names who gets it (`naming`,
- * D-261223-41).
+ * the audience picked, **Share** for a widening, **Hide again** for a
+ * narrowing or **Share and hide** for both, **Cancel**, and the page's
+ * history below. It is the **Reveal…** panel of every item too (section
+ * 5.12, D-261206-33): `shown` is the item's audience, `subject` names it in
+ * the lines, `page` is the page's audience, for the line that says who
+ * cannot read the page yet, and `item` picks its history. **Share again**
+ * opens it with its choice made (`start`) and a button that names who gets
+ * it (`naming`, D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
  * that aimed at another's would share with the wrong person: every Player
@@ -343,7 +343,7 @@ export function AudiencePicker({
   const what = kind === "chosen" && stillPicked.length === 0 ? null : changeKind(from, to);
   const ids = listed.map((p) => p.accountId);
   const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
-  const labelFor = (choice: AudienceIds) => (naming ? shareWithWords(from, choice, names) : changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
+  const labelFor = (choice: AudienceIds) => (naming ? shareWithWords(from, choice, names) : changesBoth(from, choice) ? AUDIENCE_WORDS.shareAndHide : changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
   const line = what === null ? null : lineFor(to);
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;

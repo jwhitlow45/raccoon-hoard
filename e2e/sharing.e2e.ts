@@ -430,6 +430,27 @@ describe("a history that comes in late", () => {
 });
 
 describe("sharing's review fixes", () => {
+  test("a change from one Player to another says who gets the page and who loses it, before and after, on a phone", async () => {
+    const w = await campaignWithCast();
+    const made = await newPage(w.dm, w.id, "lore", "Ledger");
+    const { rows } = await db.query<{ id: string }>("select id from users where email = $1", [w.players[0]!.email]);
+    assert.equal((await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: "chosen", readers: [rows[0]!.id] })).status, 200);
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
+    try {
+      const picker = await openPicker(page, PHONE, "Shared with Bree", "Ledger");
+      await press(PHONE, picker.getByRole("checkbox", { name: "Corin", exact: true }));
+      await press(PHONE, picker.getByRole("checkbox", { name: "Bree", exact: true }));
+      await picker.getByText("Corin sees it the next time Corin opens a page or comes back to the app. Bree no longer sees it. Anyone who read it will remember.", { exact: true }).waitFor();
+      await layoutOk(page, PHONE, "picker-share-and-hide", { dialog: true });
+      await press(PHONE, picker.getByRole("button", { name: "Share and hide", exact: true }));
+      await page.getByRole("status").filter({ hasText: "Shared with Corin and hidden from Bree." }).waitFor();
+      await chipButton(page, "Shared with Corin").waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
+
   test("a DM of an archived campaign reads a page's history in the panel, with the chip as words and no hint to link the page", async () => {
     const w = await campaignWithCast();
     const made = await newPage(w.dm, w.id, "lore", "Ledger");
