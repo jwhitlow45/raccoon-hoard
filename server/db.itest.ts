@@ -25,7 +25,7 @@ function runSchema(pool: pg.Pool): Promise<void> {
   return runSchemaOn(pool, TEST_APP_ROLE);
 }
 
-/** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 and docs/design/sso.md section 2 give them, with the deletion's mark of docs/design/m4-audiences.md (CSL-SOL-06). */
+/** Every column of the account tables, with whether it may be null, as docs/design/m1-accounts.md section 1 and docs/design/sso.md section 2 give them, with the deletion's mark of docs/design/m4-audiences.md (CSL-SOL-06) and the look of docs/design/m6-players.md, section 5.12. */
 const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
   server_settings: { one: "not null", signup_mode: "not null", updated_at: "not null" },
   users: {
@@ -37,6 +37,8 @@ const ACCOUNT_COLUMNS: Record<string, Record<string, "null" | "not null">> = {
     auth_epoch: "not null",
     created_at: "not null",
     deleting: "not null",
+    ui_scale: "not null",
+    easy_font: "not null",
   },
   auth_sessions: {
     id: "not null",
@@ -142,6 +144,8 @@ const USERS_UPDATED: Record<string, string> = {
   password_hash: "a password change and a reset (server/http/account.ts, server/http/emailLinks.ts)",
   auth_epoch: "every password change, reset and email change, beside the column it changes",
   deleting: "the deletion's mark (server/accounts/deleteAccount.ts)",
+  ui_scale: "a change of the interface size (server/accounts/account.ts)",
+  easy_font: "a change of the easy-read font (server/accounts/account.ts)",
 };
 const USERS_KEPT: Record<string, string> = {
   id: "an account keeps its ID: a deletion's mark is checked at the commit by the ID it was set under, which a renamed row would leave free for a decoy",

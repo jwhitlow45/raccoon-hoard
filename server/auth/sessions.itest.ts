@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
+import { DEFAULT_LOOK } from "#shared/accounts.ts";
 import { buildApp, CLEANUP_MS, CLEANUP_TIMES } from "../app.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { CLEAR_SITE_DATA } from "../http/account.ts";
@@ -341,7 +342,7 @@ describe("the request's session", () => {
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers["cache-control"], "no-store");
     // The session's row ID, never its token, which page requests name (docs/design/m3-pages.md, D-261202-34).
-    assert.deepEqual(res.json(), { account: { id: a, email, displayName: "Bree Underhill", emailConfirmed: null, hasPassword: true }, sessionId: s.id });
+    assert.deepEqual(res.json(), { account: { id: a, email, displayName: "Bree Underhill", emailConfirmed: null, hasPassword: true, look: DEFAULT_LOOK }, sessionId: s.id });
 
     for (const token of [undefined, randomToken(), "not-a-token"]) {
       const none = await getAccount(token);

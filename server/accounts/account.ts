@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { Account } from "#shared/accounts.ts";
+import type { Account, Look, LookScale } from "#shared/accounts.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 
 /** Accounts (docs/design/m1-accounts.md, section 1). */
 
-type AccountRow = { id: string; email: string; display_name: string; email_confirmed_at: Date | null; has_password: boolean };
+type AccountRow = { id: string; email: string; display_name: string; email_confirmed_at: Date | null; has_password: boolean; ui_scale: LookScale; easy_font: boolean };
 
-const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at, password_hash is not null as has_password";
+const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at, password_hash is not null as has_password, ui_scale, easy_font";
 
 /**
  * An account as its own sessions see it. `email` is whether the server
@@ -16,7 +16,14 @@ const ACCOUNT_COLUMNS = "id, email, display_name, email_confirmed_at, password_h
  * a link did while it had SMTP.
  */
 function accountOf(row: AccountRow, email: boolean): Account {
-  return { id: row.id, email: row.email, displayName: row.display_name, emailConfirmed: email ? row.email_confirmed_at !== null : null, hasPassword: row.has_password };
+  return {
+    id: row.id,
+    email: row.email,
+    displayName: row.display_name,
+    emailConfirmed: email ? row.email_confirmed_at !== null : null,
+    hasPassword: row.has_password,
+    look: { scale: row.ui_scale, easyFont: row.easy_font },
+  };
 }
 
 /** The account with this ID, as its own sessions see it on a server with or without email, or null when there is none. */
@@ -31,6 +38,12 @@ export async function setDisplayName(q: Queryable, id: string, displayName: stri
   const { rows } = await q.query<AccountRow>(`update users set display_name = $2 where id = $1 returning ${ACCOUNT_COLUMNS}`, [id, displayName]);
   const row = rows[0];
   return row ? accountOf(row, email) : null;
+}
+
+/** Sets how the account's devices draw the app (docs/design/m6-players.md, section 5.12). False when the account is gone. */
+export async function setLook(q: Queryable, id: string, look: Look): Promise<boolean> {
+  const { rowCount } = await q.query("update users set ui_scale = $2, easy_font = $3 where id = $1", [id, look.scale, look.easyFont]);
+  return rowCount === 1;
 }
 
 /** What a sign-in checks a password against: the hash, null for an account without a password, and the auth epoch read with it (section 4.9, rule 1). */

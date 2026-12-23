@@ -61,6 +61,7 @@ const NO_PAGE_CONTENT = new Map<string, string>([
   ...read("/api/config", "the server's settings, which the sign-in screens read"),
   ...read("/api/account", ACCOUNT),
   ["POST /api/account/name", ACCOUNT],
+  ["POST /api/account/look", ACCOUNT],
   ["POST /api/account/password", ACCOUNT],
   ["POST /api/account/email", ACCOUNT],
   ["DELETE /api/account", `${ACCOUNT}. Deleting it takes its only-me pages and answers 204, or 409 only_dm naming the campaigns it alone runs`],

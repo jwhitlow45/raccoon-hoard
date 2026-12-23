@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DEFAULT_LOOK } from "#shared/accounts.ts";
 import type { CampaignInvite, MadeInvite } from "#shared/campaigns.ts";
 import { atMoment, forgetInvite, forgetMissing, heldInviteIds, madeInvites, rememberMadeInvite, rememberNewCode, shownInvites } from "./madeInvites.ts";
 import { sessionGeneration, signedIn, signedOut } from "./session.ts";
@@ -87,7 +88,7 @@ test("an answer from before a sign-out and another sign-in changes nothing", () 
   rememberMadeInvite("s", made("1"), since);
   const asked = heldInviteIds("s");
   signedOut(since);
-  signedIn({ id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", email: "corin@example.com", displayName: "Corin", emailConfirmed: null, hasPassword: true });
+  signedIn({ id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", email: "corin@example.com", displayName: "Corin", emailConfirmed: null, hasPassword: true, look: DEFAULT_LOOK });
   const now = sessionGeneration();
   rememberMadeInvite("s", made("2"), now);
   // New code, revoke and the list, each answered late, for the account before.

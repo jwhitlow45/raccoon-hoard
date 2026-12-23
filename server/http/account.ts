@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { DeleteAccountBody, EmailChangeBody, NameBody, PasswordChangeBody, type Account, type SignedOut } from "#shared/accounts.ts";
+import { DeleteAccountBody, EmailChangeBody, LookBody, NameBody, PasswordChangeBody, type Account, type Look, type SignedOut } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
-import { emailInUse, readAccount, setDisplayName, setEmail } from "../accounts/account.ts";
+import { emailInUse, readAccount, setDisplayName, setEmail, setLook } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { authorizeChange, lockForChange } from "../accounts/reauth.ts";
 import { addressHmac } from "../auth/addressKey.ts";
@@ -88,6 +88,15 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       if (!account) throw new HttpError(401, "no_session");
       req.log.info({ accountId: account.id }, "name changed");
       return { account };
+    });
+
+    // The log says that the look changed and never what to: a size and a font for easier reading say something about a person.
+    r.post("/api/account/look", async (req, reply): Promise<{ look: Look }> => {
+      const look = parseBody(LookBody, req.body);
+      const session = await requireSession(sessions, req);
+      if (!(await setLook(pool, session.accountId, look))) throw new HttpError(401, "no_session");
+      req.log.info({ accountId: session.accountId }, "look changed");
+      return { look };
     });
 
     r.post("/api/account/password", async (req, reply) => {

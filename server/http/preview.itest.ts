@@ -270,6 +270,7 @@ describe("who may preview, and as whom", () => {
       ["POST", `${c}/leave`, {}],
       ["DELETE", c, { name: "Preview campaign" }],
       ["POST", "/api/account/name", { displayName: "Renamed" }],
+      ["POST", "/api/account/look", { scale: 115, easyFont: true }],
       ["DELETE", "/api/session", undefined],
     ];
     const otherReads: Array<[InjectOptions["method"], string, unknown]> = [

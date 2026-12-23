@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import fc from "fast-check";
-import type { Account, SsoAnswerInput, SsoFinished, SsoFinishInput, SsoStartInput } from "#shared/accounts.ts";
+import { DEFAULT_LOOK, type Account, type SsoAnswerInput, type SsoFinished, type SsoFinishInput, type SsoStartInput } from "#shared/accounts.ts";
 import type { InvitePreview } from "#shared/campaigns.ts";
 import type { ApiError } from "./api.ts";
 import { device } from "./device.ts";
@@ -21,7 +21,7 @@ import type * as Trips from "./ssoTrip.ts";
 const ORIGIN = "https://hoard.example.com";
 const PROVIDER = "https://id.example.com/authorize";
 const KEY = "hoard.sso";
-const BREE: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: true, hasPassword: false };
+const BREE: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree@example.com", displayName: "Bree", emailConfirmed: true, hasPassword: false, look: DEFAULT_LOOK };
 const CONFIG = { signup: "invite", email: false, turnstileSiteKey: null, sso: { name: "Example ID", newAccounts: false }, passwordLogin: true };
 const PREVIEW = { campaign: { id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", name: "Lanterns of Vel" }, role: "player" } as unknown as InvitePreview;
 const TOKEN = "A".repeat(43);

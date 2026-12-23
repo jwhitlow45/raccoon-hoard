@@ -7,6 +7,16 @@ import { z } from "zod";
  * client checks before it sends.
  */
 
+/** The sizes the interface draws at, in percent, as `users.ui_scale`'s check in db/schema.sql has them. */
+export const LOOK_SCALES = [85, 100, 115, 130] as const;
+export type LookScale = (typeof LOOK_SCALES)[number];
+
+/** How the account's own devices draw the app (docs/design/m6-players.md, section 5.12): its size in percent, and the easy-read font. */
+export type Look = { scale: LookScale; easyFont: boolean };
+
+/** What a new account has, and what a device draws before it knows better. */
+export const DEFAULT_LOOK: Look = { scale: 100, easyFont: false };
+
 /** An account as its own sessions see it, from `GET /api/account`. */
 export type Account = {
   id: string;
@@ -17,6 +27,7 @@ export type Account = {
   emailConfirmed: boolean | null;
   /** Whether it has a password. An account made with the sign-in provider has none until it sets one (docs/design/sso.md). */
   hasPassword: boolean;
+  look: Look;
 };
 
 /** Who can make an account without a sign-up invite (section 4.2). The admin command sets it. */
@@ -238,6 +249,7 @@ export const InviteSignUpBody = z
   .refine((body) => (body.campaignId !== undefined) === carriesCampaignInvite(body), { path: ["campaignId"], message: "the campaign of a campaign invite" });
 
 export const NameBody = z.object({ displayName: DisplayName });
+export const LookBody = z.object({ scale: z.literal(LOOK_SCALES), easyFont: z.boolean() });
 /**
  * The changes that ask who is there again. Each takes the current password,
  * or none when a fresh sign-in at the provider stands in for it

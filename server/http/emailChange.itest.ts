@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
+import { DEFAULT_LOOK } from "#shared/accounts.ts";
 import { mintResetLink } from "../accounts/emailLinks.ts";
 import { buildApp, mailQueueOf } from "../app.ts";
 import { limitKey } from "../auth/budgets.ts";
@@ -602,7 +603,7 @@ describe("without email", () => {
     const from = log.entries().length;
     const res = await change(cookie, ` ${to.toUpperCase()}`, { on: plain(), settle: false });
     assert.equal(res.statusCode, 200, res.body);
-    assert.deepEqual(res.json(), { account: { id: m.id, email: to, displayName: res.json<{ account: { displayName: string } }>().account.displayName, emailConfirmed: null, hasPassword: true } });
+    assert.deepEqual(res.json(), { account: { id: m.id, email: to, displayName: res.json<{ account: { displayName: string } }>().account.displayName, emailConfirmed: null, hasPassword: true, look: DEFAULT_LOOK } });
     assert.equal(res.headers["set-cookie"], undefined, "this device keeps its token");
     assert.equal((await me(cookie, plain())).email, to);
     assert.equal((await me(elsewhere, plain())).status, 401);

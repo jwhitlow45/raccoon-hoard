@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { carriesCampaignInvite, EMAIL_MAX, EmailChangeBody, hasVisibleCharacter, InviteSignUpBody, normalizeEmail, SignInBody, SignUpBody } from "./accounts.ts";
+import { carriesCampaignInvite, DEFAULT_LOOK, EMAIL_MAX, EmailChangeBody, hasVisibleCharacter, InviteSignUpBody, LOOK_SCALES, LookBody, normalizeEmail, SignInBody, SignUpBody } from "./accounts.ts";
 
 /** The address rule of docs/design/m1-accounts.md, section 1. */
 
@@ -183,5 +184,19 @@ describe("the invites a sign-up body carries", () => {
     }
     assert.equal(carriesCampaignInvite({ campaignCode: "" }), true);
     assert.equal(carriesCampaignInvite({}), false);
+  });
+});
+
+describe("the look", () => {
+  test("is one of the four sizes and a font that is on or off, and nothing near them", () => {
+    for (const scale of LOOK_SCALES) for (const easyFont of [true, false]) assert.deepEqual(LookBody.parse({ scale, easyFont }), { scale, easyFont });
+    for (const scale of [84, 90, 99, 101, 131, 0, -100, 1.15, 100.5, "100", null, undefined, NaN]) assert.equal(LookBody.safeParse({ scale, easyFont: false }).success, false, String(scale));
+    for (const easyFont of ["true", 1, 0, null, undefined]) assert.equal(LookBody.safeParse({ scale: 100, easyFont }).success, false, String(easyFont));
+  });
+
+  test("starts at a size and a font the table's defaults have", () => {
+    const schema = readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8");
+    assert.ok(schema.includes(`ui_scale smallint not null default ${DEFAULT_LOOK.scale} check (ui_scale in (${LOOK_SCALES.join(", ")}))`));
+    assert.ok(schema.includes(`easy_font boolean not null default ${DEFAULT_LOOK.easyFont}`));
   });
 });

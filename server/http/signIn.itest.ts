@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
+import { DEFAULT_LOOK } from "#shared/accounts.ts";
 import { buildApp } from "../app.ts";
 import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { limitKey } from "../auth/budgets.ts";
@@ -110,7 +111,7 @@ describe("signing in", () => {
     const from = log.lines.length;
     const res = await signIn({ email: a.email, password: PASSWORD });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json(), { account: { id: a.id, email: a.email, displayName: "Test account", emailConfirmed: null, hasPassword: true } });
+    assert.deepEqual(res.json(), { account: { id: a.id, email: a.email, displayName: "Test account", emailConfirmed: null, hasPassword: true, look: DEFAULT_LOOK } });
     const token = cookieOf(res);
     const session = await pool.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(token)]);
     assert.equal(session.rows.length, 1);

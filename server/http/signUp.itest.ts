@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
+import { DEFAULT_LOOK } from "#shared/accounts.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
@@ -161,7 +162,7 @@ describe("signing up from an invite", () => {
     const res = await signUp({ invite: inv.token, email: `  ${email.toUpperCase()} `, displayName: "  Bree of the Vale " });
     assert.equal(res.statusCode, 201);
     const { account } = res.json<{ account: { id: string; email: string; displayName: string; emailConfirmed: null, hasPassword: true } }>();
-    assert.deepEqual(account, { id: account.id, email, displayName: "Bree of the Vale", emailConfirmed: null, hasPassword: true });
+    assert.deepEqual(account, { id: account.id, email, displayName: "Bree of the Vale", emailConfirmed: null, hasPassword: true, look: DEFAULT_LOOK });
     const token = cookieOf(res);
     const me = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${token}` } });
     assert.equal(me.json<{ account: { id: string } }>().account.id, account.id);

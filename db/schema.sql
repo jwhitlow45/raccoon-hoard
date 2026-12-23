@@ -69,6 +69,18 @@ create table if not exists users (
                                           -- reset and email change link and every sign-in or change checked before it
   created_at timestamptz not null default now()
 );
+-- The account's look (docs/design/m6-players.md, section 5.12): the size
+-- of the interface in percent, and whether the easy-read font draws it.
+-- Altered only while the columns are missing: an `alter table` locks users
+-- whole even when it adds nothing, and every later schema run would then
+-- hold each sign-in behind it, as the trigger on users says below.
+do $$
+begin
+  if (select count(*) from pg_attribute where attrelid = 'public.users'::regclass and attname in ('ui_scale', 'easy_font') and not attisdropped) < 2 then
+    alter table users add column if not exists ui_scale smallint not null default 100 check (ui_scale in (85, 100, 115, 130));
+    alter table users add column if not exists easy_font boolean not null default false;
+  end if;
+end $$;
 
 create table if not exists auth_sessions (
   id uuid primary key,
@@ -2378,7 +2390,7 @@ begin
   -- to every column that runs before this one granted.
   execute format('revoke update on users from %I', app);
   execute format('grant select, insert, delete on users to %I', app);
-  execute format('grant update (email, email_confirmed_at, display_name, password_hash, auth_epoch, deleting) on users to %I', app);
+  execute format('grant update (email, email_confirmed_at, display_name, password_hash, auth_epoch, deleting, ui_scale, easy_font) on users to %I', app);
   execute format('revoke all on campaigns, campaign_members, campaign_invites from %I', app);
   execute format('grant select, delete on campaigns, campaign_members, campaign_invites to %I', app);
   execute format('grant insert (id, name, created_by), update (name, archived_at) on campaigns to %I', app);
