@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import type { LinkedFromAnswer } from "#shared/pages.ts";
+import type { LinkedFromAnswer, LinkedFromRow } from "#shared/pages.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LinkedFromReads, sentenceParts, sourcesOf } from "../lib/linkedFrom.ts";
@@ -55,16 +55,7 @@ export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: st
               cover={source.row.cover}
               size={AVATAR.linkedFrom}
               nameStyle={{ display: "flex", color: color.link, textDecoration: "underline" }}
-              lines={source.sentences.map((row, i) => {
-                const { before, words, after } = sentenceParts(row);
-                return (
-                  <span key={i}>
-                    {before}
-                    <strong style={{ color: color.text, fontWeight: weight.bold }}>{words}</strong>
-                    {after}
-                  </span>
-                );
-              })}
+              lines={source.sentences.length === 0 ? null : source.sentences.map((row, i) => <Sentence key={i} row={row} />)}
             >
               <MarkedName title={source.title} mark={markOf(source.row.type, source.row.status)} />
             </PageEntry>
@@ -73,6 +64,18 @@ export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: st
       </ul>
       {typeof answer !== "string" && answer.more > 0 && <p style={muted}>{morePagesWords(answer.more)}</p>}
     </>
+  );
+}
+
+/** The sentence of one link, the link's words in bold. */
+function Sentence({ row }: { row: LinkedFromRow }) {
+  const { before, words, after } = sentenceParts(row);
+  return (
+    <span>
+      {before}
+      <strong style={{ color: color.text, fontWeight: weight.bold }}>{words}</strong>
+      {after}
+    </span>
   );
 }
 

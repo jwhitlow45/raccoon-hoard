@@ -327,6 +327,17 @@ describe("links, mentions and stubs", () => {
       await panel.getByRole("link", { name: "Mira Vell" }).waitFor();
       await panel.getByText("Location: Saltmere").waitFor();
       await layoutOk(page, PHONE, "linked-from");
+      // A link with an empty sentence lists its page alone: the name level with the picture beside it, and nothing
+      // said to describe it.
+      await db.query("update page_links set sentence = '', sentence_at = 0, sentence_len = 0 where source_page_id = $1", [mira.id]);
+      await page.reload();
+      const entry = panel.getByRole("link", { name: "Mira Vell" });
+      await entry.waitFor();
+      assert.equal(await panel.getByText("Location: Saltmere").count(), 0);
+      assert.equal(await entry.getAttribute("aria-describedby"), null);
+      const [picture, name] = await Promise.all([entry.locator(":scope > span").first().boundingBox(), entry.locator('[id$="-name"]').boundingBox()]);
+      assert.ok(picture && name);
+      assert.ok(Math.abs(picture.y + picture.height / 2 - (name.y + name.height / 2)) <= 1, `the name is level with its picture (${picture.y}+${picture.height}, ${name.y}+${name.height})`);
     } finally {
       await done(context);
     }
