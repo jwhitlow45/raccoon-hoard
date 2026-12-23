@@ -169,6 +169,14 @@ sections below say how the design meets each one.
   bound or the server's disk was full. It is a coarse, named channel: it
   shows storage use, never content
   ([D-261222-35](design/m5-coediting.md#15-decisions)).
+- **A deletion can be refused sooner after deleting on a hidden
+  page.** From milestone 6, an edit that only deletes may pass a full
+  budget by a small allowance. While a budget stays past its limit, its
+  allowance can include deletions made on pages hidden since, so a
+  member may meet the refusal of a one-letter deletion sooner than in a
+  campaign without them. It needs the party's 32 MiB past full, and it
+  shows only that some deleting went on, never content
+  ([D-261222-263](design/m6-players.md#15-decisions)).
 - **Only the latest release is fixed.** Older releases do not receive
   security fixes.
 
