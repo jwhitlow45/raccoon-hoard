@@ -199,7 +199,7 @@ Words that send a person to a password, or to **Forgot password**, show only whe
 
 | Where | Words |
 | --- | --- |
-| Sign in | **Sign in with {name}**, "or with a password" as the line between, then the form, whose button stays the primary one. The provider's button alone, as the primary one, when passwords are off |
+| Sign in | **Sign in with {name}**, "or with a password" as the line between, then the form. Both buttons are main steps, since each is a whole way in by itself. The provider's button alone when passwords are off |
 | Sign up and an invite's page | The same, when the tab holds an invite or anyone may make an account. The button stands alone where nobody can sign up with a password, as without an invite on a server whose sign-up is by invite |
 | `/sso` | "Signing in with {name}...", "Linking {name}..." or "Confirming with {name}..." |
 | A link's question | "Link {label} to this account?" with the account's address, and the one the provider gives. "Someone else? Sign out at {name} first." **Link**, and **Cancel**, which goes back to the card |
@@ -211,7 +211,7 @@ Words that send a person to a password, or to **Forgot password**, show only whe
 | `sso_cancelled`, `sso_expired` (but **Cancel** closes quietly on it), `rate_limited` | "Signing in with {name} was cancelled.", "Linking was cancelled." or "Nothing was confirmed." "That took too long, or was started somewhere else. Try again." "Too many tries from your network. Try again in {time}." |
 | `sso_failed`, `sso_unavailable` | "Signing in with {name} didn't work. Try again, or use your password." "{name} isn't answering. Try again soon, or use your password." A trip from Sign up leaves the password out, since nobody there has one yet |
 | Account, **Single sign-on**, not linked | "Sign in with {name} instead of a password. Your password keeps working too." **Current password**, **Link {name}** |
-| Linked | "Linked to {label} on {name}." **Current password**, **Unlink**, "Unlinking signs out your other devices." With no password: "It's the only way into this account. Set a password to unlink it." With passwords off: "To link another, ask whoever runs this server for a reset link." |
+| Linked | "Linked to {label} on {name}." "Unlinking signs out your other devices." and **Unlink**, which asks in a step: "Unlink {name}? From then on you sign in with your password." **Current password**, **Cancel** and **Unlink**. With no password: "It's the only way into this account. Set a password to unlink it." With passwords off: "To link another, ask whoever runs this server for a reset link." |
 | Neither a password nor a link at this provider | On the card, and in place of a confirm: "This account has no password. Set one with **Forgot password** first." |
 | Notices there | "Linked. You can now sign in with {name}." "Unlinked. Sign in with your password from now on." `sso_taken`: "{label} is already linked to another account here. Sign in with {name} to use that one." `sso_linked`: "This account is already linked. Unlink it first." |
 | Email, Password and Delete account, with a fresh sign-in | "Confirm it's you by signing in to {name} again." **Confirm with {name}**, beside **Current password** where either works. After it: "Confirmed. Make this change within 5 minutes." and the form without **Current password**. Where the page can't read whom the account is linked to, and the account has no password: "Can't tell how you sign in right now. Try again under Single sign-on." |

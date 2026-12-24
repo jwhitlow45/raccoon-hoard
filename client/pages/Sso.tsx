@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DisplayName, type Account, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { breaksAnywhere, card, formFields, linkTarget, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { Foot } from "../components/Foot.tsx";
+import { breaksAnywhere, card, formFields, linkAlone, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
@@ -18,6 +19,7 @@ import { useMaybeAtProvider } from "../lib/signOut.ts";
 import { closeQuestion, finishTrip, linkPerson, makeAccount, pageLeft, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
 import { againWords, finishingWords, hasPasswordInstead, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, onTheWay, orSignOutAt, signInToLink, signInWith, signsUpByAddress, signUpToLink, someoneElse, SSO_WORDS, stillAtProvider, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
 import { color, gap, leading } from "../lib/theme.ts";
+import { DOING } from "../lib/working.ts";
 
 type Asking = Extract<SsoView, { status: "asking" }>;
 
@@ -69,12 +71,11 @@ function Leaving({ config, title, name, from }: { config: ServerConfig; title: s
   return (
     <Notice title={title} text={onTheWay(name)} tone="info">
       {trip.status}
-      <NoticeActions>
+      <Foot leave={<Button kind="leave" onClick={() => closeQuestion()}>Cancel</Button>}>
         <Button kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
           Try again
         </Button>
-        <Button onClick={() => closeQuestion()}>Cancel</Button>
-      </NoticeActions>
+      </Foot>
     </Notice>
   );
 }
@@ -94,18 +95,20 @@ function Over({ config, title, name, view, account }: { config: ServerConfig; ti
     <Notice title={title} text={text} tone="info">
       {again && still && <StatusLine message={stillAtProvider(name)} drawn tone="info" />}
       {trip.status}
-      <NoticeActions>
-        {again && (
+      {again && (
+        <Foot>
           <Button kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
             Try again
           </Button>
-        )}
+        </Foot>
+      )}
+      <NoticeActions>
         {account !== null ? (
-          <Link href={what.kind === "sign_in" ? "/" : "/account"} style={linkTarget}>
+          <Link href={what.kind === "sign_in" ? "/" : "/account"} style={linkAlone}>
             {what.kind === "sign_in" ? "Back to Home" : "Back to Account"}
           </Link>
         ) : (
-          <Link href={taken !== null ? linkAfter(failed?.trip.next ?? "/") : (failed?.trip.from ?? "/signin")} onClick={() => taken !== null && config.passwordLogin && leaveSignInHint({ email: taken, notice: signInToLink(name) })} style={linkTarget}>
+          <Link href={taken !== null ? linkAfter(failed?.trip.next ?? "/") : (failed?.trip.from ?? "/signin")} onClick={() => taken !== null && config.passwordLogin && leaveSignInHint({ email: taken, notice: signInToLink(name) })} style={linkAlone}>
             {failed?.trip.from.startsWith("/signup") && taken === null ? "Back to Sign up" : "Back to Sign in"}
           </Link>
         )}
@@ -137,6 +140,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
   const inviteEnded = had !== null && invite === null ? inviteEndedWords(had) : null;
   const allowed = invite?.kind === "signup" || (invite?.kind === "campaign" && config.signup !== "closed") || config.sso?.newAccounts === true;
   const byAddress = signsUpByAddress(config);
+  const canMake = allowed && asks.email !== null;
   return (
     <section aria-labelledby="sso-title" style={card()}>
       <h1 id="sso-title" ref={titleRef} tabIndex={-1} style={{ ...pageHeading, ...breaksAnywhere, outline: "none" }}>
@@ -145,16 +149,19 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
       {asks.again && <p role="status" style={{ ...words, color: color.text }}>{againWords(asks.label, name)}</p>}
       <p style={words}>{nobodyWords(asks.label)}</p>
       {config.passwordLogin ? (
-        <Button
-          onClick={() => {
-            if (making) return;
-            leaveSignInHint({ email: "", notice: signInToLink(name) });
-            closeQuestion(linkAfter(trip.next));
-          }}
-          style={{ alignSelf: "flex-start" }}
-        >
-          {SSO_WORDS.haveAccount}
-        </Button>
+        // The main step where no account can be made, since it is then the way in.
+        <Foot>
+          <Button
+            kind={canMake ? "act" : "main"}
+            onClick={() => {
+              if (making) return;
+              leaveSignInHint({ email: "", notice: signInToLink(name) });
+              closeQuestion(linkAfter(trip.next));
+            }}
+          >
+            {SSO_WORDS.haveAccount}
+          </Button>
+        </Foot>
       ) : (
         <p style={words}>{LINK_BY_OWNER}</p>
       )}
@@ -187,9 +194,13 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
         <p style={{ ...muted, ...breaksAnywhere }}>{orSignOutAt(name)}</p>
         {another.status}
       </div>
-      <Button onClick={() => !making && closeQuestion()} style={{ alignSelf: "flex-start" }}>
-        Cancel
-      </Button>
+      <Foot
+        leave={
+          <Button kind="leave" onClick={() => !making && closeQuestion()}>
+            Cancel
+          </Button>
+        }
+      />
     </section>
   );
 }
@@ -288,9 +299,11 @@ function NewAccount({ config, view, inviteEnded, email, suggested, blocked, onBu
         </div>
       )}
       <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-      <Button kind="main" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
-        Make a new account
-      </Button>
+      <Foot>
+        <Button kind="main" type="submit" aria-busy={busy || pending || undefined}>
+          Make a new account
+        </Button>
+      </Foot>
     </form>
   );
 }
@@ -354,12 +367,17 @@ function LinkPerson({ name, account, view }: { name: string; account: Account; v
       </dl>
       <p style={{ ...muted, ...breaksAnywhere }}>{someoneElse(name)}</p>
       <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} />
-      <NoticeActions>
-        <Button kind="main" aria-busy={busy || undefined} onClick={() => void link()}>
+      <Foot
+        leave={
+          <Button kind="leave" onClick={() => !busy && closeQuestion()}>
+            Cancel
+          </Button>
+        }
+      >
+        <Button kind="main" aria-busy={busy || undefined} doing={DOING.link} onClick={() => void link()}>
           Link
         </Button>
-        <Button onClick={() => !busy && closeQuestion()}>Cancel</Button>
-      </NoticeActions>
+      </Foot>
     </section>
   );
 }

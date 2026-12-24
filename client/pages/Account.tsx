@@ -22,7 +22,7 @@ import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
 import { screenSession, useSignInTakenOver, type ScreenSession } from "../lib/pageSession.ts";
 import { PAGE_WORDS } from "../lib/pageWords.ts";
 import { accountNotice, clearAccountNotice, confirmAtProvider, linkAtProvider, type AccountNotice } from "../lib/ssoTrip.ts";
-import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, type Proof } from "../lib/ssoWords.ts";
+import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, unlinkQuestion, type Proof } from "../lib/ssoWords.ts";
 import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 
@@ -181,9 +181,12 @@ function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
       {atProvider && (
         <>
           {trip.status}
-          <SsoButton kind={proof === "either" ? "act" : "main"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
-            Confirm with {name}
-          </SsoButton>
+          {/* Beside the current password it only stands in for the field. The form's own button is the main step. */}
+          <Foot>
+            <SsoButton kind={proof === "either" ? "act" : "main"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
+              Confirm with {name}
+            </SsoButton>
+          </Foot>
           {proof === "either" && <OrLine>{SSO_WORDS.orCurrentPassword}</OrLine>}
         </>
       )}
@@ -526,7 +529,8 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
  * **Single sign-on** (docs/design/sso.md, sections 3.2 and 9): links the
  * account to its person at the provider, or unlinks it. Either takes the
  * current password, so a borrowed open session cannot add a way in. An
- * account whose link is its only way in cannot unlink it.
+ * account whose link is its only way in cannot unlink it. **Unlink** asks
+ * for the password in a step, so the card says what is linked and no more.
  */
 function SsoCard({ account, config, name, link, notice, onUnlinked }: { account: AccountData; config: ServerConfig; name: string; link: LinkState; notice: AccountNotice | null; onUnlinked: () => void }) {
   const [password, setPassword] = useState("");
@@ -539,6 +543,8 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const [asking, setAsking] = useState(false);
+  const unlinkRef = useRef<HTMLButtonElement>(null);
   useFocusOnError(error, { ssoPassword: passwordRef }, statusRef);
   const linked = link.sso?.link ?? null;
   const ready = link.sso !== null;
@@ -547,8 +553,16 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
   }, [ready]);
   useOutcomeFocus(statusRef, ready, link.sso);
 
+  function ask(open: boolean) {
+    setAsking(open);
+    setPassword("");
+    setError(null);
+    setDone(null);
+  }
+
   /** Reads the link again. When that turns one form into the other, the words of what was just done stay on the card and take the focus. */
   function reread() {
+    setAsking(false);
     outcomeReplacesControl();
     link.reload();
   }
@@ -606,7 +620,8 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
   }
 
   const words = error?.text ?? done ?? came;
-  const status = <StatusLine message={words} drawn={error ? error.field === null : words !== null} tone={error || (done === null && came !== null) ? "error" : "info"} statusRef={statusRef} />;
+  const tone = error || (done === null && came !== null) ? "error" : "info";
+  const status = <StatusLine message={words} drawn={error ? error.field === null : words !== null} tone={tone} statusRef={statusRef} />;
   const field = <TextField id="ssoPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />;
   return (
     <Card id="account-sso" title={SSO_WORDS.cardTitle} titleRef={titleRef}>
@@ -630,14 +645,33 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
               {status}
             </>
           ) : (
-            <form noValidate onSubmit={(e) => void startUnlink(e)} style={formFields}>
-              <p style={muted}>{SSO_WORDS.unlinks}</p>
-              {field}
-              {status}
-              <Button type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-                Unlink
-              </Button>
-            </form>
+            <>
+              <LostLine lost={SSO_WORDS.unlinks}>
+                <Button ref={unlinkRef} kind="remove" sign="unlink" aria-expanded={asking} onClick={() => ask(!asking)}>
+                  Unlink
+                </Button>
+              </LostLine>
+              {asking ? (
+                <form noValidate onSubmit={(e) => void startUnlink(e)}>
+                  <AskStep
+                    question={unlinkQuestion(name)}
+                    opener={unlinkRef}
+                    onLeave={() => ask(false)}
+                    act={
+                      <Button kind="remove" armed sign="unlink" type="submit" aria-busy={busy || undefined} doing={DOING.unlink}>
+                        Unlink
+                      </Button>
+                    }
+                  >
+                    {field}
+                    <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
+                  </AskStep>
+                </form>
+              ) : (
+                // Draws a refused password as well, which can come once the step with its field is shut.
+                <StatusLine message={words} drawn={words !== null} tone={tone} statusRef={statusRef} />
+              )}
+            </>
           )}
         </>
       ) : account.hasPassword ? (
@@ -646,9 +680,11 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
           {field}
           {status}
           {trip.status}
-          <SsoButton kind="main" type="submit" aria-busy={trip.busy || undefined}>
-            Link {name}
-          </SsoButton>
+          <Foot>
+            <SsoButton kind="main" type="submit" aria-busy={trip.busy || undefined}>
+              Link {name}
+            </SsoButton>
+          </Foot>
         </form>
       ) : (
         <>

@@ -230,7 +230,7 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 | --- | --- | --- | --- |
 | **Main** | does what this area is for | Solid yellow | `Button kind="main"` |
 | **Act** | does something now, beside the main step | A box | `Button` |
-| **Remove** | takes something away | A box with red words after a red bin, or a red door where somebody or a device leaves and nothing is deleted | `Button kind="remove"`, `AskTwice.tsx` |
+| **Remove** | takes something away | A box with red words after a red bin, a red door where somebody or a device leaves and nothing is deleted, or a red broken chain where a way to sign in is unlinked | `Button kind="remove"`, `AskTwice.tsx` |
 | **Leave** | backs out and changes nothing | Words alone, an arrow left or a cross | `Button kind="leave"` |
 | **Add** | puts in an empty place to fill, and saves nothing yet | A plus before quiet words, no box | `Add` in an `AddLine` |
 | **Open** | shows or hides more, right here | An arrow down, turned up while open | `OpenButton`, `ShowMore` |
@@ -245,7 +245,7 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   underline or its words beside it.
 - **A sign means one thing.** The eye shows something to players, the lock
   hides it from them again, the bin deletes, the door lets somebody or a
-  device leave, the mask is the name players see in place of the real one,
+  device leave, the broken chain unlinks, the mask is the name players see in place of the real one,
   and the person is the app as one person sees it.
 - **Three dots after the words** say that the tap asks for something first,
   as **Reveal…** does. A Remove has none, since its red already says that a

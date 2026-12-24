@@ -6,6 +6,7 @@ import { departuresEnded, leftForProvider, signInAtProvider, useDeparturesEnded,
 import { hasPasswordInstead, signInWith, SSO_WORDS, stillAtProvider, tripError, type Ways } from "../lib/ssoWords.ts";
 import { color, font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
 
 /**
@@ -15,7 +16,7 @@ import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
  * shorter word would name the provider.
  */
 export function SsoButton({ style, ...rest }: ComponentProps<typeof Button>) {
-  return <Button {...rest} style={{ alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, flex: "0 1 auto", padding: `${space(2.5)}px ${space(4)}px`, whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "left", ...style }} />;
+  return <Button {...rest} style={{ alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, flex: "0 1 auto", padding: `${space(2.5)}px ${space(4)}px`, whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "center", ...style }} />;
 }
 
 /** "or with a password", between two ways to do the same thing. */
@@ -71,8 +72,9 @@ export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolea
 /**
  * **Sign in with {name}** on Sign in, and on Sign up for whoever may make
  * an account there (docs/design/sso.md, section 9). It stands above the
- * password form with "or with a password" between, or `alone`, as the one
- * primary button, where there is no such form, as while passwords are off.
+ * password form with "or with a password" between, or `alone` where there
+ * is no such form, as while passwords are off. It is a main step either
+ * way, and so is the form's, since each is a whole way in by itself.
  * `from` is the page it is on, which a cancelled trip comes back to, and
  * `next` where a sign-in goes. After a sign-out of a linked account it says
  * first that the provider may still know that person.
@@ -85,13 +87,11 @@ export function SignInWithProvider({ config, sso, from, next, alone = !config.pa
   return (
     <>
       {still && <StatusLine message={stillAtProvider(sso.name)} drawn tone="info" statusRef={stillRef} />}
-      <SsoButton
-        kind={alone ? "main" : "act"}
-        aria-busy={trip.busy || undefined}
-        onClick={() => trip.go(() => signInAtProvider(from, next))}
-      >
-        {signInWith(sso.name)}
-      </SsoButton>
+      <Foot>
+        <SsoButton kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(() => signInAtProvider(from, next))}>
+          {signInWith(sso.name)}
+        </SsoButton>
+      </Foot>
       {trip.status}
       {!alone && <OrLine>{SSO_WORDS.orPassword}</OrLine>}
     </>

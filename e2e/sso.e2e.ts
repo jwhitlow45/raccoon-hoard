@@ -212,8 +212,17 @@ served("with passwords on", {}, () => {
       await atProvider(page);
       await page.waitForURL(`${server.origin}/account`);
 
-      await sso.getByLabel("Current password").fill(account.password);
       await button(sso, "Unlink").click();
+      assert.equal(await focused(page), "Unlink Example ID? From then on you sign in with your password.");
+      const step = sso.getByRole("group");
+      await layoutOk(page, DESK, "card-unlink");
+      await button(step, "Unlink").click();
+      assert.equal(await step.getByLabel("Current password").evaluate((el) => el === el.ownerDocument.activeElement), true, "the red button needs the password first");
+      await step.getByLabel("Current password").fill(`not ${account.password}`);
+      await button(step, "Unlink").click();
+      await said(step, "That isn't your current password.");
+      await step.getByLabel("Current password").fill(account.password);
+      await button(step, "Unlink").click();
       await said(sso, "Unlinked. Sign in with your password from now on.");
       await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
       assert.equal(await focused(page), "Unlinked. Sign in with your password from now on.");

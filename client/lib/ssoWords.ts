@@ -36,6 +36,8 @@ export const SSO_WORDS = {
 } as const;
 
 export const signInWith = (name: string) => `Sign in with ${name}`;
+/** What **Unlink** asks, under the line that says it signs the other devices out. */
+export const unlinkQuestion = (name: string) => `Unlink ${name}? From then on you sign in with your password.`;
 
 /** What `/sso` says while the server finishes the trip. */
 export function finishingWords(what: TripFor, name: string): string {

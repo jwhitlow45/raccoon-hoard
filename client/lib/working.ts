@@ -10,7 +10,7 @@ import type { TapClock } from "./secondTap.ts";
 export const WORKING_AFTER_MS = 300;
 
 /** What a button is `doing`, for the taps people wait for most. One without a word of its own is "Working". */
-export const DOING = { save: "Saving", create: "Creating", restore: "Restoring", delete: "Deleting", signIn: "Signing in", signOut: "Signing out", duplicate: "Duplicating" } as const;
+export const DOING = { save: "Saving", create: "Creating", restore: "Restoring", delete: "Deleting", signIn: "Signing in", signOut: "Signing out", duplicate: "Duplicating", link: "Linking", unlink: "Unlinking" } as const;
 
 /** What is read out: `home` is the dialog or the page a tap was in, and `say` changes the words there. */
 export type Voice<Place, Home> = { home(place: Place): Home; say(home: Home, words: string): void };
