@@ -393,7 +393,7 @@ describe("the account's look", () => {
       });
       await accountPage(page, account);
       assert.deepEqual(await drawnLook(page), drawnAt(100, INTER));
-      await look(page).getByText("This browser can't change the interface size. Update it to use this setting.", { exact: true }).waitFor();
+      await look(page).getByText("This browser can't change the interface size. Update your browser, or iOS on an iPhone, to use it.", { exact: true }).waitFor();
       for (const percent of LOOK_SCALES) assert.equal(await sizeOf(page, percent).getAttribute("aria-disabled"), "true", `${percent}%`);
       assert.equal(await sizeOf(page, 130).isChecked(), true, "the account's choice shows");
       await sizeOf(page, 85).tap({ force: true });
