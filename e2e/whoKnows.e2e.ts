@@ -499,8 +499,9 @@ describe("Who knows what, refused and gated", () => {
       await press(PHONE, again);
       await page.getByText("Corin isn't a player here any more.", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Bree · Player", exact: true }).waitFor();
+      // The list leaves once the members are read again, which may be after the line above shows.
+      await page.getByRole("button", { name: "Corin · Player", exact: true }).waitFor({ state: "hidden" });
       assert.equal(await page.getByRole("dialog").count(), 0);
-      assert.equal(await page.getByRole("button", { name: "Corin · Player", exact: true }).count(), 0);
     } finally {
       await done(context);
     }
