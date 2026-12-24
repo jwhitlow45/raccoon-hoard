@@ -5,7 +5,8 @@ import { AVATAR } from "../lib/coverView.ts";
 import { alsoWords, createWords, LINK_WORDS } from "../lib/linkWords.ts";
 import type { PageMenu } from "../lib/pageMenu.ts";
 import { chipWords, markOf } from "../lib/pageWords.ts";
-import { color, font, gap, radius, space, touch, weight } from "../lib/theme.ts";
+import { useLayoutFrom } from "../lib/scale.ts";
+import { color, font, gap, layout, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { selectStyle } from "./Field.tsx";
@@ -15,7 +16,8 @@ import { MarkedName } from "./MarkedName.tsx";
  * The page menu's rows (docs/design/m3-pages.md, section 5.7, Appendix G):
  * each readable page the match route answered, with its cover, or its
  * type's mark where it has none, its type's label and its Status mark, an Other name as "Mira Vell · also
- * Harbormaster", then **Create Person "Mira"** with its audience chip and
+ * Harbormaster", then **Create Person "Mira"** with its audience chip,
+ * under the words in a layout too narrow for both, and
  * a type to pick. The editor draws it at the cursor and the properties
  * panel under a pages field. Every row keeps the focus where it was as it
  * is pressed, so the editor's cursor stays at the `@`, and a row clicked
@@ -50,6 +52,7 @@ export function PageMenuList({
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
   const words = state.status === "offline" ? LINK_WORDS.offline : state.status === "failed" ? LINK_WORDS.failed : null;
   const shownTypes = types ?? PAGE_TYPE_KEYS;
+  const roomy = useLayoutFrom(layout.smallestPhone);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.line }}>
       {state.recent && state.rows.length > 0 && <p style={heading}>{LINK_WORDS.recent}</p>}
@@ -73,8 +76,8 @@ export function PageMenuList({
               if (state.create === null) return;
               const turn = menu.turn();
               void menu.confirm({ kind: "create", title: state.create, type: state.type }).then((chosen) => chosen?.kind === "create" && create(chosen.type, chosen.title, turn));
-            }} style={option(state.index === state.rows.length)}>
-            <span style={{ flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: weight.strong }}>{createWords(state.type, state.create)}</span>
+            }} style={{ ...option(state.index === state.rows.length), ...(roomy ? {} : { flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: gap.line, padding: `${space(2)}px ${space(2.5)}px` }) }}>
+            <span style={{ flex: roomy ? "1 1 auto" : "none", minWidth: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: weight.strong }}>{createWords(state.type, state.create)}</span>
             <AudienceChip kind="only">{chipWords(audience)}</AudienceChip>
           </div>
         )}

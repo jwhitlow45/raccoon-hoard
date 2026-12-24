@@ -81,7 +81,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
         <div style={stepParts}>
           <Row align="flex-end">
             <Field id="day-one-when" label="When you play" style={{ flex: "1 1 200px", maxWidth: layout.whenWidth }}>
-              <input id="day-one-when" type="text" readOnly={archived} placeholder="Thu, Dec 3, 7:00 pm" style={fieldStyle} />
+              <input id="day-one-when" type="text" readOnly={archived} placeholder="Dec 3, 7 pm" style={fieldStyle} />
             </Field>
             <Button disabled={archived}>Plan session 1</Button>
           </Row>
