@@ -423,6 +423,25 @@ test("a sign-out in another tab also ends a trip that has no question yet, with 
   });
 });
 
+test("Back from the browser's cache shows no invite of a trip that a sign-out in another tab ended meanwhile (SOS-OPUS-11)", async () => {
+  await shared(async ({ signsIn, signsOut, epochs }) => {
+    for (const [what, open, holds] of INVITES) {
+      for (const newer of [false, true]) {
+        epochs.heard();
+        const trips = await open();
+        await trips.signInAtProvider("/signup", "/campaigns");
+        assert.deepEqual([trips.leftForProvider(), holds()], [true, true]);
+        signsIn();
+        signsOut();
+        // The page as it was, with a link opened into it since or none.
+        if (newer) captureLinkFragment(new URL(`/signup#invite=${TOKEN}`, ORIGIN), () => undefined);
+        epochs.woken();
+        assert.deepEqual([trips.ssoView().status, store.size, linkSecret()?.token, heldCode()], ["none", 0, newer ? TOKEN : undefined, null], what);
+      }
+    }
+  });
+});
+
 test("an invite the tab opened itself outlives a sign-out in another tab, over the one a trip gave back too", async () => {
   await shared(async ({ signsIn, signsOut, epochs }) => {
     let trips = await load(`/signup#invite=${TOKEN}`);

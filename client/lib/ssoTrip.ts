@@ -122,31 +122,36 @@ function inviteNow(): KeptInvite | null {
   return link?.kind === "invite" ? { kind: "signup", token: link.token } : null;
 }
 
-/** The invite the tab holds because a trip kept it, its link or its code. */
+/** The invite the tab holds that a trip keeps or kept, its link or its code. */
 let given: LinkSecret | { code: string } | null = null;
+
+/** Notes the invite a trip keeps as the trip's, as the tab holds it now. */
+function noteGiven(invite: KeptInvite): void {
+  const by = invite.kind === "signup" ? invite : invite.by;
+  if ("code" in by) given = by;
+  else given = linkSecret()?.token === by.token ? linkSecret() : null;
+}
 
 /** Gives the tab its invite back, unless the page opened with a link of its own, which is the newer ask. */
 function giveBack(invite: KeptInvite | null): void {
   if (invite === null || linkSecret() !== null) return;
   if (invite.kind === "signup") {
-    given = restoreLink({ kind: "invite", token: invite.token });
+    restoreLink({ kind: "invite", token: invite.token });
   } else if ("token" in invite.by) {
     const link = restoreLink({ kind: "campaign_invite", token: invite.by.token });
-    given = link;
     if (link !== null) rememberPreview({ kind: "link", link }, invite.preview);
   } else {
-    given = invite.by;
     holdCode(invite.by.code);
     rememberPreview({ kind: "code", code: invite.by.code }, invite.preview);
   }
+  noteGiven(invite);
 }
 
 let dropped = 0;
 /**
- * Forgets the invite a trip gave back, if the tab still holds it, for a
+ * Forgets the invite a trip kept, if the tab still holds it, for a
  * sign-out: the person it was for has left the browser, and whoever is
- * next must not meet it. One the tab opened itself stays, as at any
- * sign-out.
+ * next must not meet it. One that no trip kept stays, as at any sign-out.
  */
 export function dropTripInvite(): void {
   if (given === null) return;
@@ -256,6 +261,8 @@ async function leave(start: SsoStartInput, trip: Pick<Trip, "what" | "next" | "f
   const url = await startSso(start);
   if (since !== stays) return;
   keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), ended: device().store.endedRaw(), question: null });
+  // Back can show this page as it was, from the browser's cache, with the invite in its memory.
+  if (trip.invite !== null) noteGiven(trip.invite);
   left = true;
   location.assign(url);
 }
