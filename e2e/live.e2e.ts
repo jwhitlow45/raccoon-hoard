@@ -8,7 +8,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import { SECRET_WORDS } from "../client/lib/secretWords.ts";
-import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -1007,6 +1007,33 @@ describe("Reload's question and the reload itself", () => {
       await invited.getByRole("button", { name: "Keep editing" }).click();
       await step.getByRole("button").first().click();
       await step.getByRole("button", { name: "Copy link", exact: true }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("an archived campaign's Home, which shows no invite, reloads without a question about the one made before", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const stand = standIn(() => ({ welcome: true }));
+    const { context, page } = await open(LAPTOP, dm, stand.route);
+    try {
+      await go(page, `/c/${campaign.id}`);
+      await page.getByRole("button", { name: "Make invite link" }).click();
+      await page.getByRole("button", { name: "Copy link" }).waitFor();
+      const archived = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: await pageHeaders(server, dm), body: "{}" });
+      assert.equal(archived.status, 200);
+      // By way of the list, since this tab keeps the invite and reads the campaign anew.
+      await page.getByRole("button", { name: "Bree", exact: true }).click();
+      await page.getByRole("link", { name: "Your campaigns", exact: true }).click();
+      await page.getByRole("link", { name: /Lanterns of Vel/ }).click();
+      const step = page.getByRole("region", { name: "Step 1: Invite your players" });
+      await step.getByText("Reopen the campaign to invite people.", { exact: true }).waitFor();
+      await waitFor("the campaign's socket again", () => stand.hellos() >= 2);
+      const watch = reloadWatch(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await waitFor("the reload", () => watch.reloadedAt(), 10_000);
     } finally {
       await context.close();
     }
