@@ -10,6 +10,7 @@ import WebSocket from "ws";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { runSettings } from "#core/testing/property.ts";
 import { CLOSE, livePath } from "#shared/live/limits.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { endSessions } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
@@ -165,7 +166,9 @@ async function socket(session: TestSession, campaign: string): Promise<TestSocke
 }
 
 async function call(method: "POST" | "DELETE", url: string, session: TestSession, body: unknown = {}): Promise<number> {
-  const res = await app.inject({ method, url, headers: { ...SAME_ORIGIN, cookie: session.cookie }, payload: JSON.stringify(body) });
+  // Named as a screen names it, since each route here but the sign-out answers 409 session_changed to a request that
+  // names no session (D-261202-34).
+  const res = await app.inject({ method, url, headers: { ...SAME_ORIGIN, cookie: session.cookie, [PAGE_SESSION_HEADER]: session.id }, payload: JSON.stringify(body) });
   return res.statusCode;
 }
 
@@ -346,7 +349,7 @@ describe("a session that ends closes its sockets right after its commit", () => 
 describe("a password change gives the session a new token, and the old one's sockets end", () => {
   /** The password change through the route, answering the new cookie. */
   async function changePassword(p: Person): Promise<TestSession> {
-    const res = await app.inject({ method: "POST", url: "/api/account/password", headers: { ...SAME_ORIGIN, cookie: p.session.cookie }, payload: JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD }) });
+    const res = await app.inject({ method: "POST", url: "/api/account/password", headers: { ...SAME_ORIGIN, cookie: p.session.cookie, [PAGE_SESSION_HEADER]: p.session.id }, payload: JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD }) });
     assert.equal(res.statusCode, 200, res.body);
     const token = res.cookies.find((c) => c.name === "hoard")!.value;
     return { ...p.session, token, cookie: `hoard=${token}` };
@@ -400,7 +403,7 @@ describe("a password change gives the session a new token, and the old one's soc
     hasher.hold = new Promise<void>((resolve) => (release = resolve));
     const verifies = hasher.verifies;
     const body = JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD });
-    const lost = http.request({ host: "127.0.0.1", port, method: "POST", path: "/api/account/password", headers: { ...SAME_ORIGIN, origin: ORIGIN, "cf-connecting-ip": freshIp(), cookie: p.session.cookie, "content-length": Buffer.byteLength(body) } });
+    const lost = http.request({ host: "127.0.0.1", port, method: "POST", path: "/api/account/password", headers: { ...SAME_ORIGIN, origin: ORIGIN, "cf-connecting-ip": freshIp(), cookie: p.session.cookie, [PAGE_SESSION_HEADER]: p.session.id, "content-length": Buffer.byteLength(body) } });
     lost.on("error", () => undefined);
     lost.end(body);
     try {
