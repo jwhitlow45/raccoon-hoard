@@ -97,6 +97,28 @@ describe("the workflows", () => {
     assert.ok(seen >= 3, `${seen} jobs run such tests`);
   });
 
+  test("each of CI's sharded jobs runs shards 1 to N of N, and CI passed needs it, so no file is left out", () => {
+    const all = jobs(workflows.find((w) => w.name === "ci.yml")!.lines);
+    const needs = all.get("ci-passed")?.find((l) => /^ {4}needs: \[/.test(l)) ?? "";
+    const splits: [string, RegExp][] = [
+      ["integration", /--test-shard="\$SHARD\/(\d+)"/],
+      ["e2e", /scripts\/e2eShards\.ts "\$SHARD" (\d+)/],
+    ];
+    for (const [id, split] of splits) {
+      const body = all.get(id);
+      assert.ok(body, id);
+      const list = body.map((l) => /^ {8}shard: \[([\d, ]+)\]$/.exec(l)?.[1]).find(Boolean);
+      const count = body.map((l) => split.exec(l)?.[1]).find(Boolean);
+      assert.ok(list && count, `${id} has a shard matrix and splits its files by it`);
+      assert.deepEqual(
+        list.split(",").map((n) => Number(n.trim())),
+        Array.from({ length: Number(count) }, (_, i) => i + 1),
+        `${id}'s matrix lists every shard of ${count}`,
+      );
+      assert.ok(new RegExp(`[[ ]${id}[,\\]]`).test(needs), `CI passed needs ${id}`);
+    }
+  });
+
   test("CI's unit job runs exactly the files `pnpm test` runs", () => {
     const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
     const patterns = (text: string) => [...text.matchAll(/"([^"]+\*\.test\.ts)"/g)].map((m) => m[1]);

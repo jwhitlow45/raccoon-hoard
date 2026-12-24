@@ -266,7 +266,12 @@ secrets and deploys nothing.
   `--frozen-lockfile`, and container images by digest.
 - **The browser tests** run one exact Chrome for Testing build, checked by
   its checksum, so a runner image update cannot turn a run red overnight.
-  Each test file runs once, and any failure fails the job.
+  Each test file runs once, and any failure fails the job. They run in two
+  shards on two runners, as the integration tests do, split by the seconds
+  each file took in a CI run (`scripts/e2eShards.ts`) so that the halves
+  take about as long. A test checks that every file lands in exactly one
+  shard, a new file the table does not know included, and that each matrix
+  lists every shard.
 - **Releases** are built, signed and published only by workflows, from a
   signed `vX.Y.Z` tag on a commit of `main` that passed CI, never on a
   personal computer. The publishing secrets live in a GitHub environment

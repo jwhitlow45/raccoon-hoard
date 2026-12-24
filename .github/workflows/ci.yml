@@ -1,11 +1,11 @@
 # Every check on pushes to main or ci/ branches, on pull requests to main,
 # and by hand: the typecheck, the unit tests, the integration tests on
-# Postgres in two shards, the client build, the browser tests on the build,
-# those of the interface size once more in WebKit, a build of the
-# production image, and a secret scan of the whole history. The CI passed
-# job fails unless every other job passed. A ruleset on main will require it
-# once the repository is public, since GitHub refuses rulesets on a private
-# repository on the Free plan.
+# Postgres in two shards, the client build, the browser tests on the build
+# in two shards, those of the interface size once more in WebKit, a build
+# of the production image, and a secret scan of the whole history. The CI
+# passed job fails unless every other job passed. A ruleset on main will
+# require it once the repository is public, since GitHub refuses rulesets
+# on a private repository on the Free plan.
 #
 # Modeled on raccoon-vtt's .github/workflows/ci.yml at commit d2768be0, with
 # the same pinned actions, Node and Chrome for Testing build.
@@ -179,11 +179,22 @@ jobs:
   # draws its text in Inter, which it serves itself, and the tests wait for
   # it to load before they measure, so a page lays out on Linux as on any
   # device. A failed run's screenshots are kept for three days.
+  #
+  # In two shards on two runners, since one runner took 30 to 36 minutes,
+  # with the files split by how long each took (scripts/e2eShards.ts) so
+  # that the halves take about as long. CI passed needs both: a matrix
+  # job's result is success only when every shard's is.
   e2e:
+    name: e2e (${{ matrix.shard }} of 2)
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     # Milestone 4c's suite runs about 30 minutes on a runner, so 30
-    # cancelled a run that was otherwise passing.
+    # cancelled a run that was otherwise passing. A shard runs about half
+    # of it, and keeps the room.
     timeout-minutes: 45
     services:
       # The same database as the integration job's.
@@ -229,13 +240,21 @@ jobs:
           unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/chrome"
           echo "E2E_CHROME_PATH=$RUNNER_TEMP/chrome/chrome-linux64/chrome" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/chrome/chrome-linux64/chrome" --version
-      - name: Browser tests
-        run: node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit "e2e/**/*.e2e.ts"
+      # The script prints one file a line, and $files is left unquoted so
+      # each becomes an argument. The assignment fails the step when the
+      # script does, rather than run no file.
+      - name: Browser tests, shard ${{ matrix.shard }} of 2
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          files=$(node scripts/e2eShards.ts "$SHARD" 2)
+          node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit $files
+      # A name of each shard's own, since two uploads under one name conflict.
       - name: Keep the screenshots
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-screenshots
+          name: e2e-screenshots-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 3
