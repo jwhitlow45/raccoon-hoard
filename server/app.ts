@@ -235,11 +235,11 @@ export async function buildApp({
   const trustCf = config.TRUST_CF_CONNECTING_IP === "1";
   const connections = new HttpConnections({ ...connectionCaps, addressOf: (req) => clientIp(req, trustCf), log: app.log });
   connections.attach(app.server);
-  // The first hook: a request sent before its connection's previous answer
-  // was out waits here until it is. A second such request, or one whose
-  // connection is gone, reaches no route and no other hook (D-261223-106,
-  // D-261223-120). Its connection closes once the waiting request's answer
-  // is out, or is closed already.
+  // The first hook after the request's own context: a request sent before
+  // its connection's previous answer was out waits here until it is. A
+  // second such request, or one whose connection is gone, reaches no route
+  // and no hook after this one (D-261223-106, D-261223-120). Its connection
+  // closes once the waiting request's answer is out, or is closed already.
   app.addHook("onRequest", async (req, reply) => {
     await connections.turn(req.raw);
     if (connections.drops(req.raw)) reply.hijack();
