@@ -397,8 +397,9 @@ describe("autosave", () => {
       now += wait;
       assert.deepEqual(save.take(now), first);
     }
+    // The longer of the step and Retry-After, so a busy server's 7 seconds keep the 30 (WAITING-OPUS-4).
     save.answered({ kind: "temporary", why: "busy", retryAfter: 7 }, now);
-    assert.equal(save.dueAt(), now + 7_000);
+    assert.equal(save.dueAt(), now + RETRY_LATER_MS);
     save.connection(false, now);
     assert.equal(save.status(), "offline");
     save.connection(true, now + 10);
@@ -407,6 +408,21 @@ describe("autosave", () => {
     save.answered({ kind: "temporary", why: "network", retryAfter: null }, now + 20);
     save.visible(now + 30);
     assert.equal(save.dueAt(), now + 30, "back in view, at once");
+  });
+
+  test("a Retry-After longer than the step is waited out, and a shorter one waits the step (WAITING-OPUS-4)", () => {
+    const save = newAutosave(0, "");
+    save.edited("a", 0);
+    const first = save.take(SAVE_PAUSE_MS);
+    assert.ok(first);
+    save.answered({ kind: "temporary", why: "busy", retryAfter: 7 }, 10_000);
+    assert.equal(save.dueAt(), 17_000, "7 seconds over the first step's 2");
+    assert.deepEqual(save.take(17_000), first);
+    save.answered({ kind: "temporary", why: "busy", retryAfter: 2 }, 20_000);
+    assert.equal(save.dueAt(), 20_000 + RETRY_STEPS_MS[1]!, "the second step's 4 over a busy server's 2");
+    assert.deepEqual(save.take(24_000), first);
+    save.answered({ kind: "temporary", why: "busy", retryAfter: 0 }, 30_000);
+    assert.equal(save.dueAt(), 30_000 + RETRY_STEPS_MS[2]!);
   });
 
   test("a conflict stops autosave until Keep my version saves from the newer revision, and a refusal until an edit fixes it", () => {

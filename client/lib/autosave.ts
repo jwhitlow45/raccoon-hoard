@@ -277,7 +277,7 @@ export class Autosave<D> {
         this.failures += 1;
         this.lastTemporary = outcome.why;
         const step = RETRY_STEPS_MS[this.failures - 1] ?? RETRY_LATER_MS;
-        this.retryAt = now + (outcome.retryAfter !== null ? Math.max(0, outcome.retryAfter * 1_000) : step);
+        this.retryAt = now + (outcome.retryAfter !== null ? Math.max(step, outcome.retryAfter * 1_000) : step); // The longer, so a busy server's short Retry-After never undoes the steps (WAITING-OPUS-4).
         return;
       }
       case "conflict":

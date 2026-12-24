@@ -81,7 +81,7 @@ export function startCopySender(): () => void {
         }
         const step = RETRY_STEPS_MS[failures] ?? RETRY_LATER_MS;
         failures++;
-        retry = setTimeout(go, result.retryAfter !== null ? Math.max(0, result.retryAfter * 1_000) : step);
+        retry = setTimeout(go, result.retryAfter !== null ? Math.max(step, result.retryAfter * 1_000) : step); // The longer, as autosave's wait (WAITING-OPUS-4).
       })
       // A run that failed leaves every copy as it was, for the next one.
       .catch(() => undefined);
