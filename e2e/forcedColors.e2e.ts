@@ -22,6 +22,7 @@ const SCHEMES = ["dark", "light"] as const;
 let server: Server;
 let browser: Browser;
 let dm: TestAccount;
+let bree: TestAccount;
 let campaign: string;
 let shared: PageAnswer;
 
@@ -30,7 +31,7 @@ before(async () => {
   await clearLoopbackLimits();
   browser = await launchChrome();
   dm = await signedUpAccount(server, { displayName: "Wren" });
-  const bree = await signedUpAccount(server, { email: newAddress("bree"), displayName: "Bree" });
+  bree = await signedUpAccount(server, { email: newAddress("bree"), displayName: "Bree" });
   const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" });
   campaign = (await newCampaign(server, dm, "Lanterns of Vel")).id;
   await addMember(campaign, bree.email, "player");
@@ -57,9 +58,9 @@ after(async () => {
   await server?.stop();
 });
 
-async function open(path: string): Promise<{ context: BrowserContext; page: Page }> {
+async function open(path: string, account = dm): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
-  await useSession(context, server, dm);
+  await useSession(context, server, account);
   const page = await context.newPage();
   await page.goto(server.origin + path);
   await page.locator("main").first().waitFor();
@@ -144,6 +145,21 @@ describe("forced colors", () => {
         assert.equal((await look(boxes.nth(0), "::before")).backgroundColor, italic.color, "a done item's check");
         assert.equal((await look(boxes.nth(1), "::before")).content, "none");
         assert.equal((await look(page.getByRole("button", { name: "Add a name", exact: true }))).borderTopColor, "rgba(0, 0, 0, 0)");
+      });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a done item keeps its check in the system's color for somebody who only reads the list", async () => {
+    const { context, page } = await open(`/c/${campaign}/pages/${shared.id}`, bree);
+    try {
+      const boxes = page.locator('[data-reads] ul[data-type="taskList"] li > label');
+      await boxes.nth(1).waitFor();
+      await forced(page, "read", async () => {
+        const words = await look(page.getByRole("heading", { level: 1 }));
+        assert.equal((await look(boxes.nth(0), "::before")).backgroundColor, words.color);
+        assert.equal((await look(boxes.nth(1), "::before")).content, "none");
       });
     } finally {
       await context.close();

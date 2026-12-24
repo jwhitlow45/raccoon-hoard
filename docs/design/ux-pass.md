@@ -254,9 +254,9 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   has a ring. Color is never alone: every kind keeps a box, a sign, an
   underline or its words beside it.
 - **A ticked box is yellow with a check**, in a sheet and in a page's text.
-  In a text somebody only reads it is no control: a thin gray box, a gray
-  check where the item is done, and "Done:" or "Not done:" for a screen
-  reader. A box that is drawn like one to tap makes a reader afraid of
+  In a text somebody only reads it is no control: a smaller box with a thin
+  dim edge, a gray check where the item is done, and "Done:" or "Not done:"
+  for a screen reader. A box that is drawn like one to tap makes a reader afraid of
   changing somebody's list.
 - **One solid yellow button is in view at a time**, a card, a banner and a
   step counted together, but for two whole ways to one thing (rule 5). On a

@@ -288,13 +288,6 @@
   pointer-events: none;
 }
 
-@media (forced-colors: active) {
-  :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::before {
-    forced-color-adjust: none;
-    background: CanvasText;
-  }
-}
-
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label input {
   position: absolute;
   inset: 0;
@@ -320,20 +313,35 @@
   text-decoration: line-through;
 }
 
-/* A checklist somebody only reads is text (`data-reads`, on the page's text or around it): a thin gray box, with a
-   gray check where the item is done. Its checkbox goes, and words take its place for a screen reader, since a control
-   that is off reads as one that could be on, and somebody else's list as one a tap changes. */
+/* A checklist somebody only reads is text (`data-reads`, on the page's text or around it): a small box with a thin dim
+   edge, which nobody takes for one to tap, and a gray check where the item is done. Its checkbox goes, and words take
+   its place for a screen reader, since a control that is off reads as one that could be on, and somebody else's list as
+   one a tap changes. */
 [data-reads] ul[data-type="taskList"] li > label > :is(input, span) {
   display: none;
 }
 
 [data-reads] ul[data-type="taskList"] li[data-checked] > label::after {
-  border: 1px solid #76747f;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #56545f;
+  border-radius: 3px;
   background: none;
 }
 
 [data-reads] ul[data-type="taskList"] li[data-checked="true"] > label::before {
+  width: 10px;
+  height: 10px;
+  mask-size: 10px;
   background: #a7a5ad;
+}
+
+/* After both colors of the check, which it takes the place of. */
+@media (forced-colors: active) {
+  :is([data-reads], .hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
 }
 
 [data-reads] ul[data-type="taskList"] li > div::before {

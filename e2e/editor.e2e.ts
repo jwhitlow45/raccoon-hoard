@@ -2179,22 +2179,22 @@ describe("a checklist's targets", () => {
 });
 
 describe("a checklist somebody only reads", () => {
-  test("is text: a thin gray box, a check where the item is done, no control, and words that say so, before the editor arrives and after, while its writer has a yellow box with a check", async () => {
+  test("is text: a small dim box, a check where the item is done, no control, and words that say so, before the editor arrives and after, while its writer has a yellow box with a check", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "session", "To prepare");
     const item = (text: string, checked: boolean) => ({ type: "taskItem", attrs: { checked }, content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
     await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc: { type: "doc", content: [{ type: "taskList", content: [item("Draw the board", true), item("Pick a song", false)] }] }, newLinks: {} });
     const look = (page: Page, i: number, pseudo: string) => page.locator('ul[data-type="taskList"] li > label').nth(i).evaluate((el, which) => {
-      const { content, backgroundColor, borderTopWidth, borderTopColor } = (globalThis as unknown as { getComputedStyle(e: unknown, pseudo: string): Record<string, string> }).getComputedStyle(el, which);
-      return { content, backgroundColor, borderTopWidth, borderTopColor };
+      const { content, backgroundColor, borderTopWidth, borderTopColor, width } = (globalThis as unknown as { getComputedStyle(e: unknown, pseudo: string): Record<string, string> }).getComputedStyle(el, which);
+      return { content, backgroundColor, borderTopWidth, borderTopColor, width };
     }, pseudo);
     const YELLOW = "rgb(247, 223, 0)";
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await page.getByRole("button", { name: "Add text" }).waitFor();
-      assert.deepEqual(await look(page, 0, "::after"), { content: '""', backgroundColor: YELLOW, borderTopWidth: "2px", borderTopColor: YELLOW });
+      assert.deepEqual(await look(page, 0, "::after"), { content: '""', backgroundColor: YELLOW, borderTopWidth: "2px", borderTopColor: YELLOW, width: "18px" });
       assert.equal((await look(page, 0, "::before")).content, '""', "the check");
       assert.equal((await look(page, 1, "::before")).content, "none", "and none on the item that is left");
       await layoutOk(page, LAPTOP, "checklist-written");
@@ -2214,7 +2214,7 @@ describe("a checklist somebody only reads", () => {
         await region.getByText("Pick a song", { exact: true }).waitFor();
         assert.match(await region.ariaSnapshot(), /listitem:\n\s+- text: "Done:"\n\s+- paragraph: Draw the board\n\s+- listitem:\n\s+- text: "Not done:"\n\s+- paragraph: Pick a song/);
         assert.equal(await reader.getByRole("checkbox").count(), 0);
-        for (const i of [0, 1]) assert.deepEqual(await look(reader, i, "::after"), { content: '""', backgroundColor: "rgba(0, 0, 0, 0)", borderTopWidth: "1px", borderTopColor: "rgb(118, 116, 127)" });
+        for (const i of [0, 1]) assert.deepEqual(await look(reader, i, "::after"), { content: '""', backgroundColor: "rgba(0, 0, 0, 0)", borderTopWidth: "1px", borderTopColor: "rgb(86, 84, 95)", width: "14px" });
         assert.equal((await look(reader, 0, "::before")).backgroundColor, "rgb(167, 165, 173)");
         assert.equal((await look(reader, 1, "::before")).content, "none");
       };
