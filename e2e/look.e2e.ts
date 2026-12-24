@@ -204,7 +204,7 @@ describe("the account's look", () => {
         await sizeOf(other.page, 100).click();
         await waitFor("the usual size kept", async () => (await storedLook(account)).scale === 100);
         assert.deepEqual(await drawnLook(other.page), drawnAt(100, INTER));
-        assert.equal(await keptLook(other.page), null, "the usual look leaves nothing on the device");
+        await waitFor("nothing kept on the device, once the account has the usual look", async () => (await keptLook(other.page)) === null);
       } finally {
         await other.context.close();
       }
@@ -352,7 +352,7 @@ describe("the account's look", () => {
       for (const change of [
         () => sizeOf(page, 130).tap(),
         async () => {
-          await page.getByLabel("Display name", { exact: true }).fill("Someone else");
+          await page.getByRole("textbox", { name: "Display name", exact: true }).fill("Someone else");
           await page.getByRole("region", { name: "Display name", exact: true }).getByRole("button", { name: "Save", exact: true }).tap();
         },
       ]) {
@@ -367,7 +367,7 @@ describe("the account's look", () => {
         assert.deepEqual((await db.query("select display_name from users where email = $1", [since.email])).rows, [{ display_name: "Since" }]);
         await page.getByRole("button", { name: "Reload", exact: true }).tap();
         await look(page).waitFor();
-        assert.equal(await page.getByLabel("Display name", { exact: true }).inputValue(), "Since");
+        assert.equal(await page.getByRole("textbox", { name: "Display name", exact: true }).inputValue(), "Since");
       }
     } finally {
       await context.close();
@@ -406,6 +406,25 @@ describe("the account's look", () => {
       assert.deepEqual(await storedLook(account), LARGE_EASY);
     } finally {
       await context.close();
+    }
+  });
+
+  test("at 85% a field keeps 16 px on the screen where a finger may tap, and elsewhere draws as small as the words around it", async () => {
+    const account = await signedUpAccount(server);
+    await setLook(server, account, { scale: 85, easyFont: false });
+    for (const [size, least, most] of [
+      [PHONE, 16, 16.2],
+      [LAPTOP, 13.5, 13.7],
+    ] as const) {
+      const { context, page } = await openContext(size);
+      try {
+        await accountPage(page, account);
+        assert.equal((await drawnLook(page)).zoom, "0.85");
+        const letters = await page.getByRole("textbox", { name: "Display name", exact: true }).evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(el: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));
+        assert.ok(letters * 0.85 >= least && letters * 0.85 <= most, `${letters} px drawn at 85% in a window ${size.width} px wide`);
+      } finally {
+        await context.close();
+      }
     }
   });
 

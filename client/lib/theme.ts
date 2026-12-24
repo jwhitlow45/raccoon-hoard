@@ -78,16 +78,21 @@ export const font = {
 /** The interface's scale as a number, which look.ts sets on the app's root beside its zoom, for the sizes CSS works out from it. */
 export const SCALE_PROPERTY = "--hoard-ui";
 
-/**
- * `px` drawn at no less than `px` on the screen, also while the interface
- * is smaller than 100% (docs/design/m6-players.md, section 5.12).
- */
-export function letters(px: number): string {
-  return `max(${px}px, calc(${px}px / var(${SCALE_PROPERTY}, 1)))`;
-}
+/** The least a field's letters draw at on the screen, which client/globals.css sets where a finger may tap and nowhere else. */
+export const FLOOR_PROPERTY = "--hoard-field-floor";
 
-/** The letters of every field a person types in or picks from: iOS zooms the page into one that draws under 16 px. */
-export const fieldLetters = letters(font.input);
+/**
+ * The letters of every field a person types in or picks from. iOS zooms the
+ * page into one that draws under 16 px, so where a finger may tap they keep
+ * that while the interface is smaller than 100% (docs/design/m6-players.md,
+ * section 5.12, D-261223-606).
+ */
+export const fieldLetters = `max(${font.input}px, calc(var(${FLOOR_PROPERTY}, 0px) / var(${SCALE_PROPERTY}, 1)))`;
+
+/** `px` across, grown as much as `fieldLetters` are where a finger may tap, for a field as narrow as its words. */
+export function besideLetters(px: number): string {
+  return `max(${px}px, calc(var(${FLOOR_PROPERTY}, 0px) * ${px / font.input} / var(${SCALE_PROPERTY}, 1)))`;
+}
 
 export const weight = tokens.weight;
 

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { LOOK_SCALES } from "#shared/accounts.ts";
 import { applyLook } from "./look.ts";
 import { inLayout, layoutBox, layoutEdges, layoutFrom, safeArea, screenHeight, screenWidth, steadyHeight } from "./scale.ts";
-import { fieldLetters, letters } from "./theme.ts";
+import { besideLetters, fieldLetters, FLOOR_PROPERTY } from "./theme.ts";
 
 /** Laying out inside a scaled root (docs/design/m6-players.md, section 5.12). */
 
@@ -33,9 +33,15 @@ test("a share of the window and a safe area divide by the scale in CSS, so they 
   assert.equal(safeArea("bottom"), "calc(env(safe-area-inset-bottom, 0px) / var(--hoard-ui, 1))");
 });
 
-test("a field's letters draw at 16 px or more at every size", () => {
-  assert.equal(fieldLetters, letters(16));
-  assert.equal(letters(16), "max(16px, calc(16px / var(--hoard-ui, 1)))");
+test("a field's letters draw at 16 px or more at every size where a finger may tap, and as large as the rest elsewhere", () => {
+  assert.equal(fieldLetters, "max(16px, calc(var(--hoard-field-floor, 0px) / var(--hoard-ui, 1)))");
+  assert.equal(besideLetters(24), "max(24px, calc(var(--hoard-field-floor, 0px) * 1.5 / var(--hoard-ui, 1)))");
+  const css = readFileSync(path.join(CLIENT, "globals.css"), "utf8");
+  const [, media, floor] = new RegExp(`@media \\(([^)]+)\\) \\{\\s*:root \\{\\s*${FLOOR_PROPERTY}: ([\\d.]+)px;`).exec(css) ?? [];
+  assert.equal(media, "any-pointer: coarse", "a finger beside a trackpad counts too");
+  assert.equal(css.split(`${FLOOR_PROPERTY}:`).length, 2, "and it is set nowhere else");
+  // As a browser works it out, in single floats: divided for the style, multiplied by the zoom.
+  for (const scale of LOOK_SCALES) assert.ok(Math.fround(Math.fround(Number(floor) / Math.fround(scale / 100)) * Math.fround(scale / 100)) >= 16.05, `${scale}%`);
 });
 
 const CLIENT = fileURLToPath(new URL("..", import.meta.url));

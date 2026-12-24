@@ -24,10 +24,11 @@
 }
 
 /* iOS zooms the page into an editor whose text draws under 16 px, as it does into a field. So where a finger edits,
-   the text keeps 16 px while the interface is at 85%, read and edited alike, so nothing moves when an editor opens. */
+   the text keeps the field's floor (globals.css) while the interface is at 85%, read and edited alike, so nothing moves
+   when an editor opens. Only the main pointer counts, since beside a mouse 85% is asked for to fit more text. */
 @media (pointer: coarse) {
   :is(.hoard-editor, .hoard-body) {
-    font-size: max(17px, calc(16px / var(--hoard-ui, 1)));
+    font-size: max(17px, calc(var(--hoard-field-floor) / var(--hoard-ui, 1)));
   }
 }
 

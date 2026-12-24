@@ -83,8 +83,11 @@ for (const size of WIDTHS) {
         await page.getByRole("heading", { name: "Who sees what" }).waitFor();
         for (const words of ["Only you", "The party", "One player"]) assert.equal(await page.getByText(words, { exact: true }).count(), 1, words);
         assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 1, "one primary action");
-        // Fields are 16 px everywhere, so a phone never zooms into one.
-        for (const field of await page.locator("input, select").all()) assert.equal(await field.evaluate((el) => (globalThis as unknown as { getComputedStyle(e: unknown): { fontSize: string } }).getComputedStyle(el).fontSize), "16px");
+        // Fields are 16 px or a little more everywhere, so a phone never zooms into one.
+        for (const field of await page.locator("input, select").all()) {
+          const letters = await field.evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(e: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));
+          assert.ok(letters >= 16 && letters <= 16.2, `${letters} px`);
+        }
       } finally {
         await context.close();
       }

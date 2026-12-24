@@ -18,7 +18,7 @@ import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { inLayout, safeArea, useScale } from "../lib/scale.ts";
-import { color, font, gap, leading, letters, radius, space, touch, weight } from "../lib/theme.ts";
+import { besideLetters, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { AddImage } from "./AddImage.tsx";
@@ -264,7 +264,7 @@ function iconRow(narrow: boolean): CSSProperties {
  */
 function textStyle(finger: boolean): CSSProperties {
   const own: CSSProperties = finger
-    ? { width: letters(107), padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
+    ? { width: besideLetters(107), padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
     : { width: 102, padding: `0 ${space(6)}px 0 ${space(2)}px`, background: selectGround(space(1.5), 16), fontSize: font.body14, marginInline: 2 };
   return { ...selectStyle, flex: "0 0 auto", minHeight: touch, ...own };
 }

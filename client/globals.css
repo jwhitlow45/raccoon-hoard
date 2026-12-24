@@ -55,6 +55,15 @@
   color-scheme: dark;
 }
 
+/* The least a field's letters draw at (`fieldLetters` in lib/theme.ts), since iOS zooms the page into a field under
+   16 px. Any pointer that is a finger counts, not the main one alone, as on a tablet beside a trackpad. The tenth is
+   for the rounding of a size divided by the scale and multiplied by it again. */
+@media (any-pointer: coarse) {
+  :root {
+    --hoard-field-floor: 16.1px;
+  }
+}
+
 html,
 body {
   margin: 0;
