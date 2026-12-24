@@ -426,14 +426,21 @@ async function requirePostgres17(owner: pg.ClientBase): Promise<void> {
   throw new Error(`Raccoon Hoard needs Postgres 17 or later, and the database in DATABASE_URL runs Postgres ${found?.version ?? "of an unknown version"}. Upgrade it, or point DATABASE_URL at a Postgres 17 server.`);
 }
 
-/** The schema on a connection of its own from an owner's pool, for the admin command and the tests. */
+/**
+ * The schema on a connection of its own from an owner's pool, for the admin
+ * command and the tests. A connection whose run failed is closed rather
+ * than given back: a statement that ran out of time still runs on it, and
+ * the next query there would wait behind it.
+ */
 export async function runSchemaOn(owner: pg.Pool, appRole: string, onWarning?: SchemaWarning): Promise<void> {
   const client = await owner.connect();
   try {
     await runSchema(client, appRole, onWarning);
-  } finally {
-    client.release();
+  } catch (err) {
+    client.release(true);
+    throw err;
   }
+  client.release();
 }
 
 /** Where prepareDatabase() writes the schema run's warnings. */
@@ -441,6 +448,13 @@ export type BootLog = { warn(fields: Record<string, unknown>, msg: string): void
 
 /** How long each of the boot's logins waits to connect. */
 const CONNECT_MS = 10_000;
+
+/**
+ * How long each statement of a boot but the schema run may take, so a
+ * database that takes the connection and then stops answering fails the
+ * boot rather than hold it. The run keeps its own SCHEMA_QUERY_MS.
+ */
+export const BOOT_QUERY_MS = 30_000;
 
 /** SQLSTATE of a wrong password, or of a role that does not exist. */
 const WRONG_PASSWORD = "28P01";
@@ -460,9 +474,11 @@ const NO_PRIVILEGE = "42501";
  * `restore_pending` or the file beside the images, stops the boot before
  * the schema runs, so a database restored halfway never serves and is
  * left as finish-restore expects it (docs/design/m4b-images.md, Appendix J).
+ *
+ * `queryMs` is each statement's limit but the run's, which a test cuts.
  */
-export async function prepareDatabase(settings: BootSettings, log: BootLog): Promise<void> {
-  const owner = new pg.Client({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS });
+export async function prepareDatabase(settings: BootSettings, log: BootLog, queryMs: number = BOOT_QUERY_MS): Promise<void> {
+  const owner = new pg.Client({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS, query_timeout: queryMs });
   // A failure on the connection reaches the query waiting on it, which stops the boot.
   owner.on("error", () => undefined);
   await owner.connect();

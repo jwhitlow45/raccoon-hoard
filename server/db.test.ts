@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import { describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
 import pg from "pg";
-import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, checkAppRole, HARMLESS_SETTINGS, PINNED_SETTINGS, runSchema, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
+import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, HARMLESS_SETTINGS, PINNED_SETTINGS, prepareDatabase, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 import { schemaKey } from "./schemaRun.ts";
 
 /** An owner's connection that answers the version check as `version`, finds the run's lock free and records every other query. */
@@ -96,6 +98,74 @@ describe("runSchema", () => {
     await runSchema(client as unknown as pg.ClientBase, "hoard_app", (w) => warnings.push(w));
     assert.deepEqual(warnings, ["Removed the settings stored for the database role hoard_app.", "no privileges were granted"]);
     assert.equal(client.listenerCount("notice"), 0, "the listener goes with the run");
+  });
+});
+
+/** A server that takes a Postgres login and then answers nothing, as a database that went silent. */
+async function silentPostgres(): Promise<{ url: string; close: () => Promise<void> }> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => undefined);
+    // AuthenticationOk, then ReadyForQuery, in answer to the startup message: the login is through, and no query
+    // after it gets an answer.
+    socket.once("data", () => socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49])));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `postgres://hoard:hoard@127.0.0.1:${port}/hoard`,
+    close: () => {
+      for (const socket of sockets) socket.destroy();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+/** What `promise` settled with, its error's message or "passed", or "still waiting" after `ms`. */
+async function within(ms: number, promise: Promise<unknown>): Promise<string> {
+  const waited = new AbortController();
+  return Promise.race([
+    promise.then(
+      () => "passed",
+      (err: unknown) => (err as Error).message,
+    ),
+    sleep(ms, "still waiting", { signal: waited.signal }),
+  ]).finally(() => waited.abort());
+}
+
+describe("the boot's limits (BOOT-DEADLINES)", () => {
+  test("a database that takes the login and then answers nothing fails the boot at its first statement's limit, rather than hold it", async () => {
+    const silent = await silentPostgres();
+    try {
+      const boot = prepareDatabase({ DATABASE_URL: silent.url, appRole: "hoard_app", secretKey: DEVELOPMENT_SECRET_KEY }, { warn: () => undefined }, 200);
+      assert.equal(await within(5_000, boot), "Query read timeout");
+    } finally {
+      await silent.close();
+    }
+    assert.ok(BOOT_QUERY_MS >= 10_000 && BOOT_QUERY_MS < SCHEMA_QUERY_MS, "the boot's limit is the short statements', below the run's own");
+  });
+
+  test("a run on a connection from an owner's pool that fails closes the connection rather than give it back, and one that ends gives it back", async () => {
+    for (const fails of [true, false]) {
+      const released: unknown[] = [];
+      const client = new EventEmitter();
+      Object.assign(client, {
+        query: async (sql: unknown) => {
+          if (fails) throw new Error("Query read timeout");
+          if (typeof sql === "string" && sql.includes("server_version_num")) return { rows: [{ num: "170011", version: "17.11" }] };
+          if (typeof sql === "string" && sql.includes("pg_try_advisory_xact_lock_shared")) return { rows: [{ free: true }] };
+          if (typeof sql === "string" && sql.includes("to_regclass")) return { rows: [{ present: true }] };
+          if (typeof sql === "string" && sql.includes("hoard_schema_state")) return { rows: [{ current: true }] };
+          return { rows: [] };
+        },
+        release: (destroy?: unknown) => released.push(destroy),
+      });
+      const pool = { connect: async () => client } as unknown as pg.Pool;
+      if (fails) await assert.rejects(runSchemaOn(pool, "hoard_app"), /Query read timeout/);
+      else await runSchemaOn(pool, "hoard_app");
+      assert.deepEqual(released, [fails ? true : undefined], String(fails));
+    }
   });
 });
 
