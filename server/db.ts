@@ -811,8 +811,9 @@ export async function startDatabase(settings: BootSettings, log: BootLog, opts: 
     }
     return lock;
   } finally {
-    // The session's end lets the boot lock go, and after a failure the serving lock with it.
-    await owner.end();
+    // The session's end lets the boot lock go, and after a failure the serving lock with it. Bounded, as every close of
+    // the boot's, so a database gone silent leaves the start's failure to say so.
+    await closeClient(owner);
   }
 }
 
@@ -876,7 +877,9 @@ async function waitForLock(client: pg.ClientBase, name: string, deadline: number
  * lock is no loss: the start fails with that connection's own error.
  */
 export async function holdStartupLock(settings: DatabaseSettings, opts: { onLost: (err?: Error) => void; waitMs?: number; pollMs?: number }): Promise<StartupLock> {
-  const client = new pg.Client({ ...appPoolConfig(settings), connectionTimeoutMillis: CONNECT_MS, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
+  // Each statement under the boot's own limit, so a database that stops answering fails the start rather than hold it.
+  const Lock = clientLimitedTo(BOOT_QUERY_MS);
+  const client = new Lock({ ...appPoolConfig(settings), connectionTimeoutMillis: CONNECT_MS, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
   let holding = false;
   const losing = (err?: Error) => {
     if (!holding) return;
@@ -889,14 +892,14 @@ export async function holdStartupLock(settings: DatabaseSettings, opts: { onLost
   try {
     await waitForLock(client, STARTUP_LOCKS.serving, Date.now() + (opts.waitMs ?? STARTUP_LOCK_WAIT_MS), opts.pollMs ?? STARTUP_LOCK_POLL_MS);
   } catch (err) {
-    await client.end().catch(() => undefined);
+    await closeClient(client);
     throw err;
   }
   holding = true;
   return {
     async release() {
       holding = false;
-      await client.end();
+      await closeClient(client);
     },
   };
 }
