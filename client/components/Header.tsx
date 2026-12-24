@@ -85,7 +85,8 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
                     {crumb.words}
                   </Link>
                 )}
-                <span aria-hidden="true" style={{ flex: `0 0 ${SEPARATOR}`, textAlign: "center", whiteSpace: "nowrap" }}>
+                {/* A width and no flex basis: Safari leaves a basis out as it sizes the step around it, and would cut the step's last letters. */}
+                <span aria-hidden="true" style={{ flex: "0 0 auto", width: SEPARATOR, textAlign: "center", whiteSpace: "nowrap" }}>
                   {"\u00a0/\u00a0"}
                 </span>
               </li>

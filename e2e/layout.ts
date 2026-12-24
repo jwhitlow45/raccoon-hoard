@@ -235,7 +235,7 @@ export function crumbProblems(): string[] {
   const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
   const phone = w.matchMedia(`(width < ${640 * scale}px)`).matches;
   const widthOf = (el: { getBoundingClientRect(): Rect }) => el.getBoundingClientRect().width / scale;
-  /** All that a box holds, also where it is cut. `scrollWidth` would say it in whole pixels, up to 2 px more than there is in Safari. */
+  /** All that a box holds, also where it is cut. `scrollWidth` says it in whole pixels alone, which hides a cut of less than one. */
   const heldWidth = (el: Node) => {
     const held = w.document.createRange();
     held.selectNodeContents(el);
@@ -255,7 +255,10 @@ export function crumbProblems(): string[] {
     }
     const spare: boolean[] = [];
     const cut: boolean[] = [];
+    const short: string[] = [];
+    let taken = 0;
     for (const item of Array.from(nav.querySelectorAll("li"))) {
+      taken += widthOf(item);
       const words = [item, ...Array.from(item.querySelectorAll("*"))].find((el) => el.getAttribute("aria-hidden") !== "true" && w.getComputedStyle(el).textOverflow === "ellipsis");
       if (!words) continue;
       const separators = Array.from(words.querySelectorAll(hidden));
@@ -271,7 +274,9 @@ export function crumbProblems(): string[] {
       // The room a step's 44 px target needs is none that it could give.
       spare.push(drawn > Math.max(least, words.tagName === "A" ? 44 - around : 0) + 1);
       cut.push(drawn + 1 < whole);
+      if (drawn + 0.1 < whole) short.push(text.slice(0, 20));
     }
+    if (short.length > 0 && taken + 1 < widthOf(nav)) problems.push(`the breadcrumb "${short[0]}" is cut beside ${Math.round(widthOf(nav) - taken)} px of free room`);
     if (!phone && cut.at(-1) && spare.slice(0, -1).some(Boolean)) problems.push("the page's own breadcrumb is cut while a crumb before it has room to give");
     if (phone && spare.at(-1) && cut.slice(0, -1).some(Boolean)) problems.push("the way back is cut while the page's own breadcrumb has room to give");
   }

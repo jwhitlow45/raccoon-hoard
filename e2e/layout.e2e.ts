@@ -66,15 +66,15 @@ test("words that hold a box of words are told, since what follows would lie over
   assert.deepEqual(await problems(`<span data-words=""><span data-words="">Mira Vell</span></span>`), ['the words "Mira Vell" stand in other words']);
 });
 
-test("a step of the path at its least is no room to give, however far a finger hits past its words", async () => {
-  const path = async (step: number) => {
+test("a step of the path at its least is no room to give, however far a finger hits past its words, and none is cut beside free room", async () => {
+  const path = async (step: number, room = "max-content") => {
     const context = await browser.newContext({ viewport: { width: 768, height: 400 } });
     try {
       const page = await context.newPage();
       const item = "display:flex;min-width:0;flex:0 0 auto";
       const text = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0";
       const link = `<a href="/c" style="${text};flex:0 1 auto;padding:12px 6px 12px 4px;margin:-12px -6px -12px -4px">Lanterns of Vel</a><span aria-hidden="true" style="flex:0 0 1em">/</span>`;
-      await page.setContent(`<nav aria-label="Breadcrumb"><ol style="display:flex;padding:0;list-style:none"><li style="${item};width:calc(${step}ch + 1em)">${link}</li><li style="${text};width:60px">Saltmere of the Drowned Bells</li></ol></nav>`);
+      await page.setContent(`<nav aria-label="Breadcrumb" style="width:${room}"><ol style="display:flex;padding:0;list-style:none"><li style="${item};width:calc(${step}ch + 1em)">${link}</li><li style="${text};width:60px">Saltmere of the Drowned Bells</li></ol></nav>`);
       return await checkCrumbs(page);
     } finally {
       await context.close();
@@ -82,6 +82,7 @@ test("a step of the path at its least is no room to give, however far a finger h
   };
   assert.deepEqual(await path(3), []);
   assert.deepEqual(await path(6), ["the page's own breadcrumb is cut while a crumb before it has room to give"]);
+  assert.match((await path(3, "400px")).join(), /^the breadcrumb "Lanterns of Vel" is cut beside \d+ px of free room$/);
 });
 
 test("the window never scrolls sideways, whoever hangs", async () => {
