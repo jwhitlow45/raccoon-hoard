@@ -32,6 +32,8 @@ export class RowTurns {
    * Does `work` once the row's last is done, whatever came of it. `stands`
    * is asked then and not as it was tapped: a request takes the cookie of
    * the moment it goes, and another account may have signed in meanwhile.
+   * This tab may not have heard of that yet, so `work` also names the
+   * session its screen began under, and the server refuses it.
    */
   next(row: string, stands: () => boolean, work: () => Promise<void>): Promise<void> {
     const go = async () => {
