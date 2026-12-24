@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
+import sharp from "sharp";
 import { runnerImport } from "vite";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
@@ -41,6 +42,12 @@ async function offTheLineIn(page: Page, root: string, where: string, zoom: numbe
   const painted = await readPainted(page, root);
   assert.ok(painted.filter((c) => c.words !== null).length >= least, `${where}: read the words of ${painted.length} controls`);
   return offTheLine(painted, `${where}, ${zoom * 100}%`);
+}
+
+/** Whether two pictures of one control differ by a stroke. A round corner drawn twice differs by a shade of its own. */
+async function differ(...pictures: [Buffer, Buffer]): Promise<boolean> {
+  const [a, b] = (await Promise.all(pictures.map((p) => sharp(p).removeAlpha().raw().toBuffer()))) as [Buffer, Buffer];
+  return a.length !== b.length || a.some((value, i) => Math.abs(value - b[i]!) > 40);
 }
 
 before(async () => {
@@ -101,9 +108,45 @@ describe("the middle line of a control", () => {
     test(`words and signs stand on it in every kind and state at ${zoom * 100}%`, async () => {
       const page = await browser.newPage({ viewport: null });
       try {
+        await page.emulateMedia({ reducedMotion: "reduce" });
         await paintedPage(page, { width: 1280, height: 900 });
         await page.goto(origin);
         assert.deepEqual(await offTheLineIn(page, "main", "the parts", zoom, 30), []);
+      } finally {
+        await page.close();
+      }
+    });
+
+    test(`words that a narrow place cuts at their end keep their accents and tails whole at ${zoom * 100}%`, async () => {
+      const page = await browser.newPage({ viewport: null });
+      try {
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await paintedPage(page, { width: 1280, height: 900 });
+        await page.goto(origin);
+        const cut = await page.evaluate(async (by) => {
+          type El = { textContent: string; dataset: Record<string, string>; checkVisibility(): boolean };
+          const { document, getComputedStyle } = globalThis as unknown as { document: { documentElement: { style: { zoom: string } }; fonts: { ready: Promise<unknown> }; querySelectorAll(s: string): Iterable<El> }; getComputedStyle(el: El): { overflowY: string } };
+          document.documentElement.style.zoom = String(by);
+          await document.fonts.ready;
+          const all = [...document.querySelectorAll("[data-words]")].filter((el) => el.checkVisibility() && getComputedStyle(el).overflowY === "hidden");
+          all.forEach((el, i) => {
+            el.dataset.cut = String(i);
+            el.textContent = "\u00c5\u00c9jgy";
+          });
+          return all.length;
+        }, zoom);
+        assert.ok(cut >= 5, `found ${cut} that cut`);
+        const wrong: string[] = [];
+        for (let i = 0; i < cut; i++) {
+          const words = page.locator(`[data-cut="${i}"]`);
+          const control = words.locator("xpath=..");
+          const was = await control.screenshot();
+          await words.evaluate((el) => {
+            (el as unknown as { style: { overflow: string } }).style.overflow = "visible";
+          });
+          if (await differ(was, await control.screenshot())) wrong.push(await control.evaluate((el) => (el as unknown as { outerHTML: string }).outerHTML.slice(0, 300)));
+        }
+        assert.deepEqual(wrong, []);
       } finally {
         await page.close();
       }

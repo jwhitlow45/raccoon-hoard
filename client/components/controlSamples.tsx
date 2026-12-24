@@ -32,6 +32,9 @@ const SAMPLES: ReactNode[] = [
     <Button kind="remove" sign={sign} armed widest={`${sign}, armed?`}>{`${sign}, armed?`}</Button>,
     <Button kind="remove" sign={sign} aria-busy widest={`${sign}, busy?`}>{`${sign}, busy`}</Button>,
   ]),
+  <Button kind="main" cuts>
+    Share with Bree
+  </Button>,
   <ButtonLink href="/" kind="main">
     A link as a button
   </ButtonLink>,
@@ -54,6 +57,10 @@ const SAMPLES: ReactNode[] = [
       <MarkedName title="A name in a list" mark="dead" whole />
     </PageEntry>
   )),
+  <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} lines={null} covers={false}>
+    Marrow, who keeps the ferry
+  </PageEntry>,
+  <MarkedName title="Old Marrow" mark="missing" />,
   <Choose label="Choose" value="one" choices={[{ value: "one", label: "Picked" }, { value: "two", label: "Not picked" }]} onPick={nothing} />,
   <AudienceChip kind="only">Only you</AudienceChip>,
   <AudienceChip kind="chosen">Bree</AudienceChip>,

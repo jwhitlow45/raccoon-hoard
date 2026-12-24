@@ -20,9 +20,12 @@ import sharp from "sharp";
  * to by Playwright rounds to whole CSS px, twice as far as a phone does:
  * launch it with `PAINTED_ARGS`, and open its page with `paintedPage`.
  *
+ * A spinner is read as it stands with less motion asked for, since what turns
+ * paints nowhere the same for long. So ask for that.
+ *
  * It is the last thing to do with a page, whose words are gone.
  *
- * The shape of raccoon-vtt's e2e/helpers/paint.ts at commit 48e724ab, whose
+ * The shape of raccoon-vtt's e2e/helpers/paint.ts at commit f1d4cd27, whose
  * controls stand on a page of samples, while these are found on any page.
  */
 
@@ -39,6 +42,8 @@ export type Painted = {
   over: number;
   under: number;
   signs: { name: string; middle: number }[];
+  /** What it holds that no ink was found for, so it was not measured. */
+  unread: string[];
   /** What it shows outside its words (client/components/Words.tsx): the further lines of a row, or, where nothing is in words, text that no rule can stand on the line. */
   loose: string;
 };
@@ -127,7 +132,6 @@ function find([root, EDGE]: [string, number]): Found {
       const { x, y, width, height } = rectOf(el);
       parts.push({ control, what: "words", name: "words", rect: { x: x + 2 * EDGE, y: y + EDGE, width: width - 4 * EDGE, height: height - 2 * EDGE } });
     }
-    // A spinner turns about the middle of its box, and what it paints is nowhere the same for long.
     for (const sign of el.querySelectorAll("svg")) if (seen(sign)) parts.push({ control, what: "sign", name: sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign) });
   });
   return { controls: all.map((el, i) => ({ name: names[i]!, kind: el.dataset.kind ?? (el.tagName === "LABEL" ? "checkbox" : el.tagName === "INPUT" ? "type" : "words beside a sign"), rect: rectOf(el), loose: loose[i]! })), parts, height: dom.document.documentElement.scrollHeight, width: dom.innerWidth, pixels: dom.devicePixelRatio };
@@ -178,7 +182,6 @@ export async function readPainted(page: Page, root = "body"): Promise<Painted[]>
     const { data, info } = await sharp(await page.screenshot({ fullPage: true, clip: { x: 0, y, width, height: Math.min(SLICE, height - y) } })).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     for (const part of parts) {
       const { rect } = part;
-      if (part.name === "spinner") ink.set(part, { top: rect.y, bottom: rect.y + rect.height });
       if (ink.has(part) || rect.y - 2 < y || rect.y + rect.height + 2 > y + info.height / PER_PX) continue;
       const found = inkOf(data, info.width, info.height, {
         left: Math.floor(rect.x * PER_PX),
@@ -203,6 +206,7 @@ export async function readPainted(page: Page, root = "body"): Promise<Painted[]>
       over: top - rect.y,
       under: rect.y + rect.height - bottom,
       signs: mine.filter((p) => p.what === "sign").map((p) => ({ name: p.name, middle: (ink.get(p)!.top + ink.get(p)!.bottom) / 2 })),
+      unread: parts.filter((p) => p.control === i && !ink.has(p)).map((p) => p.name),
       loose,
     };
   });
@@ -214,12 +218,13 @@ export async function readPainted(page: Page, root = "body"): Promise<Painted[]>
  * mark to the name, or to the row as a whole, as the arrow at its end does.
  */
 export function offTheLine(painted: readonly Painted[], where: string): string[] {
-  return painted.flatMap(({ name, kind, box, words, each, over, under, signs, loose }) => {
+  return painted.flatMap(({ name, kind, box, words, each, over, under, signs, unread, loose }) => {
     const row = loose !== "" && words !== null;
     const lines = row ? [...each, box] : [words ?? box];
     const off = (middle: number) => Math.min(...lines.map((line) => Math.abs(middle - line)));
     const at = `${where}: ${kind} "${name}"`;
     return [
+      ...(unread.length === 0 ? [] : [`${at}: no ink found for its ${unread.join(" and ")}`]),
       ...(loose === "" || row ? [] : [`${at} shows "${loose}" outside its words`]),
       ...(words !== null && !row && Math.abs(over - under) > SAME_ROOM ? [`${at} has ${over.toFixed(2)} px over its words and ${under.toFixed(2)} under`] : []),
       ...signs.filter((sign) => off(sign.middle) > ON_ONE_LINE).map((sign) => `${at}: its ${sign.name} stands ${off(sign.middle).toFixed(2)} px off the middle of its ${words === null ? "box" : "words"}`),
