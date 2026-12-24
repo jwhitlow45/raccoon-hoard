@@ -36,10 +36,13 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
 
 /**
  * What an editor left: its document, the revision that document builds on,
- * why it was not saved, and whether the page's copy on the device holds
- * the document too, or the browser refused to keep it there.
+ * the targets of the links in it that no stored save named yet, why it was
+ * not saved, and whether the page's copy on the device holds the document
+ * too, or the browser refused to keep it there. Without its targets a
+ * page link would turn dead and a mention would refuse every save
+ * (TYP-OPUS-9).
  */
-export type Kept = { doc: BodyJson; baseRev: number; halt: Halt; inCopy: boolean };
+export type Kept = { doc: BodyJson; baseRev: number; newLinks: Readonly<Record<string, string>>; halt: Halt; inCopy: boolean };
 
 const kept = new Map<string, { signIn: number; entry: Kept }>();
 const listeners = new Map<string, Set<{ signIn: number; heard: (entry: Kept) => void }>>();

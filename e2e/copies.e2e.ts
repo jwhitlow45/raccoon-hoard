@@ -466,8 +466,9 @@ describe("unsaved edits kept on the device", () => {
    * between them. `unkept` is typed after that and `before` ms before the
    * read, and the device refuses to keep it (`REFUSES_MORE`): on its own
    * write after 300 ms, or only as the closing editor writes the copy.
+   * `mention` is a page picked from the menu after it.
    */
-  async function trashedOverTyping(context: BrowserContext, account: TestAccount, path: string, pageId: string, unkept = "", before = 400): Promise<Page> {
+  async function trashedOverTyping(context: BrowserContext, account: TestAccount, path: string, pageId: string, unkept = "", before = 400, mention = ""): Promise<Page> {
     const page = await context.newPage();
     const watch = new ConsoleWatch();
     watch.attach(page);
@@ -485,6 +486,13 @@ describe("unsaved edits kept on the device", () => {
     await waitFor("the copy", () => copyHolds(page, "Typed before the trash."));
     if (unkept !== "") {
       await page.keyboard.type(unkept);
+      if (mention !== "") {
+        await page.keyboard.type(`@${mention}`);
+        await page.clock.runFor(300);
+        await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: mention }).first().waitFor();
+        await page.keyboard.press("Enter");
+        await editorOf(page).locator(".hoard-mention-link").waitFor();
+      }
       await page.clock.runFor(before);
       assert.ok(await copyHolds(page, "Typed before the trash."), "the older copy stays");
       assert.equal(await copyHolds(page, unkept), false);
@@ -622,6 +630,30 @@ describe("unsaved edits kept on the device", () => {
       }
     });
   }
+
+  test("a mention made with words the device refused to keep still names its page after the page is left, and Restore page stores it with them (TYP-OPUS-9)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const made = await newPage(dm, campaign.id, "lore", "Under it");
+    const path = `/c/${campaign.id}/pages/${made.id}`;
+    const context = await newContext(LAPTOP, dm, REFUSES_MORE);
+    try {
+      const page = await trashedOverTyping(context, dm, path, made.id, " And more. ", 400, "Mira Vell");
+      await goWithin(page, `/c/${campaign.id}`);
+      await waitFor("the page closed", async () => (await editorOf(page).count()) === 0 || null);
+      await goWithin(page, path);
+      await editorOf(page).waitFor();
+      await page.getByRole("button", { name: "Restore page" }).click();
+      await waitFor("the words stored", async () => (await storedText(made.id)).text.includes("And more.") || null);
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+      const { rows } = await db.query<{ target: string }>("select target_page_id as target from page_links where source_page_id = $1 and detached_at is null", [made.id]);
+      assert.deepEqual(rows, [{ target: mira.id }]);
+      await editorOf(page).locator(".hoard-mention-link", { hasText: "Mira Vell" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
 
   test("a title waiting behind a save, over a campaign archived and reopened before that save's answer, stays in this device's copy and is stored (TYP-OPUS-2)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });

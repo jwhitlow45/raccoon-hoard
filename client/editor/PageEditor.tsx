@@ -192,6 +192,11 @@ function copyHeld(pageId: string): boolean {
   return account !== null && readCopy(account, pageId) !== null;
 }
 
+/** The links of text shown again, `{handle: pageId}`, wait in `view` for the save that names their targets, as they did in the editor that made them. */
+function linksKept(view: LinkView, links: Readonly<Record<string, string>> = {}): void {
+  for (const [handle, pageId] of Object.entries(links)) view.made(handle, pageId, null);
+}
+
 export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm, revealSecret = null }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
@@ -260,7 +265,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // Text the page's last editor in this tab could not save opens here again, read only with the line that says why,
   // as after a change of role or archive, whose check closes the editor (M3C-ASTRA-01). The page's copy on the
   // device keeps that text across reloads too, and when this tab takes the page up again the copy is what it sends.
-  const [restored] = useState(() => (formerDm ? null : peekKept(keepKey, signIn)));
+  const [restored] = useState(() => {
+    const entry = formerDm ? null : peekKept(keepKey, signIn);
+    linksKept(linkView, entry?.newLinks);
+    return entry;
+  });
   const [current, setCurrent] = useState(() => ({ page: restored ? { ...latest, body: restored.doc } : latest, generation: 0 }));
   // A refusal that means the campaign or the role changed shows the campaign as it is now. The page reads itself
   // again too, and shows read only, so the line that says why stays over the text that wasn't saved. Whether the
@@ -350,9 +359,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const opened = held?.edits ? takenAt(held.edits, at) : null;
     const taken = held === null || opened === null ? held : { ...held, edits: opened.edits };
     takenRef.current = taken;
-    // The links the copy's edits made wait for the save that names their targets, as they did in the tab that wrote it.
     const edits = taken?.edits ?? null;
-    for (const [handle, pageId] of Object.entries({ ...(edits?.pending?.newLinks ?? {}), ...(edits?.newLinks ?? {}) })) linkView.made(handle, pageId, null);
+    linksKept(linkView, { ...edits?.pending?.newLinks, ...edits?.newLinks });
     const body = opened?.body ?? copyBody(edits);
     if (body !== null) setCurrent((c) => ({ page: { ...c.page, body }, generation: c.generation + 1 }));
     setKept(taken?.edits?.kept ?? []);
@@ -486,6 +494,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         dropKept(keepKey, signIn);
         return;
       }
+      linksKept(linkView, entry.newLinks);
       keptBase.current = entry.baseRev;
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
       tellKept(entry.inCopy && copyHeld(latest.id));
@@ -507,7 +516,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       void closingRef.current.then((outcome) => {
         const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
         // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
-        keep(outcome?.kind === "saved" ? null : { doc, baseRev, halt: keptHalt(outcome, halt), inCopy: stoppedKeptRef.current }, signIn);
+        keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: stoppedKeptRef.current }, signIn);
       });
     };
   }, []);
