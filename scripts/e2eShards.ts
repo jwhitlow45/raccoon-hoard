@@ -42,8 +42,8 @@ export const SECONDS: Readonly<Record<string, number>> = {
   "invites.e2e.ts": 29,
   "layout.e2e.ts": 1,
   "links.e2e.ts": 60,
-  // From CI's run of this file at a3acd58c, whose tests took 119 seconds, and about 19 for the five added since.
-  "live.e2e.ts": 138,
+  // From CI's run of this file at a3acd58c, whose tests took 119 seconds, and about 36 for the nine added since.
+  "live.e2e.ts": 155,
   "look.e2e.ts": 157,
   "members.e2e.ts": 33,
   "middleLine.e2e.ts": 49,
