@@ -1308,6 +1308,51 @@ describe("unsaved edits kept on the device", () => {
     });
   }
 
+  for (const how of ["a reload", "the browser put away"] as const) {
+    test(`the letters typed just before ${how} are in the copy, though its 300 ms had not passed (PLAY-1)`, async () => {
+      const player = await signedUpAccount(server, { displayName: "Corin" });
+      const campaign = await newCampaign(server, player, "Lanterns of Vel");
+      const made = await newPage(player, campaign.id, "lore", "Corin's notes");
+      const context = await newContext(LAPTOP, player);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await adopted(page);
+        await page.route("**/body", () => undefined);
+        await editorOf(page).click();
+        await page.keyboard.type("The bell rang");
+        await waitFor("the copy", () => copyHolds(page, "The bell rang"));
+        // The timer of the copy never comes, as for letters typed in its last moments.
+        await page.evaluate(() => {
+          const later = globalThis.setTimeout;
+          globalThis.setTimeout = ((run: () => void, ms?: number) => (ms === 300 ? 0 : later(run, ms))) as typeof setTimeout;
+        });
+        await page.keyboard.type(" twice");
+        assert.equal(await copyHolds(page, "The bell rang twice"), false);
+        if (how === "a reload") {
+          await page.unrouteAll({ behavior: "ignoreErrors" });
+          // The answer of a server across a network, which a reload waits for with the page still running.
+          await page.route(`**/c/${campaign.id}/pages/${made.id}`, async (route) => {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            await route.continue();
+          });
+          await page.reload();
+          await waitFor("the words", async () => (await storedText(made.id)).text.includes("The bell rang twice") || null);
+          await waitFor("the words on screen", async () => (await editorOf(page).innerText()).trim() === "The bell rang twice" || null);
+        } else {
+          await page.evaluate(() => {
+            const doc = (globalThis as unknown as { document: EventTarget }).document;
+            Object.defineProperty(doc, "visibilityState", { value: "hidden", configurable: true });
+            doc.dispatchEvent(new Event("visibilitychange"));
+          });
+          await waitFor("the copy", () => copyHolds(page, "The bell rang twice"));
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("text typed into a field that never blurs is in the copy within 300 ms, and goes at the next opening (M3D-ASTRA-06)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

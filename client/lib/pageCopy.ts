@@ -414,6 +414,15 @@ export class PageCopy<D> {
     return result;
   }
 
+  /**
+   * The tab may go at any moment: a change still inside its 300 ms is
+   * written now, under the same checks, and with none waiting nothing is
+   * written (PLAY-1).
+   */
+  leaving(): void {
+    if (this.#cancel !== null) void this.flush();
+  }
+
   /** The page closes with this tab's last writes answered: the copy is written a last time, then the page is let go. */
   async close(): Promise<WriteResult> {
     const result = await this.flush();

@@ -13,7 +13,7 @@ import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped,
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
-import { onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
+import { accountId, onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
 export const TITLE_PAUSE_MS = 1_000;
@@ -1229,7 +1229,8 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.strip(fence.account, fence.epoch, pageId, by);
       },
       kept: () => {
-        const { account } = fenceNow();
+        // The account rather than this tab's epoch, which a sign-in adopts only after the page may have opened.
+        const account = accountId();
         return account === null || preview ? null : (device().store.record(account, pageId)?.edits ?? null);
       },
       stored: (stored) => {

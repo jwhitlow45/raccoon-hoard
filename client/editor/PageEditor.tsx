@@ -736,6 +736,23 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     }
   }, [halt]);
 
+  // The last letters before a reload, or before a phone puts the browser away, go into the copy at once. The write waits
+  // for the device's storage lock, which answers in a later turn, so it starts as the page is asked to go: at `pagehide`
+  // no later turn comes (PLAY-1).
+  useEffect(() => {
+    if (mode !== "edit") return;
+    const leaving = () => copyRef.current?.leaving();
+    const hidden = () => {
+      if (document.visibilityState === "hidden") leaving();
+    };
+    window.addEventListener("beforeunload", leaving);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("beforeunload", leaving);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [mode]);
+
   // A page shown read only that keeps a copy says so, with its text to copy or discard.
   useEffect(() => {
     const account = accountId();

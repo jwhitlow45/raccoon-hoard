@@ -936,6 +936,31 @@ for (const [how, between] of [
   });
 }
 
+test("a tab asked to go writes a change still inside its 300 ms at once, and nothing when none waits (PLAY-1)", async () => {
+  const world = makeWorld();
+  world.server.signIn(BREE);
+  const tab = world.tabs[0]!;
+  await tab.start();
+  tab.edit("Mira");
+  await settle();
+  const kept = () => world.store.record(BREE, PAGE)?.edits?.body ?? null;
+  assert.equal(kept(), null);
+  tab.editor!.copy.leaving();
+  await settle();
+  assert.equal(textOf(kept()), "Mira");
+  let writes = 0;
+  const write = world.store.write.bind(world.store);
+  world.store.write = (guard, next) => {
+    writes += 1;
+    return write(guard, next);
+  };
+  tab.editor!.copy.leaving();
+  world.clock.now += COPY_WRITE_MS;
+  world.clock.fire(() => false);
+  await settle();
+  assert.equal(writes, 0);
+});
+
 test("after Clear-Site-Data, which no tab hears of, an editor's next copy write finds no epoch and writes nothing", async () => {
   await run([{ kind: "edit", tab: 0, text: "Mira" }, { kind: "wait", ms: 400 }, { kind: "clear_site_data" }, { kind: "edit", tab: 0, text: "Saltmere" }, { kind: "wait", ms: 400 }]);
 });
