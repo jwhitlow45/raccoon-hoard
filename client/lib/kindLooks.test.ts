@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ALL_KIND_STATES, audienceLooks, besideBox, GAPS, KIND_SIZES, KIND_STATES, kindLooks, kindParts, reasonLook, type KindColors, type KindLook, type KindName, type KindState, type StateLook } from "./kindLooks.ts";
+import { ALL_KIND_STATES, audienceLooks, besideBox, CHECK, CHECK_ROOM, GAPS, KIND_SIZES, KIND_STATES, kindLooks, kindParts, reasonLook, type KindColors, type KindLook, type KindName, type KindState, type StateLook } from "./kindLooks.ts";
 
 /*
  * Two palettes of the test's own, a dark and a light one, each with the
@@ -76,12 +76,12 @@ function contrast(a: string, b: string): number {
 
 const NAMES = Object.keys(KIND_STATES) as KindName[];
 /** The kinds a box outlines. The rest are told by their words and a sign. */
-const BOXED: readonly KindName[] = ["main", "act", "remove", "open", "pick", "type"];
+const BOXED: readonly KindName[] = ["main", "act", "remove", "open", "chooseApart", "pick", "turnOnBar", "type"];
 /** The kinds that stay chosen while they cannot change. */
 const KEEPS: readonly KindName[] = NAMES.filter((name) => (KIND_STATES[name] as readonly KindState[]).includes("offChosen"));
 
 /** The kinds whose own sign tells the lasting state, since they have no edge: the arrow turns, the knob moves, or the line's words take the accent beside a check of its own. */
-const SIGN_SAYS_IT: readonly KindName[] = ["openLine", "goLine", "turnOn"];
+const SIGN_SAYS_IT: readonly KindName[] = ["openLine", "goLine", "turnOn", "turnOnWords"];
 
 /** Runs `check` for every kind on every ground of both palettes. */
 function everywhere(check: (look: KindLook, at: { name: KindName; ground: string; where: string }) => void) {
@@ -212,8 +212,8 @@ describe("what each kind must not look like", () => {
 describe("the forms of a kind", () => {
   const looks = kindLooks(PALETTES.dark!.colors);
 
-  test("an icon and a menu line keep the words' color of their kind, off and armed too, and have no box at rest", () => {
-    for (const [name, forms] of [["act", ["actIcon", "actLine"]], ["remove", ["removeIcon", "removeLine"]], ["leave", ["leaveIcon"]], ["open", ["openIcon"]]] as [KindName, KindName[]][]) {
+  test("an icon, a menu line and words alone keep the words' color of their kind, off and armed too, and have no box at rest", () => {
+    for (const [name, forms] of [["act", ["actQuiet", "actIcon", "actLine"]], ["remove", ["removeQuiet", "removeIcon", "removeLine"]], ["leave", ["leaveIcon"]], ["open", ["openIcon"]]] as [KindName, KindName[]][]) {
       for (const form of forms) {
         for (const state of ALL_KIND_STATES) assert.equal(looks[form][state].color, looks[name][state].color, `${form} ${state}`);
         assert.deepEqual([looks[form].rest.backgroundColor, looks[form].rest.borderColor], ["transparent", "transparent"], form);
@@ -229,6 +229,20 @@ describe("the forms of a kind", () => {
       else if (name === "view") assert.equal(borderRadius, 0, "a line lies under the shown one");
       else if (borderWidth > 0) assert.equal(borderRadius, KIND_SIZES.corner, name);
     }
+  });
+
+  test("a pill with its check in is as wide as without, and has as much room at its edges as every box", () => {
+    const { pick, act } = looks;
+    assert.equal(pick.box.paddingInline - CHECK_ROOM, act.box.paddingInline);
+    assert.equal(2 * CHECK_ROOM, CHECK.size + CHECK.gap, "the check and its gap take what both sides give");
+  });
+
+  test("a box that lights is clear at rest, where one that acts is filled, and has the edge of a box", () => {
+    for (const name of ["chooseApart", "pick", "turnOnBar"] as const) {
+      assert.equal(looks[name].rest.backgroundColor, "transparent", name);
+      assert.equal(looks[name].rest.borderColor, looks.act.rest.borderColor, name);
+    }
+    assert.notEqual(looks.act.rest.backgroundColor, "transparent");
   });
 
   test("an icon that turns on is as bright at rest as one that acts, so it stands well apart from off", () => {
@@ -295,7 +309,7 @@ describe("sizes", () => {
       const looks = kindLooks(PALETTES.dark!.colors, own);
       const sizes = { ...KIND_SIZES, ...own };
       const hanging = NAMES.filter((name) => looks[name].hang > 0);
-      assert.deepEqual(hanging, ["actIcon", "removeIcon", "leave", "leaveIcon", "add", "openIcon", "go"]);
+      assert.deepEqual(hanging, ["actQuiet", "actIcon", "removeQuiet", "removeIcon", "leave", "leaveIcon", "add", "openIcon", "go", "turnOnWords"]);
       for (const name of hanging) {
         const { box, hang } = looks[name];
         const inside = name.endsWith("Icon") ? (box.minWidth - sizes.sign) / 2 : box.paddingInline + box.borderWidth;

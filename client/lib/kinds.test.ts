@@ -15,7 +15,7 @@ import { color, touch } from "./theme.ts";
 const GROUNDS = { "the page": color.bg, "a card": color.surface, "a raised card": color.surfaceRaised };
 const NAMES = Object.keys(KIND_STATES) as KindName[];
 /** The kinds a box tells apart from the ground, whose edge or fill has to be seen. */
-const BOXED: readonly KindName[] = ["main", "act", "remove", "open", "pick", "type"];
+const BOXED: readonly KindName[] = ["main", "act", "remove", "open", "chooseApart", "pick", "turnOnBar", "type"];
 const has = (name: KindName, state: KindState) => (KIND_STATES[name] as readonly KindState[]).includes(state);
 /** The states a kind draws of its own, off apart, which has its own checks. */
 const own = (name: KindName) => (["rest", "hover", "pressed", "focus", ...KIND_STATES[name]] as KindState[]).filter((state) => state !== "offChosen");
@@ -66,7 +66,7 @@ describe("every kind in the theme's colors", () => {
   test("chosen or open stands out from rest without color", () => {
     everywhere((look, name, ground, where) => {
       // A line's own sign says it: its arrow turns, its knob moves, or a check stands beside its words.
-      if (!has(name, "chosen") || ["openLine", "goLine", "turnOn"].includes(name)) return;
+      if (!has(name, "chosen") || ["openLine", "goLine", "turnOn", "turnOnWords"].includes(name)) return;
       const line = look.chosen.boxShadow === undefined ? look.chosen.borderColor : /(#[0-9a-f]{6})$/.exec(look.chosen.boxShadow)?.[1];
       assert.ok(line !== undefined && contrast(line, ground) >= 3, where);
     });
@@ -140,12 +140,12 @@ describe("a look as an inline style", () => {
       for (const name of NAMES.filter((n) => has(n, state) && has(n, "busy"))) {
         kept.push(`${name} ${state}`);
         assert.deepEqual(colors(name, busy).colors, colors(name, state).colors, `${name}, ${state}`);
-        // The check beside its words says that one is on.
-        if (name !== "turnOn") assert.notDeepEqual(colors(name, busy).colors, colors(name, "busy").colors, `${name}, ${state}, stands out from one that is only busy`);
+        // The check or the switch beside its words says that one is on.
+        if (!name.startsWith("turnOn") || name === "turnOnBar") assert.notDeepEqual(colors(name, busy).colors, colors(name, "busy").colors, `${name}, ${state}, stands out from one that is only busy`);
         assert.equal(colors(name, busy).cursor, "progress", `${name}, ${state}`);
       }
     }
-    assert.deepEqual(kept, ["remove armed", "removeIcon armed", "removeLine armed", "goRow chosen", "goLine chosen", "turnOn chosen", "turnOnBar chosen"]);
+    assert.deepEqual(kept, ["remove armed", "removeQuiet armed", "removeIcon armed", "removeLine armed", "goRow chosen", "goLine chosen", "turnOn chosen", "turnOnBar chosen", "turnOnWords chosen"]);
   });
 
   test("busy keeps its colors and comes before off, and off before armed", () => {

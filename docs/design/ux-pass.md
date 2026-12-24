@@ -236,7 +236,7 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 | **Open** | shows or hides more, right here | An arrow down, turned up while open | `OpenButton`, `ShowMore` |
 | **Go** | takes you somewhere else | An underline in a sentence, an arrow right at the end of a row | `Link`, `GoRow` |
 | **Choose** | picks one of a few | One frame around all of them, a yellow ring on the one picked | `Choose` |
-| **Turn on** | turns one thing on or off | A box with a check, or an icon with a yellow ring | a checkbox, a button of the formatting bar |
+| **Turn on** | turns one thing on or off | A box with a check, a switch at the end of its line, or an icon with a yellow ring | a checkbox, a button of the formatting bar |
 | **Type** | takes words | A dark field with a bright edge | `Field.tsx` |
 | **Fill in** | types a ready value into the field above it, and saves nothing | A flat gray patch with no edge | `NewPasswordField` in `Form.tsx` |
 
@@ -252,6 +252,22 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   question or an Undo follows.
 - **An icon alone** is a shape a kind can take, not a kind. It has a name for
   a screen reader and a target of 44 px.
+- **An Act that helps a value beside it,** such as copying it, may stand
+  without a box: its own icon before its words and 44 px to tap
+  (`actQuiet`). It is never what a card is for, never without its icon and
+  never beside another one, so the three ways to hand on an invite's link
+  stay boxes.
+- **In a bar, one icon in two forms** says whether a thing is on, before words
+  that stay, with the yellow ring as well while it is on (`turnOnBar`). A
+  switch never stands inside a box, where it reads as two controls. Where no
+  icon has two such forms the switch stands after the words, without a box
+  (`turnOnWords`).
+- **A pill** puts one of many in or out (`pick`). Picked, a check of 14 px
+  stands 6 px before the words, and the two together in the middle, with 12 px
+  to the edge on both sides. The pill gives the check that room from the
+  start, so it keeps its width. Where a long name meets the narrowest phone,
+  its words end in dots before the room at the edges gives way, and the check
+  never shrinks.
 - **A link is a real link,** so it opens in a new tab when asked to, also
   where a whole row taps.
 

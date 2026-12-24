@@ -186,9 +186,11 @@ function words(sizes: KindSizes, colors: OwnStates): KindLook {
 export const KIND_STATES = {
   main: ["busy"],
   act: ["busy"],
+  actQuiet: ["busy"],
   actIcon: ["busy"],
   actLine: ["busy"],
   remove: ["busy", "armed"],
+  removeQuiet: ["busy", "armed"],
   removeIcon: ["busy", "armed"],
   removeLine: ["busy", "armed"],
   leave: [],
@@ -203,9 +205,11 @@ export const KIND_STATES = {
   goLink: [],
   view: ["chosen"],
   choose: ["chosen", "offChosen"],
+  chooseApart: ["chosen", "offChosen"],
   pick: ["chosen", "offChosen"],
   turnOn: ["chosen", "offChosen", "busy"],
   turnOnBar: ["chosen", "offChosen", "busy"],
+  turnOnWords: ["chosen", "offChosen", "busy"],
   turnOnIcon: ["chosen", "offChosen"],
   type: [],
   fillIn: [],
@@ -228,6 +232,14 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
   const acts: OwnStates = flat(c);
   /** Armed, a Remove without a box takes the edge all the same. */
   const removes: OwnStates = { ...flat(c, danger.words), armed };
+  /** A box that lights when it is on. At rest it is clear inside, where a box that acts is filled. */
+  const lights: OwnStates = {
+    ...boxed(c),
+    rest: { ...boxed(c).rest, backgroundColor: CLEAR },
+    off: { ...boxed(c).off, backgroundColor: CLEAR },
+    chosen: picked,
+    offChosen: pickedOff,
+  };
   const line = (own: Partial<BoxLook> = {}) => box(sizes, { minHeight: sizes.line, paddingInline: 0, borderRadius: 0, borderWidth: 0, fontSize: sizes.name, ...own });
   const patch = (borderColor: string): StateLook => ({ ...flat(c).rest, backgroundColor: c.patch, borderColor });
   const main: StateLook = { backgroundColor: accent.fill, borderColor: accent.fill, color: accent.words, outlineColor: c.words };
@@ -247,6 +259,12 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
      * edge. Three dots end its words where it asks for more first.
      */
     act: kind(box(sizes), boxed(c)),
+    /**
+     * An Act that helps a value beside it: Copy, Show password, Select all.
+     * Sign: its own icon before its words, always, since a Leave is words
+     * alone. Never what a card is for, and never two in a row.
+     */
+    actQuiet: words(sizes, acts),
     actIcon: icon(sizes, acts),
     actLine: menuLine(sizes, acts),
     /**
@@ -255,6 +273,8 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
      * for who can't see it. Armed, its own words are a question.
      */
     remove: kind(box(sizes), { ...boxed(c, danger.words), armed }),
+    /** A Remove at the end of the line of the value it is about. Sign: red words and what stands before them. */
+    removeQuiet: words(sizes, removes),
     removeIcon: icon(sizes, removes),
     removeLine: menuLine(sizes, removes),
     /**
@@ -301,21 +321,29 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
      */
     choose: kind(box(sizes), { ...joined(c), chosen: picked, offChosen: pickedOff }, { ring: FOCUS_INSIDE }),
     /**
-     * Puts one of many in or out: a filter, a person. Sign: a pill, with a
-     * check before the words when in. The sides keep the check's room, so a
-     * pill never changes width.
+     * The same where none picked is a usual state and a second tap clears the
+     * pick, such as Adv and Dis. Sign: boxes 4 px apart (`GAPS.dense`), since
+     * a frame says that one always holds.
      */
-    pick: kind(box(sizes, { paddingInline: sizes.side + CHECK_ROOM, borderRadius: 999 }), {
-      ...boxed(c),
-      rest: { ...boxed(c).rest, backgroundColor: CLEAR },
-      off: { ...boxed(c).off, backgroundColor: CLEAR },
-      chosen: picked,
-      offChosen: pickedOff,
-    }),
+    chooseApart: kind(box(sizes), lights),
+    /**
+     * Puts one of many in or out: a filter, a person. Sign: a pill, with a
+     * check before the words when in. Each side keeps half of the check's
+     * room (`CHECK`). Once in, an app takes that half off both sides and puts
+     * the check there, so check and words stand in the middle as one group
+     * and a pill never changes width.
+     */
+    pick: kind(box(sizes, { paddingInline: sizes.side + CHECK_ROOM, borderRadius: 999 }), lights),
     /** Turns one thing on or off, at once, and is named for what on means. Sign: a switch at the end of its line. */
     turnOn: kind(line({ paddingBlock: 4 }), { ...lined(c), chosen: { ...lined(c).rest, outlineColor: c.words } }),
-    /** The same in a tool's bar. Sign: a small switch after the words. */
-    turnOnBar: kind(box(sizes), { ...boxed(c), rest: { ...boxed(c).rest, backgroundColor: CLEAR, borderColor: c.off.edge }, off: { ...boxed(c).off, backgroundColor: CLEAR }, chosen: picked, offChosen: pickedOff }),
+    /**
+     * The same in a tool's bar. Sign: one icon in two forms before words that
+     * stay, such as an eye and a crossed eye. On also has the ring and the
+     * tint.
+     */
+    turnOnBar: kind(box(sizes), lights),
+    /** The same in a bar where no icon has two such forms. Sign: a small switch after the words, and no box around the two, since a switch in a button reads as two controls. */
+    turnOnWords: words(sizes, flat(c)),
     /** The same as an icon in a text's bar, such as bold. Sign: the lit icon. */
     turnOnIcon: kind(box(sizes, { paddingInline: 0 }), { ...flat(c), chosen: picked, offChosen: pickedOff }),
     /** Takes words or a number. Sign: a field in the ground's color with a clear edge. */
@@ -327,8 +355,10 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
   };
 }
 
-/** What a pill's side keeps free for its check beyond the padding every box has. */
-const CHECK_ROOM = 8;
+/** A pill's check, or its cross, and the room from it to the words, in px. It never shrinks: a name too long for the line ends in dots. */
+export const CHECK = { size: 14, gap: 6 } as const;
+/** What each side of a pill keeps of that room while no check is in it. */
+export const CHECK_ROOM = (CHECK.size + CHECK.gap) / 2;
 
 /** Words with no box: clear at rest, the raised fill under a mouse, and an edge as well under a press. */
 function flat(c: KindColors, words: string = c.words) {

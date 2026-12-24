@@ -401,7 +401,7 @@ function TableButton({ label, kind, disabled, onClick }: { label: string; kind: 
       aria-disabled={disabled || undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      {...drawn(kind === "add" ? kinds.add : kinds.removeIcon, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
+      {...drawn(kind === "add" ? kinds.add : kinds.removeQuiet, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
     >
       <Icon name={TABLE_SIGNS[kind]} size={16} />
       {label}
