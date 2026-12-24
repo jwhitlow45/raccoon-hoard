@@ -193,10 +193,11 @@ export function bindForm(session: ScreenSession, shown: (binding: Binding) => vo
  * A form's screen session and whether it is bound yet. New page and Day
  * one's **Add page** take no typing until it is, so nothing typed under one
  * session can go out under another (M3B-SEC-13). `again` asks once more
- * after a failure, before the form opens.
+ * after a failure, before the form opens. `began` is the session of the
+ * screen that holds the form, where the form itself opens later.
  */
-export function useBoundScreen(): { session: ScreenSession; binding: Binding; again: () => void } {
-  const [session] = useState(screenSession);
+export function useBoundScreen(began?: ScreenSession): { session: ScreenSession; binding: Binding; again: () => void } {
+  const [session] = useState(() => began ?? screenSession());
   const [binding, setBinding] = useState<Binding>(() => (session.startedBound ? { status: "bound" } : { status: "asking" }));
   const [attempt, setAttempt] = useState(0);
   useEffect(() => bindForm(session, setBinding), [session, attempt]);

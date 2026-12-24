@@ -1005,11 +1005,12 @@ describe("the panel's saves", () => {
       const context = await browser.newContext({ viewport: { width: PHONE.width, height: PHONE.height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
       await useSession(context, server, dm);
       const page = await context.newPage();
-      // The app's own load asks first, then the form asks for its session, which fails once.
+      // The app's own load asks first, then the page the form is on, or the form itself as it opens, asks for its session.
       let accountReads = 0;
+      let down = true;
       await page.route(
         (url) => url.pathname === "/api/account",
-        (route) => (route.request().method() === "GET" && ++accountReads === 2 ? route.abort("internetdisconnected") : route.fallback()),
+        (route) => (route.request().method() === "GET" && ++accountReads > 1 && down ? route.abort("internetdisconnected") : route.fallback()),
       );
       try {
         await page.goto(`${server.origin}${form === "New page" ? `/c/${campaign.id}/pages/new?type=person` : `/c/${campaign.id}`}`);
@@ -1017,6 +1018,7 @@ describe("the panel's saves", () => {
         await page.getByRole("button", { name: "Try again" }).waitFor();
         assert.equal(await page.getByLabel("Name", { exact: true }).count(), 0, `${form} takes no typing before its session is bound`);
         await signInElsewhere(context, dm);
+        down = false;
         await page.getByRole("button", { name: "Try again" }).tap();
         await page.getByLabel("Name", { exact: true }).fill("Mira Vell");
         await page.getByRole("button", { name: form === "New page" ? "Create page" : "Add page" }).tap();
@@ -1039,14 +1041,14 @@ describe("the panel's saves", () => {
         const context = await browser.newContext({ viewport: { width: PHONE.width, height: PHONE.height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
         await useSession(context, server, dm);
         const page = await context.newPage();
-        // The app's own load asks first, then the form asks for its session, answered 401, at once or after a new sign-in.
+        // The app's own load asks first, then the page the form is on, or the form itself as it opens, asks for its session, answered 401, at once or after a new sign-in.
         let release: () => void = () => {};
         const held = new Promise<void>((resolve) => (release = resolve));
         let accountReads = 0;
         await page.route(
           (url) => url.pathname === "/api/account",
           async (route) => {
-            if (route.request().method() !== "GET" || ++accountReads !== 2) return route.fallback();
+            if (route.request().method() !== "GET" || ++accountReads < 2 || (late && accountReads > 2)) return route.fallback();
             if (late) await held;
             await route.fulfill({ status: 401, json: { error: "no_session" } });
           },

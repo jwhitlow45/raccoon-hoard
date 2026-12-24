@@ -8,7 +8,7 @@ import { rememberMadeInvite, useInvitesOnScreen, useMadeInvites } from "../lib/m
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { makePage } from "../lib/newPage.ts";
-import { screenSession, useBoundScreen } from "../lib/pageSession.ts";
+import { screenSession, useBoundScreen, type ScreenSession } from "../lib/pageSession.ts";
 import { dayOneHint, PAGE_WORDS, pageCountWords, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
@@ -46,6 +46,8 @@ import { usePressGuard } from "./rowsInPlace.ts";
  */
 export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; pages: number; dmCount: number; narrow: boolean; retry: () => void }) {
   const archived = campaign.archived;
+  // A step that is opened later is still of this screen.
+  const [session] = useState(screenSession);
   const invited = campaign.memberCount > 1;
   const paged = pages > 0;
   const roomy = useLayoutFrom(layout.smallestPhone);
@@ -95,10 +97,10 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
 
       <FoldCard>
         <Fold label="Step 1: Invite your players" title="Invite your players" {...step(1, invited, joinedWords(campaign.memberCount - 1))}>
-          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} current={main === 1} retry={retry} />}
+          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} session={session} current={main === 1} retry={retry} />}
         </Fold>
         <Fold label="Step 2: Add who and what they'll meet first" title="Add who and what they'll meet first" {...step(2, paged, pageCountWords(pages))}>
-          <AddPageStep campaign={campaign} dmCount={dmCount} current={main === 2} retry={retry} />
+          <AddPageStep campaign={campaign} began={session} dmCount={dmCount} current={main === 2} retry={retry} />
         </Fold>
       </FoldCard>
     </PageColumn>
@@ -117,11 +119,10 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
  * confirmation made in another tab, and the server's refusal of an
  * unconfirmed one gives the words, as New campaign's does.
  */
-function InviteStep({ campaign, current, retry }: { campaign: Pick<Campaign, "id" | "name">; current: boolean; retry: () => void }) {
+function InviteStep({ campaign, session, current, retry }: { campaign: Pick<Campaign, "id" | "name">; session: ScreenSession; current: boolean; retry: () => void }) {
   const held = useMadeInvites(campaign.id);
   // Day one shows the tab's last invite only when it is the kind Day one makes.
   const shown = held.made?.invite.role === "player" ? held.made : null;
-  const [session] = useState(screenSession);
   useInvitesOnScreen(campaign.id, (now) => now.made?.invite.role === "player");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -182,17 +183,17 @@ function InviteStep({ campaign, current, retry }: { campaign: Pick<Campaign, "id
  * Step 2's **Add page**: a name and a type, made as New page makes them,
  * with "Maren Vosk is added." and **Open** after it, and the campaign asked
  * for again, so the index counts the page and the step reads as done. Like
- * New page, it takes its session as it mounts, opens its form only once
- * that is bound, and stops for good when another sign-in took over
+ * New page, it opens its form only once its session is bound, the one that
+ * Home began under, and stops for good when another sign-in took over
  * (D-261202-34, M3B-SEC-13).
  */
-function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Campaign, "id" | "archived">; dmCount: number; current: boolean; retry: () => void }) {
+function AddPageStep({ campaign, began, dmCount, current, retry }: { campaign: Pick<Campaign, "id" | "archived">; began: ScreenSession; dmCount: number; current: boolean; retry: () => void }) {
   const [title, setTitle] = useState("");
   const [type, setType] = useState<PageType>("person");
   const [error, setError] = useState<FormError | null>(null);
   const [added, setAdded] = useState<{ id: string; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const { session, binding, again } = useBoundScreen();
+  const { session, binding, again } = useBoundScreen(began);
   const [stopped, setStopped] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
