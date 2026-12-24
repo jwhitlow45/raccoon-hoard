@@ -620,6 +620,35 @@ describe("a page", () => {
     });
   }
 
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a double tap on a page picked for a field picks it alone and reaches nothing that comes up as the list shuts, at ${size.width} px`, async () => {
+      const w = await table();
+      const [docks] = [await newPage(w.dm, w.id, "place", "The Docks"), await newPage(w.dm, w.id, "place", "Saltmere")];
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { location: [{ pageId: docks.id }] } });
+      const { context, page } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        await press(size, panel.getByRole("button", { name: "Change Location", exact: true }));
+        const list = panel.getByRole("listbox", { name: "Location" });
+        const spot = await spotOf(list.getByRole("option", { name: /Saltmere/ }));
+        const reached = await countBehind(page);
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await panel.getByRole("link", { name: "Saltmere", exact: true }).waitFor();
+        await list.waitFor({ state: "detached" });
+        await pressSpot(page, size, spot);
+        await sleep(200);
+        assert.equal(await reached(), 1, "the first tap alone");
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await waitFor("a tap that counts", async () => (await reached()) === 2 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a tap where Reveal… the real name stood, just after Remove alias opened its step there, shows no one the real name, on a phone", async () => {
     const w = await table();
     const made = await newPage(w.dm, w.id, "person", "Mira Vell");
