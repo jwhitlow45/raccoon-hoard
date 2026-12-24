@@ -278,7 +278,7 @@ Where the build departs from the sections above, and why.
 - **The provider's button** works again as soon as the browser is on its way there, since nothing tells the page that its person stopped the load. Another press gives the old load up first, so that it can't take the new trip's cookie.
 - **The form of a sensitive change** appears only after the fresh sign-in, so nobody types a new address or password that the trip then loses.
 - **An account with no password** has **Set password** on its card in place of **Change password**, and then "Password set. Every other device is signed out."
-- **The provider's buttons** are the only ones that may wrap, since a name can have 40 characters.
+- **The provider's buttons** may take a second line, since a name can have 40 characters.
 - **The integration tests** run in two shards on GitHub, since the suite with these tests no longer fits in one job's 45 minutes.
 - **axe** is no dependency of this app, so the browser tests find every control by its role and name and check the layout, the sizes to tap and the focus instead.
 

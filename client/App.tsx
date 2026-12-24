@@ -18,6 +18,8 @@ import { ApiError, getCampaign } from "./lib/api.ts";
 import { fenceNow, forgetCopies } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
+import { useLayoutFrom } from "./lib/scale.ts";
+import { layout } from "./lib/theme.ts";
 import { useSignInTakenOver } from "./lib/pageSession.ts";
 import { PAGE_WORDS } from "./lib/pageWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
@@ -61,6 +63,9 @@ import { WhoKnows } from "./pages/WhoKnows.tsx";
 export function App() {
   const session = useSession();
   const { pathname, search } = useLocation();
+  // For globals.css, where a button's words may break only in a layout that no phone has at its usual size.
+  const small = !useLayoutFrom(layout.smallestPhone);
+  useLayoutEffect(() => void document.documentElement.toggleAttribute("data-hoard-small", small), [small]);
 
   useEffect(() => {
     void loadSession();

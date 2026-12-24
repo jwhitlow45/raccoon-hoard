@@ -1,7 +1,6 @@
 import { useEffect, useRef, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref } from "react";
 import { clicks, drawn, kinds, stateOf } from "../lib/kinds.ts";
-import { useLayoutFrom } from "../lib/scale.ts";
-import { layout, space } from "../lib/theme.ts";
+import { space } from "../lib/theme.ts";
 import { working, WORKING_AFTER_MS } from "../lib/working.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
@@ -19,12 +18,10 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  * nothing, such as **Cancel**: words without a box, which `Foot` puts in
  * their place. `fillIn` types a ready value into the field above it: a flat
  * patch without an edge, since nothing is sent or saved. Every other button
- * is an `act`. Labels never wrap at the app's own letters: a label that does
- * not fit gets a shorter word, never a second line (rule 11). Only where a
- * larger interface size lays a small phone out under 320 px, which a word
- * like "password" fills half of, does a label wider than its whole row take
- * one. `sign` is an icon before the label that says what the tap does, one
- * meaning to each (Icon.tsx, `SignName`).
+ * is an `act`. A label that does not fit gets a shorter word, never a second
+ * line (rule 11), but for the few that globals.css lets break. `sign` is an
+ * icon before the label that says what the tap does, one meaning to each
+ * (Icon.tsx, `SignName`).
  *
  * `disabled` takes no tap and has no color. The keyboard still reaches it,
  * so words beside it that say what is missing can be its description. While
@@ -55,14 +52,13 @@ export function Button({
 }: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; cuts?: boolean; mayStop?: boolean; doing?: string; ref?: Ref<HTMLButtonElement> }) {
   const busy = rest["aria-busy"] === true;
   const off = disabled || rest["aria-disabled"] === true;
-  const roomy = useLayoutFrom(layout.smallestPhone);
   return (
     <button
       type={type}
       {...rest}
       aria-disabled={off || undefined}
       onClick={clicks(disabled || (busy && !mayStop), onClick)}
-      {...drawn(kinds[kind], stateOf({ off, busy, armed }), { ...(cuts ? CUTS : roomy ? {} : TAKES_LINES), ...style })}
+      {...drawn(kinds[kind], stateOf({ off, busy, armed }), cuts ? { minWidth: 0, ...style } : style)}
     >
       {widest === undefined ? (
         <Label sign={sign} busy={busy} doing={doing} cuts={cuts}>
@@ -97,10 +93,6 @@ export function ButtonLink({ kind = "act", style, children, ...rest }: AnchorHTM
 
 /** One of two sets of words on the same spot. */
 const stacked: CSSProperties = { gridArea: "1 / 1", display: "inline-flex", alignItems: "center", gap: space(2) };
-
-const CUTS: CSSProperties = { minWidth: 0 };
-/** A label wider than its whole row, in a layout under a small phone's. */
-const TAKES_LINES: CSSProperties = { maxWidth: "100%", whiteSpace: "normal", paddingBlock: space(1) };
 
 const SIGN = 16;
 /** The spinner of a button without a sign, and its space to the words. */

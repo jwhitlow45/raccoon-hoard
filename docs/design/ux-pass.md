@@ -63,13 +63,14 @@ second page.
     - Tab rows, the session lane and chip rows scroll sideways instead of
       wrapping onto a second line.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
-      word from the glossary, never a second line, but for three kinds of
-      button. One that names the sign-in provider may take a second line,
-      since the owner chose that name and it can be 40 characters long. Any
-      button may in a layout under 320 px, the width a larger interface size
-      leaves of a small phone ([D-261223-605](m6-players.md#15-decisions)).
-      And at letters a reader has enlarged, a form's or a step's button breaks
-      its words inside its box rather than go past its place.
+      word from the glossary, never a second line. Three kinds of button take
+      one all the same, inside their box and only where a whole line is too
+      short for them: one that names the sign-in provider, since the owner
+      chose that name and it can be 40 characters long, one that ends a form
+      or a step, for a reader who enlarges the letters, and any button in a
+      layout under 320 px, the width a larger interface size leaves of a small
+      phone ([D-261223-605](m6-players.md#15-decisions)). All of them look
+      the same at it, their lines centered with 8 px over and under them.
     - Headings balance their lines (`text-wrap: balance`), and paragraphs
       avoid a lone last word (`text-wrap: pretty`).
     - A long title ends with an ellipsis in breadcrumbs and lists. The page

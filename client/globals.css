@@ -147,12 +147,6 @@ a:hover {
   outline-offset: 2px;
 }
 
-/* On an arrow key WebKit moves the focus between radio buttons as a script would, so `:focus-visible` doesn't hold
-   there and the ring above goes. The group says instead that a key was used in it last (components/LookSettings.tsx). */
-[data-by-key] input[type="radio"]:focus {
-  outline: 2px solid #f7df00;
-}
-
 /* What a control changes under a pointer, in the values its kind gives it
    (lib/kinds.ts). A touch screen would keep the look of a mouse over the
    control after a tap, so that look is for a mouse alone. !important, since
@@ -185,13 +179,17 @@ a:hover {
   }
 }
 
-/* Where forms, steps and red buttons end (components/Foot.tsx and
-   LostLine.tsx), a button too long for a whole line, as a reader's larger
-   letters make it, breaks its words inside its box. The lines around it wrap
-   first, so at the app's own letters none does. !important, since the
-   button's own white-space is inline. */
-[data-wraps] > button {
+/* The buttons that take another line inside their box where even a whole
+   line is too short for them (docs/design/ux-pass.md, rule 11): the ones
+   that name the sign-in provider (components/SsoButton.tsx), the ones that
+   end a form or a step (components/Foot.tsx and LostLine.tsx), which a
+   reader's larger letters make too long, and all of them in a layout under
+   320 px (App.tsx). The lines around them wrap first. !important, since the
+   button's own look is inline. */
+:is([data-wraps] > button, button[data-wraps], [data-hoard-small] :is([data-kind="main"], [data-kind="act"], [data-kind="actQuiet"], [data-kind="remove"], [data-kind="removeQuiet"], [data-kind="leave"], [data-kind="fillIn"], [data-kind="open"])) {
   max-width: 100%;
+  padding-block: 8px !important;
+  text-align: center;
   white-space: normal !important;
 }
 

@@ -11,12 +11,11 @@ import { StatusLine, useFocusOnError, type FormError } from "./Form.tsx";
 
 /**
  * A button whose words hold the sign-in provider's name, which the owner
- * chose and which may be 40 characters long. So it alone among buttons may
- * wrap on a narrow screen (docs/design/ux-pass.md, rule 11), since no
- * shorter word would name the provider.
+ * chose and which may be 40 characters long. No shorter word would name the
+ * provider, so it may take a second line (docs/design/ux-pass.md, rule 11).
  */
 export function SsoButton({ style, ...rest }: ComponentProps<typeof Button>) {
-  return <Button {...rest} style={{ alignSelf: "flex-start", maxWidth: "100%", minWidth: 0, flex: "0 1 auto", padding: `${space(2.5)}px ${space(4)}px`, whiteSpace: "normal", overflowWrap: "anywhere", textAlign: "center", ...style }} />;
+  return <Button data-wraps="" {...rest} style={{ alignSelf: "flex-start", minWidth: 0, flex: "0 1 auto", overflowWrap: "anywhere", ...style }} />;
 }
 
 /** "or with a password", between two ways to do the same thing. */
