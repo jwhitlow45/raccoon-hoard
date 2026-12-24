@@ -3,7 +3,7 @@ import { clicks, drawn, MENU_SIGN, menuLines, stateOf } from "../lib/kinds.ts";
 import { screenWidth } from "../lib/scale.ts";
 import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { Sign } from "./Button.tsx";
-import { selectStyle } from "./Field.tsx";
+import { selectOff, selectStyle } from "./Field.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 import { underSheet, useMenuGuard, useUnderSheet } from "./rowsInPlace.ts";
@@ -126,7 +126,7 @@ type Line = { sign: IconName | null; end?: ReactNode; children: ReactNode };
 
 const oneLine: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 
-/** A line's sign, its words and what ends it. The sign is quieter than the words, unless it is as red or as dim as they are. Without a sign the words still start where the others' do. They keep to one line and end in an ellipsis, unless a line `wraps`. */
+/** A line's sign, its words and what ends it. The sign and what ends the line are quieter than the words, unless they are as red or as dim as those. Without a sign the words still start where the others' do. They keep to one line and end in an ellipsis, unless a line `wraps`. */
 function Parts({ sign, quiet = true, wraps = false, end, busy = false, doing, children }: Line & { quiet?: boolean; wraps?: boolean; busy?: boolean; doing?: string | undefined }) {
   return (
     <>
@@ -134,10 +134,13 @@ function Parts({ sign, quiet = true, wraps = false, end, busy = false, doing, ch
         {sign !== null && <Sign name={sign} size={MENU_SIGN} busy={busy} doing={doing} />}
       </span>
       <Words style={{ flex: "1 1 auto", ...(wraps ? { whiteSpace: "normal" } : oneLine) }}>{children}</Words>
-      {end !== undefined && <span style={{ flex: "0 0 auto", display: "inline-flex", color: color.textMuted }}>{end}</span>}
+      {end !== undefined && <span style={{ flex: "0 0 auto", display: "inline-flex", color: quiet ? color.textMuted : "inherit" }}>{end}</span>}
     </>
   );
 }
+
+/** From a menu's inner edge to the end of what stands in it as a form does: a list on its line, a step's button. */
+export const MENU_STEP_EDGE = space(2.5);
 
 /** From a menu's inner edge to its lines' words. */
 export const MENU_WORDS_EDGE = menuLines.actLine.box.paddingInline + 1 + MENU_SIGN + space(3);
@@ -172,7 +175,7 @@ export function MenuLink({ sign, style, children, ...rest }: AnchorHTMLAttribute
 export function MenuPick({ sign, id, label, options, disabled = false, ...select }: SelectHTMLAttributes<HTMLSelectElement> & { sign: IconName; id: string; label: string; options: ReactNode }) {
   const { box, off } = menuLines.actLine;
   return (
-    <div style={{ ...across, display: "flex", boxSizing: "border-box", paddingInlineStart: box.paddingInline + 1, fontSize: box.fontSize, fontWeight: box.fontWeight, color: disabled ? off.color : undefined }}>
+    <div style={{ ...across, display: "flex", boxSizing: "border-box", paddingInline: `${box.paddingInline + 1}px ${MENU_STEP_EDGE}px`, fontSize: box.fontSize, fontWeight: box.fontWeight, color: disabled ? off.color : undefined }}>
       <span aria-hidden="true" style={{ flex: `0 0 ${MENU_SIGN}px`, display: "inline-flex", alignItems: "center", height: touch, color: disabled ? "inherit" : color.textMuted }}>
         <Icon name={sign} size={MENU_SIGN} />
       </span>
@@ -180,8 +183,9 @@ export function MenuPick({ sign, id, label, options, disabled = false, ...select
         <label htmlFor={id} style={{ flex: "1000 1 auto", display: "flex", alignItems: "center", minHeight: touch }}>
           <Words>{label}</Words>
         </label>
-        {/* Beside the words, which take a thousand times as much of the room that is left, it stays as wide as it is, and on a line of its own it fills that. */}
-        <select {...select} disabled={disabled} id={id} style={{ ...selectStyle, flex: "1 0 132px", minWidth: 0, ...(disabled ? { color: off.color, borderColor: color.border, opacity: 1 } : {}) }}>
+        {/* Beside the words, which take a thousand times as much of the room that is left, it stays as wide as it is, and on a line of its own it fills that.
+            120 px hold the longest type, and leave it beside the words on a 320 px phone. */}
+        <select {...select} disabled={disabled} id={id} style={{ ...selectStyle, flex: "1 0 120px", minWidth: 0, ...(disabled ? selectOff(off.color) : {}) }}>
           {options}
         </select>
       </span>

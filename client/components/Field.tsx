@@ -28,14 +28,14 @@ export const fieldStyle: CSSProperties = {
 /**
  * The browser's own arrow stands against a select's border, with no way to
  * move it, so a select draws its own: Lucide's `chevron-down`, in the
- * text's color, as far from the edge as the words are from theirs. It is a
+ * color of its words, as far from the edge as the words are from theirs. It is a
  * data address, since a select holds no element of its own to draw it in.
  */
-const ARROW = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color.text}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`)}")`;
+const arrow = (stroke: string) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`)}")`;
 
-/** A select's ground and its arrow, `size` px wide and `edge` px from the border. */
-export function selectGround(edge: number, size: number): string {
-  return `${color.bg} ${ARROW} no-repeat right ${edge}px center / ${size}px ${size}px`;
+/** A select's ground and its arrow, `size` px wide and `edge` px from the border. `words` is their color where it isn't the text's. */
+export function selectGround(edge: number, size: number, words: string = color.text): string {
+  return `${color.bg} ${arrow(words)} no-repeat right ${edge}px center / ${size}px ${size}px`;
 }
 
 /** A select, a field with room for its arrow. */
@@ -46,6 +46,9 @@ export const selectStyle: CSSProperties = {
   padding: `0 ${space(7)}px 0 ${space(3)}px`,
   background: selectGround(space(2), 18),
 };
+
+/** What a select looks like while it is off, in place of the browser's own dimming, which differs from one to the next. */
+export const selectOff = (words: string): CSSProperties => ({ color: words, borderColor: color.border, background: selectGround(space(2), 18, words), opacity: 1 });
 
 /** A label above its control. */
 export function Field({ id, label, children, style }: { id: string; label: string; children: ReactNode; style?: CSSProperties }) {

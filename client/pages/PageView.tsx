@@ -11,7 +11,7 @@ import { Icon } from "../components/Icon.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
-import { Menu, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords, useMenuOpen } from "../components/Menu.tsx";
+import { Menu, MENU_STEP_EDGE, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords, useMenuOpen } from "../components/Menu.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
@@ -727,7 +727,7 @@ function PageActions({
       {to !== null && (
         // Only once another type is picked: the step that changes it, under what the page would lose. The words hold the
         // room of the longest step any type has, so another choice moves nothing.
-        <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${gap.within}px ${space(2.5)}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${gap.within}px ${MENU_STEP_EDGE}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
           <HeldRoom id="type-step" room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
             {stepWords(to)}
           </HeldRoom>

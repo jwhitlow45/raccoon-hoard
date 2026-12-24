@@ -177,13 +177,14 @@ describe("the page's menu", () => {
         await actions.tap();
         const list = menu.getByLabel("Change type", { exact: true });
         await list.selectOption("place");
-        const [words, own, question] = await Promise.all([menu.locator("label").getByText("Change type", { exact: true }).boundingBox(), list.boundingBox(), menu.getByText(/^Make Quill Finch a Place/).filter({ visible: true }).boundingBox()]);
+        const [words, own, question, step] = await Promise.all([menu.locator("label").getByText("Change type", { exact: true }).boundingBox(), list.boundingBox(), menu.getByText(/^Make Quill Finch a Place/).filter({ visible: true }).boundingBox(), menu.getByRole("button", { name: "Change type", exact: true }).boundingBox()]);
         await page.keyboard.press("Escape");
         await menu.waitFor({ state: "detached" });
+        assert.ok(Math.abs(own!.x + own!.width - step!.x - step!.width) <= 1, `the list ends where the button under it does: ${JSON.stringify([own, step])}`);
         return { words: words!, list: own!, question: question! };
       };
       const beside = await boxes();
-      assert.ok(Math.abs(beside.list.width - 132) <= 0.5, `${beside.list.width} px wide`);
+      assert.ok(Math.abs(beside.list.width - 120) <= 0.5, `${beside.list.width} px wide`);
       assert.ok(beside.list.x > beside.words.x + beside.words.width && beside.list.y < beside.words.y);
       await lookFromAnotherTab(page, { scale: 130, easyFont: true });
       const under = await boxes();

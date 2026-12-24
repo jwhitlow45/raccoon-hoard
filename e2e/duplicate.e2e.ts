@@ -280,8 +280,18 @@ describe("Duplicate, end to end", () => {
       assert.equal(await busy.getAttribute("aria-disabled"), null, "busy is not off");
       await page.locator("[data-hoard-working]").filter({ hasText: "Duplicating" }).waitFor({ state: "attached" });
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
-      assert.equal(await group.getByRole("button", { name: "Preview as", exact: true }).isDisabled(), true, "no preview starts under a copy");
-      assert.equal(await group.getByLabel("Change type", { exact: true }).isDisabled(), true, "nor another type");
+      const preview = group.getByRole("button", { name: "Preview as", exact: true });
+      assert.equal(await preview.isDisabled(), true, "no preview starts under a copy");
+      const colorOf = (el: unknown) => (globalThis as unknown as { getComputedStyle(e: unknown): { color: string } }).getComputedStyle(el).color;
+      assert.equal(await preview.locator("svg").last().evaluate(colorOf), await preview.evaluate(colorOf), "its arrow is as dim as its words");
+      const type = group.getByLabel("Change type", { exact: true });
+      assert.equal(await type.isDisabled(), true, "nor another type");
+      const [words, arrow] = await type.evaluate((el) => {
+        const drawn = (globalThis as unknown as { getComputedStyle(e: unknown): { color: string; backgroundImage: string } }).getComputedStyle(el);
+        const [r, g, b] = drawn.color.match(/\d+/g)!.map(Number) as [number, number, number];
+        return [`#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`, decodeURIComponent(drawn.backgroundImage)];
+      });
+      assert.ok(arrow!.toLowerCase().includes(`stroke="${words}"`), `its arrow is as dim as its words, ${words}: ${arrow}`);
       // The menu closed and opened again still shows the copy busy, and a second tap asks for no second copy.
       await page.getByRole("button", { name: "Page actions" }).click();
       await group.waitFor({ state: "detached" });
