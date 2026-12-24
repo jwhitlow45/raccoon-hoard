@@ -3,6 +3,7 @@ import type { PressView, Unsaved } from "../live/reload.ts";
 import { useReloadPress } from "../live/tabReload.ts";
 import type { LiveView } from "../live/useLive.ts";
 import { LIVE_WORDS } from "../lib/liveWords.ts";
+import { screenWidth } from "../lib/scale.ts";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -129,7 +130,7 @@ function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: b
       }}
       style={{
         boxSizing: "border-box",
-        width: "min(400px, calc(100vw - 32px))",
+        width: `min(400px, calc(${screenWidth(100)} - 32px))`,
         maxWidth: "none",
         padding: 0,
         border: `1px solid ${color.border}`,
