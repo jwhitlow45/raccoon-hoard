@@ -177,7 +177,7 @@ Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session chec
 | `GET .../home` | a member, previewable | the home of the viewer's role (section 5.11) | |
 | `GET /api/campaigns/:id` (milestone 2's) | a member, previewable | gains `sidebar`: the pinned pages and favorites the viewer reads and the count of party pages | |
 | `GET .../pages?type=` (milestone 3's) | a reader, previewable | a Journal entry's row gains the session it names when the viewer reads that Session page, else none | |
-| `POST /api/account/look` | an account | `{scale, easyFont}` | none |
+| `POST /api/account/look` | an account, from the page of the session it names | `{scale, easyFont}` | none |
 
 The socket keeps milestone 5's messages and protocol, raised to its next version, so an older tab reloads once nothing is unsaved: `follow` names the notes a subscription follows, an `edit` may name a note's document, `opened` and `stored` carry each document's own `rev`, `opened` gives each document the client ID its tab writes it under, `mode` may name one document, and `update` lists, adds and removes notes ([Appendix A](#appendix-a-routes-and-messages)).
 
@@ -509,6 +509,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-2
 - **D-261223-612. Where the browser cannot zoom, the sizes read as off to a screen reader and take no tap, but the keyboard still reaches them, and the account's own choice shows as picked.** Rejected: `disabled` buttons, which a keyboard skips and with them the words that say why, and showing 100% as picked, which would save 100% over the account's choice with the next change of font.
 - **D-261223-613. The page's boot message, and Inter's file, come before the look.** Until the script runs the page says it is loading at 100%, and the preload of Inter's upright file stays for an account that draws in the easy-read font. Rejected: a script or a style in the page's HTML, for which the policy would have to give way. Why: Inter stands behind the easy-read font for the arrows and the rarer letters it lacks, so the file is seldom wasted.
 - **D-261223-614. Interface size is one frame around four radio buttons, the picked one with a 2 px crest edge over a faint crest ground, and Easy-read font a switch with its state also as a word, "On".** Rejected: a list to open, and a slider. Why: four choices fit one line of a 390 px phone, and two rows of two at 130% on a small one, and both controls show their state by more than color. The page keeps the control that was tapped where it was on the screen while everything around it changes size.
+- **D-261223-615. A change of the look or of the display name names the session its page began under, and is refused with `409 session_changed` once another sign-in holds the browser's cookie.** The Account page then stops, with **Reload**, as a page's screen does (D-261202-34 of [m3-pages.md](m3-pages.md)). Rejected: asking for the password, and trusting the tab to hear of the other sign-in. Why: neither change asks who is there, so a tab left open would have given the next person at a shared computer the last one's name or letters. Every other change on that page asks for the password, or a fresh sign-in kept for one session, which another account's never matches.
 
 ## As built
 
@@ -550,7 +551,7 @@ Bodies are checked by strict zod objects in `shared/notes.ts`, `shared/pages.ts`
 | `PUT .../favorites/:pageId`, `DELETE .../favorites/:pageId` | | `204`, or `409 favorite_limit`, `404 not_found` |
 | `GET .../home` | | `200 {role, sections}`, each section the rows of section 5.11 with each page's ID, viewer's title, type, Status mark and cover |
 | `GET /api/campaigns/:id` | | gains `sidebar: {pinned: [page], favorites: [page], partyPages: n}` |
-| `POST /api/account/look` | `{scale: 85 or 100 or 115 or 130, easyFont: boolean}` | `200 {look}` |
+| `POST /api/account/look` | `{scale: 85 or 100 or 115 or 130, easyFont: boolean}` | `200 {look}`, or `409 session_changed` when the `x-hoard-session` header is not the session its cookie names (D-261223-615) |
 
 **Socket messages.** Milestone 5's Appendix A, with these changes, and the protocol version one higher:
 

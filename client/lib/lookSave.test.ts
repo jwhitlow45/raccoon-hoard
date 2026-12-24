@@ -3,6 +3,8 @@ import { afterEach, test } from "node:test";
 import { DEFAULT_LOOK, type Account, type Look } from "#shared/accounts.ts";
 import { applyLook, lookNow } from "./look.ts";
 import { chooseLook, lookSaving, saveLookAgain } from "./lookSave.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
 
 /** Saving the look to the account (docs/design/m6-players.md, section 5.12). */
@@ -19,79 +21,116 @@ afterEach(() => {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-/** Signs in as Bree at the usual look, and holds each save until the test answers it. */
-async function heldSaves(): Promise<{ sent: Look[]; answer(res: Response | Error): Promise<void> }> {
-  globalThis.fetch = (async (input: RequestInfo | URL) => (String(input) === "/api/config" ? json({ signup: "invite", email: false, turnstileSiteKey: null, imageFetch: false }) : json({ account: BREE }))) as typeof fetch;
-  await loadSession();
-  const sent: Look[] = [];
+/** Past the ask for the page's session, a fetch, its body's parse and the loop that follows them. */
+const settled = () => new Promise<void>((resolve) => void setTimeout(resolve, 0));
+
+type Sent = { look: Look; session: string | null };
+
+/** Signs in as Bree at the usual look, opens her Account page's session, and holds each save until the test answers it. */
+async function heldSaves(): Promise<{ page: ScreenSession; sent: Sent[]; looks(): Look[]; answer(res: Response | Error): Promise<void>; cookie(account: Account, sessionId: string): void }> {
+  let now = { account: BREE, sessionId: "bree-1" };
+  const sent: Sent[] = [];
   const waiting: Array<{ resolve(res: Response): void; reject(err: Error): void }> = [];
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input) !== "/api/account/look") return Promise.resolve(json({ account: BREE }));
-    sent.push(JSON.parse(String(init?.body)) as Look);
+    if (String(input) === "/api/config") return Promise.resolve(json({ signup: "invite", email: false, turnstileSiteKey: null, imageFetch: false }));
+    if (String(input) !== "/api/account/look") return Promise.resolve(json(now));
+    sent.push({ look: JSON.parse(String(init?.body)) as Look, session: new Headers(init?.headers).get(PAGE_SESSION_HEADER) });
     return new Promise<Response>((resolve, reject) => void waiting.push({ resolve, reject }));
   }) as typeof fetch;
+  signedOut();
+  await loadSession();
+  const page = screenSession();
+  await page.bind();
   return {
+    page,
     sent,
+    looks: () => sent.map((s) => s.look),
     async answer(res) {
       const next = waiting.shift();
       assert.ok(next, "a save is on its way");
       if (res instanceof Error) next.reject(res);
       else next.resolve(res);
-      // Past the fetch, the body's parse and the loop that follows them.
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await settled();
+    },
+    cookie(account, sessionId) {
+      now = { account, sessionId };
     },
   };
 }
 
 test("a choice draws at once and is sent after, one at a time with the newest last, and those between never", async () => {
-  const { sent, answer } = await heldSaves();
-  const first = chooseLook(LARGE);
+  const { page, sent, looks, answer } = await heldSaves();
+  const first = chooseLook(LARGE, page);
   assert.deepEqual(lookNow(), LARGE, "drawn before the server answers");
-  void chooseLook(SMALL);
-  void chooseLook(LARGEST_EASY);
-  assert.deepEqual(sent, [LARGE]);
+  void chooseLook(SMALL, page);
+  void chooseLook(LARGEST_EASY, page);
+  await settled();
+  assert.deepEqual(looks(), [LARGE]);
   await answer(json({ look: LARGE }));
-  assert.deepEqual(sent, [LARGE, LARGEST_EASY]);
+  assert.deepEqual(looks(), [LARGE, LARGEST_EASY]);
   await answer(json({ look: LARGEST_EASY }));
   await first;
   assert.equal(lookSaving(), "idle");
   assert.deepEqual(lookNow(), LARGEST_EASY);
+  assert.deepEqual(
+    sent.map((s) => s.session),
+    ["bree-1", "bree-1"],
+    "each names the session of its page",
+  );
+});
+
+test("a choice made on a page that another account's sign-in has overtaken goes nowhere, and stops the page", async () => {
+  const { page, sent, answer, cookie } = await heldSaves();
+  cookie({ ...BREE, id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c02", displayName: "Corin" }, "corin-1");
+  void chooseLook(LARGE, page);
+  await settled();
+  assert.deepEqual(sent, [{ look: LARGE, session: "bree-1" }], "still under the session the page began under");
+  await answer(json({ error: "session_changed" }, 409));
+  assert.equal(signInTakenOver(), true);
+  assert.equal(lookSaving(), "idle", "the page that stopped says why, not the card");
 });
 
 test("a choice that is not saved stays on the device and says so, until Try again saves it", async () => {
-  const { sent, answer } = await heldSaves();
-  void chooseLook(LARGE);
+  const { page, looks, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
   await answer(new TypeError("no network"));
   assert.equal(lookSaving(), "failed");
   assert.deepEqual(lookNow(), LARGE);
-  void saveLookAgain();
+  void saveLookAgain(page);
+  await settled();
   assert.equal(lookSaving(), "failed", "the words stay while it tries");
   await answer(json({ error: "internal" }, 500));
   assert.equal(lookSaving(), "failed");
-  void saveLookAgain();
+  void saveLookAgain(page);
+  await settled();
   await answer(json({ look: LARGE }));
   assert.equal(lookSaving(), "saved");
-  assert.deepEqual(sent, [LARGE, LARGE, LARGE]);
+  assert.deepEqual(looks(), [LARGE, LARGE, LARGE]);
 });
 
 test("another look drawn, from here or another tab, takes the words with it", async () => {
-  const { answer } = await heldSaves();
-  void chooseLook(LARGE);
+  const { page, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
   await answer(new TypeError("no network"));
   assert.equal(lookSaving(), "failed");
   applyLook(SMALL);
   assert.equal(lookSaving(), "idle");
-  void chooseLook(LARGE);
+  void chooseLook(LARGE, page);
+  await settled();
   await answer(new TypeError("no network"));
-  void chooseLook(SMALL);
+  void chooseLook(SMALL, page);
+  await settled();
   assert.equal(lookSaving(), "idle", "a new choice is a new try");
   await answer(json({ look: SMALL }));
   assert.equal(lookSaving(), "idle");
 });
 
 test("a save that finds no session signs the device out", async () => {
-  const { answer } = await heldSaves();
-  void chooseLook(LARGE);
+  const { page, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
   await answer(json({ error: "no_session" }, 401));
   const now = sessionState();
   assert.equal(now.status === "ready" && now.account, null);
@@ -99,26 +138,29 @@ test("a save that finds no session signs the device out", async () => {
 });
 
 test("an answer from before a new sign-in says nothing about it, and its own choice is sent once that answer is in", async () => {
-  const { sent, answer } = await heldSaves();
-  void chooseLook(LARGE);
+  const { page, looks, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
   signedOut();
   signedIn(BREE);
-  void chooseLook(SMALL);
-  assert.deepEqual(sent, [LARGE]);
+  void chooseLook(SMALL, screenSession());
+  await settled();
+  assert.deepEqual(looks(), [LARGE]);
   await answer(json({ error: "no_session" }, 401));
   const now = sessionState();
   assert.equal(now.status === "ready" && now.account?.id, BREE.id, "the new sign-in stays");
-  assert.deepEqual(sent, [LARGE, SMALL]);
+  assert.deepEqual(looks(), [LARGE, SMALL]);
   await answer(json({ look: SMALL }));
   assert.equal(lookSaving(), "idle");
 });
 
 test("a choice still on its way under one sign-in is never sent under the next, nor its failure told there", async () => {
-  const { sent, answer } = await heldSaves();
-  void chooseLook(LARGE);
+  const { page, looks, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
   signedOut();
   signedIn({ ...BREE, id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c02", displayName: "Corin" });
   await answer(new TypeError("no network"));
-  assert.deepEqual(sent, [LARGE]);
+  assert.deepEqual(looks(), [LARGE]);
   assert.equal(lookSaving(), "idle");
 });

@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { DEFAULT_LOOK, LOOK_SCALES, type Account } from "#shared/accounts.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { accountWithPassword, freshIp, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
@@ -53,9 +54,20 @@ async function device(): Promise<Device> {
   return { id, email, ...(await signIn(email)) };
 }
 
-function setLook(body: unknown, cookie?: string): Promise<LightMyRequestResponse> {
-  return app.inject({ method: "POST", url: "/api/account/look", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, ...(cookie ? { cookie: `hoard=${cookie}` } : {}) }, payload: JSON.stringify(body) });
+/** The session a cookie names, as the Account page learns it when it opens. */
+async function sessionOf(cookie: string): Promise<string> {
+  const res = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${cookie}` } });
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<{ sessionId: string }>().sessionId;
 }
+
+/** A change sent with `cookie` by a page that began under `session`, the cookie's own unless a test names another. */
+async function change(url: "/api/account/look" | "/api/account/name", body: unknown, cookie?: string, session?: string | null): Promise<LightMyRequestResponse> {
+  const named = session === undefined && cookie !== undefined ? await sessionOf(cookie) : session;
+  return app.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...(named ? { [PAGE_SESSION_HEADER]: named } : {}) }, payload: JSON.stringify(body) });
+}
+
+const setLook = (body: unknown, cookie?: string) => change("/api/account/look", body, cookie);
 
 async function lookOf(cookie: string): Promise<unknown> {
   const res = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${cookie}` } });
@@ -106,6 +118,25 @@ describe("the look", () => {
     const res = await setLook({ scale: 115, easyFont: true });
     assert.equal(res.statusCode, 401);
     assert.deepEqual(res.json(), { error: "no_session" });
+  });
+
+  test("and the display name, sent by a page left open, never reach the account that signed in here since", async () => {
+    const before = await device();
+    const since = await device();
+    const stale = await sessionOf(before.cookie);
+    for (const [url, body] of [
+      ["/api/account/look", { scale: 130, easyFont: true }],
+      ["/api/account/name", { displayName: "Someone else" }],
+    ] as const) {
+      // The page's own session, none at all, and another device's of the same account.
+      for (const session of [stale, null, await sessionOf((await signIn(since.email)).cookie)]) {
+        const res = await change(url, body, since.cookie, session);
+        assert.equal(res.statusCode, 409, `${url} under ${session}`);
+        assert.deepEqual(res.json(), { error: "session_changed" });
+      }
+    }
+    const res = await app.inject({ url: "/api/account", headers: { cookie: `hoard=${since.cookie}` } });
+    assert.deepEqual(res.json<{ account: Account }>().account, since.account);
   });
 
   test("is logged as a change by the account's ID, with neither the size nor the font", async () => {

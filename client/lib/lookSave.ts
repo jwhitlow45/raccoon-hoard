@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { Look } from "#shared/accounts.ts";
 import { ApiError, changeLook } from "./api.ts";
 import { applyLook, lookNow, onLook } from "./look.ts";
+import type { ScreenSession } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration, signedOut } from "./session.ts";
 
 /*
@@ -16,8 +17,8 @@ import { onNewSignIn, sessionGeneration, signedOut } from "./session.ts";
 export type LookSaving = "idle" | "failed" | "saved";
 
 let saving: LookSaving = "idle";
-/** The choice the server has not acknowledged. */
-let wanted: Look | null = null;
+/** The choice the server has not acknowledged, with the session of the Account page it was made on. */
+let wanted: { look: Look; session: ScreenSession } | null = null;
 let sending = false;
 const listeners = new Set<() => void>();
 
@@ -41,7 +42,7 @@ async function send(then: LookSaving): Promise<void> {
   try {
     while (wanted !== null) {
       const sent = wanted;
-      await changeLook(sent);
+      await sent.session.run((id) => changeLook(id, sent.look));
       if (since !== sessionGeneration()) return;
       if (wanted === sent) wanted = null;
     }
@@ -51,7 +52,8 @@ async function send(then: LookSaving): Promise<void> {
     // Kept until **Try again** or the next choice, which sends the look on the screen by then.
     wanted = null;
     if (err instanceof ApiError && err.code === "no_session") signedOut(since);
-    else say("failed");
+    // Another account signed in here, so the page this was chosen on has stopped and says why.
+    else if (!(err instanceof ApiError && err.code === "session_changed")) say("failed");
   } finally {
     sending = false;
     // A choice made under the sign-in that came meanwhile waited for this answer.
@@ -59,16 +61,16 @@ async function send(then: LookSaving): Promise<void> {
   }
 }
 
-/** Draws `next` on this device at once, then saves it to the account. */
-export function chooseLook(next: Look): Promise<void> {
+/** Draws `next` on this device at once, then saves it to the account that `session`'s page shows. */
+export function chooseLook(next: Look, session: ScreenSession): Promise<void> {
   applyLook(next);
-  wanted = next;
+  wanted = { look: next, session };
   return send("idle");
 }
 
 /** **Try again**: saves the look now on the screen. */
-export function saveLookAgain(): Promise<void> {
-  wanted = lookNow();
+export function saveLookAgain(session: ScreenSession): Promise<void> {
+  wanted = { look: lookNow(), session };
   return send("saved");
 }
 

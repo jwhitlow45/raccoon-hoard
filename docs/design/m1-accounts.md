@@ -121,8 +121,8 @@ Every route is under `/api/` and answers `Cache-Control: no-store`. Every route 
 | `POST /api/password/reset` | link holder | `{token, password}`, then `204` | |
 | `POST /api/email/confirm` | link holder | `{token}`, then `200 {email}`, or `409 email_taken` for a move | |
 | `POST /api/email/confirm/send` | session, email | `202 {}` | `mail:account` |
-| `POST /api/account/name` | session | `{displayName}`, then `200 {account}` | |
-| `POST /api/account/look` | session | `{scale, easyFont}`, then `200 {look}` ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
+| `POST /api/account/name` | session, bound | `{displayName}`, then `200 {account}`, or `409 session_changed` when another sign-in took the browser over since the page opened ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
+| `POST /api/account/look` | session, bound | `{scale, easyFont}`, then `200 {look}` or `409 session_changed` ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
 | `POST /api/account/password` | session | `{password, newPassword}`, then `200 {account}` and a new cookie | `reauth:try`, `reauth`, `signin:ip` |
 | `POST /api/account/email` | session | `{password, email}`, then `202 {}` with email or `200 {account}` without. The current address answers `400 invalid_body` | `mail:account`, `mail:dest`, `mail:changes`, `reauth:try`, `reauth`, `signin:ip` |
 | `DELETE /api/account` | session | `{password}`, then `204`, the cookie cleared, `Clear-Site-Data` | `reauth:try`, `reauth`, `signin:ip` |

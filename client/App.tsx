@@ -169,7 +169,8 @@ export function App() {
     case "newCampaign":
       return outside(["Your campaigns", "New campaign"], (narrow) => <NewCampaign narrow={narrow} />);
     case "account":
-      return outside(["Account"], (narrow) => <Account account={account} narrow={narrow} config={session.config} />);
+      // Keyed by the sign-in, since the page's changes name the session it began under.
+      return outside(["Account"], (narrow) => <Account key={sessionGeneration()} account={account} narrow={narrow} config={session.config} />);
     case "join":
       return outside(["Your campaigns", "Join a campaign"], (narrow) => (
         <PageColumn narrow={narrow} width="form">

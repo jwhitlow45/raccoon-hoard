@@ -274,6 +274,36 @@ describe("the account's look", () => {
     }
   });
 
+  test("a tab left open on the Account page changes neither the look nor the name of the account that signed in since, and stops", async () => {
+    const before = await signedUpAccount(server);
+    const { context, page } = await openContext(PHONE);
+    try {
+      const stopped = page.getByText("Another sign-in took over this device, so this page stopped. Reload to carry on.", { exact: true });
+      for (const change of [
+        () => sizeOf(page, 130).tap(),
+        async () => {
+          await page.getByLabel("Display name", { exact: true }).fill("Someone else");
+          await page.getByRole("region", { name: "Display name", exact: true }).getByRole("button", { name: "Save", exact: true }).tap();
+        },
+      ]) {
+        const since = await signedUpAccount(server, { displayName: "Since" });
+        await accountPage(page, before);
+        // The cookie changes under the tab, which hears nothing of it, as one that sleeps doesn't.
+        await useSession(context, server, since);
+        await change();
+        await stopped.waitFor();
+        assert.equal(await look(page).count(), 0, "nothing of the account before stays to be changed");
+        assert.deepEqual(await storedLook(since), DEFAULT_LOOK);
+        assert.deepEqual((await db.query("select display_name from users where email = $1", [since.email])).rows, [{ display_name: "Since" }]);
+        await page.getByRole("button", { name: "Reload", exact: true }).tap();
+        await look(page).waitFor();
+        assert.equal(await page.getByLabel("Display name", { exact: true }).inputValue(), "Since");
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a browser whose rectangles leave the zoom out draws at 100%, says why, and keeps the account's choice", async () => {
     const account = await signedUpAccount(server);
     await setLook(server, account, LARGE);

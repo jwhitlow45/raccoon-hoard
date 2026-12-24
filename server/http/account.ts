@@ -1,12 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { DeleteAccountBody, EmailChangeBody, LookBody, NameBody, PasswordChangeBody, type Account, type Look, type SignedOut } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { emailInUse, readAccount, setDisplayName, setEmail, setLook } from "../accounts/account.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { authorizeChange, lockForChange } from "../accounts/reauth.ts";
 import { addressHmac } from "../auth/addressKey.ts";
 import { budgetSpent, limitIp, limitKey } from "../auth/budgets.ts";
-import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { enforce, enforceNamed, HttpError, parseBody, requireBoundSession, requireSession } from "../auth/http.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
@@ -44,6 +45,12 @@ function onlyDmRefusal(campaigns: OnlyDmCampaign[]): HttpError {
  * another change cannot finish after it. With email, an email change
  * writes only in its mail job, which checks the epoch under the same lock
  * and binds its link to this session.
+ *
+ * The name and the look ask for no password, so their requests name the
+ * session of the page that sent them, as a page's do
+ * (docs/design/m3-pages.md, D-261202-34). Without it a tab left open would
+ * change whichever account signed in here since. The other changes are
+ * safe without: what proves who is there is never another account's.
  */
 export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
@@ -83,7 +90,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
     r.post("/api/account/name", async (req, reply): Promise<{ account: Account }> => {
       const { displayName } = parseBody(NameBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const account = await setDisplayName(pool, session.accountId, displayName, deps.email);
       if (!account) throw new HttpError(401, "no_session");
       req.log.info({ accountId: account.id }, "name changed");
@@ -93,7 +100,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // The log says that the look changed and never what to: a size and a font for easier reading say something about a person.
     r.post("/api/account/look", async (req, reply): Promise<{ look: Look }> => {
       const look = parseBody(LookBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       if (!(await setLook(pool, session.accountId, look))) throw new HttpError(401, "no_session");
       req.log.info({ accountId: session.accountId }, "look changed");
       return { look };

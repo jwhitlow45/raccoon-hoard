@@ -167,13 +167,14 @@ export function sendConfirmLink(): Promise<void> {
   return request("POST", "/api/email/confirm/send", {});
 }
 
-export async function changeName(displayName: string): Promise<Account> {
-  return (await request<{ account: Account }>("POST", "/api/account/name", { displayName })).account;
+/** `session` is the one the Account page began under, as on a page's requests, so a tab left open never changes the account signed in since. */
+export async function changeName(session: string, displayName: string): Promise<Account> {
+  return (await request<{ account: Account }>("POST", "/api/account/name", { displayName }, bound(session))).account;
 }
 
-/** How every device of the account draws the app (docs/design/m6-players.md, section 5.12). */
-export function changeLook(look: Look): Promise<{ look: Look }> {
-  return request("POST", "/api/account/look", look);
+/** How every device of the account draws the app (docs/design/m6-players.md, section 5.12), under the session `changeName()` takes too. */
+export function changeLook(session: string, look: Look): Promise<{ look: Look }> {
+  return request("POST", "/api/account/look", look, bound(session));
 }
 
 /** What a sensitive change sends to prove who is here: the current password, or undefined for the fresh sign-in this browser holds a cookie for (docs/design/sso.md, section 3.3). */

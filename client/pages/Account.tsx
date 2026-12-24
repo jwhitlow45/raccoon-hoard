@@ -15,6 +15,8 @@ import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
+import { screenSession, useSignInTakenOver, type ScreenSession } from "../lib/pageSession.ts";
+import { PAGE_WORDS } from "../lib/pageWords.ts";
 import { accountNotice, clearAccountNotice, confirmAtProvider, linkAtProvider, type AccountNotice } from "../lib/ssoTrip.ts";
 import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, type Proof } from "../lib/ssoWords.ts";
 import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
@@ -28,6 +30,12 @@ import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
  * that ended elsewhere while the page was open signs this device out, so
  * the next screen is Sign in.
  *
+ * The name and the look ask for no password, so each change of them names
+ * the session the page began under, and the server refuses it once another
+ * account signed in here. The page then stops, as a campaign's screens do
+ * (docs/design/m3-pages.md, D-261202-34): what it shows is the account
+ * before.
+ *
  * On a server with single sign-on (docs/design/sso.md, section 9) a card
  * links the provider and unlinks it, and an account whose password doesn't
  * count confirms each sensitive change with a fresh sign-in there. That
@@ -35,6 +43,8 @@ import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
  */
 export function Account({ account, narrow, config }: { account: AccountData; narrow: boolean; config: ServerConfig }) {
   const { email } = config;
+  const [session] = useState(screenSession);
+  const takenOver = useSignInTakenOver();
   const link = useLink(config.sso !== null);
   // Read in the first render and dropped after it, so a later visit starts plain.
   const [notice] = useState(accountNotice);
@@ -50,13 +60,28 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
     setPasswordChanges((n) => n + 1);
     devicesChanged();
   }, [devicesChanged]);
+  if (takenOver) {
+    return (
+      <PageColumn narrow={narrow} width="form">
+        <PageTitle>Account</PageTitle>
+        <div style={card()}>
+          <p role="status" style={muted}>
+            {PAGE_WORDS.sessionChanged}
+          </p>
+          <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
+            Reload
+          </Button>
+        </div>
+      </PageColumn>
+    );
+  }
   return (
     <PageColumn narrow={narrow} width="form">
       <PageTitle>Account</PageTitle>
       <EmailCard account={account} email={email} proving={proving("email")} onChanged={devicesChanged} passwordChanges={passwordChanges} />
-      <NameCard account={account} />
+      <NameCard account={account} session={session} />
       <Card id="account-look" title="Look">
-        <LookSettings />
+        <LookSettings session={session} />
       </Card>
       <PasswordCard proving={proving("password")} link={link.sso?.link ?? null} onChanged={passwordChanged} />
       {config.sso !== null && <SsoCard account={account} config={config} name={config.sso.name} link={link} notice={notice?.card === "sso" ? notice : null} onUnlinked={devicesChanged} />}
@@ -342,7 +367,7 @@ function emailChangeError(err: unknown, forgot: boolean): FormError {
   return reauthError(err, "emailPassword", forgot);
 }
 
-function NameCard({ account }: { account: AccountData }) {
+function NameCard({ account, session }: { account: AccountData; session: ScreenSession }) {
   const [name, setName] = useState(account.displayName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -357,9 +382,9 @@ function NameCard({ account }: { account: AccountData }) {
     setBusy(true);
     setError(null);
     setSaved(false);
-    const since = sessionGeneration();
+    const { since } = session;
     try {
-      const next = await changeName(name);
+      const next = await session.run((id) => changeName(id, name));
       accountFieldsChanged(next.id, { displayName: next.displayName }, since);
       setName(next.displayName);
       setSaved(true);

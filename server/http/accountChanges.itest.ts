@@ -5,6 +5,7 @@ import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fas
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { DEFAULT_LOOK } from "#shared/accounts.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { lockForChange } from "../accounts/reauth.ts";
 import { buildApp } from "../app.ts";
 import { HttpError } from "../auth/http.ts";
@@ -72,9 +73,11 @@ async function device(who: Who, password = PASSWORD, userAgent?: string): Promis
   return cookieOf(res);
 }
 
-function call(method: InjectOptions["method"], url: string, cookie: string | undefined, body?: unknown, ip = freshIp()): Promise<LightMyRequestResponse> {
-  // As the app's own pages call: a JSON body says so, and a request without one sends no content type.
-  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie: `hoard=${cookie}` } : {}) };
+async function call(method: InjectOptions["method"], url: string, cookie: string | undefined, body?: unknown, ip = freshIp()): Promise<LightMyRequestResponse> {
+  // As the app's own pages call: a JSON body says so, and a request without one sends no content type. The name's change
+  // names its page's session, which here is the cookie's own (server/http/account.itest.ts tries others).
+  const session = url === "/api/account/name" && cookie ? await sessionId(cookie) : undefined;
+  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...(session ? { [PAGE_SESSION_HEADER]: session } : {}) };
   return app.inject({ method, url, remoteAddress: ip, headers, ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
 }
 

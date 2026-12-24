@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { mintConfirmLink, mintEmailChangeLink, mintResetLink, mintSignupLink } from "../accounts/emailLinks.ts";
 import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
@@ -62,8 +63,8 @@ after(async () => {
   await db?.drop();
 });
 
-/** A route, and a request that would act if it got through, made fresh for each try: its body, and a device's cookie when it needs a session. */
-type Attempt = { body: unknown; cookie?: string; url?: string; trip?: string };
+/** A route, and a request that would act if it got through, made fresh for each try: its body, and a device's cookie when it needs a session. `bound` has it name that session too, as the Account page does. */
+type Attempt = { body: unknown; cookie?: string; bound?: true; url?: string; trip?: string };
 type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>>; email?: true; sso?: true; what?: string };
 
 const newAddress = () => `csrf-${randomUUID().slice(0, 8)}@example.com`;
@@ -213,8 +214,8 @@ const ROUTES: Route[] = [
     url: "/api/sign-up/invite",
     body: async () => ({ invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token, email: `csrf-${randomUUID().slice(0, 8)}@example.com`, displayName: "Cross Site", password: PASSWORD }),
   },
-  { method: "POST", url: "/api/account/name", body: async () => ({ body: { displayName: "Cross Site" }, cookie: (await devices()).cookie }) },
-  { method: "POST", url: "/api/account/look", body: async () => ({ body: { scale: 115, easyFont: true }, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/account/name", body: async () => ({ body: { displayName: "Cross Site" }, cookie: (await devices()).cookie, bound: true }) },
+  { method: "POST", url: "/api/account/look", body: async () => ({ body: { scale: 115, easyFont: true }, cookie: (await devices()).cookie, bound: true }) },
   { method: "POST", url: "/api/account/password", body: async () => ({ body: { password: PASSWORD, newPassword: "harbor-kettle-otter-lantern-maple" }, cookie: (await devices()).cookie }) },
   { method: "POST", url: "/api/account/email", what: "without email", body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie }) },
   { method: "POST", url: "/api/account/email", what: "with email", email: true, body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie }) },
@@ -417,13 +418,13 @@ async function accountOf(cookie: string): Promise<string> {
 /** The request a route's attempt makes, with the headers a test adds. */
 async function attempt(route: Route, headers: Record<string, string>): Promise<InjectOptions> {
   const made = await route.body();
-  const { body, cookie, url, trip } = "body" in made ? (made as Attempt) : { body: made, cookie: undefined, url: undefined, trip: undefined };
+  const { body, cookie, bound, url, trip }: Attempt = "body" in made ? (made as Attempt) : { body: made };
   const cookies = [...(cookie ? [`hoard=${cookie}`] : []), ...(trip ? [`hoard-sso=${trip}`] : [])].join("; ");
   return {
     method: route.method,
     url: url ?? route.url,
     remoteAddress: freshIp(),
-    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookies ? { cookie: cookies } : {}), ...headers },
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookies ? { cookie: cookies } : {}), ...(bound && cookie ? { [PAGE_SESSION_HEADER]: await sessionIdOf(cookie) } : {}), ...headers },
     ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
   };
 }

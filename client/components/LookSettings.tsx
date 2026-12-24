@@ -5,6 +5,7 @@ import { EASY_READ_STACK } from "../lib/easyReadFont.ts";
 import { canScale, useLook } from "../lib/look.ts";
 import { chooseLook, saveLookAgain, useLookSaving } from "../lib/lookSave.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import type { ScreenSession } from "../lib/pageSession.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { buttonRow, muted, StatusLine } from "./Form.tsx";
@@ -15,9 +16,10 @@ import { buttonRow, muted, StatusLine } from "./Form.tsx";
  * switch with a line drawn in that font. Each draws on this device at once
  * and is saved after, with "Not saved to your account." and **Try again**
  * when that fails. Where the browser cannot scale a page, the sizes are off
- * and say why, and the account keeps the one it chose.
+ * and say why, and the account keeps the one it chose. Each choice is saved
+ * under `session`, the one the page began under.
  */
-export function LookSettings() {
+export function LookSettings({ session }: { session: ScreenSession }) {
   const look = useLook();
   const saving = useLookSaving();
   const [busy, setBusy] = useState(false);
@@ -26,7 +28,7 @@ export function LookSettings() {
   const holding = useHeldInPlace(look);
   const pick = (next: Look, control: HTMLElement) => {
     holding(control);
-    void chooseLook(next);
+    void chooseLook(next, session);
   };
   return (
     <>
@@ -40,7 +42,7 @@ export function LookSettings() {
             onClick={() => {
               setBusy(true);
               outcomeReplacesControl();
-              void saveLookAgain().finally(() => setBusy(false));
+              void saveLookAgain(session).finally(() => setBusy(false));
             }}
           >
             Try again
