@@ -152,3 +152,4 @@
 152 | Dana | the session 1 | Pages: Session 1: Arrival (P2), Session 10: The Long Road Home (P2), Session 11 (P2), Session 12: The Docks Riot (P2), Session 13 (P2), Session 14 (P2), Session 15 (P2), Session 16 (P2) +3
 153 | Dana | gruuk ambush | Results without “gruuk”: Text: Road North
 154 | Dana | npc ironworkers | Results without “npc”: Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4. Text: Saltmere, Anvil Street
+155 | Dana | gruuk fight | Results without “fight”: Did you mean: Gruk the Half-Orc

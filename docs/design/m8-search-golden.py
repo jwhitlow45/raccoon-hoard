@@ -328,7 +328,7 @@ def load():
     for k in order:
         p = pages[k]
         sql.append("set hoard.campaign_id = %s;" % lit(C(p)))
-        # Cards (item 13): the page's own with its names and type, one for each other field with a value, a link
+        # Cards (D-261222-438): the page's own with its names and type, one for each other field with a value, a link
         # field's holding only its links, and one for each true value.
         names = [p['title']] + p['other']
         facts = dict(names=[dict(name=n, kind='title' if i == 0 else 'other') for i, n in enumerate(names)], type=p['type'])
@@ -400,7 +400,7 @@ def load():
         for part, item, blocks, pg in docs:
             sql.append("select hoard_search_put_passages(%s, %s, %s, %s::jsonb);" % (
                 lit(pg) if pg else 'null', lit(part), lit(item) if item else 'null', lit(json.dumps(passages_json(blocks)))))
-    # Item 24: Watch House is hidden from the party after Bree wrote her note on it.
+    # Appendix H: Watch House is hidden from the party after Bree wrote her note on it.
     sql.append("set hoard.campaign_id = %s;" % lit(CAMP))
     sql.append("update pages set audience = 'dms' where id = %s;" % lit(ID['watch']))
     sql.append("update pages set trashed_at = now() where id = %s;" % lit(ID['oldnotes']))
@@ -413,7 +413,7 @@ ARTICLES = ('the', 'a', 'an')
 
 def scope(viewer):
     acct, prev = viewer
-    # Item 26: GOLD_WORK_MEM=64kB walks the table at the least memory a search can have, where every bitmap goes lossy.
+    # D-261222-450: GOLD_WORK_MEM=64kB walks the table at the least memory a search can have, every bitmap lossy.
     mem = __import__('os').environ.get('GOLD_WORK_MEM')
     return (("set work_mem = %s; " % lit(mem) if mem else "") +
             "set role hoard_test_app; set hoard.campaign_id = %s; set hoard.account_id = %s; set hoard.preview = %s;"
@@ -646,7 +646,7 @@ def grade_page(q, slots_idx, cards, title, ptype):
         return None
     six = {'field', 'type', 'field_start', 'type_start'}
     tier = 'T' if 'typo' in kinds else 6 if six & set(kinds) else 5 if ('stem' in kinds or 'inside' in kinds) else 4
-    # Item 16: a type word or field value matched only by its start makes a row only when no P1 to P5 row matched.
+    # Section 5.1: a type word or field value matched only by its start makes a row only when no P1 to P5 row matched.
     return dict(tier=tier, whole=whole, name=min(names, key=len), field=field_used, names=names, typos=typos,
                 start_only=bool({'field_start', 'type_start'} & set(kinds)))
 
@@ -715,7 +715,7 @@ def shown(viewer, pid, title, g):
 class Ctx:
     def __init__(self, viewer, open_page, recent, rank=True):
         self.viewer = viewer
-        # Item 18: recent pages travel with every request, and never in a preview.
+        # D-261222-420: recent pages travel with every request, and never in a preview.
         self.near = nearness(viewer, open_page, None if viewer[1] else recent)
         self.imp = {}
         self.info = {}
@@ -797,10 +797,10 @@ def word_kind(forms, cards, title, ptype):
 
 
 def name_order(ctx, q, cand, any_name):
-    """The 20 pages the query's words name among some candidates (item 9): each word that is not small first gets its
+    """The 20 pages the query's words name among some candidates (D-261222-441): each word that is not small first gets its
     best 2, then the pages with the most words, each word's pages taking turns at a tie. A word's pages go by whole
     word, joined key, a name before a type or a field, then the newest card. A page met only by its type takes none,
-    and a type word or field value met only by its start counts only when no P1 to P5 row matched (item 16)."""
+    and a type word or field value met only by its start counts only when no P1 to P5 row matched (section 5.1)."""
     held = {}
     for pid, e in cand.items():
         info = ctx.info[pid]
@@ -848,8 +848,8 @@ def named_pages(ctx, q, cand, cand_links, any_name, session=None):
     for i, forms in enumerate(q.slots):
         sl = {'forms': forms}
         pg = [pid for pid in top if i in held[pid]]
-        # Item 5: a one-word query of 1 or 2 letters takes no row from a mention alone, unless the word is a whole
-        # word of the target's name.
+        # Section 5.2: a one-word query of 1 or 2 letters takes no row from a mention alone, unless the word is a
+        # whole word of the target's name.
         ln = []
         for pid in top_l:
             nw = [w for n in page_names(cand_links[pid]['cards'], ctx.info[pid]['title']) for w in index_words(n)]
@@ -929,7 +929,7 @@ def search(viewer, text, open_page=None, recent=None, statuses=None, chip=None, 
     if first:
         t = graded[first]['tier']
         if len(q.slots) == 1 and q.small[0]:
-            # Item 8: one small word gets Mentioned in only from 3 letters, as the whole first word of the deciding
+            # D-261222-445: one small word gets Mentioned in only from 3 letters, as the whole first word of the deciding
             # name, a leading "the", "a" or "an" not counting.
             nw = seq_words(graded[first]['name'])
             if len(nw) > 1 and nw[0] in ARTICLES:
@@ -943,7 +943,8 @@ def search(viewer, text, open_page=None, recent=None, statuses=None, chip=None, 
                 res['mentions'], res['mentions_of'] = m['rows'], shown(viewer, first, ctx.info[first]['title'], graded[first])
                 shown_of = first
             used |= m['ids']
-    # Item 5: the client drops a row met only by a mention when its Mentioned in is about one of the pages it mentions.
+    # D-261222-452: the client drops a row met only by a mention when its Mentioned in is about one of the pages it
+    # mentions.
     passages = [p for p in passages if p['id'] not in used and not (shown_of and p['mentions'] and shown_of in p['mentions'])]
     secs = sorted((p for p in passages if p['kind'] == 'heading'), key=pkey)
     res['sections'] = ['%s › %s' % (ctx.info[p['home']]['title'] if p['home'] else 'On a page you cannot open now', p['text'].strip()) for p in secs]
@@ -1073,14 +1074,25 @@ def retry(viewer, text, prefix, q, types, open_page, recent, statuses, chip, ses
     never a small word or a word inside quotes, in D-447's order: the first word that matches nothing alone, else the
     first type word while another word is not one, else the word whose drop leaves a page every other word names, the
     last at a tie, else the last word, then the rest from last to first, at most 4 tries. A word that matches nothing
-    alone but has a Did you mean row of its own counts as matching alone. The first try that leaves a row wins. The
-    query keeps the rest of its text as typed, quotes included, and its answer is ranked as any other."""
+    alone but has a Did you mean row of its own counts as matching alone. The first try that leaves a row in one of the
+    four groups wins, a Did you mean row not counting. When no try does, the first try, in the same order, that leaves
+    a Did you mean row wins. The query keeps the rest of its text as typed, quotes included, and its answer is ranked
+    as any other."""
     tested = {}
+    tries = []
 
-    def leaves(t):
+    def leaves(t, label):
         if t not in tested:
             tested[t] = leaves_row(viewer, prefix + t, statuses, chip, session)
+            tries.append((t, label))
         return tested[t]
+
+    def typo_only():
+        for t, label in tries:
+            r = search(viewer, prefix + t, open_page, recent, statuses, chip, session, mode, False)
+            if r['dym']:
+                return '%s: %s' % (label, brief(r))
+        return None
 
     def answer(t):
         return brief(search(viewer, prefix + t, open_page, recent, statuses, chip, session, mode, False))
@@ -1112,14 +1124,14 @@ def retry(viewer, text, prefix, q, types, open_page, recent, statuses, chip, ses
         best = corrections(w)
         for nw in sorted(best, key=lambda x: best[x])[:3]:
             alt = put_word(text, spans[i], nw)
-            if leaves(alt):
+            if leaves(alt, 'Results for \u201c%s\u201d' % (prefix + alt)):
                 return 'Results for \u201c%s\u201d: %s' % (prefix + alt, answer(alt))
     big = [i for i in range(len(words)) if not q.small[i] and not spans[i][2]]
     if not big:
-        return None
+        return typo_only()
     order = []
     for i in big:
-        if not leaves(text[spans[i][0]:spans[i][1]]):
+        if not leaves_row(viewer, prefix + text[spans[i][0]:spans[i][1]], statuses, chip, session):
             if len(words[i]) >= 4 and corrections(words[i]):
                 continue
             order.append(i)
@@ -1140,10 +1152,10 @@ def retry(viewer, text, prefix, q, types, open_page, recent, statuses, chip, ses
     order.append(big[-1])
     order += [i for i in reversed(big)]
     order = list(dict.fromkeys(order))[:4]
-    won = next((i for i in order if leaves(cut_word(text, spans[i]))), None)
-    if won is None:
-        return None
     word = lambda i: text[spans[i][0]:spans[i][1]]
+    won = next((i for i in order if leaves(cut_word(text, spans[i]), 'Results without \u201c%s\u201d' % word(i))), None)
+    if won is None:
+        return typo_only()
     return 'Results without \u201c%s\u201d: %s' % (word(won), answer(cut_word(text, spans[won])))
 
 
@@ -1218,6 +1230,8 @@ ROWS = [
     ('Dana', '"the ironworkers" ambush', {}), ('Dana', 'the session 1', {}),
     # Round 5's rows
     ('Dana', 'gruuk ambush', {}), ('Dana', 'npc ironworkers', {}),
+    # Round 6's row: a typo beside a word found nowhere
+    ('Dana', 'gruuk fight', {}),
 ]
 
 
