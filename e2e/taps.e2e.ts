@@ -354,6 +354,71 @@ describe("invites", () => {
       }
     });
   }
+
+  // Not on a wide window, where the index stands beside the page and the browser never scrolls along with a change above.
+  for (const size of [SMALL, PHONE]) {
+    test(`what comes in above the list while the page stands scrolled holds back a press there only where it moved the list, at ${size.width} px`, async () => {
+      const w = await table();
+      for (let i = 0; i < 6; i++) await newInvite(server, w.dm, w.id);
+      const { context, page, asked } = await open({ ...size, height: 480 }, `/c/${w.id}/members`, w.dm);
+      try {
+        const list = live(page).getByRole("list");
+        const revoke = live(page).getByRole("button", { name: "Revoke", exact: true }).nth(2);
+        await revoke.waitFor();
+        type Box = { style: { height: string; overflowAnchor: string }; prepend(box: Box): void };
+        type Win = { document: { documentElement: Box; querySelector(name: string): Box; createElement(name: string): Box }; above: Box; scrollBy(x: number, y: number): void; addEventListener(type: string, run: () => void, options: { once: boolean }): void };
+        // A box at the page's top, out of sight once the page has scrolled. Its height is what an answer above would change.
+        await page.evaluate(() => {
+          const win = globalThis as unknown as Win;
+          win.above = win.document.createElement("div");
+          win.document.querySelector("main").prepend(win.above);
+        });
+        const top = async () => (await list.boundingBox())!.y;
+        const scroll = async (by: number) => {
+          const before = await top();
+          // Until the page has heard of it, which is a drawing later.
+          await page.evaluate((by) => new Promise<void>((heard) => {
+            const win = globalThis as unknown as Win;
+            win.addEventListener("scroll", () => heard(), { once: true });
+            win.scrollBy(0, by);
+          }), by);
+          assert.ok(Math.abs((await top()) - before + by) < 1, "the page scrolled");
+        };
+        const grow = (to: number, browserHides: boolean) =>
+          page.evaluate(([to, browserHides]) => {
+            const win = globalThis as unknown as Win;
+            win.document.documentElement.style.overflowAnchor = browserHides ? "auto" : "none";
+            win.above.style.height = `${to}px`;
+          }, [to, browserHides] as const);
+        await holdClock(page);
+        await scroll((await revoke.boundingBox())!.y - 300);
+        // A first change above, after which the guard knows where the list stands.
+        await grow(20, false);
+
+        // A change above that the browser leaves moves the list, by just as much here as the page has scrolled since.
+        await pastDoubleTap(page);
+        await scroll(40);
+        const pushed = await top();
+        await grow(60, false);
+        await waitFor("the list pushed down", async () => Math.abs((await top()) - pushed - 40) < 1 || null);
+        await pressSpot(page, size, await spotOf(revoke));
+        await sleep(300);
+        assert.deepEqual(asked, []);
+
+        // One that it scrolls along with moves nothing under the finger, though the page has scrolled since.
+        await pastDoubleTap(page);
+        await scroll(60);
+        const still = await top();
+        await grow(100, true);
+        await sleep(200);
+        assert.ok(Math.abs((await top()) - still) < 1, "the browser kept the list still");
+        await pressSpot(page, size, await spotOf(revoke));
+        await waitFor("a press that counts", async () => asked.length === 1 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
 
 describe("signed-in devices", () => {

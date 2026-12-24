@@ -63,7 +63,10 @@ function useMoves(): { guard: Guard; moved: () => void } {
  * grows or shrinks above it is a box before it or around it, and what comes
  * or goes is a child of one around it. Its place counts both on screen and
  * on the page: scrolling changes the first alone, and where the browser
- * scrolls to keep the text in view still, only the second changes.
+ * scrolls to keep the text in view still, only the second changes. It
+ * looks after every scroll too, or the scroll would count with the next
+ * change above: one that the browser hid would pass for a move, and a real
+ * move could pass for none.
  */
 function watchPlace(el: Element, moved: () => void): () => void {
   const read = () => {
@@ -92,9 +95,12 @@ function watchPlace(el: Element, moved: () => void): () => void {
     look();
   });
   for (let box = el.parentElement; box; box = box.parentElement) children.observe(box, { childList: true });
+  // At the window, which hears whatever box around the element scrolls.
+  window.addEventListener("scroll", look, { capture: true, passive: true });
   return () => {
     sizes.disconnect();
     children.disconnect();
+    window.removeEventListener("scroll", look, { capture: true });
   };
 }
 
