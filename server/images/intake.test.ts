@@ -5,7 +5,7 @@ import { mkdir, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { after, describe, test } from "node:test";
+import { after, describe, mock, test } from "node:test";
 import { ImageError } from "./errors.ts";
 import { openIntakeFile, receiveToFile } from "./intake.ts";
 import { instanceTmpDir } from "./paths.ts";
@@ -62,6 +62,28 @@ describe("receiving a body", () => {
       await assert.rejects(late, (err: unknown) => err instanceof ImageError && err.code === "too_slow");
     } finally {
       clearInterval(timer);
+    }
+  });
+
+  test("the clock of the day neither keeps a slow body nor ends a good one, however it is set meanwhile", async () => {
+    const day = Date.now();
+    let reads = 0;
+    const clock = mock.method(Date, "now", () => day);
+    const silent = new PassThrough();
+    try {
+      const late = receiveToFile(silent, await openIntakeFile(fresh()), { ...limits, minBytesPerSec: 0, deadlineMs: 300 });
+      const waited = new Promise((_, reject) => setTimeout(() => reject(new Error("still waiting")), 2_000).unref());
+      await assert.rejects(Promise.race([late, waited]), (err: unknown) => err instanceof ImageError && err.code === "too_slow", "a clock that stands still");
+      clock.mock.mockImplementation(() => day + ++reads * 3_600_000);
+      const source = new PassThrough();
+      const done = receiveToFile(source, await openIntakeFile(fresh()), { ...limits, minBytesPerSec: 1 });
+      source.write(Buffer.alloc(100));
+      await new Promise((r) => setTimeout(r, 100));
+      source.end(Buffer.alloc(100));
+      assert.equal((await done).size, 200, "a clock set an hour ahead again and again");
+    } finally {
+      clock.mock.restore();
+      silent.destroy();
     }
   });
 

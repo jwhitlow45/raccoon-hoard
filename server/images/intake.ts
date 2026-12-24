@@ -15,8 +15,9 @@ import { ImageError } from "./errors.ts";
  *
  * `receiveToFile()` and `UPLOAD_RATE` are copied from raccoon-vtt's
  * server/assets/upload.ts at commit 282963d130ec, with Hoard's error, a
- * file the caller opened (`openIntakeFile()`), and a failure of the disk
- * left as the server's own error rather than answered as the client's.
+ * file the caller opened (`openIntakeFile()`), a failure of the disk left
+ * as the server's own error rather than answered as the client's, and a
+ * monotonic clock for the deadline and the rate.
  * `tempFile()` moved to server/images/paths.ts, which builds every path
  * under IMAGE_DIR.
  */
@@ -68,7 +69,8 @@ export async function openIntakeFile(path: string, fs: { mkdir: typeof mkdir; op
 export function receiveToFile(source: Readable, out: FileHandle, limits: BodyLimits, onAbort: "pause" | "destroy" = "pause"): Promise<Received> {
   const hash = createHash("sha256");
   const stream = out.createWriteStream();
-  const started = Date.now();
+  // Not the clock of the day, which can be set while a body comes and would then cut it off or never end it.
+  const started = performance.now();
   let size = 0;
   let ended = false;
   let settled = false;
@@ -129,7 +131,7 @@ export function receiveToFile(source: Readable, out: FileHandle, limits: BodyLim
       resolve({ size, sha256: hash.digest() });
     };
     const timer = setInterval(() => {
-      const elapsed = Date.now() - started;
+      const elapsed = performance.now() - started;
       if (elapsed >= limits.deadlineMs) {
         fail(new ImageError(408, "too_slow"));
       } else if (elapsed >= limits.graceMs && size < (limits.minBytesPerSec * elapsed) / 1000) {

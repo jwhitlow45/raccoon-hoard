@@ -93,7 +93,7 @@ export async function fetchPublicImage(rawUrl: string, opts: FetchOptions): Prom
   const maxBytes = opts.maxBytes ?? IMAGE_UPLOAD_MAX_BYTES;
   const timeoutMs = opts.timeoutMs ?? FETCH_TIMEOUT_MS;
   const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(opts.signal ? [opts.signal] : [])]);
-  const started = Date.now();
+  const started = performance.now();
   let url = validateImageUrl(rawUrl);
 
   for (let hop = 0; ; hop++) {
@@ -158,7 +158,7 @@ export async function fetchPublicImage(rawUrl: string, opts: FetchOptions): Prom
           res.body,
           out,
           // The overall signal already holds the time. The deadline here is a backstop with the time that is left.
-          { maxBytes, deadlineMs: Math.max(1, timeoutMs - (Date.now() - started)), minBytesPerSec: 0, graceMs: Number.POSITIVE_INFINITY },
+          { maxBytes, deadlineMs: Math.max(1, timeoutMs - (performance.now() - started)), minBytesPerSec: 0, graceMs: Number.POSITIVE_INFINITY },
           "destroy",
         );
       } catch (err) {
