@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, stopClock, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -1175,8 +1175,7 @@ describe("the bin beside another name", () => {
         await bin.scrollIntoViewIfNeeded();
         const before = await row.boundingBox();
         // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
-        await page.clock.install();
-        await page.clock.pauseAt(Date.now() + 1000);
+        await stopClock(page);
         await press(size, bin);
         await page.clock.runFor(400);
         await press(size, bin);

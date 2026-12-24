@@ -306,13 +306,22 @@ export async function hurried(page: Page): Promise<void> {
 }
 
 /**
+ * Stops the page's clock, a minute later than it is. A clock put in starts
+ * the page's own time at 0 again, and a guard that has heard of a move
+ * holds its time from before, so every press would come before that move.
+ */
+export async function stopClock(page: Page): Promise<void> {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+}
+
+/**
  * Stops the page's clock, so every press from here on is made at one
  * moment, as a double tap's two nearly are, however slow the machine,
  * until `pastDoubleTap()`.
  */
 export async function holdClock(page: Page): Promise<void> {
-  await page.clock.install();
-  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await stopClock(page);
   await hurried(page);
 }
 

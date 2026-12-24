@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, stopClock, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -243,7 +243,7 @@ describe("inviting and joining, end to end", () => {
       await page.getByRole("link", { name: "More invite choices" }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}/members`);
 
-      // Revoke asks on its own spot. A double tap, Escape, a tap beside it and a few seconds all leave the invite.
+      // Revoke asks on its own spot. A double tap, Escape, a tap beside it and 10 seconds all leave the invite.
       const ends: string[] = [];
       page.on("request", (req) => {
         if (req.method() === "DELETE") ends.push(req.url());
@@ -251,12 +251,13 @@ describe("inviting and joining, end to end", () => {
       const revoke = live.getByRole("button", { name: /^Revoke\??$/ });
       const [asked, resting] = [live.getByRole("button", { name: "Revoke?", exact: true }), live.getByRole("button", { name: "Revoke", exact: true })];
       const said = live.getByRole("status").filter({ hasText: "Revoke? Tap again to revoke." });
+      // The members come in over the invites and push them down, after which a tap on one counts for nothing for a moment.
+      await page.getByRole("region", { name: "Members", exact: true }).getByRole("combobox").first().waitFor();
       // Playwright scrolls what it taps into view, so the button stands there before it is measured.
       await revoke.scrollIntoViewIfNeeded();
       const before = await revoke.boundingBox();
       // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
-      await page.clock.install();
-      await page.clock.pauseAt(Date.now() + 1000);
+      await stopClock(page);
       await revoke.tap();
       await page.clock.runFor(400);
       await revoke.tap();
@@ -275,7 +276,7 @@ describe("inviting and joining, end to end", () => {
       await resting.waitFor();
       await revoke.tap();
       await asked.waitFor();
-      await page.clock.runFor(3900);
+      await page.clock.runFor(9900);
       assert.equal(await asked.count(), 1);
       await page.clock.runFor(200);
       await resting.waitFor();
