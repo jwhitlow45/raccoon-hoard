@@ -13,6 +13,7 @@ import { keptLabel, keptNames, keptTitle, stuckBy, titleRefusal, withKept } from
 import { PAGE_WORDS } from "./pageWords.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
+import { keysOf, withoutKeys } from "./typedEdits.ts";
 
 /*
  * Sending the copies kept on this device (docs/design/m3-pages.md, section
@@ -582,23 +583,18 @@ function withoutField(props: CopyProps, key: string): CopyProps | null {
   return Object.keys(left).length === 0 ? null : left;
 }
 
-/** What `props` holds that `sent` did not carry as it is now, or null once nothing is left. */
+/** What `props` holds that `sent` did not carry, the title and each field by its edit, or null once nothing is left. */
 export function unsent(props: CopyProps, sent: CopyProps): CopyProps | null {
-  const left: CopyProps = {};
-  // A title goes with what its screen showed and the titles it goes over, which the one sent joined.
-  if (props.title !== undefined && props.title !== sent.title) {
-    left.title = props.title;
-    if (props.sawAlias !== undefined) left.sawAlias = props.sawAlias;
-    if (props.base?.title !== undefined) left.base = { title: sent.title === undefined ? props.base.title : withTitle(props.base.title, sent.title) };
-  }
+  const gone = keysOf(props).filter((key) => keysOf(sent).includes(key) && props.typed?.[key]?.id === sent.typed?.[key]?.id);
+  const left: CopyProps = withoutKeys(props, [...gone, OTHER_NAMES]) ?? {};
+  // A title goes over the one sent, too.
+  if (left.base?.title !== undefined && sent.title !== undefined) left.base = { title: withTitle(left.base.title, sent.title) };
   // A list goes with the base it was built on, and the lists sent before it that may be stored.
   if (props.otherNames !== undefined && !sameValue(props.otherNames, sent.otherNames)) {
     left.otherNames = props.otherNames;
     if (props.otherNamesBase !== undefined) left.otherNamesBase = props.otherNamesBase;
     if (props.otherNamesSent !== undefined) left.otherNamesSent = props.otherNamesSent;
   }
-  const fields = Object.fromEntries(Object.entries(props.fields ?? {}).filter(([key, value]) => !(key in (sent.fields ?? {})) || !sameValue(sent.fields?.[key], value)));
-  if (Object.keys(fields).length > 0) left.fields = fields;
   return Object.keys(left).length === 0 ? null : left;
 }
 

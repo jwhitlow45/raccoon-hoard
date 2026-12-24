@@ -778,7 +778,7 @@ class Device {
   stripAtSend(): void {
     this.store.beforeNextWrite = async () => {
       this.server.title = `Title ${++titles.count}`;
-      await this.store.strip(ACCOUNT, this.epochs.mine() ?? "", PAGE_ID, { keys: ["title"] });
+      await this.store.strip(ACCOUNT, this.epochs.mine() ?? "", PAGE_ID, { title: { id: "typed since", at: 1 } });
     };
   }
 

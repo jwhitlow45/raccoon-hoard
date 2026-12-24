@@ -510,7 +510,7 @@ test("a key the person wrote in another tab while the run sends the body is read
   const save = server.save.bind(server);
   server.save = (id, req) => {
     // While the body goes, the person writes the title in a page screen that keeps no copy, which takes it from the copy.
-    void store.strip(BREE, epochs.mine() ?? "", id, { keys: ["title"] });
+    void store.strip(BREE, epochs.mine() ?? "", id, { title: { id: "typed since", at: 1 } });
     return save(id, req);
   };
   await sender.run();
@@ -711,7 +711,7 @@ test("ASTRA-03: a title a page screen wrote over while the names were being reco
   await keep(store, epochs, P1, edits({ props: { title: "Old", base: OVER_SALTMERE, otherNames: ["Ash"], otherNamesBase: [] } }));
   strip = async () => {
     server.pages.get(P1)!.title = "New";
-    await store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
+    await store.strip(BREE, epochs.mine() ?? "", P1, { title: { id: "typed since", at: 1 } });
   };
   // The run's claim, its read of the properties, then the write that records the names sent.
   armed = calls + 3;
@@ -790,11 +790,13 @@ test("a copy's Other names, sent and stored, leave the copy, which goes (M3D-OWN
   assert.equal(store.record(BREE, P1), null);
 });
 
-test("what a copy's properties hold that went, a list among them, read anew from storage, is not left to send again (M3D-OWNER-5)", () => {
-  // A field whose value is a list, as a pages field's is once links come, compares by value, as the names do.
+test("what a copy's properties hold that went, a list among them, read anew from storage, is not left to send again (M3D-OWNER-5), and an edit typed since is, though it says the same", () => {
+  // A field's value goes by its edit, and the names by their list, which is read anew from storage.
   const list = (names: string[]) => names as unknown as string;
-  assert.equal(unsent({ otherNames: ["Old"], fields: { places: list(["a"]), class: "F1" } }, { otherNames: ["Old"], fields: { places: list(["a"]), class: "F1" } }), null);
-  assert.deepEqual(unsent({ fields: { places: list(["a", "b"]), class: "F1" } }, { fields: { places: list(["a"]), class: "F1" } }), { fields: { places: ["a", "b"] } });
+  const at = (n: number) => ({ id: `edit ${n}`, at: n });
+  const sent = { title: "Birch", base: { title: ["Ash"] }, otherNames: ["Old"], fields: { places: list(["a"]), class: "F1" }, typed: { title: at(1), places: at(2), class: at(3) } };
+  assert.equal(unsent({ ...sent, otherNames: ["Old"] }, sent), null);
+  assert.deepEqual(unsent({ ...sent, typed: { ...sent.typed, title: at(4), class: at(5) } }, sent), { title: "Birch", base: { title: ["Ash", "Birch"] }, fields: { class: "F1" }, typed: { title: at(4), class: at(5) } });
 });
 
 test("a field refused by name is taken out of the properties stored now, so a title the person wrote over while the first request waited never goes again (M3D-ASTRA-25)", async () => {
@@ -814,7 +816,7 @@ test("a field refused by name is taken out of the properties stored now, so a ti
   await sending.reached;
   // The person writes a newer title in a page screen that keeps no copy, which takes the older from the copy.
   server.pages.get(P1)!.title = "Newer";
-  await store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
+  await store.strip(BREE, epochs.mine() ?? "", P1, { title: { id: "typed since", at: 1 } });
   sending.open();
   await run;
   assert.equal(server.pages.get(P1)?.title, "Newer", "the older title never went again");
@@ -843,7 +845,7 @@ test("the run reads a properties-only copy under hoard.storage, after a page scr
   // Another tab holds hoard.storage. The person writes a newer title in a page screen that keeps no copy: it is
   // stored, while the strip that takes the older from the copy waits for the lock.
   storage.pause();
-  const stripping = store.strip(BREE, epochs.mine() ?? "", P1, { keys: ["title"] });
+  const stripping = store.strip(BREE, epochs.mine() ?? "", P1, { title: { id: "typed since", at: 1 } });
   server.pages.get(P1)!.title = "Newer";
   reading.open();
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));

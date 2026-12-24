@@ -5,15 +5,16 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
+import { holdsAsync, MemoryStorage, QueueLock, testMark, untyped } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
 import { keptNames, PageCopy, withKept } from "./pageCopy.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { EDITOR_WORDS, keptFieldWords } from "./editorWords.ts";
 import { followProps, Replay } from "./copyProps.ts";
 import { DeviceStore, EPOCH_KEY, MAX_KEPT, parseRecord, type CopyDrafts, type CopyProps, type Guard, type KeptField } from "./deviceStore.ts";
-import { heldNameOf, namesLocked, namesOf, otherNamesOf, unsentDrafts, unsentProperties, type PageState, type Superseded } from "./pageState.ts";
+import { heldNameOf, namesLocked, namesOf, otherNamesOf, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
 import { carryHeldName, closeStore, heldNameWaiting, PageStore } from "./pageStore.ts";
+import type { Typed } from "./typedEdits.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 import { signOutDevice } from "./signOut.ts";
 import { device } from "./device.ts";
@@ -150,7 +151,7 @@ class Model {
   }
 
   /** What the person wrote while this tab kept no copy, which a copy another hold keeps then loses or takes. */
-  readonly stripped: Superseded[] = [];
+  readonly stripped: Typed[] = [];
 
   /** The store's timers: its title pause and the held writes' next try. */
   readonly timers: Array<{ run: () => void; ms: number }> = [];
@@ -375,8 +376,8 @@ class Model {
     if (Object.keys(fields).length > 0) props.fields = fields;
     if (names !== null) props.otherNames = [...names];
     if (Object.keys(props).length === 0) return;
-    // A key the person wrote since the store began is newer than the copy's value, which never goes (M3D-R4-OPUS-2).
-    const written = this.store.supersededSince().keys;
+    // A key the person typed in since the store began is newer than the copy's value, which never goes (M3D-R4-OPUS-2).
+    const written = Object.keys(this.store.snapshot().typed);
     if (written.includes("title")) title = null;
     // A copy from before copies kept a title's base is done once the page as read holds its title.
     if (!based && title === s.server?.title) title = null;
@@ -570,7 +571,7 @@ test("a title changed offline is held, not refused, kept in the copy, and stored
   const s = m.store.snapshot();
   assert.equal(s.drafts.title?.state, "submitted");
   assert.equal(s.held.length, 1);
-  assert.deepEqual(unsentProperties(s), { title: "Birch", base: { title: ["Corin", "Birch"] } });
+  assert.deepEqual(untyped(unsentProperties(s)), { title: "Birch", base: { title: ["Corin", "Birch"] } });
   m.store.resend();
   await flush();
   await m.answer("ok");
@@ -656,6 +657,7 @@ test("the save handed over behind a save out is taken out unsent as the copy is 
 });
 
 /** A page copy's properties, drafts and kept values, as the editor's copy would keep them. */
+/** What a page's copy was told, but for which edits those are. */
 class FakeCopy {
   props: CopyProps | null = null;
   drafts: CopyDrafts | null = null;
@@ -664,8 +666,8 @@ class FakeCopy {
   isEnded = false;
   hooks() {
     return {
-      props: (props: CopyProps | null) => void (this.isEnded || (this.props = props)),
-      drafts: (drafts: CopyDrafts | null) => void (this.isEnded || (this.drafts = drafts)),
+      props: (props: CopyProps | null) => void (this.isEnded || (this.props = untyped(props))),
+      drafts: (drafts: CopyDrafts | null) => void (this.isEnded || (this.drafts = untyped(drafts))),
       keep: (fields: readonly KeptField[]) => void (this.isEnded || (this.kept = [...this.kept.filter((k) => !fields.some((f) => f.key === k.key)), ...fields])),
       ended: () => this.isEnded,
     };
@@ -693,7 +695,8 @@ test("a title answered after its page closed leaves the copy when it was stored,
     await flush();
     assert.equal(m.store.snapshot().ended, true);
     assert.equal(m.title, how === "stored" ? "Birch" : "Corin");
-    assert.deepEqual(copy.props, how === "stored" ? null : { title: "Birch", base: { title: ["Corin", "Birch"] } }, how);
+    // One refused for good is no title the page may hold (TWS-05).
+    assert.deepEqual(copy.props, how === "stored" ? null : { title: "Birch", base: { title: how === "refused" ? ["Corin"] : ["Corin", "Birch"] } }, how);
     assert.equal(copy.drafts, null);
   }
 });
@@ -1027,7 +1030,7 @@ test("text typed and not yet submitted follows into the copy, apart from the val
   m.store.dispatch({ type: "typeName", value: "The Grey" });
   assert.deepEqual(copy.drafts, { fields: { class: "F9" }, name: "The Grey" });
   assert.equal(copy.props, null);
-  assert.deepEqual(unsentDrafts(m.store.snapshot()), copy.drafts);
+  assert.deepEqual(untyped(unsentDrafts(m.store.snapshot())), copy.drafts);
   m.store.dispatch({ type: "submit", key: "class" });
   assert.deepEqual(copy.drafts, { name: "The Grey" });
   assert.deepEqual(copy.props, { fields: { class: "F9" } });

@@ -1,15 +1,16 @@
 import type { Role } from "#shared/campaigns.ts";
 import { splitDocument } from "#shared/editor/secrets.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, TITLE_BASE_MAX, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
+import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, propertiesInput, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
+import { keysOf, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, type Edit, type Typed } from "./typedEdits.ts";
 
-export { NAMES_MAX, namesEdits };
+export { NAMES_MAX, namesEdits, TITLE };
 export type { NamesEdit };
 
 /**
@@ -90,9 +91,6 @@ export type { NamesEdit };
  *   (docs/design/m4-audiences.md, section 5.8, M4-NAMES-BASE).
  */
 
-/** The draft key of the title. No type has a field of that key. */
-export const TITLE = "title";
-
 export type Membership = { role: Role; archived: boolean };
 
 export type Draft = {
@@ -115,6 +113,8 @@ export type Draft = {
    * Recorded as true or false on each title draft. Absent reads as false.
    */
   sawAlias?: boolean;
+  /** Which edit it is, one for each keystroke, which its write and the page's copy carry. */
+  edit: Edit;
 };
 
 /** A field write refused as `invalid_body`, read again to tell whether the page's type took the field away. */
@@ -128,7 +128,7 @@ export type GoneCheck = { key: string; value: FieldValue | null; type: PageType;
 export type Op =
   | { id: number; epoch: number; kind: "read"; check?: GoneCheck }
   /** `sawAlias` is the title's draft's, carried through a hold, a retry and the device's copy (M4C3-ASTRA-08). */
-  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; kept?: true; sawAlias?: boolean }
+  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; edit: Edit; kept?: true; sawAlias?: boolean }
   /** A names write's turn. It carries no names: its request is the intended list as it stands when the turn comes. */
   | { id: number; epoch: number; kind: "names"; kept?: true }
   | { id: number; epoch: number; kind: "type"; to: PageType }
@@ -146,7 +146,7 @@ export type Op =
    * sender's call `ask` (section 5.6). `names` sends the intended Other
    * names with them, as the copy's list joined it.
    */
-  | { id: number; epoch: number; kind: "props"; input: PropertiesInput; ask: number; names?: true; kept?: true }
+  | { id: number; epoch: number; kind: "props"; input: CopyProps; ask: number; names?: true; kept?: true }
   /**
    * A DM's alias or a value only the DMs see (client/lib/trueValues.ts),
    * settling its caller's `ask` with the route's answer or its error. It
@@ -247,11 +247,11 @@ export type PageState = {
   sent: readonly Op[];
   /** Property writes that met no answer while the device keeps a copy, waiting for the connection (`resend`). */
   held: readonly Op[];
+  /** The last edit of the title and each field on this screen, by key. */
+  typed: Typed;
   /**
    * What this screen wrote, no longer sends and has no answer for, and the
    * text it no longer shows, while this tab keeps the copy they stay in.
-   * Newer than any write of the same key still out, since a newer one takes
-   * its key out as it is made.
    */
   owed: CopyProps | null;
   owedDrafts: CopyDrafts | null;
@@ -259,10 +259,12 @@ export type PageState = {
    * The title this screen's own was typed over, and each title it sent since
    * one was last stored, which the page may hold though its answer was lost.
    * The page's copy keeps them (`knownTitles()`), so the server can tell a
-   * newer name from this device's own (D-261223-47).
+   * newer name from this device's own (D-261223-47). One refused for good
+   * leaves them, since another DM may give the page that very name later,
+   * unless an earlier try of it met no answer (`unheard`, TWS-05).
    */
   titleOver: string;
-  titlesSent: readonly string[];
+  titlesSent: readonly TitleSent[];
   /** Whether this tab keeps the page's copy on the device, so a write that meets no answer waits rather than being refused. */
   keeps: boolean;
   /** Writes wait for a read of the current epoch, after a change of membership. */
@@ -281,6 +283,9 @@ export type PageState = {
   ended: boolean;
 };
 
+/** A title this screen sent, by its edit. */
+export type TitleSent = { title: string; edit: Edit | undefined; unheard: boolean };
+
 /** Why the Other names wait, and the list they show meanwhile (`PageState.namesWait`). */
 export type NamesWait = { list: readonly string[]; until: "copy" } | { list: readonly string[]; until: "read"; after: number; error: string | null };
 
@@ -294,10 +299,14 @@ export type Outcome = { page: Page } | PropertiesAnswer | BodySaved | { revealed
 
 export type PageEvent =
   | { type: "read" }
-  /** `sawAlias`, for the title, the screen a device copy's draft was typed on showed, else this one's. */
-  | { type: "type"; key: string; value: string; sawAlias?: boolean }
+  /**
+   * `edit` is the keystroke's own, which the page's store gives it, or the
+   * one a device copy's draft was typed as. `sawAlias`, for the title, is
+   * what the screen that draft was typed on showed, else this one's.
+   */
+  | { type: "type"; key: string; value: string; edit?: Edit; sawAlias?: boolean }
   | { type: "submit"; key: string }
-  | { type: "choose"; key: string; value: string }
+  | { type: "choose"; key: string; value: string; edit?: Edit }
   | { type: "openName" }
   | { type: "typeName"; value: string }
   | { type: "submitName" }
@@ -306,7 +315,9 @@ export type PageEvent =
   | { type: "saveBody"; req: SaveRequest; ask: number; follows?: string }
   /** A body save handed over behind another met no answer: that one goes again first, unchanged, for its own call. */
   | { type: "sendAgain"; req: SaveRequest; ask: number }
-  | { type: "sendProps"; input: PropertiesInput; ask: number; names?: boolean; again?: boolean }
+  | { type: "sendProps"; input: CopyProps; ask: number; names?: boolean; again?: boolean }
+  /** Edits typed in another tab, which the page's copy brought: what this screen holds of those keys from before them goes. */
+  | { type: "supersede"; by: Typed }
   | { type: "sendValues"; body: PropertiesInput; ask: number }
   | { type: "sendReveal"; ask: number }
   /**
@@ -392,6 +403,7 @@ export function initialPage(membership: Membership): PageState {
     queue: [{ id: 1, epoch: 0, kind: "read" }],
     sent: [],
     held: [],
+    typed: {},
     owed: null,
     owedDrafts: null,
     titleOver: "",
@@ -509,9 +521,14 @@ function titleOf(op: Op): string | undefined {
   return op.kind === "props" ? op.input.title : undefined;
 }
 
+/** The edit of the title a write sets, or undefined for none, as from a copy written before copies kept edits. */
+function titleEdit(op: Op): Edit | undefined {
+  return op.kind === "set" ? op.edit : op.kind === "props" ? op.input.typed?.[TITLE] : undefined;
+}
+
 /** The titles a title of this screen's may go over, as its page's copy keeps them. */
 function knownTitles(state: PageState): CopyProps["base"] {
-  return { title: state.titlesSent.reduce<string[]>(withTitle, [state.titleOver]) };
+  return { title: state.titlesSent.reduce<string[]>((titles, sent) => withTitle(titles, sent.title), [state.titleOver]) };
 }
 
 /** The writes not yet answered, oldest first: those held for the connection, then those out and queued. */
@@ -554,44 +571,24 @@ function sameNames(a: readonly string[], b: readonly string[]): boolean {
  * page's copy on the device keeps them (section 5.6), or null for none.
  */
 export function unsentProperties(state: PageState): CopyProps | null {
-  const ops = pending(state);
-  let title: string | undefined;
-  let sawAlias = false;
-  let base: CopyProps["base"];
-  // Typed as the route takes each value, and copied key by key rather than by Object.assign, so a value the copy's
-  // shape does not take is a type error here, as a pages field's list once was (B5-OPUS-16). A pages field is one
-  // key's value, its whole list, never merged as Other names are.
-  const fields: NonNullable<CopyProps["fields"]> = {};
-  for (const op of ops) {
-    if (op.kind === "set") {
-      if (op.key === TITLE) {
-        title = asText(op.value);
-        sawAlias = op.sawAlias === true;
-        base = knownTitles(state);
-      } else {
-        fields[op.key] = op.value;
-      }
-    } else if (op.kind === "props") {
-      if (op.input.title !== undefined) {
-        title = op.input.title;
-        // A copy's title with no flag was typed where no alias showed, whatever this screen shows (M4C3-ASTRA-08).
-        sawAlias = op.input.sawAlias === true;
-        base = op.input.base;
-      }
-      for (const [key, value] of Object.entries(op.input.fields ?? {})) fields[key] = value;
-    }
-  }
-  const props: CopyProps = {};
-  if (title !== undefined) {
-    props.title = title;
-    // What the screen showed when the title was typed, which the copy carries to the server, kept only when it showed
-    // an alias, since the server reads none as none (B3-FABLE-17).
-    if (sawAlias) props.sawAlias = true;
-    if (base !== undefined) props.base = base;
-  }
-  Object.assign(props, namesOwed(state));
-  if (Object.keys(fields).length > 0) props.fields = fields;
-  return mergeProps(Object.keys(props).length === 0 ? null : props, state.owed);
+  let props: CopyProps | null = null;
+  for (const op of pending(state)) props = mergeProps(props, propsOf(state, op));
+  return mergeProps(mergeProps(props, namesOwed(state)), state.owed);
+}
+
+/**
+ * The title and the fields `op` writes, as the copy keeps them. What the
+ * screen showed when the title was typed goes with it, kept only when it
+ * showed an alias, since the server reads none as none (B3-FABLE-17). A
+ * copy's own title keeps what its own screen showed and went over, whatever
+ * this one shows (M4C3-ASTRA-08).
+ */
+function propsOf(state: PageState, op: Op): CopyProps | null {
+  if (op.kind === "props") return keysOf(op.input).length === 0 ? null : op.input;
+  if (op.kind !== "set") return null;
+  const typed = { typed: { [op.key]: op.edit } };
+  if (op.key !== TITLE) return { fields: { [op.key]: op.value }, ...typed };
+  return { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}), base: knownTitles(state), ...typed };
 }
 
 /** The whole list of Other names the screen intends, so the copy never keeps part of it (M3D-ASTRA-15), or null for none. */
@@ -600,16 +597,6 @@ function namesOwed(state: PageState): Pick<CopyProps, "otherNames" | "otherNames
   // A write out now may be stored with its answer lost to a reload, so its list is kept as one this screen sent.
   const sent = state.namesOut === null ? state.namesSent : withSent(state.namesSent, state.namesOut);
   return { otherNames: [...state.names], otherNamesBase: [...state.namesBase], ...(sent.length > 0 ? { otherNamesSent: sent.map((list) => [...list]) } : {}) };
-}
-
-/** `older` with `newer` over it, key by key, as the newer write wins on the server. A title and a list of names keep what their own write said of them. */
-export function mergeProps(older: CopyProps | null, newer: CopyProps | null): CopyProps | null {
-  if (older === null) return newer;
-  if (newer === null) return older;
-  const under = withoutKeys(older, [...(newer.title === undefined ? [] : [TITLE]), ...(newer.otherNames === undefined ? [] : [OTHER_NAMES])]);
-  const merged: CopyProps = { ...under, ...newer };
-  if (older.fields !== undefined || newer.fields !== undefined) merged.fields = { ...older.fields, ...newer.fields };
-  return merged;
 }
 
 /**
@@ -622,9 +609,14 @@ export function mergeProps(older: CopyProps | null, newer: CopyProps | null): Co
 export function unsentDrafts(state: PageState): CopyDrafts | null {
   const owed = state.owedDrafts;
   const fields: Record<string, string> = { ...owed?.fields };
-  for (const [key, draft] of Object.entries(state.drafts)) if ((draft.state === "typing" || draft.state === "refused") && draft.value.length <= DRAFT_MAX) fields[key] = draft.value;
+  const typed: Record<string, Edit> = { ...owed?.typed };
+  for (const [key, draft] of Object.entries(state.drafts)) {
+    if ((draft.state !== "typing" && draft.state !== "refused") || draft.value.length > DRAFT_MAX) continue;
+    fields[key] = draft.value;
+    typed[key] = draft.edit;
+  }
   const drafts: CopyDrafts = {};
-  if (Object.keys(fields).length > 0) drafts.fields = fields;
+  if (Object.keys(fields).length > 0) Object.assign(drafts, { fields, typed });
   // The title's draft keeps what its screen showed, for the page's next opening to send (M4C3-ASTRA-08).
   // One no longer shown keeps what it had as it was given up.
   if (fields[TITLE] !== undefined) {
@@ -694,108 +686,59 @@ export function nextToSend(state: PageState): Op | null {
   return state.queue[0] ?? null;
 }
 
-/** `input` without the properties `keys` name (the title, Other names or a field's key), or null once nothing is left. */
-export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProps | null {
-  const left: CopyProps = { ...input };
-  if (keys.includes(TITLE)) {
-    delete left.title;
-    delete left.sawAlias;
-    delete left.base;
-  }
-  if (keys.includes(OTHER_NAMES)) {
-    delete left.otherNames;
-    delete left.otherNamesBase;
-    delete left.otherNamesSent;
-  }
-  if (left.fields !== undefined) {
-    const fields = { ...left.fields };
-    for (const key of keys) delete fields[key];
-    if (Object.keys(fields).length === 0) delete left.fields;
-    else left.fields = fields;
-  }
-  return Object.keys(left).length === 0 ? null : left;
-}
-
-/** What a person's own edits wrote, newer than a copy's values sent again: the title and fields they submitted. */
-export type Superseded = { keys: readonly string[] };
-
-/** A title or a field this tab stored, for the copy another hold of the page keeps to let go of the same value. */
-export type Stored = { key: string; value: FieldValue | null };
-
-/** `input` as the person's newer edits leave it: a key they wrote goes, as the older value must never land after theirs (M3D-ASTRA-10). Null once nothing is left. */
-export function supersedeInput(input: CopyProps, by: Superseded): CopyProps | null {
-  return withoutKeys(input, by.keys);
-}
-
 /**
- * The person's newer edits supersede what a copy's properties sent again
- * say, and what this screen owes: each held or queued props op loses the
- * keys, and an op left with nothing to send goes, so the older value never
- * lands after the newer (M3D-ASTRA-10). A props op already out may still
- * land first, and the newer write goes after it.
+ * The later edits `by` go over what this screen holds of their keys: each
+ * draft, each write held, a copy's properties sent again and what it owes,
+ * so an older value never lands after a newer (M3D-ASTRA-10). An op left
+ * with nothing to send goes. A write of this screen's own already out or in
+ * its turn stays: it goes before any submitted since, and a title may say
+ * another name than the later one does (M4C3-ASTRA-08).
  */
-function supersede(state: PageState, by: Superseded): PageState {
+function supersede(state: PageState, by: Typed): PageState {
   const trim = (ops: readonly Op[]): Op[] =>
     ops.flatMap((op): Op[] => {
       if (op.kind !== "props") return [op];
-      const input = supersedeInput(op.input, by);
+      const { props: input } = withoutOlder({ props: op.input }, by);
       if (input === null && op.names !== true) return [];
-      return [{ ...op, input: input ?? {} }];
+      return [input === op.input ? op : { ...op, input: input ?? {} }];
     });
-  const owed = state.owed === null ? null : supersedeInput(state.owed, by);
-  return { ...state, held: trim(state.held), queue: trim(state.queue), owed, owedDrafts: draftsWithout(state.owedDrafts, by.keys) };
+  const { props: owed, drafts: owedDrafts } = withoutOlder({ props: state.owed, drafts: state.owedDrafts }, by);
+  // One that says what the server stores is no edit to come, and goes with that value.
+  const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([key, draft]) => draft.state === "saved" || !later(by[key], draft.edit)));
+  return { ...state, drafts, held: withoutSets(trim(state.held), by), queue: trim(state.queue), owed, owedDrafts };
+}
+
+/** `ops` without the writes of this screen's own the later edits `by` go over. */
+function withoutSets(ops: readonly Op[], by: Typed): readonly Op[] {
+  return ops.filter((op) => op.kind !== "set" || !later(by[op.key], op.edit));
+}
+
+/** The last edit of each key the writes `ops` carry. */
+function typedIn(ops: readonly Op[]): Typed {
+  return ops.reduce<Typed>((typed, op) => latestOf(typed, op.kind === "set" ? { [op.key]: op.edit } : op.kind === "props" ? op.input.typed : undefined), {});
 }
 
 /**
- * A copy's edits once this tab stored `value` for `key` without holding
- * that copy: the same value goes from it, submitted or as typed, so it
- * never goes again over a newer one. Any other value there is an edit of
- * its own and stays. The same object when it holds no such value.
+ * The edits a person's own step `event` just wrote, which go over older
+ * ones of their keys in a copy (M3D-ASTRA-10): a field or the title
+ * submitted, a pages field's pick, or the drafts a closing screen submits.
+ * Other names supersede nothing: while this device holds a copy's list, the
+ * screen's names wait for it (D-261202-42).
  */
-export function withoutStored<E extends { props: CopyProps | null; drafts?: CopyDrafts | null }>(edits: E, { key, value }: Stored): E {
-  const { props, drafts = null } = edits;
-  const submitted = props !== null && JSON.stringify(key === TITLE ? props.title : props.fields?.[key]) === JSON.stringify(value);
-  const typed = drafts?.fields?.[key]?.trim() === asText(value);
-  if (!submitted && !typed) return edits;
-  return { ...edits, props: submitted ? withoutKeys(props, [key]) : props, drafts: typed ? draftsWithout(drafts, [key]) : drafts };
-}
-
-/** The keys of the title and the fields `input` writes. */
-function keysOf(input: Pick<PropertiesInput, "title" | "fields">): string[] {
-  return [...(input.title === undefined ? [] : [TITLE]), ...Object.keys(input.fields ?? {})];
-}
-
-/** `drafts` without the fields `keys` name, or null once nothing is left. */
-function draftsWithout(drafts: CopyDrafts | null, keys: readonly string[]): CopyDrafts | null {
-  if (drafts === null) return null;
-  const { fields: typed, sawAlias, base, ...rest } = drafts;
-  const fields = Object.fromEntries(Object.entries(typed ?? {}).filter(([key]) => !keys.includes(key)));
-  const left: CopyDrafts = { ...rest, ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(fields[TITLE] === undefined ? {} : { ...(sawAlias === undefined ? {} : { sawAlias }), ...(base === undefined ? {} : { base }) }) };
-  return Object.keys(left).length === 0 ? null : left;
-}
-
-/**
- * What a person's own edit `event` just wrote, newer than any copy's value
- * sent again, which the copy then takes (M3D-ASTRA-10): a field or the
- * title submitted, a pages field's pick, or the drafts a closing screen
- * submits. Other names
- * supersede nothing: while this device holds a copy's list, the screen's
- * names wait for it (D-261202-42).
- */
-export function supersededBy(event: PageEvent, before: PageState, after: PageState): Superseded {
-  const none: Superseded = { keys: [] };
-  if (after === before) return none;
-  const submitted = (key: string) => after.drafts[key]?.state === "submitted" && after.drafts[key] !== before.drafts[key];
+export function supersededBy(event: PageEvent, before: PageState, after: PageState): Typed {
+  if (after === before) return {};
+  const submitted = (keys: readonly string[]): Typed =>
+    Object.fromEntries(keys.flatMap((key) => (after.drafts[key]?.state === "submitted" && after.drafts[key] !== before.drafts[key] ? [[key, after.drafts[key].edit]] : [])));
   switch (event.type) {
     case "submit":
     case "choose":
-      return { keys: submitted(event.key) ? [event.key] : [] };
+      return submitted([event.key]);
     case "sendProps":
-      return event.again === true ? none : { keys: keysOf(event.input) };
+      return event.again === true ? {} : (event.input.typed ?? {});
     case "close":
-      return { keys: Object.keys(after.drafts).filter(submitted) };
+      return submitted(Object.keys(after.drafts));
     default:
-      return none;
+      return {};
   }
 }
 
@@ -849,7 +792,7 @@ export function requestOf(state: PageState, op: Op): Request | null {
   // the DM began typing it, never what this one shows when it goes, so a read that lands meanwhile changes nothing it
   // says (M4C3-ASTRA-08). A copy's properties carry what their screen saw: a copy that says nothing saw no alias.
   if (op.kind === "props") {
-    const body: PropertiesInput = sent === null ? op.input : { ...op.input, ...sent };
+    const body: PropertiesInput = { ...propertiesInput(op.input), ...sent };
     return Object.keys(body).length === 0 ? null : { kind: "write", body, ask: op.ask, ...copy };
   }
   if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}) } : { fields: { [op.key]: op.value } }, ...copy };
@@ -900,16 +843,18 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "type": {
       if (!editable(state)) return state;
       const next = state.next + 1;
-      const draft: Draft = { value: event.value, version: next, state: "typing", error: null };
+      // The page's store gives each keystroke its edit. A step with none, as a test of this reducer's, takes its number.
+      const edit = event.edit ?? { id: String(next), at: next };
+      const draft: Draft = { value: event.value, version: next, state: "typing", error: null, edit };
       // One edit goes over the title the screen showed when its typing began.
       const over = event.key === TITLE && !titleBegun(state) && state.server !== null ? { titleOver: serverText(state.server, TITLE) } : {};
       if (event.key === TITLE) draft.sawAlias = event.sawAlias ?? titleSaw(state);
-      return { ...state, ...over, next, drafts: { ...state.drafts, [event.key]: draft } };
+      return { ...state, ...over, next, typed: latestOf(state.typed, { [event.key]: edit }), drafts: { ...state.drafts, [event.key]: draft } };
     }
     case "submit":
       return submit(state, event.key);
     case "choose":
-      return submit(reducePage(state, { type: "type", key: event.key, value: event.value }), event.key);
+      return submit(reducePage(state, { ...event, type: "type" }), event.key);
     case "openName": {
       if (!editable(state) || namesLocked(state) || state.nameDraft !== null) return state;
       const next = state.next + 1;
@@ -937,9 +882,14 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       return enqueue(state, { kind: "body", req: event.req, ask: event.ask, again: true }, true);
     case "sendProps":
       if (!mayQueue(state)) return state;
-      // The person's own, as a pages field's pick, is newer than any of its fields waiting or owed (M3D-ASTRA-10).
-      if (event.again !== true) state = supersede(state, { keys: keysOf(event.input) });
+      // The person's own, as a pages field's pick, is an edit made now, and goes over any of its fields waiting or owed.
+      if (event.again !== true && event.input.typed !== undefined) state = supersede({ ...state, typed: latestOf(state.typed, event.input.typed) }, event.input.typed);
       return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}) });
+    case "supersede": {
+      // Another tab sends those, in no order with this screen's queue.
+      const next = supersede(state, event.by);
+      return { ...next, queue: withoutSets(next.queue, event.by) };
+    }
     case "sendValues":
       if (!mayQueue(state)) return state;
       return enqueue(state, { kind: "values", body: event.body, ask: event.ask });
@@ -1015,8 +965,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       const op = state.queue.find((o) => o.id === event.id);
       if (op === undefined) return state;
       const names = namesCarried(state, op);
-      const title = titleOf(op);
-      return { ...state, ...(title === undefined ? {} : { titlesSent: withTitle(state.titlesSent, title) }), sent: [...state.sent, op], queue: state.queue.filter((o) => o.id !== event.id), ...(names === null ? {} : { namesOut: names, namesOutBase: state.namesBase }) };
+      return { ...state, titlesSent: titleGoes(state.titlesSent, op), sent: [...state.sent, op], queue: state.queue.filter((o) => o.id !== event.id), ...(names === null ? {} : { namesOut: names, namesOutBase: state.namesBase }) };
     }
     case "skip":
       return { ...state, queue: state.queue.filter((o) => o.id !== event.id) };
@@ -1048,16 +997,26 @@ function setDraft(state: PageState, key: string, draft: Draft | null): PageState
   return { ...state, drafts };
 }
 
-/** The last write of `key` not yet answered, or with `queued` the last not yet sent, or null when there is none. */
-function lastWrite(state: PageState, key: string, queued = false): Extract<Op, { kind: "set" }> | null {
-  const writes = (queued ? [...state.queue] : pending(state)).filter((op): op is Extract<Op, { kind: "set" }> => op.kind === "set" && op.key === key);
-  return writes.at(-1) ?? null;
+/** Whether a write of `edit`, an edit of `key`, is on its way: held, out or in its turn. */
+export function onItsWay(state: PageState, key: string, edit: Edit | undefined): boolean {
+  return edit !== undefined && pending(state).some((op) => (op.kind === "set" ? op.key === key && op.edit.id === edit.id : op.kind === "props" && op.input.typed?.[key]?.id === edit.id));
 }
 
-/** The value the last write of `key` not yet answered sets, or null when there is none. */
-function waitingValue(state: PageState, key: string): string | null {
-  const last = lastWrite(state, key);
-  return last === null ? null : asText(last.value);
+/** The titles sent once `op` goes: a title sent again keeps whether an earlier try of it met no answer. */
+function titleGoes(sent: readonly TitleSent[], op: Op): readonly TitleSent[] {
+  const title = titleOf(op);
+  if (title === undefined) return sent;
+  const edit = titleEdit(op);
+  const before = sent.find((t) => t.edit?.id === edit?.id);
+  return [...sent.filter((t) => t !== before), { title, edit, unheard: before?.unheard === true }].slice(-TITLE_BASE_MAX);
+}
+
+/** The titles sent once `op`'s was not stored: one refused for good leaves them, unless an earlier try of it met no answer, as this one may have (TWS-05). */
+function titleFailed(sent: readonly TitleSent[], op: Op, error: unknown): readonly TitleSent[] {
+  if (titleOf(op) === undefined) return sent;
+  const id = titleEdit(op)?.id;
+  const unheard = !(error instanceof CopyEnded) && mayHaveLanded(error);
+  return sent.flatMap((t) => (t.edit?.id !== id ? [t] : unheard ? [{ ...t, unheard }] : t.unheard ? [t] : []));
 }
 
 function submit(state: PageState, key: string): PageState {
@@ -1067,17 +1026,12 @@ function submit(state: PageState, key: string): PageState {
   if ("gone" in parsed) return setDraft(state, key, null);
   if ("problem" in parsed) return setDraft(state, key, { ...draft, error: parsed.problem });
   const settled = { ...draft, state: "submitted" as const, error: null };
-  // A copy's value sent again is older than this one, so it must never go after it (M3D-ASTRA-10).
-  state = supersede({ ...state, notice: null }, { keys: [key] });
-  // A write queued with this value, and for the title the same name, sets it after anything another tab does. A value
-  // typed back to what the last answer said, or to a write already out, is still sent, since another tab may have
-  // changed it since, and the server writes nothing for a change of nothing.
+  // An older edit, held or a copy's sent again, must never go after this one (M3D-ASTRA-10). A value typed back to what
+  // the last answer said, or to a write already waiting, is still sent, since another tab may have changed it since,
+  // and the server writes nothing for a change of nothing.
+  state = supersede({ ...state, notice: null }, { [key]: draft.edit });
   const saw = key === TITLE ? { sawAlias: draft.sawAlias === true } : {};
-  const queued = lastWrite(state, key, true);
-  if (queued !== null && asText(queued.value) === asText(parsed.ok) && (key !== TITLE || queued.sawAlias === saw.sawAlias)) return setDraft(state, key, settled);
-  // A held write of this key is older than this one, so it must never go after it.
-  state = { ...state, held: state.held.filter((op) => op.kind !== "set" || op.key !== key) };
-  return enqueue(setDraft(state, key, settled), { kind: "set", key, value: parsed.ok, version: draft.version, ...saw });
+  return enqueue(setDraft(state, key, settled), { kind: "set", key, value: parsed.ok, version: draft.version, edit: draft.edit, ...saw });
 }
 
 function submitName(state: PageState): PageState {
@@ -1144,21 +1098,24 @@ const PAGE_SAYS = ["read_only", "campaign_archived", "page_in_trash", "not_found
  * A refused property write whose words nobody reads stays in the copy, for
  * the page's next opening to send and to say what became of it: any, once
  * the screen closed or the page takes no writes, and Other names or a
- * copy's own properties refused as the page's lines say. A key a newer
- * write set, waiting or owed, is that write's.
+ * copy's own properties refused as the page's lines say. A key a later
+ * edit set, waiting or owed, is that edit's.
  */
 function owe(state: PageState, op: Extract<Op, { kind: "set" | "names" | "props" }>): PageState {
   let next: PageState = op.kind === "set" ? state : { ...state, namesOut: null, namesOutBase: null };
-  const mine: CopyProps = op.kind === "props" ? op.input : op.kind === "names" ? {} : op.key === TITLE ? { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}), base: knownTitles(state) } : { fields: { [op.key]: op.value } };
-  const newer = pending(next).flatMap((o) => (o.id < op.id ? [] : o.kind === "set" ? [o.key] : o.kind === "props" ? keysOf(o.input) : []));
-  const left = withoutKeys(mine, newer);
+  const { props: left } = withoutOlder({ props: propsOf(state, op) }, typedIn(pending(next)));
   // Another names write waiting sends the whole list in its turn, so the list stays this screen's until then.
   const carried = op.kind === "names" || (op.kind === "props" && op.names === true);
   const names = carried && ![...next.queue, ...next.held].some((o) => o.kind === "names") ? namesOwed(next) : null;
   next = { ...next, owed: mergeProps(mergeProps(left, names), next.owed) };
   if (names !== null) next = oweNames(next);
-  const draft = op.kind === "set" ? next.drafts[op.key] : undefined;
-  return op.kind === "set" && draft?.state === "submitted" && !newer.includes(op.key) ? setDraft(next, op.key, null) : next;
+  return op.kind === "set" && submittedAs(next, op) ? setDraft(next, op.key, null) : next;
+}
+
+/** Whether the draft `op`'s field shows is the edit `op` carried, still waiting on it. */
+function submittedAs(state: PageState, op: Extract<Op, { kind: "set" }>): boolean {
+  const draft = state.drafts[op.key];
+  return draft?.state === "submitted" && draft.edit.id === op.edit.id;
 }
 
 /** The names a write of this screen's stored are owed no more, and ones intended since it go over the list it stored. */
@@ -1185,13 +1142,7 @@ function letGo(state: PageState): PageState {
   const gone = [...state.held, ...state.queue.filter(copyBacked)];
   let next: PageState = { ...state, held: [], owed: null, owedDrafts: null, queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
   // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out still lands.
-  for (const op of gone) {
-    if (op.kind !== "set") continue;
-    const draft = next.drafts[op.key];
-    if (draft?.state !== "submitted") continue;
-    const left = waitingValue(next, op.key);
-    if (left === null || next.server === null || canonical(next.server.type, op.key, draft.value) !== left) next = setDraft(next, op.key, null);
-  }
+  for (const op of gone) if (op.kind === "set" && submittedAs(next, op)) next = setDraft(next, op.key, null);
   return next;
 }
 
@@ -1314,9 +1265,9 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if (titleOf(op) !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [] };
   if (op.kind === "set") {
     const draft = next.drafts[op.key];
-    // The draft goes once its last write is answered, kept as typed while it says what the server stores. A field
+    // The draft goes once its own write is answered, kept as typed while it says what the server stores. A field
     // emptied goes back to **Add**, so its draft goes too, while the title keeps the spaces typed (M3B-ASTRA-13).
-    if (draft?.state === "submitted" && !pending(next).some((o) => o.kind === "set" && o.key === op.key) && next.server !== null) {
+    if (draft !== undefined && submittedAs(next, op) && next.server !== null) {
       const kept = canonical(next.server.type, op.key, draft.value);
       next = setDraft(next, op.key, kept === serverText(next.server, op.key) && (op.key === TITLE || kept !== "") ? { ...draft, state: "saved" } : null);
     }
@@ -1614,6 +1565,7 @@ function forNow(op: Op, error: unknown): boolean {
 
 function refused(state: PageState, op: Op, error: unknown): PageState {
   if (error instanceof ApiError && error.code === "session_changed") return sessionEnded(state);
+  state = { ...state, titlesSent: titleFailed(state.titlesSent, op, error) };
   // The copy ended or another tab holds it: its write goes with it, and says nothing (M3D-ASTRA-22).
   if (error instanceof CopyEnded) return { ...state, namesOut: null, namesOutBase: null };
   if (error instanceof ApiError && error.code === "names_changed" && (op.kind === "names" || (op.kind === "props" && op.names === true))) return namesChanged(state, op, error);
@@ -1621,8 +1573,8 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   // was, and so do the intended Other names and a copy's properties refused for now, on the store's clock.
   if (state.keeps && (op.kind === "set" || op.kind === "names" || op.kind === "props") && forNow(op, error)) {
     const kept = { ...op, kept: true } as Op;
-    // A newer write of the same field, queued while this one was out, supersedes it: the older must never go after it.
-    if (op.kind === "set" && pending(state).some((o) => o.kind === "set" && o.key === op.key && o.id > op.id)) return state;
+    // A later edit of the same field, submitted while this one was out, goes over it: the older must never go after it.
+    if (op.kind === "set" && later(typedIn(pending(state))[op.key], op.edit)) return state;
     // The intended list goes whole in a names turn waiting already, else in this one, held.
     if (op.kind === "names") {
       const next: PageState = { ...mayHaveStored(state), namesOut: null, namesOutBase: null, namesUnsure: true };
@@ -1631,8 +1583,7 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
     // A copy's properties sent again lose what the person wrote while they were out, which must never go after it
     // (M3D-ASTRA-10).
     if (op.kind === "props") {
-      const keys = pending(state).flatMap((o) => (o.id < op.id ? [] : o.kind === "set" ? [o.key] : o.kind === "props" ? keysOf(o.input) : []));
-      const input = supersedeInput(op.input, { keys });
+      const { props: input } = withoutOlder({ props: op.input }, typedIn(pending(state)));
       const next: PageState = { ...mayHaveStored(state), namesOut: null, namesOutBase: null, namesUnsure: state.namesUnsure || state.namesOut !== null };
       return input === null && op.names !== true ? next : { ...next, held: [...next.held, { ...op, input: input ?? {}, kept: true }] };
     }
@@ -1669,14 +1620,13 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };
   const draft = next.drafts[op.key];
-  // A submitted draft with no write left waiting was carried by this one: a draft typed back to the value it sent included.
-  const latest = draft !== undefined && draft.state === "submitted" && waitingValue(next, op.key) === null;
+  const own = submittedAs(next, op);
   const field = error instanceof ApiError && error.code === "invalid_body" ? error.detail.field : undefined;
   if (field === `fields.${op.key}` && next.server !== null) {
     // Read again, first, to tell a field another tab's Change type took away from a value of its own. The
     // refusal's own words show until that read answers, so they show even when it fails (M3B-ASTRA-12).
     next = enqueue(next, { kind: "read", check: { key: op.key, value: op.value, type: next.server.type, words } }, true);
-    return latest && draft !== undefined ? setDraft(next, op.key, { ...draft, state: "refused", error: words }) : next;
+    return own && draft !== undefined ? setDraft(next, op.key, { ...draft, state: "refused", error: words }) : next;
   }
-  return latest && draft !== undefined ? setDraft(next, op.key, { ...draft, state: "refused", error: words }) : next;
+  return own && draft !== undefined ? setDraft(next, op.key, { ...draft, state: "refused", error: words }) : next;
 }

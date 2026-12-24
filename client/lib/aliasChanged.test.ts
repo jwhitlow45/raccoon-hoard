@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { pageWideFields, type LinkMap, type LinkTarget, type Page } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
+import { untyped } from "./deviceTesting.ts";
 import { initialPage, labeled, labeledFields, nextToSend, pagesEntries, reducePage, requestOf, storedLabel, TITLE, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 
@@ -35,7 +36,7 @@ test("a title write says whether the screen showed an alias, and a device copy o
     const request = requestOf(state, op);
     const saw = alias === null ? {} : { sawAlias: true };
     assert.deepEqual(request?.kind === "write" ? request.body : null, { title: "Mira the Elder", ...saw });
-    assert.deepEqual(unsentProperties(state), { title: "Mira the Elder", base: { title: ["Mira Vell"] }, ...saw });
+    assert.deepEqual(untyped(unsentProperties(state)), { title: "Mira the Elder", base: { title: ["Mira Vell"] }, ...saw });
   }
 });
 
@@ -91,7 +92,7 @@ test("a title queued behind a read goes with what its screen showed when the DM 
     state = reducePage(state, { type: "answer", id: out.id, outcome: { page: pageAs(after) } });
     const saw = before === null ? {} : { sawAlias: true };
     assert.deepEqual(bodyOf(state), { title: "Mira the Elder", ...saw });
-    assert.deepEqual(unsentProperties(state), { title: "Mira the Elder", base: { title: ["Mira Vell"] }, ...saw });
+    assert.deepEqual(untyped(unsentProperties(state)), { title: "Mira the Elder", base: { title: ["Mira Vell"] }, ...saw });
   }
 });
 
@@ -105,7 +106,7 @@ test("a title typed on across a read that changed the alias keeps what the scree
   // The DM goes on typing while that write waits: still the same edit.
   state = reducePage(state, { type: "type", key: TITLE, value: "Mira the Eldest" });
   state = reducePage(state, { type: "submit", key: TITLE });
-  assert.deepEqual(unsentProperties(state), { title: "Mira the Eldest", base: { title: ["Mira Vell"] }, sawAlias: true });
+  assert.deepEqual(untyped(unsentProperties(state)), { title: "Mira the Eldest", base: { title: ["Mira Vell"] }, sawAlias: true });
   // The server refuses both, and the screen reads the page again.
   state = answer(state, { error: new ApiError(409, "alias_changed", null) });
   state = answer(state, { error: new ApiError(409, "alias_changed", null) });
@@ -117,7 +118,7 @@ test("a title typed on across a read that changed the alias keeps what the scree
   assert.deepEqual(bodyOf(state), { title: "Mira the Eldest!" });
 });
 
-test("a device copy knows the title its own was typed over and each sent since one was last stored, and no other (D-261223-47)", () => {
+test("a device copy knows the title its own was typed over and each sent since one was last stored but those refused for good, and no other (D-261223-47, TWS-05)", () => {
   const typed = (state: PageState, value: string) => reducePage(state, { type: "type", key: TITLE, value });
   const submitted = (state: PageState) => reducePage(state, { type: "submit", key: TITLE });
   const renamed = (title: string) => ({ properties: { id: PAGE.id, type: PAGE.type, title, fields: {}, updatedAt: "" }, links: {} });
@@ -132,11 +133,12 @@ test("a device copy knows the title its own was typed over and each sent since o
   state = answer(submitted(state), { error: new ApiError(0, "network", null) });
   state = submitted(typed(state, "Mira B"));
   assert.deepEqual(unsentProperties(state)?.base, { title: ["Mira Vell", "Mira A"] });
-  // Refused, read again and typed anew over another DM's name: the title lost before may still be the page's.
+  // Refused, read again and typed anew over another DM's name: the title lost before may still be the page's, and the
+  // one refused is not, unless another DM gives the page that name.
   state = answer(state, { error: new ApiError(409, "alias_changed", null) });
   state = answer(state, { page: { ...pageAs(null), title: "Mira Theirs" } });
   state = typed(state, "Mira C");
-  assert.deepEqual(unsentDrafts(state)?.base, { title: ["Mira Theirs", "Mira A", "Mira B"] });
+  assert.deepEqual(unsentDrafts(state)?.base, { title: ["Mira Theirs", "Mira A"] });
   // Stored, the page holds that title alone, though the typing goes on as its answer comes.
   state = submitted(state);
   const out = nextToSend(state)!;
@@ -153,20 +155,20 @@ test("a title held for the connection goes again with what its screen showed, an
   assert.equal(state.held.length, 1);
   state = reducePage(state, { type: "read" });
   state = answer(state, { page: pageAs(null) });
-  assert.deepEqual(unsentProperties(state), { title: "Mira the Elder", base: { title: ["Mira Vell", "Mira the Elder"] }, sawAlias: true });
+  assert.deepEqual(untyped(unsentProperties(state)), { title: "Mira the Elder", base: { title: ["Mira Vell", "Mira the Elder"] }, sawAlias: true });
   state = reducePage(state, { type: "resend" });
   assert.deepEqual(bodyOf(state), { title: "Mira the Elder", sawAlias: true });
 });
 
 test("an old device copy's title with no flag is kept as one that saw no alias, while the screen shows one (M4C3-ASTRA-08)", () => {
   const state = reducePage(read("The Harbormaster"), { type: "sendProps", input: { title: "Mira the Elder" }, ask: 1 });
-  assert.deepEqual(unsentProperties(state), { title: "Mira the Elder" });
+  assert.deepEqual(untyped(unsentProperties(state)), { title: "Mira the Elder" });
 });
 
 test("a title's draft kept on the device says what its screen showed, and taken up on a screen that shows otherwise it goes with that (M4C3-ASTRA-08)", () => {
   const typed = reducePage(read("The Harbormaster"), { type: "type", key: TITLE, value: "Mira the Elder" });
-  assert.deepEqual(unsentDrafts(typed), { fields: { [TITLE]: "Mira the Elder" }, base: { title: ["Mira Vell"] }, sawAlias: true });
-  assert.deepEqual(unsentDrafts(reducePage(read(null), { type: "type", key: TITLE, value: "Mira the Elder" })), { fields: { [TITLE]: "Mira the Elder" }, base: { title: ["Mira Vell"] } });
+  assert.deepEqual(untyped(unsentDrafts(typed)), { fields: { [TITLE]: "Mira the Elder" }, base: { title: ["Mira Vell"] }, sawAlias: true });
+  assert.deepEqual(untyped(unsentDrafts(reducePage(read(null), { type: "type", key: TITLE, value: "Mira the Elder" }))), { fields: { [TITLE]: "Mira the Elder" }, base: { title: ["Mira Vell"] } });
   // As `restoreDrafts()` puts a copy's drafts back: one with no flag on a screen that shows an alias, and one with it on a screen that shows none.
   for (const [alias, saw] of [["The Harbormaster", false], [null, true]] as const) {
     let state = reducePage(read(alias), { type: "type", key: TITLE, value: "Mira the Elder", sawAlias: saw });

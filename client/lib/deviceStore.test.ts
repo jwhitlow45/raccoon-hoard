@@ -4,7 +4,7 @@ import fc from "fast-check";
 import { OTHER_NAMES, PAGE_TYPE_KEYS, PAGE_TYPES } from "#shared/pageTypes.ts";
 import { copyKey, DeviceStore, EPOCH_KEY, MAX_COPIES, MAX_KEPT, parseEpoch, parseRecord, type Edits, type Guard, type StorageLock } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
-import { withoutStored } from "./pageState.ts";
+import { withoutEdits, type Typed } from "./typedEdits.ts";
 
 /*
  * The device's store of the sign-in epoch and the copies of unsaved edits
@@ -235,31 +235,43 @@ test("a write whose record would not read back as one, as eleven Other names, is
   assert.equal(JSON.stringify(store.record(BREE, page(1))?.edits?.body).includes("older"), true, "the older copy stays, readable");
 });
 
-test("a key the person wrote in a page screen that keeps no copy goes from the copy another hold keeps, under the epoch it began under (M3D-R4-OPUS-2)", async () => {
+test("an edit made in a page screen that keeps no copy takes the older ones of its key out of the copy another hold keeps, submitted or as typed, under the epoch it began under (M3D-R4-OPUS-2, TYP-OPUS-8)", async () => {
   const { store } = device();
   const epoch = await signIn(store, BREE, S1);
   const guard: Guard = { account: BREE, page: page(1), epoch, token: "sender" };
-  assert.equal(await held(store, guard, { ...edits("a"), props: { title: "Older", fields: { class: "F1", status: "alive" } } }), "ok");
-  await store.strip(BREE, "another epoch", page(1), { keys: ["title"] });
-  assert.equal(store.record(BREE, page(1))?.edits?.props?.title, "Older", "nothing goes under another epoch");
-  await store.strip(BREE, epoch, page(1), { keys: ["title", "class"] });
-  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, { fields: { status: "alive" } });
+  const at = (n: number) => ({ id: `edit ${n}`, at: n });
+  const props = { title: "Older", sawAlias: true, base: { title: ["Saltmere"] }, fields: { class: "F1", status: "alive" }, typed: { title: at(1), class: at(5), status: at(1) } };
+  const drafts = { fields: { title: "Older still", played_by: "Ash" }, sawAlias: true, base: { title: ["Saltmere"] }, name: "Mira", typed: { title: at(2), played_by: at(3) } };
+  assert.equal(await held(store, guard, { ...edits("a"), props, drafts }), "ok");
+  await store.strip(BREE, "another epoch", page(1), { title: at(4) });
+  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, props, "nothing goes under another epoch");
+  await store.strip(BREE, epoch, page(1), { title: at(4), class: at(4), played_by: at(4) });
+  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, { fields: { class: "F1", status: "alive" }, typed: { class: at(5), status: at(1) } }, "a later one stays");
+  assert.deepEqual(store.record(BREE, page(1))?.edits?.drafts, { name: "Mira" });
   assert.equal(store.record(BREE, page(1))?.holder, "sender", "the copy stays the holder's");
 });
 
-test("a value stored without the copy goes from it, submitted or typed, and another value of the same key stays, under the epoch it began under", async () => {
+test("an edit stored without the copy goes from it, submitted or as typed, and another edit of the same key stays though it says the same, under the epoch it began under (TWS-04)", async () => {
   const { store } = device();
   const epoch = await signIn(store, BREE, S1);
   const guard: Guard = { account: BREE, page: page(1), epoch, token: "t" };
-  const props = { title: "Birch", fields: { class: "F1" } };
-  assert.equal(await held(store, guard, { ...edits("a"), props, drafts: { fields: { title: " Birch ", played_by: "Ash" }, sawAlias: true } }), "ok");
-  const stored = (key: string, value: string, under = epoch) => store.amend(BREE, under, page(1), (kept) => withoutStored(kept, { key, value }));
-  await stored("title", "Birch", "another epoch");
-  await stored("class", "F2");
-  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, props);
-  await stored("title", "Birch");
-  assert.deepEqual(store.record(BREE, page(1))?.edits?.props, { fields: { class: "F1" } });
-  assert.deepEqual(store.record(BREE, page(1))?.edits?.drafts, { fields: { played_by: "Ash" } });
+  const at = (n: number) => ({ id: `edit ${n}`, at: n });
+  const props = { title: "Birch", fields: { class: "F1" }, typed: { title: at(1), class: at(2) } };
+  const drafts = { fields: { title: " Birch ", class: "007", played_by: "Ash" }, sawAlias: true, typed: { title: at(3), class: at(4), played_by: at(5) } };
+  assert.equal(await held(store, guard, { ...edits("a"), props, drafts }), "ok");
+  const stored = (typed: Typed, under = epoch) => store.amend(BREE, under, page(1), (kept) => withoutEdits(kept, typed));
+  const now = () => store.record(BREE, page(1))?.edits;
+  await stored({ title: at(1) }, "another epoch");
+  await stored({ class: at(6) });
+  assert.deepEqual([now()?.props, now()?.drafts], [props, drafts]);
+  await stored({ title: at(1) });
+  assert.deepEqual([now()?.props, now()?.drafts], [{ fields: { class: "F1" }, typed: { class: at(2) } }, drafts]);
+  await stored({ class: at(4) });
+  assert.deepEqual(now()?.drafts, { fields: { title: " Birch ", played_by: "Ash" }, sawAlias: true, typed: { title: at(3), played_by: at(5) } });
+  // One written before copies kept edits is no edit's own.
+  assert.equal(await store.write(guard, { ...edits("a"), props: { title: "Birch" } }), "ok");
+  await stored({ title: at(1) });
+  assert.deepEqual(now()?.props, { title: "Birch" });
 });
 
 test("the holder's read under the lock answers its edits, and why not once another tab holds the page or the sign-in ended (M3D-SEC-16)", async () => {

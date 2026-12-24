@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
-import { matchKey, TITLE_BASE_MAX, type FieldInputValue } from "#shared/pages.ts";
+import { matchKey, TITLE_BASE_MAX, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
+import { withoutOlder, type Typed } from "./typedEdits.ts";
 
 /*
  * What this device keeps in `localStorage` for its sign-in
@@ -100,9 +101,11 @@ export const KEPT_TEXT_MAX = 1_024;
  * a write sent that may have been stored without an answer reaching this
  * device, `otherNamesSent`, so a replay after a reload knows its own list
  * from another writer's (docs/design/m4-audiences.md, section 5.8).
- * `otherNamesSent` never goes to the server (`propertiesInput()`).
+ * `typed` is the edit the title and each field were typed as, by key
+ * (client/lib/typedEdits.ts). Neither it nor `otherNamesSent` ever goes to
+ * the server (`propertiesInput()`).
  */
-export type CopyProps = { title?: string; sawAlias?: boolean; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue> };
+export type CopyProps = { title?: string; sawAlias?: boolean; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue>; typed?: Typed };
 
 /**
  * What a copy's values were written over, as the properties route takes it
@@ -128,9 +131,9 @@ export function withSent(lists: readonly (readonly string[])[], list: readonly s
   return [...lists.filter((l) => !same(l)).map((l) => [...l]), [...list]].slice(-SENT_MAX);
 }
 
-/** A copy's properties as the route takes them: without the lists this device keeps for itself. */
-export function propertiesInput(props: CopyProps): CopyProps {
-  const { otherNamesSent: _sent, ...input } = props;
+/** A copy's properties as the route takes them: without the lists and the edits this device keeps for itself. */
+export function propertiesInput(props: CopyProps): PropertiesInput {
+  const { otherNamesSent: _sent, typed: _typed, ...input } = props;
   return input;
 }
 
@@ -282,6 +285,8 @@ export type CopyDrafts = {
   sawAlias?: boolean;
   /** What the title's draft was typed over, as `CopyProps` keeps it. */
   base?: CopyBase;
+  /** The edit each text was typed as, by key, as `CopyProps` keeps it. A new Other name has none. */
+  typed?: Typed;
 };
 
 /** The longest draft a copy keeps: the most any value the properties route takes may hold. */
@@ -385,6 +390,9 @@ const SaveShape = z.object({
   deleted: DeletedShape.optional(),
 });
 
+/** A copy written before copies kept edits has none, and each of its values counts as older than any edit. */
+const TypedShape = z.record(z.string(), z.object({ id: Short, at: z.number() }));
+
 const BaseShape = z.object({ title: z.array(z.string().max(1_024)).max(TITLE_BASE_MAX).optional() });
 
 const EditsShape = z.object({
@@ -408,6 +416,7 @@ const EditsShape = z.object({
       otherNamesBase: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesSent: z.array(z.array(z.string().max(1_024)).max(NAMES_MAX)).max(SENT_MAX).optional(),
       fields: z.record(z.string(), z.union([z.string().max(1_024), z.number(), z.null(), PagesShape])).optional(),
+      typed: TypedShape.optional(),
     })
     .nullable(),
   titles: z.record(z.string().max(32), z.string().max(KEPT_TEXT_MAX)).optional(),
@@ -417,6 +426,7 @@ const EditsShape = z.object({
       name: z.string().max(DRAFT_MAX).optional(),
       sawAlias: z.boolean().optional(),
       base: BaseShape.optional(),
+      typed: TypedShape.optional(),
     })
     .nullable()
     .optional(),
@@ -834,36 +844,17 @@ export class DeviceStore {
   }
 
   /**
-   * The person wrote `by.keys` (the title or a field's key) on a page whose
-   * copy this tab does not hold, as while a background send holds it: the
-   * copy's older values of them go, while the epoch `epoch` is stored, so
-   * the send, which reads the copy's properties again under this lock just
-   * before they go, never sends them over the person's (M3D-R4-OPUS-2,
-   * M3D-SEC-16). Other names are not among them: while a copy holds a
-   * list, the page screen's names wait for it (D-261202-42).
+   * The person wrote the edits `by` on a page whose copy this tab does not
+   * hold, as while a background send holds it: what the copy holds of those
+   * keys that was typed before goes, submitted or as typed, while the epoch
+   * `epoch` is stored, so the send, which reads the copy's properties again
+   * under this lock just before they go, never sends them over the person's
+   * (M3D-R4-OPUS-2, M3D-SEC-16, TYP-OPUS-8). One typed later stays. Other
+   * names are not among them: while a copy holds a list, the page screen's
+   * names wait for it (D-261202-42).
    */
-  async strip(account: string, epoch: string, page: string, by: { keys: readonly string[] }): Promise<void> {
-    await this.#deps.lock((): void => {
-      if (this.#get(EPOCH_KEY) !== epoch) return;
-      const key = copyKey(account, page);
-      const record = parseRecord(this.#get(key));
-      const props = record?.edits?.props ?? null;
-      if (record === null || record.edits === null || props === null) return;
-      const left: CopyProps = { ...props };
-      if (by.keys.includes("title")) {
-        delete left.title;
-        delete left.sawAlias;
-        delete left.base;
-      }
-      if (left.fields !== undefined) {
-        const fields = { ...left.fields };
-        for (const k of by.keys) delete fields[k];
-        if (Object.keys(fields).length === 0) delete left.fields;
-        else left.fields = fields;
-      }
-      const edits: Edits = { ...record.edits, props: Object.keys(left).length === 0 ? null : left };
-      this.#set(key, JSON.stringify({ ...record, edits: holdsEdits(edits) ? edits : null }));
-    });
+  strip(account: string, epoch: string, page: string, by: Typed): Promise<void> {
+    return this.amend(account, epoch, page, (edits) => withoutOlder(edits, by));
   }
 
   /**

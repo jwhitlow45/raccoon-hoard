@@ -4,10 +4,11 @@ import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames, keptTitle, titleRefusal } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
-import { mergeProps, namesEdits, namesOnTheirWay, otherNamesOf, pageSays, parseDraft, storedLabel, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutKeys, wordsShow, type PageState, type Superseded } from "./pageState.ts";
+import { namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, parseDraft, storedLabel, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
+import { draftsWithout, editsRead, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, withoutTyped, type Typed } from "./typedEdits.ts";
 
 /*
  * A page's properties in its copy on the device (docs/design/m3-pages.md,
@@ -29,7 +30,7 @@ export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; t
  * A copy's properties sent again that the route has not stored yet. One
  * hold of the page shares it across the copies an editor makes as it loads
  * another body, so a refusal's input stays in each until a `200`, and a
- * `200` that comes after the body changed still takes it out. A newer
+ * `200` that comes after the body changed still takes it out. A later
  * edit of a property takes that property out (`supersede()`,
  * M3D-ASTRA-10). The copy's Other names are not here: they joined the
  * one list the page's store intends (`adoptNames`), and `names` says this
@@ -66,9 +67,9 @@ export class Replay {
     this.set(null);
   }
 
-  /** The person wrote these properties since: the older values sent again never go over them. */
-  supersede(by: Superseded): void {
-    if (this.#input !== null) this.set(supersedeInput(this.#input, by));
+  /** The person wrote the edits `by`: the older values sent again never go over them. */
+  supersede(by: Typed): void {
+    if (this.#input !== null) this.set(withoutOlder({ props: this.#input }, by).props);
   }
 
   listen(listener: () => void): () => void {
@@ -168,14 +169,11 @@ export function pagesTitles(store: PageStore, props: CopyProps | null, before: R
  * among the copy's properties or its kept values, never both.
  */
 export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay, carried?: Replay): { stop: () => void; replay: Replay } {
-  // What the person wrote since the store began, as while the editor loaded, is newer than the copy's values, which
-  // never go over it (M3D-R4-OPUS-2). The copy's Other names join the list the store intends, with the person's edits
-  // made before over them (M3D-R4-OPUS-1).
+  // The copy's Other names join the list the store intends, with the person's edits made before over them
+  // (M3D-R4-OPUS-1).
   const names = carried === undefined ? (taken.props?.otherNames ?? null) : null;
-  const own = taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES, ...store.supersededSince().keys]);
-  // The title's text joins them after that: one typed over since is left out on its own, and the write that says it is
-  // superseded may be this very text's, sent by its pause once the copy was let go and given up since.
-  const { props: input, drafts } = carried === undefined ? withTitleDraft(store, { ...taken, props: own }) : { props: own, drafts: taken.drafts };
+  const own: CopyReplay = { ...taken, props: taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES]) };
+  const { props: input, drafts } = carried === undefined ? withTitleDraft(store, newest(store, own)) : own;
   const replay = carried ?? new Replay(input, names !== null);
   // On the base the copy kept with them, so a list another device changed since merges rather than goes over it (M4-NAMES-BASE).
   const base = taken.props?.otherNamesBase;
@@ -293,8 +291,24 @@ export function namesKept(state: PageState, why: string): KeptField[] {
 }
 
 /**
+ * What a copy held of the title and the fields, but for what is older than
+ * the last edit this screen made of its key, as while the editor loaded,
+ * and for an edit of this screen's on its way already. What is left is the
+ * newest there is, so what this screen still holds of those keys from
+ * before goes, as when another tab wrote them (TYP-OPUS-7).
+ */
+function newest(store: PageStore, taken: CopyReplay): CopyReplay {
+  const state = store.snapshot();
+  const { props, drafts } = taken;
+  for (const typed of [props?.typed, drafts?.typed]) editsRead(typed);
+  const left = withoutTyped(taken, (key, edit) => later(state.typed[key], edit) || later(props?.typed?.[key], edit) || onItsWay(state, key, edit));
+  store.dispatch({ type: "supersede", by: latestOf(left.props?.typed, left.drafts?.typed) });
+  return left;
+}
+
+/**
  * What a copy held, its title typed and never submitted moved among its
- * properties, over an older title there, once it parses. One that does not
+ * properties, over the title there, once it parses. One that does not
  * stays a draft, for the person to mend in its field.
  */
 function withTitleDraft(store: PageStore, taken: CopyReplay): Pick<CopyReplay, "props" | "drafts"> {
@@ -302,17 +316,14 @@ function withTitleDraft(store: PageStore, taken: CopyReplay): Pick<CopyReplay, "
   const page = store.snapshot().server;
   const typed = drafts?.fields?.[TITLE];
   if (drafts === null || typed === undefined || page === null) return taken;
-  // One the person typed over since, or that is on its way already, is left to `restoreDrafts()`, which drops it.
-  const shown = store.snapshot().drafts[TITLE];
-  if (store.typedAlone(TITLE) || (shown?.state === "submitted" && shown.value === typed)) return taken;
   const parsed = parseDraft(page.type, TITLE, typed);
   if (!("ok" in parsed) || typeof parsed.ok !== "string") return taken;
   // A store that kept its page open still shows the text it left in the copy, which would be in the copy twice.
   store.dispatch({ type: "dropDraft", key: TITLE });
-  const { [TITLE]: _typed, ...fields } = drafts.fields ?? {};
-  const { sawAlias, base, ...rest } = drafts;
-  const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(base === undefined ? {} : { base }) };
-  return { props: { ...(props === null ? null : withoutKeys(props, [TITLE])), ...title }, drafts: { ...rest, fields } };
+  const { sawAlias, base } = drafts;
+  const edit = drafts.typed?.[TITLE];
+  const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(base === undefined ? {} : { base }), ...(edit === undefined ? {} : { typed: { [TITLE]: edit } }) };
+  return { props: mergeProps(props, title), drafts: draftsWithout(drafts, [TITLE]) };
 }
 
 /** A draft as a copy restored it to the store: the key, or the name, and the version the store gave it. */
@@ -324,16 +335,13 @@ function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | n
   const page = store.snapshot().server;
   if (drafts === null || page === null) return restored;
   for (const [key, value] of Object.entries(drafts.fields ?? {})) {
-    // The person typed into this field since, as while the editor loaded, which is newer than the copy's text, or this
-    // very text is on its way, submitted while no copy was kept.
-    const shown = store.snapshot().drafts[key];
-    if (store.typedAlone(key) || (shown?.state === "submitted" && shown.value === value)) continue;
     if ("gone" in parseDraft(page.type, key, value)) {
       if (value !== "") copy.keep([{ key, label: keptLabel(key), value }]);
       continue;
     }
-    // The title's draft says what its own screen showed, never this one's (M4C3-ASTRA-08).
-    store.dispatch({ type: "type", key, value, ...(key === TITLE ? { sawAlias: drafts.sawAlias === true } : {}) });
+    // It is the edit it was typed as, and the title's says what its own screen showed, never this one's (M4C3-ASTRA-08).
+    const edit = drafts.typed?.[key];
+    store.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), ...(key === TITLE ? { sawAlias: drafts.sawAlias === true } : {}) });
     const draft = store.snapshot().drafts[key];
     if (draft?.value === value) restored.push({ key, version: draft.version });
   }

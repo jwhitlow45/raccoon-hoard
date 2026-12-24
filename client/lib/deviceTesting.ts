@@ -103,6 +103,13 @@ export async function holdsAsync<Ts>(property: fc.IAsyncProperty<Ts>, numRuns: n
   await fc.assert(property, { seed, numRuns: runs ?? numRuns });
 }
 
+/** `held` without which edits its values are, for a test that asks only what they say. */
+export function untyped<T extends { typed?: unknown }>(held: T | null): Omit<T, "typed"> | null {
+  if (held === null) return null;
+  const { typed: _typed, ...said } = held;
+  return said;
+}
+
 /** Timers on a model clock, fired by the test as time passes. */
 export class ModelClock {
   now = 0;
