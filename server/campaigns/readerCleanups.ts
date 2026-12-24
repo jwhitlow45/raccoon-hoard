@@ -117,12 +117,14 @@ export class ReaderCleanups {
   }
 
   async #loop(): Promise<void> {
-    for (let first = true; !this.#closed; first = false) {
+    for (let first = true; ; first = false) {
+      // The pause comes before the next cleanup is taken, so a move to the front or a close during it counts.
+      if (!first) await new Promise((resolve) => setTimeout(resolve, this.#pauseMs));
+      if (this.#closed) return;
       const next = this.#queue.values().next();
       if (next.done) return;
       const cleanup = next.value;
       this.#queue.delete(keyOf(cleanup));
-      if (!first) await new Promise((resolve) => setTimeout(resolve, this.#pauseMs));
       const answer = await this.#call(cleanup);
       if (!answer?.leftOpen || this.#queue.has(keyOf(cleanup))) continue;
       const stalls = answer.taken > 0 ? 0 : cleanup.stalls + 1;

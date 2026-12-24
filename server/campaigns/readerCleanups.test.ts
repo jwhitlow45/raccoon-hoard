@@ -18,8 +18,8 @@ const more = (taken: number = CLEANUP_BATCH): Answer => ({ taken, left_open: tru
 /** A call that ended the cleanup. */
 const ended = (taken: number): Answer => ({ taken, left_open: false });
 
-/** A pool whose calls answer from each cleanup's script, in order, recording each call and how many ran at once. */
-function scripted(scripts: Record<string, Answer[]>, open: Array<{ campaign_id: string; account_id: string }> = []) {
+/** A pool whose calls answer from each cleanup's script, in order, recording each call and how many ran at once, and telling `onCall` of each. */
+function scripted(scripts: Record<string, Answer[]>, open: Array<{ campaign_id: string; account_id: string }> = [], onCall: (key: string) => void = () => undefined) {
   const calls: string[] = [];
   let running = 0;
   let most = 0;
@@ -28,6 +28,7 @@ function scripted(scripts: Record<string, Answer[]>, open: Array<{ campaign_id: 
       if (sql === "begin" || sql === "commit" || sql === "rollback") return { rows: [], rowCount: 0 };
       const key = `${String(values?.[0])} ${String(values?.[1])}`;
       calls.push(key);
+      onCall(key);
       running += 1;
       most = Math.max(most, running);
       await new Promise((resolve) => setImmediate(resolve));
@@ -111,6 +112,27 @@ describe("the queue of reader cleanups", () => {
     cleanups.after("c1", ["a"]);
     await cleanups.drained();
     assert.equal(calls.length, 8, "queued again, it is called again");
+  });
+
+  test("the pause comes before the next cleanup is taken, so a move to the front during it runs first and a close during it starts no call", async () => {
+    let cleanups!: ReaderCleanups;
+    const hurried = scripted({ "c1 a": [more(), ended(1)], "c2 b": [ended(1)], "c3 c": [ended(1)] }, [], (key) => {
+      if (key === "c1 a" && hurried.calls.length === 1) setTimeout(() => cleanups.hurry("c3", "c"), 5);
+    });
+    cleanups = new ReaderCleanups({ pool: hurried.pool, log: logs().log, pauseMs: 50 });
+    cleanups.after("c1", ["a"]);
+    cleanups.after("c2", ["b"]);
+    await cleanups.drained();
+    assert.deepEqual(hurried.calls, ["c1 a", "c3 c", "c2 b", "c1 a"]);
+
+    const closing = scripted({ "c1 a": [ended(1)], "c2 b": [ended(1)] }, [], (key) => {
+      if (key === "c1 a") setTimeout(() => void cleanups.close(), 5);
+    });
+    cleanups = new ReaderCleanups({ pool: closing.pool, log: logs().log, pauseMs: 50 });
+    cleanups.after("c1", ["a"]);
+    cleanups.after("c2", ["b"]);
+    await cleanups.drained();
+    assert.deepEqual(closing.calls, ["c1 a"], "closed during the pause, so the cleanup behind waits for the next start");
   });
 
   test("the sweep queues every open cleanup behind those queued already, and a closed queue starts no call", async () => {
