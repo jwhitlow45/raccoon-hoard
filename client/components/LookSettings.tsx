@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { WORDS } from "../lib/accountWords.ts";
 import { EASY_READ_STACK } from "../lib/easyReadFont.ts";
@@ -22,8 +22,12 @@ import { buttonRow, muted, StatusLine } from "./Form.tsx";
 export function LookSettings({ session }: { session: ScreenSession }) {
   const look = useLook();
   const saving = useLookSaving();
-  const [busy, setBusy] = useState(false);
+  const trying = saving === "saving";
   const status = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    // Claimed only here, where the button has gone: a try that fails keeps it, and one that ends after the page was left had none.
+    if (saving === "saved") outcomeReplacesControl();
+  }, [saving]);
   useOutcomeFocus(status, saving === "saved");
   const holding = useHeldInPlace(look);
   const pick = (next: Look, control: HTMLElement) => {
@@ -35,14 +39,12 @@ export function LookSettings({ session }: { session: ScreenSession }) {
       <SizeChoice look={look} pick={pick} />
       <FontSwitch look={look} pick={pick} />
       <div style={{ ...buttonRow, ...(saving === "idle" ? { display: "contents" } : {}) }}>
-        <StatusLine message={saving === "failed" ? WORDS.lookNotSaved : saving === "saved" ? WORDS.lookSaved : null} drawn tone={saving === "failed" ? "error" : "info"} statusRef={status} />
-        {saving === "failed" && (
+        <StatusLine message={saving === "idle" ? null : SAID[saving]} drawn tone={saving === "failed" ? "error" : "info"} statusRef={status} />
+        {(saving === "failed" || trying) && (
           <Button
-            aria-busy={busy || undefined}
+            aria-busy={trying || undefined}
             onClick={() => {
-              setBusy(true);
-              outcomeReplacesControl();
-              void saveLookAgain(session).finally(() => setBusy(false));
+              if (!trying) void saveLookAgain(session);
             }}
           >
             Try again
@@ -52,6 +54,9 @@ export function LookSettings({ session }: { session: ScreenSession }) {
     </>
   );
 }
+
+/** What the card says of a save. "Saving…" between two failures makes the second one news, to the eye and to a screen reader. */
+const SAID = { failed: WORDS.lookNotSaved, saving: WORDS.lookSaving, saved: WORDS.lookSaved } as const;
 
 /**
  * Keeps the control a person just used where it was on the screen while the

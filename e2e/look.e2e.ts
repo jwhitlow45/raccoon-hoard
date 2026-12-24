@@ -264,11 +264,39 @@ describe("the account's look", () => {
       await shots.take(page, "look-not-saved-390-115");
       assert.deepEqual(await layoutProblems(page, PHONE, ""), []);
       await context.setOffline(false);
-      await look(page).getByRole("button", { name: "Try again", exact: true }).tap();
+
+      const again = look(page).getByRole("button", { name: "Try again", exact: true });
+      const focused = (part: Locator) => part.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement);
+      let tries = 0;
+      let answer = (): void => undefined;
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await page.route("**/api/account/look", async (route) => {
+        tries++;
+        await held;
+        await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
+      });
+      await again.focus();
+      await again.press("Enter");
+      await look(page).getByText("Saving…", { exact: true }).waitFor();
+      assert.equal(await again.getAttribute("aria-busy"), "true");
+      await again.press("Enter");
+      answer();
+      await look(page).getByText("Not saved to your account.", { exact: true }).waitFor();
+      assert.equal(tries, 1, "a try takes no second tap");
+      assert.equal(await focused(again), true, "the button stays, and so does the focus");
+      await page.unroute("**/api/account/look");
+
+      await again.press("Enter");
       const saved = look(page).getByText("Saved to your account.", { exact: true });
       await saved.waitFor();
       assert.deepEqual(await storedLook(account), { scale: 115, easyFont: false });
-      assert.equal(await saved.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the words that took the button's place have the focus");
+      assert.equal(await focused(saved), true, "the words that took the button's place have the focus");
+      await page.getByRole("button", { name: /^Account: / }).tap();
+      await page.getByRole("link", { name: "Your campaigns", exact: true }).tap();
+      await page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
+      await page.goBack();
+      await look(page).waitFor();
+      assert.equal(await saved.count(), 0, "and they are gone with the page");
     } finally {
       await context.close();
     }

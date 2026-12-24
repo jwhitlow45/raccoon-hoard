@@ -18,8 +18,8 @@ import { onNewSignIn, signedOut } from "./session.ts";
  * look there, since that is the newer choice (D-261223-616).
  */
 
-/** `failed` until the choice is saved or gives way to another, and `saved` once **Try again** has saved it. */
-export type LookSaving = "idle" | "failed" | "saved";
+/** `failed` until the choice is saved or gives way to another, `saving` while **Try again** tries, and `saved` once it has saved the look it sent, until the page is left. */
+export type LookSaving = "idle" | "failed" | "saving" | "saved";
 
 /** A look somebody chose here, with the session of the Account page they chose it on. `again` says that **Try again** sends it. */
 type Choice = { readonly look: Look; readonly session: ScreenSession; readonly again: boolean };
@@ -28,6 +28,7 @@ let saving: LookSaving = "idle";
 /** The newest choice, until the account has it or it failed. The choice on its way is this one, or an older one. */
 let wanted: Choice | null = null;
 let sending = false;
+/** The cards that show what became of a save, one while the Account page is open. */
 const listeners = new Set<() => void>();
 
 function say(next: LookSaving): void {
@@ -59,11 +60,12 @@ async function send(): Promise<void> {
     if (err === null) {
       // A tab that read the account meanwhile draws and keeps the look from before, so it hears of this one again.
       keepLook();
-      say(sent.again ? "saved" : "idle");
+      // To nobody once the page was left, so it can't greet the next visit.
+      say(sent.again && listeners.size > 0 ? "saved" : "idle");
     }
     else if (err instanceof ApiError && err.code === "no_session") signedOut(sent.session.since);
-    // Another account signed in here, so the page this was chosen on has stopped and says why.
-    else if (!(err instanceof ApiError && err.code === "session_changed")) say("failed");
+    // After another account's sign-in here the page this was chosen on has stopped and says why.
+    else say(err instanceof ApiError && err.code === "session_changed" ? "idle" : "failed");
   }
   sending = false;
 }
@@ -75,8 +77,9 @@ export function chooseLook(next: Look, session: ScreenSession): Promise<void> {
   return send();
 }
 
-/** **Try again**: saves the look now on the screen. */
+/** **Try again**: saves the look now on the screen, and says what became of that. */
 export function saveLookAgain(session: ScreenSession): Promise<void> {
+  say("saving");
   wanted = { look: lookNow(), session, again: true };
   return send();
 }
@@ -96,9 +99,15 @@ export function lookSaving(): LookSaving {
   return saving;
 }
 
+/** Calls `onChange` each time the words change, while a card shows them. Answers what the card calls as it goes. */
+export function watchLookSaving(onChange: () => void): () => void {
+  listeners.add(onChange);
+  return () => {
+    listeners.delete(onChange);
+    if (listeners.size === 0 && saving === "saved") saving = "idle";
+  };
+}
+
 export function useLookSaving(): LookSaving {
-  return useSyncExternalStore((onChange) => {
-    listeners.add(onChange);
-    return () => void listeners.delete(onChange);
-  }, lookSaving);
+  return useSyncExternalStore(watchLookSaving, lookSaving);
 }

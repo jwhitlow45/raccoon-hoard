@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { DEFAULT_LOOK, type Account, type Look } from "#shared/accounts.ts";
 import { applyLook, LOOK_KEY, lookKept, lookNow, startLook } from "./look.ts";
-import { chooseLook, lookHeard, lookSaving, saveLookAgain } from "./lookSave.ts";
+import { chooseLook, lookHeard, lookSaving, saveLookAgain, watchLookSaving, type LookSaving } from "./lookSave.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
@@ -90,23 +90,54 @@ test("a choice made on a page that another account's sign-in has overtaken goes 
   assert.equal(lookSaving(), "idle", "the page that stopped says why, not the card");
 });
 
-test("a choice that is not saved stays on the device and says so, until Try again saves it", async () => {
+test("a choice that is not saved stays on the device and says so, until Try again saves it, and each try says that it tries", async () => {
   const { page, looks, answer } = await heldSaves();
+  const said: LookSaving[] = [];
+  const leave = watchLookSaving(() => said.push(lookSaving()));
   void chooseLook(LARGE, page);
   await settled();
   await answer(new TypeError("no network"));
-  assert.equal(lookSaving(), "failed");
   assert.deepEqual(lookNow(), LARGE);
   void saveLookAgain(page);
   await settled();
-  assert.equal(lookSaving(), "failed", "the words stay while it tries");
   await answer(json({ error: "internal" }, 500));
-  assert.equal(lookSaving(), "failed");
   void saveLookAgain(page);
   await settled();
   await answer(json({ look: LARGE }));
-  assert.equal(lookSaving(), "saved");
+  assert.deepEqual(said, ["failed", "saving", "failed", "saving", "saved"]);
   assert.deepEqual(looks(), [LARGE, LARGE, LARGE]);
+  leave();
+  assert.equal(lookSaving(), "idle", "the words go with the page");
+});
+
+test("only the look that Try again sent is said to be saved, and only to the page that is still open", async () => {
+  const { page, looks, answer } = await heldSaves();
+  const fail = async (look: Look) => {
+    void chooseLook(look, page);
+    await settled();
+    await answer(new TypeError("no network"));
+    void saveLookAgain(page);
+    await settled();
+  };
+  let leave = watchLookSaving(() => undefined);
+  await fail(LARGE);
+  void chooseLook(SMALL, page);
+  assert.equal(lookSaving(), "idle", "a new choice is no try");
+  await answer(json({ look: LARGE }));
+  assert.equal(lookSaving(), "idle", "the look before it is news to nobody");
+  await answer(json({ look: SMALL }));
+  assert.equal(lookSaving(), "idle", "and a choice that is saved at once says nothing");
+  assert.deepEqual(looks(), [LARGE, LARGE, SMALL]);
+
+  await fail(LARGE);
+  leave();
+  await answer(json({ look: LARGE }));
+  assert.equal(lookSaving(), "idle");
+  leave = watchLookSaving(() => undefined);
+  await fail(SMALL);
+  leave();
+  await answer(new TypeError("no network"));
+  assert.equal(lookSaving(), "failed", "one that failed again says so on the next visit");
 });
 
 test("a save that fails while a newer choice waits sends the newer one, and says nothing of the older", async () => {
