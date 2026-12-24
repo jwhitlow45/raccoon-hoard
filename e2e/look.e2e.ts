@@ -816,6 +816,8 @@ test("every button keeps its words inside it and itself inside its place, on a 3
   const size = SIZES[0]!;
   const problems: string[] = [];
   const screens = new Map(lookScreens(world).map((s) => [s.name, s]));
+  // A second device, without which there are no others to sign out.
+  await signInCookie(server, world.dm);
   const { context, page } = await openContext(size);
   try {
     for (const screen of screens.values()) {
