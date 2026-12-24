@@ -215,7 +215,10 @@ describe("Foot", () => {
     assert.deepEqual(fills, [
       ['[data-main-fills]:has(> [data-kind="main"])', "flex: 1 1 auto;"],
       ['[data-main-fills] > [data-kind="main"]', "flex: 1 1 auto !important;"],
+      // What takes something away then goes to a line of its own, or it would stand right beside the widened step.
+      ['[data-main-fills]:has(> [data-kind="main"]) ~ [data-far]', "flex: 1 0 100%;"],
     ]);
+    assert.match(foot({ column: true, far: "Delete" }).markup, /<span data-main-fills="".*<\/span><span data-far=""[^>]*justify-content:flex-end[^>]*>Delete/);
   });
 
   test("a way out alone has its letters on the edge the others would stand on", () => {

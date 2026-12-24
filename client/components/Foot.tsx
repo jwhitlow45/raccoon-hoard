@@ -18,8 +18,9 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * `leave` is the way out, words without a box, whose target reaches 12 px
  * past them. Alone it stands on the edge the others would. `children` are
  * the other steps, the main one first. `far` is a Remove, which stands at
- * the right end, never beside the main step, or once a Remove asks what
- * must stay in reach meanwhile. `oneLine` is for a main step whose words
+ * the right end, never beside the main step, so on a line of its own where
+ * that one fills the line, or once a Remove asks what must stay in reach
+ * meanwhile. `oneLine` is for a main step whose words
  * change as people choose, so that none of them sends it to a line of its
  * own. It is a `Button` that `cuts` them instead.
  */
@@ -48,7 +49,8 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
       {leave}
     </span>
   );
-  // What widens the main step, and nothing else, is in globals.css: a red button stays as wide as its words.
+  // What widens the main step, and nothing else, is in globals.css: a red button stays as wide as its words, and goes to a
+  // line of its own under a main step that is widened.
   const steps = !alone && (
     <span key="steps" {...(fills ? { "data-main-fills": "" } : {})} data-wraps="" style={{ display: "flex", flexWrap: "wrap", justifyContent: right ? "flex-end" : "flex-start", gap: gap.within, minWidth: 0, ...(oneLine ? { flex: "1 1 0" } : {}) }}>
       {children}
@@ -66,7 +68,7 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
         [out, steps]
       )}
       {shows(far) && (
-        <span data-wraps="" style={{ display: "flex", marginLeft: "auto", minWidth: 0 }}>
+        <span data-far="" data-wraps="" style={{ display: "flex", justifyContent: "flex-end", marginLeft: "auto", minWidth: 0 }}>
           {far}
         </span>
       )}

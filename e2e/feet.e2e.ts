@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
@@ -108,6 +109,36 @@ function doubleLetters(): void {
 }
 
 describe("where a form ends", () => {
+  // Phones wide enough for both buttons of a conflict on one line, on which the main step would reach to the red one.
+  for (const width of [412, 430]) {
+    test(`a red button stands under a main step that fills its line, at the right end, at ${width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Wren" });
+      const { at } = await pageToShare(dm);
+      const { context, page } = await open({ width, height: 900, phone: true }, at, dm);
+      try {
+        await button(page, "Add text").waitFor();
+        const cookie = `hoard=${dm.cookie}`;
+        const { sessionId } = (await (await fetch(`${server.origin}/api/account`, { headers: { cookie } })).json()) as { sessionId: string };
+        const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Written somewhere else." }] }] };
+        const res = await fetch(`${server.origin}${at.replace("/c/", "/api/campaigns/")}/body`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: server.origin, cookie, [PAGE_SESSION_HEADER]: sessionId },
+          body: JSON.stringify({ baseRev: 0, saveId: randomUUID(), doc, newLinks: {} }),
+        });
+        assert.equal(res.ok, true);
+        await button(page, "Add text").tap();
+        await page.keyboard.type("Written here.");
+        const newer = button(page, "Use the newer page");
+        await newer.waitFor({ timeout: 20_000 });
+        const [keep, red] = [await ends(button(page, "Keep my version")), await ends(newer)];
+        assert.ok(near(keep.right, red.right) && red.left > keep.left + 40, `both end at the right, the red one as wide as its words: ${JSON.stringify([keep, red])}`);
+        assert.ok(red.top >= keep.top + 44 + 4, `on a line of its own: ${JSON.stringify([keep, red])}`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a long red step breaks its words inside its place at 320 px and letters twice as large", async () => {
     const dm = await signedUpAccount(server, { displayName: "Wren" });
     const { id } = await newCampaign(server, dm, "Lanterns of Vel");

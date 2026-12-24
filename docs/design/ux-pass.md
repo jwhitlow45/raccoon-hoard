@@ -337,7 +337,8 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   It always asks first, and the button that then does it never lies where
   that one was tapped. In a row or a menu what takes something away is the
   last thing at the right too, never beside a Main, so nobody looks for it in
-  two places. **Delete page** and **Remove cover** stand there as well, and
+  two places. Under a Main that fills its line it has a line of its own.
+  **Delete page** and **Remove cover** stand there as well, and
   act at once, since the words that answer bring **Undo**.
 - **An Add stands where what it adds will appear,** on the same left edge:
   its words 8 px under other words, and 16 px under something with a target
