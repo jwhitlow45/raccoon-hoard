@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from "playwright-core";
@@ -30,9 +31,12 @@ import { setLook } from "./lookScreens.ts";
  * chosen, an invite still on its way, a dialog opened while it runs, while
  * Hoard can't be reached, with its question closed while the index is
  * asked again, with its banner leaving the screen, and with a reload that
- * never finishes. Then the question after tries that never opened: no
- * preview's header, even while the tab previews, and the banner naming
- * whose cap refuses the tab's sockets.
+ * never finishes. Then a copy another tab took before the closing
+ * editor's last write: **Reload** asks for the tab's deletions and the text
+ * with them, and the words over text whose page turned read only under it
+ * don't say the device keeps it. Then the question after tries that never
+ * opened: no preview's header, even while the tab previews, and the banner
+ * naming whose cap refuses the tab's sockets.
  */
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
@@ -384,6 +388,38 @@ async function deviceHolds(page: Page, words: string): Promise<boolean> {
     }
     return false;
   }, words);
+}
+
+/**
+ * Another tab of the device takes the page and its copy, as its **Edit
+ * here** does: the record names that tab as its holder from now on, so
+ * this tab's next write of the copy finds it taken and writes nothing.
+ */
+async function copyTakenElsewhere(page: Page, pageId: string): Promise<void> {
+  await page.evaluate((pageId) => {
+    const storage = (globalThis as unknown as { localStorage: { length: number; key(i: number): string | null; getItem(key: string): string | null; setItem(key: string, value: string): void } }).localStorage;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key?.startsWith("hoard.draft.") || !key.endsWith(`.${pageId}`)) continue;
+      storage.setItem(key, JSON.stringify({ ...JSON.parse(storage.getItem(key) ?? "{}"), holder: "another-tab" }));
+      return;
+    }
+    throw new Error("no copy of the page on the device");
+  }, pageId);
+}
+
+/** Stores the page's body with one secret in it, as the DM's save does, and answers the secret's ID. */
+async function secretStored(account: TestAccount, campaignId: string, pageId: string): Promise<string> {
+  const id = randomUUID();
+  const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask at dawn." }] }, { type: "secret", attrs: { id }, content: [{ type: "paragraph", content: [{ type: "text", text: "The vault opens at dusk." }] }] }] };
+  const { rows } = await db.query<{ body_rev: number }>("select body_rev from pages where id = $1", [pageId]);
+  const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/pages/${pageId}/body`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(account) },
+    body: JSON.stringify({ baseRev: rows[0]!.body_rev, saveId: randomUUID(), doc, newLinks: {} }),
+  });
+  if (res.status !== 200) throw new Error(`the body save answered ${res.status}`);
+  return id;
 }
 
 describe("Reload after a new version's 4005", () => {
@@ -903,6 +939,79 @@ describe("Reload's question and the reload itself", () => {
       await page.unroute(`${server.origin}${path}`);
       await banner(page).getByRole("button", { name: "Reload" }).click();
       await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("a copy another tab took before the closing editor's last write", () => {
+  before(() => clearLoopbackLimits());
+
+  test("a press asks for the tab's deletions and the text with them, though the copy held them before another tab took it", async () => {
+    const { context, page, stand, campaign, made, dm } = await updatingPage();
+    try {
+      const secret = await secretStored(dm, campaign, made);
+      await page.clock.install();
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      const saves = await savesHeld(page);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+      const frame = page.getByRole("group", { name: "Secret: Only you" });
+      await frame.getByRole("button", { name: "Secret's menu", exact: true }).click();
+      await frame.getByRole("button", { name: "Delete secret", exact: true }).click();
+      await frame.getByRole("group", { name: "Delete secret" }).getByRole("button", { name: "Delete secret", exact: true }).click();
+      await waitFor("the deletion's save held", () => saves.held() >= 1);
+      await waitFor("the deletion in the copy", () => deviceHolds(page, secret));
+      await copyTakenElsewhere(page, made);
+      await goWithin(page, `/c/${campaign}`);
+      await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
+      // The closing waits out its 10 seconds for the save's answer, then writes the copy a last time, which finds it
+      // taken. Another device's save then answers the save, so the save itself no longer counts.
+      await page.clock.runFor(11_000);
+      await saves.answer(409, { error: "page_changed", bodyRev: 99, secrets: [secret] });
+      await page.clock.runFor(1_000);
+      await page.clock.resume();
+      await sleep(ANSWER_REACHES_MS);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      assert.equal(stand.hellos(), 1, "no reload");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the words over text a page turned read only under don't say the device keeps it", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      await page.clock.install();
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      const saves = await savesHeld(page);
+      await editing(page);
+      await page.clock.pauseAt(Date.now() + 60_000);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Typed before the archive.");
+      await page.clock.runFor(400);
+      await waitFor("the copy", () => deviceHolds(page, "Typed before the archive."));
+      assert.equal(saves.held(), 0, "no save went yet");
+      await copyTakenElsewhere(page, made);
+      await db.query("update campaigns set archived_at = now() where id = $1", [campaign]);
+      // The tab shown again reads the campaign again, and the page turns read only under the typing.
+      await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+      await waitFor("the page read only", async () => (await page.getByRole("textbox", { name: "Page text" }).getAttribute("contenteditable")) === "false", 15_000);
+      await page.clock.runFor(11_000);
+      await saves.answer(409, { error: "campaign_archived" });
+      await page.clock.runFor(1_000);
+      await page.clock.resume();
+      await sleep(ANSWER_REACHES_MS);
+      await page.getByText("This campaign was archived while you were writing, so your last changes aren't saved.", { exact: true }).waitFor();
+      assert.equal(await page.getByText("They stay on this device", { exact: false }).count(), 0);
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Typed before the archive.").waitFor();
     } finally {
       await context.close();
     }
