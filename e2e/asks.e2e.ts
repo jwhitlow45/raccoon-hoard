@@ -107,18 +107,16 @@ function kept(page: Page): Promise<string[]> {
 }
 
 /** A copy of a page's unsaved edits, as another tab of the account would have left it, which this one then hears of. */
-async function seedCopy(page: Page, campaign: string, pageId: string): Promise<void> {
-  await page.waitForFunction(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch") !== null);
+async function seedCopy(page: Page, account: TestAccount, campaign: string, pageId: string): Promise<void> {
   const edits = { campaign, title: "Seeded", at: Date.now(), ackRev: 0, pending: null, body: null, newLinks: {}, props: null, kept: [{ key: "status", label: "Status", value: "dead" }], lines: [], stuck: null };
   await page.evaluate(
-    ([pageId, edits]) => {
+    ([key, edits]) => {
       const w = globalThis as unknown as { localStorage: Storage; dispatchEvent(event: unknown): boolean; StorageEvent: new (type: string, init: { key: string; newValue: string }) => unknown };
-      const { account } = JSON.parse(w.localStorage.getItem("hoard.epoch")!) as { account: string };
-      const [key, newValue] = [`hoard.draft.${account}.${pageId}`, JSON.stringify({ v: 1, holder: "seeded", edits })];
+      const newValue = JSON.stringify({ v: 1, holder: "seeded", edits });
       w.localStorage.setItem(key, newValue);
       w.dispatchEvent(new w.StorageEvent("storage", { key, newValue }));
     },
-    [pageId, edits] as const,
+    [`hoard.draft.${await accountId(account)}.${pageId}`, edits] as const,
   );
 }
 
@@ -291,8 +289,9 @@ describe("a double tap on what asks", () => {
   for (const size of [PHONE, LAPTOP]) {
     test(`does nothing on Settings, Account, Members and Trash, at ${size.width} px`, async () => {
       const w = await world();
-      await newInvite(server, w.dm, w.id);
+      // Before the invite, since a removal ends the invites its member could come back by.
       await api(w.dm, "DELETE", `${w.id}/members/${await accountId(w.corin)}`);
+      await newInvite(server, w.dm, w.id);
       const { context, page } = await open(size, w.dm, `/c/${w.id}/settings`);
       try {
         await page.getByRole("button", { name: "Delete campaign", exact: true }).waitFor();
@@ -334,7 +333,9 @@ describe("a double tap on what asks", () => {
       const w = await world();
       const { context, page } = await open(size, w.dm, `/c/${w.id}`);
       try {
-        await seedCopy(page, w.id, w.notes);
+        // The page takes the sign-in it finds first, and drops the copies of any other.
+        await page.waitForFunction(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch") !== null);
+        await seedCopy(page, w.dm, w.id, w.notes);
         await page.getByRole("button", { name: "Account: Wren" }).click();
         const signOut = page.getByRole("button", { name: "Sign out", exact: true });
         await waitFor("Sign out to ask", async () => (await signOut.getAttribute("aria-expanded")) !== null || null);
@@ -441,7 +442,7 @@ describe("a double tap on what asks", () => {
         release();
         const banner = page.getByRole("region", { name: "Still signed in" });
         await banner.waitFor();
-        await seedCopy(page, w.id, w.notes);
+        await seedCopy(page, w.dm, w.id, w.notes);
         const signOut = banner.getByRole("button", { name: "Sign out", exact: true });
         await waitFor("the banner to ask", async () => (await signOut.getAttribute("aria-expanded")) !== null || null);
         await nothingDone(page, size, "a sign-out that failed", ["Sign out"], [signOut]);
@@ -528,6 +529,7 @@ describe("an answer given while another is on its way", () => {
       const remove = panel.getByRole("button", { name: "Remove Status, only you", exact: true });
       await remove.waitFor();
       const writes = await holds(page, "POST", /\/properties$/);
+      await panel.getByRole("button", { name: "Add Status", exact: true }).click();
       await panel.getByLabel("Status", { exact: true }).selectOption("alive");
       await waitFor("the first write sent", () => writes.held.length === 1 || null);
       assert.equal(await remove.getAttribute("aria-busy"), null, "another field's write is no wait of its own");
