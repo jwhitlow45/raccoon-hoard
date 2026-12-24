@@ -1247,6 +1247,67 @@ describe("unsaved edits kept on the device", () => {
     });
   }
 
+  for (const how of ["before the editor's code is here", "while the editor waits for the page's lock"] as const) {
+    test(`a page reloaded in the middle of writing shows the words the device kept, and writing on is no change from somewhere else, when the sender stores them ${how} (PLAY-1)`, async () => {
+      const player = await signedUpAccount(server, { displayName: "Corin" });
+      const campaign = await newCampaign(server, player, "Lanterns of Vel");
+      const made = await newPage(player, campaign.id, "lore", "Corin's notes");
+      const context = await newContext(LAPTOP, player);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await adopted(page);
+        // No save lands before the reload, as when it comes within the second after the last letter.
+        await page.route("**/body", () => undefined);
+        await editorOf(page).click();
+        await page.keyboard.type("The bell rang twice");
+        await waitFor("the copy", () => copyHolds(page, "The bell rang twice"));
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        const waiting: (() => void)[] = [];
+        let stored = false;
+        await page.route("**/body", async (route) => {
+          const answer = await route.fetch();
+          // The sender holds the page's lock until it hears the answer.
+          if (how.startsWith("while")) await waitFor("the editor's code", () => editorCode || null);
+          await route.fulfill({ response: answer });
+          stored = true;
+          for (const go of waiting.splice(0)) go();
+        });
+        let editorCode = false;
+        await page.route("**/assets/PageEditor-*.js", async (route) => {
+          if (how.startsWith("before") && !stored) await new Promise<void>((resolve) => waiting.push(resolve));
+          // Past the sender's last step, which lets the page's lock go.
+          if (how.startsWith("before")) await waitFor("nothing kept", async () => (await kept(page)).copies.length === 0 || null);
+          await route.continue();
+          editorCode = true;
+        });
+        /** What the page said with "Saved" beside it, at each step it drew. */
+        await page.addInitScript(`
+          globalThis.savedOver = [];
+          new MutationObserver(() => {
+            const editor = document.querySelector(".hoard-editor [contenteditable=true], .hoard-editor[contenteditable=true]");
+            const saved = [...document.querySelectorAll("[role=status], output, span, p")].some((el) => el.textContent.trim() === "Saved");
+            if (editor !== null && saved) savedOver.push(editor.textContent);
+          }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+        `);
+        await page.reload();
+        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+        assert.equal((await editorOf(page).innerText()).trim(), "The bell rang twice");
+        const over = await page.evaluate(() => (globalThis as unknown as { savedOver: string[] }).savedOver);
+        assert.deepEqual([...new Set(over)].filter((text) => text.trim() !== "The bell rang twice"), [], "Saved shows over the stored words alone");
+        await editorOf(page).click();
+        await page.keyboard.press("ControlOrMeta+End");
+        await page.keyboard.type(", then stopped.");
+        await waitFor("all of it stored", async () => (await storedText(made.id)).text.includes("The bell rang twice, then stopped.") || null);
+        assert.equal(await page.getByText("This page changed somewhere else", { exact: false }).count(), 0);
+        await waitFor("nothing kept on the device", async () => (await kept(page)).copies.length === 0 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("text typed into a field that never blurs is in the copy within 300 ms, and goes at the next opening (M3D-ASTRA-06)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
