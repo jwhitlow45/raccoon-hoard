@@ -189,12 +189,12 @@ export function MenuPick({ sign, id, label, options, disabled = false, ...select
 }
 
 /** Words in a menu, as why a line can't act, under it and at its words' edge. */
-export function MenuWords({ id, tone = "quiet", children }: { id?: string; tone?: "quiet" | "refused" | "asks"; children: ReactNode }) {
+export function MenuWords({ id, tone = "quiet", children }: { id?: string; tone?: "quiet" | "refused"; children: ReactNode }) {
   return (
     <p
       id={id}
-      role={tone === "asks" ? undefined : "status"}
-      style={{ margin: 0, padding: `0 ${menuLines.actLine.box.paddingInline + 1}px ${gap.within}px ${MENU_WORDS_EDGE}px`, lineHeight: leading.body, color: tone === "refused" ? color.dangerText : tone === "asks" ? color.text : color.textMuted, overflowWrap: "anywhere" }}
+      role="status"
+      style={{ margin: 0, padding: `0 ${menuLines.actLine.box.paddingInline + 1}px ${gap.within}px ${MENU_WORDS_EDGE}px`, lineHeight: leading.body, color: tone === "refused" ? color.dangerText : color.textMuted, overflowWrap: "anywhere" }}
     >
       {children}
     </p>

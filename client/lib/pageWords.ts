@@ -39,8 +39,7 @@ export const PAGE_WORDS = {
   /** A title or cover write made while the screen showed an alias that no longer stands, or none where one now does (B3-FABLE-17). */
   titleChanged: "This page's title changed on another device.",
   aliasChanged: "This page's alias changed on another device. Check it, then make your change again.",
-  /** In the room of **Change type**'s step while the page's own type is chosen, and for a type that keeps every field. */
-  typeUnchanged: "Nothing changed yet.",
+  /** In **Change type**'s step, for a type that keeps every field. */
   typeKeepsAll: "Every field stays.",
   /**
    * **Change type** refused for the free-disk floor, which it meets only when a value it drops was revealed and its
