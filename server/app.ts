@@ -288,7 +288,7 @@ export async function buildApp({
   });
 
   // The live socket's plugin before every hook, so an upgrade any hook refuses still has its connection closed.
-  const liveRoute = await registerLive(app, { config, pool, sessions, connections, ...(liveOptions ? { options: liveOptions } : {}) });
+  const { route: liveRoute, holds } = await registerLive(app, { config, pool, sessions, connections, ...(liveOptions ? { options: liveOptions } : {}) });
 
   // An answer sent before the request's body was wholly read closes the
   // connection, whichever hook or route sent it, as the CSRF check's, the
@@ -337,7 +337,7 @@ export async function buildApp({
   // the start and hourly, when the server passes its times. Unref'd so the
   // timers never keep a test process alive.
   const limits = new SlowLimits(pool);
-  const imageCleanup = new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: app.log, measureDisk });
+  const imageCleanup = new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: app.log, measureDisk, hold: (campaign, fn) => holds.system(campaign, fn) });
   cleanups.set(app, imageCleanup);
   app.addHook("onClose", () => imageCleanup.close());
   const readerCleanups = new ReaderCleanups({ pool, log: app.log });
@@ -405,7 +405,7 @@ export async function buildApp({
   }
 
   const sso = config.sso === null ? null : new OidcClient(config.sso, providerWay(config.sso, egress));
-  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, sso, imageCleanup, readerCleanups };
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, sso, imageCleanup, readerCleanups, holds };
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
   await registerSsoRoutes(app, auth);

@@ -1862,7 +1862,19 @@ first-release requirement.
   taken from the server, so nobody can appear as someone else.
 - When an audience widens, the server starts sending the document to its
   new readers. When it narrows, or a member is removed, the server ends
-  their subscriptions at once and their devices drop their copies.
+  their subscriptions at once and their devices drop their copies. Every
+  write that changes who reads or writes a campaign's pages declares its
+  hold, refused inside a transaction and taken only after its session and
+  a short read of its caller's role, and its recheck reaches every socket
+  it covers before anything else of the campaign runs. A lost COMMIT
+  answer is settled first, and one whose outcome stays unknown closes
+  those sockets
+  ([holds.ts](../server/live/holds.ts),
+  [catalog](../server/http/holds.ts),
+  [tests](../server/live/holds.itest.ts),
+  [route catalog](../server/http/routes.itest.ts)). Ending subscriptions
+  must arrive with the messages that open pages, and the devices dropping
+  their copies with the editor's live pages.
 
 ### WebSocket
 
@@ -1892,9 +1904,15 @@ first-release requirement.
   role change takes effect on the open socket at once, no older read
   replacing a newer one's role. A recheck whose read fails ends the
   sockets it was reading
-  ([tests](../server/live/sessions.itest.ts)). The check of every
-  socket's membership every 60 seconds, and at once on an audience
-  change, must arrive with the messages that open pages.
+  ([tests](../server/live/sessions.itest.ts)). Every 60 seconds each
+  campaign checks every socket's session and role, so a session that ran
+  out and a change another process made, as the admin command's, reach
+  open sockets within a minute
+  ([rechecks.ts](../server/live/rechecks.ts),
+  [tests](../server/live/sessions.itest.ts),
+  [tests](../server/live/holds.itest.ts)). The check of each socket's
+  open pages, and at once on an audience change, must arrive with the
+  messages that open pages.
 - At most 8 sockets per session, 32 per account, 16 per address and 400
   on the server, with bounds on message size, bytes received, message rate
   and the send buffer: each socket, session and address has a share of

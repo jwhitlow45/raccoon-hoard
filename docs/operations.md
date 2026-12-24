@@ -975,8 +975,17 @@ server holds at most:
   the socket holding the most inside a share that fills with `1013`, and 8
   MiB of answers waiting on slow HTTP readers, closing the connection
   holding the most.
-- 22 connections to the database, and outbound 8 to the egress proxy's
-  strict port, 4 to its public port and 2 for email.
+- 22 connections to the database: the server's 10, the admin command's
+  10, the one that holds the startup lock, and one the server opens the
+  first time a write's commit goes unanswered, to read how it ended,
+  which takes the place of the start's own connection once the server
+  serves.
+- 1,024 writes that change who reads what waiting their turn across the
+  server, 16 MiB of them, and for one account 200 tasks and 2 MiB waiting
+  in one campaign. Past them such a write answers `429 busy` with a
+  retry. A write that takes access away always has room kept for it.
+- Outbound, 8 connections to the egress proxy's strict port, 4 to its
+  public port and 2 for email.
 
 The 64 HTTP connections, the 8 MiB of answers and the 64 MiB of queued
 messages write a warn line when they act, `server overload`, with `cap`
@@ -985,6 +994,15 @@ naming the limit: `http` (at most one line in 10 seconds), `answers` or
 line, `socket refused`, its `cap` naming it, and a share that fills
 writes no line of its own: the closed socket's `socket closed` line says
 `closedWith` `1013`.
+A write whose commit went unanswered keeps its campaign's other work
+waiting until the server has read how it ended, at most 10 seconds before
+it ends that write's connection to the database, and writes a
+`commit settled` info line with its `outcome`. When the outcome still
+can't be read after 20 seconds, the line says `unknown`, and every socket
+of the campaign closes, with a warn line, `sockets closed for a commit
+whose outcome is unknown`. The tabs connect again and read what the
+database holds. Several such lines mean the database is unreachable or
+overloaded.
 Image uploads also answer `503 busy` with a retry while the container's
 memory the kernel cannot reclaim passes 574 MiB, so a decode never runs
 the container out of memory.

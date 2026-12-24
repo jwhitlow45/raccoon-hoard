@@ -11,7 +11,9 @@ import { testConfig } from "../testing.ts";
  * pool of 10, and the boot's owner client, which holds the boot lock until
  * the startup lock's own connection holds the serving lock, and its short
  * login client, after which the startup lock holds one of its own
- * (server/live/startupLock.itest.ts),
+ * (server/live/startupLock.itest.ts), and the settle's one connection,
+ * opened after the boot's client closed, the first time a hold's COMMIT
+ * goes unanswered (server/live/settle.ts),
  * and SMTP's tunnels, one a send, which the mail queue's one worker sends
  * one at a time (server/mail/queue.itest.ts), so 2 are never passed.
  */

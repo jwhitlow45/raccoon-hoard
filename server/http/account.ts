@@ -12,7 +12,7 @@ import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { afterRotation, endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
-import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "../campaigns/membership.ts";
+import { afterKeepsADm, deletionCampaigns, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../mail/budgets.ts";
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
@@ -220,13 +220,20 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       if (made !== null && made.accountId !== session.accountId) await withTx(pool, (tx) => endSessions(tx, made.accountId, { one: made.id }, "sign_out", req.log));
       let campaigns: string[];
       try {
-        campaigns = await retryIfMemberSetGrew(() =>
-          withScope(pool, account, async (tx) => {
-            const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, by));
-            await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
-            return locked;
-          }),
-        );
+        // Its campaigns' executors first, in ascending ID, then the transaction, which finds any campaign joined
+        // since and tries again with it (docs/design/m5-coediting.md, section 5.2): a departure from each, then its
+        // sockets close `4001`.
+        campaigns = await retryIfMemberSetGrew(async () => {
+          const held = await withScope(pool, account, (tx) => deletionCampaigns(tx, session.accountId));
+          const write = () =>
+            withScope(pool, account, async (tx) => {
+              const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, by));
+              if (locked.some((id) => !held.includes(id))) throw new MemberSetGrew();
+              await deleteAccount(tx, session.accountId, { by: "self", log: req.log });
+              return locked;
+            });
+          return held.length === 0 ? write() : deps.holds.run(req, session.accountId, { campaigns: held, narrows: "own", record: null }, write);
+        });
       } catch (err) {
         if (err instanceof OnlyDm) throw onlyDmRefusal(err.campaigns);
         // A race the locks missed, which the trigger refused. Its error names no campaign, so they are read again.

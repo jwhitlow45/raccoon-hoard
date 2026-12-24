@@ -70,7 +70,7 @@ export async function listMembers(q: Queryable, campaignId: string, accountId: s
  * image, so `hoard_named_campaigns()` reads those (M3F-SEC-01, OPUS-34,
  * docs/design/m4b-images.md, section 6, rule 6).
  */
-async function deletionCampaigns(q: Queryable, accountId: string): Promise<string[]> {
+export async function deletionCampaigns(q: Queryable, accountId: string): Promise<string[]> {
   const { rows } = await q.query<{ id: string }>(
     `select campaign_id as id from campaign_members where account_id = $1
       union select campaign_id from page_owner_departures where account_id = $1

@@ -6,7 +6,7 @@ import type pg from "pg";
 import type { ImageSize } from "#shared/images.ts";
 import { withTx } from "../auth/tx.ts";
 import { FREE_DISK_FLOOR, hasFreeDisk, type MeasureDisk } from "../disk.ts";
-import { purgePages } from "../pages/purge.ts";
+import { purgePages, type PurgeHold } from "../pages/purge.ts";
 import {
   campaignFolder,
   imageFolder,
@@ -112,6 +112,8 @@ export type ImageCleanupOptions = {
   measureDisk?: MeasureDisk;
   /** The clock the trash, its days and the orphans' age read. Tests move it. */
   now?: () => number;
+  /** The system's hold of a campaign on its executor, which each of the purge's transactions runs under (docs/design/m5-coediting.md, section 5.9). */
+  hold?: PurgeHold;
 };
 
 /** The image cleanup's parts, shared by the hourly cleanup, the deletions' routes, the orphan sweep and the admin command. */
@@ -121,6 +123,7 @@ export class ImageCleanup {
   readonly #log: CleanupLog;
   readonly #measure: MeasureDisk | undefined;
   readonly #now: () => number;
+  readonly #hold: PurgeHold | undefined;
   readonly #pending = new Set<Promise<void>>();
   #hourly: Promise<void> | null = null;
   #orphans: Promise<number> | null = null;
@@ -132,6 +135,7 @@ export class ImageCleanup {
     this.#log = opts.log;
     this.#measure = opts.measureDisk;
     this.#now = opts.now ?? Date.now;
+    this.#hold = opts.hold;
   }
 
   /**
@@ -159,6 +163,7 @@ export class ImageCleanup {
           await this.#moveLogged(campaignId);
         },
         stopping: () => this.#closing,
+        ...(this.#hold ? { hold: this.#hold } : {}),
       });
     } catch (err) {
       // The purge's list of campaigns failed, as the whole hourly cleanup's line names it, and the trash still runs.

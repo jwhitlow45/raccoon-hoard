@@ -17,7 +17,11 @@ import type { Config } from "../config.ts";
 import { RateGate, type Clock } from "./budgets.ts";
 import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
+import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
+import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
+import { Rechecks } from "./rechecks.ts";
 import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
+import { Settler, type SettleOptions } from "./settle.ts";
 
 /**
  * The live socket, `GET /api/campaigns/:id/live` (docs/design/m5-coediting.md,
@@ -73,6 +77,12 @@ export type LiveOptions = {
   closeGraceMs?: number;
   /** The clock every socket's rates read. Tests move it by hand. */
   now?: Clock;
+  /** Each account's waiting bounds on an executor, and the server's waiting input. */
+  waiting?: Partial<ExecutorLimits> & { server?: number; floor?: number };
+  holds?: Partial<HoldLimits>;
+  settle?: SettleOptions;
+  /** How often each campaign's executor checks its sockets. */
+  checkMs?: number;
 };
 
 export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; options?: LiveOptions };
@@ -139,6 +149,10 @@ export type Live = {
   readonly buffers: SendBuffers;
   readonly sockets: ReadonlySet<LiveSocket>;
   readonly connections: HttpConnections;
+  readonly executors: Executors;
+  readonly rechecks: Rechecks;
+  readonly holds: Holds;
+  readonly settler: Settler;
 };
 
 const lives = new WeakMap<FastifyInstance, Live>();
@@ -205,7 +219,7 @@ function setRole(seat: Seat, turn: number, role: Role): void {
  * adds the socket's route, which goes after the request limiter and the
  * preview's hook, so both cover it.
  */
-export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promise<() => void> {
+export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promise<{ route: () => void; holds: Holds }> {
   const { config, pool, sessions, connections } = deps;
   const opts = deps.options ?? {};
   const now = opts.now ?? Date.now;
@@ -218,13 +232,27 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const sockets = new Set<LiveSocket>();
   const bySocket = new WeakMap<WebSocket, LiveSocket>();
   const admitted = new WeakMap<FastifyRequest, Admitted>();
-  const live: Live = { registry, buffers, sockets, connections };
+  const executors = new Executors({ input: new WaitingInput(opts.waiting ?? {}), limits: opts.waiting ?? {} });
+  // The pool's own settings, so the settler reaches the same database as the same role, outside the pool.
+  const settler = new Settler(pool.options, app.log, opts.settle);
+  const checks = new Rechecks({
+    executors,
+    log: app.log,
+    readMember: async (session, account, campaign) => {
+      const turn = ++readTurns;
+      return { turn, ...(await readActor(pool, session, account, campaign)) };
+    },
+    setRole,
+    ...(opts.checkMs === undefined ? {} : { checkMs: opts.checkMs }),
+  });
+  const holds = new Holds({ executors, settler, log: app.log, recheck: (campaign, page, outcome) => checks.recheck(campaign, page, outcome), capacity: new HoldCapacity(opts.holds ?? {}) });
+  const live: Live = { registry, buffers, sockets, connections, executors, rechecks: checks, holds, settler };
   lives.set(app, live);
 
   // A session's end closes its sockets right after its commit (D-261222-14),
   // and a change of membership reads each named member's role again. The
   // admin command runs in a process of its own, which no listener here
-  // hears: the 60-second check of the next commit closes those.
+  // hears: each campaign's 60-second check (server/live/rechecks.ts) closes those.
   const stopSessions = onSessionsEnded((ids) => void registry.endSessions(ids));
   const rechecks = new Map<string, Promise<void>>();
   const stopMembership = onMembershipChanged((campaign, accounts) => {
@@ -243,6 +271,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   app.addHook("onClose", async () => {
     stopSessions();
     stopMembership();
+    checks.stop();
+    await settler.close();
   });
 
   // A recheck that fails ends the seats it was reading, since a removed
@@ -422,6 +452,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const open = (ws: WebSocket, req: FastifyRequest, { seat, name }: Admitted): void => {
     const s = new LiveSocket(ws, seat, name, now());
     sockets.add(s);
+    checks.attach(s);
     bySocket.set(ws, s);
     const log = req.log;
     const pongs = new LatestAnswer<Buffer>((data, written) => pong(s, data, written));
@@ -537,6 +568,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // reads as the other (D-261223-109).
     ws.on("close", (code: number) => {
       sockets.delete(s);
+      checks.detach(s);
       s.clearTimers();
       buffers.settle(s);
       registry.release(seat);
@@ -570,7 +602,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     if (seat.ended) close(CLOSE.ended, "ended");
   };
 
-  return () => void route();
+  return { route: () => void route(), holds };
 }
 
 /**

@@ -9,6 +9,7 @@ import { requireConfirmed } from "../campaigns/confirmed.ts";
 import { deleteNamedCampaign } from "../campaigns/deletion.ts";
 import { lockAsMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
+import { roleFirst } from "../live/holds.ts";
 import { projectCounts, projectOnlyMePages } from "../pages/project.ts";
 import type { AuthDeps } from "./deps.ts";
 import { previewOf, viewerRole, withViewer } from "./preview.ts";
@@ -129,16 +130,22 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
       ["reopen", false, "campaign reopened"],
     ] as const) {
       // Archiving an archived campaign, or reopening an open one, answers the campaign as it is and logs nothing.
+      // The campaign's hold reads every socket's role again, and turns every writer read-only, or back to edit
+      // (docs/design/m5-coediting.md, section 5.9). A reopen widens access, so its hold may expire.
       r.post(`/api/campaigns/:id/${path}`, async (req): Promise<{ campaign: Campaign }> => {
         const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
         const actor = actorOf(session, req);
-        const campaign = await withScope(pool, actor, async (tx) => {
-          await lockAsMember(tx, actor, DM_ONLY);
-          const changed = await setArchived(tx, actor.campaign, archived);
-          const current = await readBack(tx, actor.campaign);
-          if (changed) afterCommit(tx, () => req.log.info({ campaignId: current.id, accountId: actor.account }, msg));
-          return current;
-        });
+        await roleFirst(pool, actor, DM_ONLY);
+        const hold = { campaigns: [actor.campaign], narrows: archived ? ("others" as const) : null, record: null };
+        const campaign = await deps.holds.run(req, actor.account, hold, () =>
+          withScope(pool, actor, async (tx) => {
+            await lockAsMember(tx, actor, DM_ONLY);
+            const changed = await setArchived(tx, actor.campaign, archived);
+            const current = await readBack(tx, actor.campaign);
+            if (changed) afterCommit(tx, () => req.log.info({ campaignId: current.id, accountId: actor.account }, msg));
+            return current;
+          }),
+        );
         return { campaign };
       });
     }
@@ -151,17 +158,21 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
       const { name } = parseBody(DeleteCampaignBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session, req);
-      await withScope(pool, actor, async (tx) => {
-        await lockAsMember(tx, actor, DM_ONLY);
-        const outcome = await deleteNamedCampaign(
-          tx,
-          actor.campaign,
-          (stored) => typedNameMatches(name, stored),
-          (campaignId) => req.log.info({ campaignId, accountId: actor.account }, "campaign deleted"),
-        );
-        if (outcome === "name_mismatch") throw new HttpError(400, "name_mismatch");
-        if (outcome === "gone") throw new Error("a DM's campaign was not readable under its lock");
-      });
+      // The campaign's hold closes every socket in it `4001` once the campaign is gone (section 5.9).
+      await roleFirst(pool, actor, DM_ONLY);
+      await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "others", record: { name } }, () =>
+        withScope(pool, actor, async (tx) => {
+          await lockAsMember(tx, actor, DM_ONLY);
+          const outcome = await deleteNamedCampaign(
+            tx,
+            actor.campaign,
+            (stored) => typedNameMatches(name, stored),
+            (campaignId) => req.log.info({ campaignId, accountId: actor.account }, "campaign deleted"),
+          );
+          if (outcome === "name_mismatch") throw new HttpError(400, "name_mismatch");
+          if (outcome === "gone") throw new Error("a DM's campaign was not readable under its lock");
+        }),
+      );
       // Its image folder, which the deletion queued, goes to the image trash (docs/design/m4b-images.md, section 5.10).
       deps.imageCleanup.moveAfter([actor.campaign]);
       return reply.code(204).send();

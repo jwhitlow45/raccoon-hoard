@@ -6,6 +6,7 @@ import type { SessionStore } from "../auth/sessions.ts";
 import type { ReaderCleanups } from "../campaigns/readerCleanups.ts";
 import type { Config } from "../config.ts";
 import type { ImageCleanup } from "../images/cleanup.ts";
+import type { Holds } from "../live/holds.ts";
 import type { MailQueue } from "../mail/queue.ts";
 import type { OidcClient } from "../sso/oidc.ts";
 
@@ -31,4 +32,6 @@ export type AuthDeps = {
   imageCleanup: Pick<ImageCleanup, "moveAfter">;
   /** The queue of reader cleanups, which a leave, a removal, a role change or a deletion feeds once it commits (D-261223-44). */
   readerCleanups: Pick<ReaderCleanups, "after" | "hurry">;
+  /** The live socket's holds, which every route that changes who reads what takes around its write (docs/design/m5-coediting.md, section 5.9). */
+  holds: Holds;
 };

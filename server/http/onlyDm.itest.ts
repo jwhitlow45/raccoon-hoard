@@ -299,7 +299,8 @@ describe("the deletion's locks", () => {
     assert.equal(res.statusCode, 409, res.body);
     assert.deepEqual(res.json(), { error: "only_dm", campaigns: [{ id: joined, name: "Joined late" }] });
     const reads = statements.filter((s) => s.includes("select campaign_id as id from campaign_members")).length;
-    assert.equal(reads, 4, "two reads in each of two tries");
+    // The hold's read, before it takes the campaigns' executors (docs/design/m5-coediting.md, section 5.9), then the transaction's two.
+    assert.equal(reads, 6, "three reads in each of two tries");
     assert.equal(await exists(a.id), true);
   });
 

@@ -759,19 +759,27 @@ describe("every answer reads a list through the current Players while a cleanup 
     )).rows[0]!.id;
     await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
     // The DM's request, with the leave and a cleanup cut off committed on other connections just before the list's statement.
-    const answer = await withScope(pool, { account: dm.id, campaign: c }, (tx) => {
+    // The leave is sent from the test, as a request of its own, not from inside the DM's transaction, which a live hold
+    // refuses to run in.
+    const atList = Promise.withResolvers<void>();
+    const leftFirst = Promise.withResolvers<void>();
+    const reading = withScope(pool, { account: dm.id, campaign: c }, (tx) => {
       const racing: Queryable = {
         async query(text, values) {
           if (text === WHO_KNOWS_SQL) {
-            assert.equal((await call("POST", `/api/campaigns/${c}/leave`, l, {}, paused)).statusCode, 204);
-            await cutOff(c, l.id, { pages: [page] });
+            atList.resolve();
+            await leftFirst.promise;
           }
           return tx.query(text, values);
         },
       };
       return projectWhoKnows(racing, c, l.id);
     });
-    assert.equal(answer, "not_a_player");
+    await atList.promise;
+    assert.equal((await call("POST", `/api/campaigns/${c}/leave`, l, {}, paused)).statusCode, 204);
+    await cutOff(c, l.id, { pages: [page] });
+    leftFirst.resolve();
+    assert.equal(await reading, "not_a_player");
   });
 
   test("a DM reads a list without a Player who became a DM or a Viewer, whose cleanup has not reached it", async () => {

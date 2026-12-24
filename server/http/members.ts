@@ -6,6 +6,7 @@ import { afterCommit } from "../auth/tx.ts";
 import { changeRole, freeSeat, heldSeats, leaveCampaign, listMembers, membershipChanged, removeMember, requireMember } from "../campaigns/membership.ts";
 import { waitingForCleanup } from "../campaigns/readerCleanups.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
+import { roleFirst } from "../live/holds.ts";
 import type { AuthDeps } from "./deps.ts";
 
 /** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
@@ -28,6 +29,12 @@ const DM_ONLY: readonly Role[] = ["dm"];
  * campaign-scope transaction under the campaign's lock
  * (server/campaigns/membership.ts), and once it commits logs IDs only and
  * calls `membershipChanged()` with the accounts whose access it changed.
+ *
+ * Each change holds the campaign on its executor
+ * (docs/design/m5-coediting.md, section 5.9), after its session's binding
+ * and a short read of the caller's role, so a refused caller takes no
+ * hold. Its recheck closes a departed account's sockets `4001` and keeps
+ * a changed role on the seat before anything else of the campaign runs.
  * A DM also reads the seats that members who left or were removed still
  * hold, and frees one at once (docs/design/m3-pages.md, section 5.11,
  * D-261202-30), and a leaver's box frees their own.
@@ -55,14 +62,17 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const departureId = (req.params as { departureId: string }).departureId;
-      await withScope(pool, actor, async (tx) => {
-        await requireMember(tx, actor, DM_ONLY);
-        if (!isUuid(departureId)) return;
-        const freed = await freeSeat(tx, departureId.toLowerCase());
-        if (freed !== null) {
-          afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: freed, departureId: departureId.toLowerCase() }, "seat freed"));
-        }
-      });
+      await roleFirst(pool, actor, DM_ONLY);
+      await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "others", record: null }, () =>
+        withScope(pool, actor, async (tx) => {
+          await requireMember(tx, actor, DM_ONLY);
+          if (!isUuid(departureId)) return;
+          const freed = await freeSeat(tx, departureId.toLowerCase());
+          if (freed !== null) {
+            afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: freed, departureId: departureId.toLowerCase() }, "seat freed"));
+          }
+        }),
+      );
       return reply.code(204).send();
     });
 
@@ -73,18 +83,21 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       const actor = actorOf(session.accountId, req);
       // A Player again while their last leave is still being taken out of the campaign's lists waits for it.
       const cleanups = deps.readerCleanups;
-      const member = await waitingForCleanup(cleanups, actor.campaign, memberParam(req).toLowerCase(), () =>
-        withScope(pool, actor, async (tx) => {
-          const { member, from } = await changeRole(tx, actor, memberParam(req), role);
-          if (from !== role) {
-            afterCommit(tx, () => {
-              req.log.info({ campaignId: actor.campaign, accountId: member.accountId, role, from, by: actor.account }, "member role changed");
-              membershipChanged(actor.campaign, [member.accountId]);
-              if (from === "player") cleanups.after(actor.campaign, [member.accountId]);
-            });
-          }
-          return member;
-        }),
+      await roleFirst(pool, actor, DM_ONLY);
+      const member = await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "others", record: { role } }, () =>
+        waitingForCleanup(cleanups, actor.campaign, memberParam(req).toLowerCase(), () =>
+          withScope(pool, actor, async (tx) => {
+            const { member, from } = await changeRole(tx, actor, memberParam(req), role);
+            if (from !== role) {
+              afterCommit(tx, () => {
+                req.log.info({ campaignId: actor.campaign, accountId: member.accountId, role, from, by: actor.account }, "member role changed");
+                membershipChanged(actor.campaign, [member.accountId]);
+                if (from === "player") cleanups.after(actor.campaign, [member.accountId]);
+              });
+            }
+            return member;
+          }),
+        ),
       );
       return { member };
     });
@@ -93,14 +106,17 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       const { endSharedInvites } = parseBody(RemoveMemberBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
-      await withScope(pool, actor, async (tx) => {
-        const removed = await removeMember(tx, actor, memberParam(req), endSharedInvites);
-        afterCommit(tx, () => {
-          req.log.info({ campaignId: actor.campaign, accountId: removed.accountId, by: actor.account, sharedInvitesEnded: removed.sharedInvitesEnded }, "member removed");
-          membershipChanged(actor.campaign, [removed.accountId]);
-          deps.readerCleanups.after(actor.campaign, [removed.accountId]);
-        });
-      });
+      await roleFirst(pool, actor, DM_ONLY);
+      await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "others", record: { endSharedInvites } }, () =>
+        withScope(pool, actor, async (tx) => {
+          const removed = await removeMember(tx, actor, memberParam(req), endSharedInvites);
+          afterCommit(tx, () => {
+            req.log.info({ campaignId: actor.campaign, accountId: removed.accountId, by: actor.account, sharedInvitesEnded: removed.sharedInvitesEnded }, "member removed");
+            membershipChanged(actor.campaign, [removed.accountId]);
+            deps.readerCleanups.after(actor.campaign, [removed.accountId]);
+          });
+        }),
+      );
       return reply.code(204).send();
     });
 
@@ -108,15 +124,18 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       const { handTo, deletePrivatePages } = parseBody(LeaveCampaignBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
-      await withScope(pool, actor, async (tx) => {
-        const { handedTo, freed } = await leaveCampaign(tx, actor, handTo, deletePrivatePages === true);
-        afterCommit(tx, () => {
-          req.log.info({ campaignId: actor.campaign, accountId: actor.account, ...(handedTo === null ? {} : { handedTo }), ...(freed === null ? {} : { seatFreed: true }) }, "member left");
-          if (freed !== null) req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: actor.account, departureId: freed }, "seat freed");
-          membershipChanged(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
-          deps.readerCleanups.after(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
-        });
-      });
+      await roleFirst(pool, actor);
+      await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "own", record: { handTo, deletePrivatePages } }, () =>
+        withScope(pool, actor, async (tx) => {
+          const { handedTo, freed } = await leaveCampaign(tx, actor, handTo, deletePrivatePages === true);
+          afterCommit(tx, () => {
+            req.log.info({ campaignId: actor.campaign, accountId: actor.account, ...(handedTo === null ? {} : { handedTo }), ...(freed === null ? {} : { seatFreed: true }) }, "member left");
+            if (freed !== null) req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: actor.account, departureId: freed }, "seat freed");
+            membershipChanged(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
+            deps.readerCleanups.after(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
+          });
+        }),
+      );
       return reply.code(204).send();
     });
   });

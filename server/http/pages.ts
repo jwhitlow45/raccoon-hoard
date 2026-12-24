@@ -210,14 +210,18 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       // again on the hide path when the actor became a DM under the shared lock (M4C3-ASTRA-03).
       return retryIfRoleMoved(async () => {
         const hide = mayHide(input) && (await withScope(pool, actor, (tx) => spendHide(tx, pageDeps, actor, pageId, input, req.log)));
-        return withScope(pool, actor, async (tx) => {
-          const done = await setProperties(tx, pageDeps, actor, pageId, input, { hide });
-          // An alias's line holds IDs and a count alone, never a name (docs/design/m4-audiences.md, section 9, Appendix E).
-          const alias = done.changed ? done.alias : null;
-          if (alias?.set === true) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, rewritten: alias.rewritten }, "alias set"));
-          else if (alias?.set === false) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account }, "alias removed"));
-          return readBack(await projectProperties(tx, actor.campaign, pageId));
-        });
+        const write = () =>
+          withScope(pool, actor, async (tx) => {
+            const done = await setProperties(tx, pageDeps, actor, pageId, input, { hide });
+            // An alias's line holds IDs and a count alone, never a name (docs/design/m4-audiences.md, section 9, Appendix E).
+            const alias = done.changed ? done.alias : null;
+            if (alias?.set === true) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, rewritten: alias.rewritten }, "alias set"));
+            else if (alias?.set === false) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account }, "alias removed"));
+            return readBack(await projectProperties(tx, actor.campaign, pageId));
+          });
+        // A write that hides a name holds the campaign (docs/design/m5-coediting.md, section 5.9), after the hide's
+        // own read above, which refuses anyone but a DM. Any other properties write changes no one's access.
+        return hide ? deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "others", record: input }, write) : write();
       });
     });
 

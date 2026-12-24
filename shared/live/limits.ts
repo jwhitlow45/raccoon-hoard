@@ -109,6 +109,23 @@ const KIB = 1024;
  */
 export const WAITING = { tasks: 200, bytes: 2 * 1024 * KIB, server: 64 * 1024 * KIB, floor: 64 * KIB } as const;
 
+/** The seconds a `429 busy` or a `closed` with `busy` asks the caller to wait before it tries again. */
+export const BUSY_RETRY_S = 2;
+
+/**
+ * The routes' holds waiting on executors (section 7, D-261222-180,
+ * D-261222-40, M5D-OPUS-66): 1,024 holds and 16 MiB across the server,
+ * each charged twice its validated JSON's bytes plus 1 KiB, of which 256
+ * holds and 4 MiB are kept for holds that take access from others and
+ * 256 holds and 4 MiB for members' own, each only for a narrowing record
+ * of at most 16 KiB charged. A hold that does not narrow leaves the queue
+ * unstarted after `waitMs`.
+ */
+export const HOLDS = { count: 1_024, bytes: 16 * 1024 * KIB, reserveCount: 256, reserveBytes: 4 * 1024 * KIB, reserveRecord: 16 * KIB, recordBase: KIB, waitMs: 10_000 } as const;
+
+/** How often each campaign's executor checks every socket's session, role and access (section 5.2). */
+export const CHECK_MS = 60_000;
+
 /**
  * Settling a COMMIT whose answer was lost (section 5.2, D-261222-133,
  * D-261223-134): how long its status is read before its backend is ended,

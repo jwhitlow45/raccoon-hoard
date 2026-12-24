@@ -1,0 +1,372 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { after, afterEach, before, describe, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import pg from "pg";
+import WebSocket from "ws";
+import { CLOSE } from "#shared/live/limits.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { buildApp } from "../app.ts";
+import { seedCampaign } from "../campaigns/fixtures.ts";
+import { insertSession, liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { accountWithPassword, freshIp, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { LogCapture } from "../testing.ts";
+import { SYSTEM } from "./executor.ts";
+import { liveOf } from "./socket.ts";
+
+/**
+ * Holds (docs/design/m5-coediting.md, sections 5.2 and 5.9, section 12's
+ * Access and Sessions and members rows): a route that changes who reads
+ * what runs its write as a task on the campaign's executor, after its
+ * session, its binding and a short read of the caller's role, and
+ * rechecks the sockets it covers before anything else of the campaign
+ * runs. A request refused before the hold takes no room and no place in
+ * the queue. A COMMIT whose answer was lost is settled first, and one
+ * whose outcome stays unknown closes every socket the hold covers. The
+ * 60-second check catches what no hold or hook reaches.
+ */
+
+const SAME_ORIGIN = { "content-type": "application/json", "sec-fetch-site": "same-origin" };
+const CHECK_TEST_MS = 400;
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+let owner: pg.Pool;
+let app: FastifyInstance;
+let port: number;
+const log = new LogCapture();
+const hasher = new TestHasher();
+const PASSWORD = "otter-lantern-maple-harbor-kettle";
+
+/**
+ * How the next hold's COMMIT on the app's pool loses its answer: `landed`
+ * sends it and then fails as a cut connection would after Postgres applied
+ * it, `unsent` fails before sending it, so the transaction ends aborted
+ * when its broken client is dropped. Null leaves every COMMIT as it is.
+ * Only a transaction a hold watches is touched, so the session's own reads
+ * before the hold commit as they always do.
+ */
+let loseCommit: "landed" | "unsent" | null = null;
+/** While set, the settle's clock runs a minute a reading, so a settle reads nothing within its bound and answers unknown. */
+let settleBlind = false;
+let blindClock = 0;
+
+function losing(inner: pg.Pool): pg.Pool {
+  return new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop !== "connect") return Reflect.get(target, prop, receiver);
+      return async (...args: unknown[]) => {
+        if (args.length > 0) return (target.connect as (...a: unknown[]) => unknown)(...args);
+        const client = await target.connect();
+        // Set once this transaction read its record for a hold's watch, just before its COMMIT.
+        let watched = false;
+        return new Proxy(client, {
+          get(c, p, r) {
+            if (p !== "query") return Reflect.get(c, p, r);
+            return async (...qargs: unknown[]) => {
+              const [text] = qargs;
+              if (typeof text === "string" && text.includes("pg_current_xact_id_if_assigned()")) watched = true;
+              const lose = loseCommit;
+              if (text !== "commit" || lose === null || !watched) {
+                if (text === "commit" || text === "rollback") watched = false;
+                return (c.query as (...a: unknown[]) => unknown).apply(c, qargs);
+              }
+              loseCommit = null;
+              watched = false;
+              if (lose === "landed") await c.query("commit");
+              throw new Error("connection lost before the COMMIT's answer");
+            };
+          },
+        });
+      };
+    },
+  });
+}
+
+before(async () => {
+  db = await scratchDatabase();
+  await prepareTestDatabase(db.url);
+  pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
+  app = await buildApp({
+    config: liveConfig(db.url),
+    pool: losing(pool),
+    log,
+    dist: null,
+    hasher,
+    live: {
+      caps: { floorAccounts: 20, total: 1_000 },
+      checkMs: CHECK_TEST_MS,
+      settle: { pollMs: 20, now: () => (settleBlind ? (blindClock += 60_000) : Date.now()) },
+    },
+  });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  port = (app.server.address() as AddressInfo).port;
+});
+
+after(async () => {
+  await app?.close();
+  await pool?.end();
+  await owner?.end();
+  await db?.drop();
+});
+
+const opened: TestSocket[] = [];
+let releases: Array<() => void> = [];
+
+afterEach(async () => {
+  loseCommit = null;
+  settleBlind = false;
+  for (const release of releases) release();
+  releases = [];
+  for (const s of opened.splice(0)) s.ws.terminate();
+  await until("every socket closed", () => liveOf(app).sockets.size === 0);
+});
+
+async function socket(session: TestSession, campaign: string): Promise<TestSocket> {
+  const s = await openSocket({ port, campaign, cookie: session.cookie, headers: { "cf-connecting-ip": freshIp() } });
+  opened.push(s);
+  await s.hello(session);
+  return s;
+}
+
+/** The campaign's executor held by a task of the system's own, until the test lets it go, as a long write would hold it. */
+async function stall(campaign: string): Promise<() => void> {
+  const started = new Promise<() => void>((resolve) => {
+    const queued = liveOf(app).executors.queue(campaign, SYSTEM, 0, resolve);
+    assert.ok(!("refused" in queued));
+  });
+  const release = await within(started, "the stall's start");
+  releases.push(release);
+  return release;
+}
+
+type Answer = { status: number; error: unknown };
+
+async function call(method: "POST" | "DELETE", url: string, session: TestSession | null, opts: { body?: unknown; boundTo?: string | null } = {}): Promise<Answer> {
+  const bound = opts.boundTo === undefined ? session?.id : opts.boundTo;
+  const res = await app.inject({
+    method,
+    url,
+    headers: { ...SAME_ORIGIN, ...(session ? { cookie: session.cookie } : {}), ...(bound ? { [PAGE_SESSION_HEADER]: bound } : {}) },
+    payload: JSON.stringify(opts.body ?? {}),
+  });
+  return { status: res.statusCode, error: res.statusCode >= 400 ? (res.json() as { error?: unknown }).error : null };
+}
+
+/** Settled within `ms` or rejected, so a test that hangs fails with its reason. */
+async function within<T>(promise: Promise<T>, what: string, ms = 5_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function endedNow(s: TestSocket): Promise<void> {
+  assert.equal((await within(s.closed, "the socket's close")).code, CLOSE.ended);
+}
+
+async function stillOpen(s: TestSocket): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(s.ws.readyState, WebSocket.OPEN);
+  s.send({ t: "ping" });
+  await s.next("pong");
+}
+
+function seatOf(session: TestSession, campaign: string) {
+  const s = [...liveOf(app).sockets].find((x) => x.session === session.id && x.campaign === campaign);
+  assert.ok(s, "the socket is registered");
+  return s.seat;
+}
+
+/** Whether a promise is still pending after the event loop has had a moment. */
+async function pending(p: Promise<unknown>): Promise<boolean> {
+  const marker = Symbol("pending");
+  return (await Promise.race([p, new Promise((resolve) => setTimeout(() => resolve(marker), 150))])) === marker;
+}
+
+/** No hold room used, and nothing of the account waiting on the campaign's executor. */
+function noHoldTaken(campaign: string, account: string): void {
+  const { holds, executors } = liveOf(app);
+  for (const part of ["common", "others", "own"] as const) assert.deepEqual(holds.capacity.used(part), { count: 0, bytes: 0 }, `${part} room`);
+  assert.deepEqual(executors.find(campaign)?.waiting(account) ?? { tasks: 0, bytes: 0 }, { tasks: 0, bytes: 0 });
+}
+
+async function table(): Promise<{ dm: TestSession; player: TestSession; viewer: TestSession; campaign: string }> {
+  const [dm, player, viewer] = [await signedIn(owner), await signedIn(owner), await signedIn(owner)];
+  const campaign = await seedCampaign(owner, [
+    [dm.account, "dm"],
+    [player.account, "player"],
+    [viewer.account, "viewer"],
+  ]);
+  return { dm, player, viewer, campaign };
+}
+
+describe("a held route", () => {
+  test("waits behind the campaign's executor, and a removal has closed the member's socket by the time it answers", async () => {
+    const { dm, player, campaign } = await table();
+    const [dmSocket, playerSocket] = [await socket(dm, campaign), await socket(player, campaign)];
+    const seat = seatOf(player, campaign);
+    const release = await stall(campaign);
+    const removal = call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false } });
+    assert.ok(await pending(removal), "the removal waits for the executor");
+    assert.equal(seat.ended, false);
+    release();
+    assert.equal((await within(removal, "the removal")).status, 204);
+    assert.equal(seat.ended, true, "the hold's recheck ended the seat before the route answered");
+    await endedNow(playerSocket);
+    await stillOpen(dmSocket);
+  });
+
+  test("a role change keeps the new role on the seat by the time it answers", async () => {
+    const { dm, player, campaign } = await table();
+    await socket(player, campaign);
+    const seat = seatOf(player, campaign);
+    assert.equal((await call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm, { body: { role: "viewer" } })).status, 200);
+    assert.equal(seat.role, "viewer");
+  });
+
+  test("a leave, an archive and a campaign's deletion each close what they took before they answer", async () => {
+    const { dm, player, viewer, campaign } = await table();
+    const [playerSocket, viewerSocket, dmSocket] = [await socket(player, campaign), await socket(viewer, campaign), await socket(dm, campaign)];
+    assert.equal((await call("POST", `/api/campaigns/${campaign}/leave`, player, { body: {} })).status, 204);
+    assert.equal(seatOf(viewer, campaign).ended, false);
+    await endedNow(playerSocket);
+    assert.equal((await call("POST", `/api/campaigns/${campaign}/archive`, dm)).status, 200);
+    await stillOpen(viewerSocket);
+    const name = (await owner.query<{ name: string }>("select name from campaigns where id = $1", [campaign])).rows[0]!.name;
+    const [viewerSeat, dmSeat] = [seatOf(viewer, campaign), seatOf(dm, campaign)];
+    assert.equal((await call("DELETE", `/api/campaigns/${campaign}`, dm, { body: { name } })).status, 204);
+    assert.deepEqual([viewerSeat.ended, dmSeat.ended], [true, true]);
+    await endedNow(viewerSocket);
+    await endedNow(dmSocket);
+  });
+
+  test("an account's deletion holds each of its campaigns and closes its sockets in all of them", async () => {
+    const leaving = await insertSession(owner, await accountWithPassword(owner, hasher, { email: `holds-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD }));
+    const [{ campaign: first, dm: firstDm }, { campaign: second }] = [await table(), await table()];
+    for (const campaign of [first, second]) await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, leaving.account]);
+    const [a, b, staying] = [await socket(leaving, first), await socket(leaving, second), await socket(firstDm, first)];
+    const [seatA, seatB] = [seatOf(leaving, first), seatOf(leaving, second)];
+    const release = await stall(second);
+    const deletion = call("DELETE", "/api/account", leaving, { body: { password: PASSWORD } });
+    assert.ok(await pending(deletion), "the deletion waits for every campaign it holds");
+    release();
+    assert.equal((await within(deletion, "the deletion")).status, 204);
+    assert.deepEqual([seatA.ended, seatB.ended], [true, true]);
+    await endedNow(a);
+    await endedNow(b);
+    await stillOpen(staying);
+  });
+});
+
+describe("a request refused before its hold takes no hold and no place in the queue", () => {
+  test("no session answers 401 while the campaign's executor is held", async () => {
+    const { dm, player, campaign } = await table();
+    await stall(campaign);
+    const res = await within(call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, null, { body: { endSharedInvites: false } }), "the refusal");
+    assert.equal(res.status, 401);
+    noHoldTaken(campaign, dm.account);
+  });
+
+  test("an account that is no member answers 404 while the campaign's executor is held", async () => {
+    const { player, campaign } = await table();
+    const stranger = await signedIn(owner);
+    await stall(campaign);
+    const res = await within(call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, stranger, { body: { endSharedInvites: false } }), "the refusal");
+    assert.deepEqual(res, { status: 404, error: "not_found" });
+    noHoldTaken(campaign, stranger.account);
+  });
+
+  test("a request bound to another session answers 409 session_changed while the campaign's executor is held", async () => {
+    const { dm, player, campaign } = await table();
+    await stall(campaign);
+    const res = await within(call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false }, boundTo: randomUUID() }), "the refusal");
+    assert.deepEqual(res, { status: 409, error: "session_changed" });
+    noHoldTaken(campaign, dm.account);
+  });
+
+  test("a removal at a full capacity answers 429 busy before its transaction, and the member stays", async () => {
+    const { dm, player, campaign } = await table();
+    const capacity = liveOf(app).holds.capacity;
+    const taken: Array<NonNullable<ReturnType<typeof capacity.take>>> = [];
+    for (let part = capacity.take(1, "others"); part !== null; part = capacity.take(1, "others")) taken.push(part);
+    try {
+      const res = await call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false } });
+      assert.deepEqual(res, { status: 429, error: "busy" });
+      assert.equal((await owner.query("select 1 from campaign_members where campaign_id = $1 and account_id = $2", [campaign, player.account])).rowCount, 1);
+    } finally {
+      for (const part of taken) capacity.give(part, 1);
+    }
+    noHoldTaken(campaign, dm.account);
+  });
+
+  test("a Viewer's trash and a Player's removal are refused by the short read, with no hold", async () => {
+    const { dm, player, viewer, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party" });
+    await stall(campaign);
+    assert.deepEqual(await within(call("DELETE", `/api/campaigns/${campaign}/pages/${page}`, viewer), "the Viewer's refusal"), { status: 403, error: "read_only" });
+    noHoldTaken(campaign, viewer.account);
+    assert.deepEqual(await within(call("DELETE", `/api/campaigns/${campaign}/members/${dm.account}`, player, { body: { endSharedInvites: false } }), "the Player's refusal"), { status: 403, error: "dm_only" });
+    noHoldTaken(campaign, player.account);
+  });
+});
+
+describe("a hold's COMMIT whose answer was lost", () => {
+  test("is settled as committed before the recheck, which closes the removed member's socket", async () => {
+    const { dm, player, campaign } = await table();
+    const [dmSocket, playerSocket] = [await socket(dm, campaign), await socket(player, campaign)];
+    const before = log.entries().length;
+    loseCommit = "landed";
+    assert.equal((await call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false } })).status, 500);
+    await endedNow(playerSocket);
+    await stillOpen(dmSocket);
+    const settled = log.entries().slice(before).find((e) => e.msg === "commit settled");
+    assert.equal(settled?.outcome, "committed");
+    assert.equal(settled?.campaignId, campaign);
+  });
+
+  test("whose outcome stays unknown closes every socket of the campaign, which may then connect again", async () => {
+    const { dm, player, viewer, campaign } = await table();
+    const sockets = [await socket(dm, campaign), await socket(player, campaign), await socket(viewer, campaign)];
+    const before = log.entries().length;
+    loseCommit = "unsent";
+    settleBlind = true;
+    assert.equal((await call("POST", `/api/campaigns/${campaign}/archive`, dm)).status, 500);
+    settleBlind = false;
+    for (const s of sockets) await endedNow(s);
+    const lines = log.entries().slice(before);
+    assert.equal(lines.find((e) => e.msg === "commit settled")?.outcome, "unknown");
+    assert.ok(lines.some((e) => e.msg === "sockets closed for a commit whose outcome is unknown" && e.campaignId === campaign));
+    // The archive never committed, and every member is one still.
+    assert.equal((await owner.query("select 1 from campaigns where id = $1 and archived_at is null", [campaign])).rowCount, 1);
+    await stillOpen(await socket(player, campaign));
+  });
+});
+
+describe("the 60-second check", () => {
+  test("runs on its own timer and closes a session ended where no hook hears it", async () => {
+    const { dm, player, campaign } = await table();
+    const [dmSocket, playerSocket] = [await socket(dm, campaign), await socket(player, campaign)];
+    // As the admin command's process commits it, with no listener here.
+    await owner.query("delete from auth_sessions where id = $1", [player.id]);
+    await endedNow(playerSocket);
+    await stillOpen(dmSocket);
+  });
+
+  test("waits its turn behind a hold, and runs once however many periods pass", async () => {
+    const { dm, campaign } = await table();
+    await socket(dm, campaign);
+    const release = await stall(campaign);
+    await new Promise((resolve) => setTimeout(resolve, CHECK_TEST_MS * 3));
+    assert.deepEqual(liveOf(app).executors.find(campaign)?.waiting(SYSTEM), { tasks: 1, bytes: 0 }, "one check waits, not three");
+    release();
+    await until("the check ran", () => liveOf(app).executors.find(campaign)?.waiting(SYSTEM).tasks === 0);
+  });
+});

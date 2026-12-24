@@ -6,8 +6,9 @@ import type pg from "pg";
  * the transaction commits (docs/design/m1-accounts.md, section 4.9).
  *
  * Copied from raccoon-vtt's server/auth/tx.ts at commit d2768be0258d, with
- * the watch on a COMMIT added for milestone 5's executor
- * (docs/design/m5-coediting.md, section 5.2).
+ * the mark of an open transaction and the watch on its COMMIT added for
+ * milestone 5's executor (docs/design/m5-coediting.md, sections 5.2 and
+ * 5.9).
  */
 
 /** A pool or a client inside a transaction: anything that runs a query. */
@@ -48,6 +49,19 @@ export type TxOptions = {
  * writes it, and its backend's process ID.
  */
 export type CommitRecord = { xid: string; pid: number };
+
+/** Each withTx() call's mark, so code anywhere under it knows a transaction is open. */
+const open = new AsyncLocalStorage<true>();
+
+/**
+ * Whether the caller runs inside a withTx() transaction, read through
+ * AsyncLocalStorage, so a live hold refuses to start inside one and wait
+ * on executors while it holds a connection and its locks
+ * (docs/design/m5-coediting.md, section 5.9).
+ */
+export function insideTx(): boolean {
+  return open.getStore() === true;
+}
 
 /** The caller's watch on the transactions it runs, which withTx() tells each one's record before its COMMIT. */
 const watches = new AsyncLocalStorage<(record: CommitRecord) => void>();
@@ -126,7 +140,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
   callbacks.set(client, after);
   try {
     await client.query("begin");
-    const result = await fn(client);
+    const result = await open.run(true, () => fn(client));
     const watch = watches.getStore();
     if (watch) {
       const { rows } = await client.query<{ xid: string | null; pid: number }>("select pg_current_xact_id_if_assigned()::text as xid, pg_backend_pid() as pid");

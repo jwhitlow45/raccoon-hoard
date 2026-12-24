@@ -11,6 +11,7 @@ import { TWIN_ROUTES } from "../fixtures/twins.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { deadPool, testConfig } from "../testing.ts";
 import { PREVIEW_ROUTES } from "./preview.ts";
+import { ROUTE_HOLDS } from "./holds.ts";
 
 /**
  * The route catalog (docs/design/m4-audiences.md, section 12's Route
@@ -28,6 +29,12 @@ import { PREVIEW_ROUTES } from "./preview.ts";
  * `PREVIEW_ROUTES`, each one in the twin catalog, where the twin test
  * calls it under a preview, and every other route the app registers, a
  * route added anywhere included, answers it `400 previewing` before it runs.
+ *
+ * Every route that changes data, every method but GET and HEAD, declares
+ * its hold on the campaign's executor in server/http/holds.ts's
+ * `ROUTE_HOLDS`, or why it needs none (docs/design/m5-coediting.md,
+ * section 5.9). One that declares nothing fails here, so a new write can
+ * never narrow access outside a hold unnoticed.
  *
  * The routes come from the app as it registers them
  * (server/fixtures/routes.ts), so the list is what the app holds and not
@@ -128,6 +135,11 @@ function unplaced(routes: readonly Registered[]): string[] {
   return [...new Set(routes.filter((r) => !r.staticFile && !twins.has(r.key) && !NO_PAGE_CONTENT.has(r.key)).map((r) => r.key))].sort();
 }
 
+/** Routes that change data, every method but GET and HEAD, and declare no hold in `ROUTE_HOLDS`. */
+function undeclared(routes: readonly Registered[]): string[] {
+  return [...new Set(routes.filter((r) => !r.staticFile && !/^(GET|HEAD) /.test(r.key) && !ROUTE_HOLDS.has(r.key)).map((r) => r.key))].sort();
+}
+
 let dist: string;
 const builds = {
   plain: () => buildApp({ config: testConfig(), pool: deadPool(), dist }),
@@ -168,6 +180,28 @@ describe("the route catalog", () => {
     const keys = new Set((await everyRoute()).map((r) => r.key));
     for (const key of [...TWIN_ROUTES, ...NO_PAGE_CONTENT.keys()]) assert.ok(keys.has(key), `${key} is registered`);
     for (const key of TWIN_ROUTES) assert.ok(!NO_PAGE_CONTENT.has(key), `${key} is on one list`);
+  });
+
+  test("every route that changes data, with email or a sign-in provider and without, declares its hold or why it needs none, and every declaration names such a route (D-261222-146)", async () => {
+    const routes = await everyRoute();
+    assert.deepEqual(undeclared(routes), []);
+    const keys = new Set(routes.map((r) => r.key));
+    for (const [key, decl] of ROUTE_HOLDS) {
+      assert.ok(keys.has(key), `${key} is registered`);
+      assert.doesNotMatch(key, /^(GET|HEAD) /, `${key} changes data`);
+      if (decl.hold === "none") assert.ok(decl.why.length > 20, `${key} says why it holds nothing`);
+    }
+  });
+
+  test("a route that changes data, added anywhere, fails until it declares its hold, and a read needs none", async () => {
+    const routes = await registeredRoutes(builds.plain, (app) => {
+      void app.register(async (r) => {
+        r.post("/api/campaigns/:id/pages/:pageId/new-write", async () => ({}));
+        r.delete("/api/campaigns/:id/new-thing", async () => ({}));
+        r.get("/api/campaigns/:id/new-read", async () => ({}));
+      });
+    });
+    assert.deepEqual(undeclared(routes), ["DELETE /api/campaigns/:id/new-thing", "POST /api/campaigns/:id/pages/:pageId/new-write"]);
   });
 
   test("a route added anywhere fails until it is placed, a GET with its HEAD", async () => {

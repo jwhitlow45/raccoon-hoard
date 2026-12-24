@@ -11,6 +11,7 @@ import { projectHistory, projectItemAudience, projectKnowsMembers, projectWhoKno
 import type { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
+import { writerRole } from "../pages/writer.ts";
 
 /**
  * Sharing a page and its history (docs/design/m4-audiences.md, sections 4,
@@ -36,7 +37,10 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
-      return retryIfLockedOut(() =>
+      // Only a writer shares, and any change may take another's access, so its page's hold narrows (section 5.9).
+      await withScope(pool, actor, (tx) => writerRole(tx, actor));
+      const hold = { campaigns: [actor.campaign], page: pageId, narrows: "others" as const, record: input };
+      return deps.holds.run(req, actor.account, hold, () => retryIfLockedOut(() =>
         withScope(pool, actor, async (tx) => {
           const item = input.item ?? { kind: "page" };
           const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item });
@@ -49,7 +53,7 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
           if (audience === null) throw new Error("an item whose audience this transaction changed was not readable to its writer");
           return { audience };
         }),
-      );
+      ));
     });
 
     r.get("/api/campaigns/:id/pages/:pageId/history", async (req): Promise<HistoryAnswer> => {

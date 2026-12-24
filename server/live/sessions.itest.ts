@@ -28,8 +28,9 @@ import { liveOf } from "./socket.ts";
  * membership reads the named members again, closing the sockets of one
  * who is no member any more and keeping a changed role's open. A sign-out
  * committed while an upgrade reads the session still keeps the socket
- * from serving. The admin command's own process, which no hook here
- * reaches, and previews come with the next commit's 60-second check and
+ * from serving. A change no hook here reaches, as the admin command's in
+ * its own process or a session's end by time, closes its sockets at the
+ * campaign's 60-second check (server/live/rechecks.ts). Previews come with
  * live previews.
  */
 
@@ -146,6 +147,9 @@ before(async () => {
 });
 
 after(async () => {
+  // A read whose afterQuery was still running in the last afterEach may have been held again since.
+  pauseRead = null;
+  letGo();
   for (const c of connections) c.destroy();
   await app?.close();
   await pool?.end();
@@ -161,6 +165,7 @@ afterEach(async () => {
   lettingGo = new Promise<void>((resolve) => (letGo = resolve));
   for (const c of connections) c.destroy();
   await until("every connection ended", () => connections.size === 0);
+  await until("every seat freed", () => liveOf(app).registry.total === 0 && liveOf(app).sockets.size === 0);
   await mailSettled(app);
 });
 
@@ -593,6 +598,67 @@ describe("a change of membership reads the named members again", () => {
     assert.equal(await call("DELETE", `/api/campaigns/${campaign}`, dm.session, { name: rows[0]!.name }), 204);
     await endedNow(dmSocket);
     await endedNow(playerSocket);
+  });
+});
+
+describe("the 60-second check catches a change no hook reaches", () => {
+  test("a session ended by time, and one the admin command signed out in its own process, close at the check", async () => {
+    const p = await person();
+    const q = await person();
+    const campaign = await seedCampaign(owner, [
+      [p.account, "dm"],
+      [q.account, "player"],
+    ]);
+    const [expired, signedOut, kept] = [await socket(p.session, campaign), await socket(q.session, campaign), await socket(await signIn(p.email), campaign)];
+    await owner.query("update auth_sessions set expires_at = now() - interval '1 second' where id = $1", [p.session.id]);
+    // The admin command's sign-out, as its own process commits it: no listener here hears it.
+    await owner.query("delete from auth_sessions where id = $1", [q.session.id]);
+    await stillOpen(expired);
+    await liveOf(app).rechecks.checkNow(campaign);
+    await endedNow(expired);
+    await endedNow(signedOut);
+    await stillOpen(kept);
+    kept.ws.close();
+  });
+
+  test("a campaign and a membership the admin command deleted close their sockets at the check", async () => {
+    const dm = await person();
+    const player = await person();
+    const campaign = await seedCampaign(owner, [
+      [dm.account, "dm"],
+      [player.account, "player"],
+    ]);
+    const other = await seedCampaign(owner, [
+      [dm.account, "dm"],
+      [player.account, "player"],
+    ]);
+    const [dmSocket, playerSocket, elsewhere] = [await socket(dm.session, campaign), await socket(player.session, campaign), await socket(dm.session, other)];
+    await owner.query("delete from campaigns where id = $1", [campaign]);
+    await liveOf(app).rechecks.checkNow(campaign);
+    await endedNow(dmSocket);
+    await endedNow(playerSocket);
+    const gone = await socket(player.session, other);
+    await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [other, player.account]);
+    await liveOf(app).rechecks.checkNow(other);
+    await endedNow(gone);
+    await stillOpen(elsewhere);
+    elsewhere.ws.close();
+  });
+
+  test("a role changed in SQL is kept on the seat at the check", async () => {
+    const dm = await person();
+    const player = await person();
+    const campaign = await seedCampaign(owner, [
+      [dm.account, "dm"],
+      [player.account, "player"],
+    ]);
+    await socket(player.session, campaign);
+    await owner.query("update campaign_members set role = 'viewer' where campaign_id = $1 and account_id = $2", [campaign, player.account]);
+    await liveOf(app).rechecks.checkNow(campaign);
+    assert.deepEqual(
+      [...liveOf(app).sockets].filter((s) => s.account === player.account).map((s) => s.role),
+      ["viewer"],
+    );
   });
 });
 
