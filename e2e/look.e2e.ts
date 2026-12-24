@@ -183,7 +183,7 @@ describe("the account's look", () => {
     const { context, page } = await openContext(PHONE);
     try {
       await accountPage(page, account);
-      assert.deepEqual(await look(page).getByRole("radio").evaluateAll((all) => (all as unknown as Array<{ value: string; checked: boolean }>).map((r) => [r.value, r.checked])), LOOK_SCALES.map((s) => [String(s), s === 100]));
+      assert.deepEqual(await look(page).getByRole("radio").evaluateAll((all) => all.map((r) => [r.textContent, r.getAttribute("aria-checked")])), LOOK_SCALES.map((s) => [`${s}%`, String(s === 100)]));
       await sizeOf(page, 130).scrollIntoViewIfNeeded();
       const before = await sizeOf(page, 130).boundingBox();
       await sizeOf(page, 130).tap();
@@ -302,9 +302,12 @@ describe("the account's look", () => {
         await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
       });
       await again.focus();
+      const before = await again.boundingBox();
       await again.press("Enter");
-      await look(page).getByText("Saving…", { exact: true }).waitFor();
-      assert.equal(await again.getAttribute("aria-busy"), "true");
+      await waitFor("the try under way", async () => (await again.getAttribute("aria-busy")) === "true");
+      assert.equal(await look(page).getByText("Not saved to your account.", { exact: true }).count(), 0, "a failure is said again only once there is another");
+      assert.deepEqual(await again.boundingBox(), before, "the words' room stays, and so does the button");
+      await again.locator("[data-hoard-spinner]").waitFor();
       await again.press("Enter");
       answer();
       await look(page).getByText("Not saved to your account.", { exact: true }).waitFor();
@@ -476,8 +479,8 @@ describe("the account's look", () => {
       const drawn = (percent: number) =>
         sizeOf(page, percent).evaluate((el) => {
           const w = globalThis as unknown as { getComputedStyle(el: unknown): Record<string, string> };
-          const s = w.getComputedStyle((el as unknown as { parentElement: unknown }).parentElement);
-          return [s.outlineStyle, s.borderTopStyle];
+          const s = w.getComputedStyle(el);
+          return [s.borderTopColor, s.boxShadow];
         });
       assert.notDeepEqual(await drawn(115), await drawn(100));
       assert.deepEqual(await drawn(130), await drawn(100));

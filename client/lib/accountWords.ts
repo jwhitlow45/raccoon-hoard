@@ -34,7 +34,6 @@ export const WORDS = {
   nameSaved: "Name saved.",
   // The look (docs/design/m6-players.md, section 5.12 and Appendix C).
   lookNotSaved: "Not saved to your account.",
-  lookSaving: "Saving…",
   lookSaved: "Saved to your account.",
   sizeOff: "This browser can't change the interface size. Update your browser, or iOS on an iPhone, to use it.",
   easyFontSample: "Atkinson Hyperlegible Next: letters that are easier to tell apart, such as Il1 and O0.",

@@ -10,6 +10,12 @@ export type Choice<T extends string> = { value: T; label: ReactNode };
 /** Each choice lies over the frame's own edge, so the picked one's ring covers it rather than stand inside it. */
 const OVER_EDGE = -1;
 
+/** Above this many pixels the choices of an even frame stand in one row, and under it two by two, as on a small phone at a larger interface size. */
+const ONE_ROW = 200;
+
+/** An even frame's choice: under a quarter or under a half of a row, which leaves room for rounding, and each grows into what is left. */
+const EVEN: CSSProperties = { flex: `1 1 clamp(24%, (${ONE_ROW}px - 100%) * 999, 45%)`, minWidth: 0, paddingInline: 0 };
+
 const frame: CSSProperties = { display: "inline-flex", flexWrap: "wrap", alignSelf: "flex-start", boxSizing: "border-box", maxWidth: "100%", borderWidth: 1, borderStyle: "solid", borderRadius: radius.md, ...kindParts(KIND_COLORS).frame };
 
 /**
@@ -17,31 +23,48 @@ const frame: CSSProperties = { display: "inline-flex", flexWrap: "wrap", alignSe
  * one. A tap moves the pick at once, and no choice looks like a button of
  * its own. It is a radio group, so Tab stops at it once, on the picked one,
  * and the arrow keys move the pick. `label` names the group, or `labelledBy`
- * the words that stand over it.
+ * the words that stand over it. `onPick` also hears which control was used.
+ *
+ * `even` is for four short choices, each as wide as the others in a frame
+ * at most that many pixels wide. `off` takes no pick and shows the one that
+ * stands. The keyboard still reaches it, so the words at `describedBy` can
+ * say why.
  */
-export function Choose<T extends string>({ value, choices, onPick, ...named }: { value: T; choices: ReadonlyArray<Choice<T>>; onPick: (value: T) => void } & ({ label: string; labelledBy?: undefined } | { labelledBy: string; label?: undefined })) {
+export function Choose<T extends string>({
+  value,
+  choices,
+  onPick,
+  even,
+  off = false,
+  describedBy,
+  ...named
+}: { value: T; choices: ReadonlyArray<Choice<T>>; onPick: (value: T, control: HTMLElement) => void; even?: number; off?: boolean; describedBy?: string | undefined } & ({ label: string; labelledBy?: undefined } | { labelledBy: string; label?: undefined })) {
   const group = useRef<HTMLDivElement>(null);
   const at = Math.max(0, choices.findIndex((choice) => choice.value === value));
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (off || e.altKey || e.ctrlKey || e.metaKey) return;
     const next = pickedByKey(e.key, at, choices.length);
     const choice = next === null ? undefined : choices[next];
-    if (next === null || choice === undefined) return;
+    const control = next === null ? undefined : group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next];
+    if (choice === undefined || control === undefined) return;
     e.preventDefault();
-    onPick(choice.value);
-    group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus();
+    onPick(choice.value, control);
+    control.focus();
   };
   return (
-    <div ref={group} role="radiogroup" aria-label={named.label} aria-labelledby={named.labelledBy} onKeyDown={onKeyDown} style={frame}>
+    <div ref={group} role="radiogroup" aria-label={named.label} aria-labelledby={named.labelledBy} aria-describedby={describedBy} aria-disabled={off || undefined} onKeyDown={onKeyDown} style={even === undefined ? frame : { ...frame, width: `min(100%, ${even}px)` }}>
       {choices.map((choice, i) => (
         <button
           key={choice.value}
           type="button"
           role="radio"
           aria-checked={choice.value === value}
+          aria-disabled={off || undefined}
           tabIndex={i === at ? 0 : -1}
-          onClick={() => onPick(choice.value)}
-          {...drawn(kinds.choose, stateOf({ chosen: choice.value === value }), { margin: OVER_EDGE })}
+          onClick={(e) => {
+            if (!off) onPick(choice.value, e.currentTarget);
+          }}
+          {...drawn(kinds.choose, stateOf({ off, chosen: choice.value === value }), { margin: OVER_EDGE, ...(even === undefined ? {} : EVEN) })}
         >
           <Words>{choice.label}</Words>
         </button>
