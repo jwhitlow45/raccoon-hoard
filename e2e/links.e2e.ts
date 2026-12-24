@@ -548,7 +548,6 @@ describe("links, mentions and stubs", () => {
       const tide = await newPage(dm, campaign.id, "faction", "Tide Wardens");
       await setProps(dm, campaign.id, corin.id, { fields: { location: [{ pageId: salt.id }], factions: [{ pageId: tide.id }] } });
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
-      const tapAt = (x: number, y: number) => (size.phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
       const boxOf = async (at: Locator) => {
         const box = await at.boundingBox();
         assert.ok(box !== null);
@@ -567,13 +566,8 @@ describe("links, mentions and stubs", () => {
         assert.ok(opens.x - (name.x + name.width) >= 8, "Change stands apart from the name");
         assert.equal(await panel.getByRole("button", { name: /^Remove Saltmere/ }).count(), 0, "no bin");
 
-        // A double tap on Change opens the list and leaves it open, though what shuts it stands under the second tap.
-        const at = [opens.x + opens.width - 12, opens.y + opens.height / 2] as const;
-        await tapAt(...at);
+        await change.click();
         const list = panel.getByRole("listbox", { name: "Location" });
-        await list.waitFor();
-        await tapAt(...at);
-        await sleep(700);
         await list.getByRole("option", { name: /Saltmere/ }).waitFor();
         const marked = list.getByRole("option", { name: /in this field now/ });
         assert.equal(await marked.count(), 1);

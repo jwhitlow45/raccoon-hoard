@@ -650,6 +650,34 @@ describe("a page", () => {
   }
 
   for (const size of [PHONE, LAPTOP]) {
+    test(`a double tap on Change opens a field's list and leaves it open, though what shuts it stands under the second tap, at ${size.width} px`, async () => {
+      const w = await table();
+      const docks = await newPage(w.dm, w.id, "place", "The Docks");
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { location: [{ pageId: docks.id }] } });
+      const { context, page } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        const change = panel.getByRole("button", { name: "Change Location", exact: true });
+        const { y } = await spotOf(change);
+        const box = (await change.boundingBox())!;
+        const spot = { x: box.x + box.width - 12, y };
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        // The names wait for the held clock, so the field alone tells that the list is open.
+        const field = panel.getByRole("combobox", { name: "Location" });
+        await field.waitFor();
+        await pressSpot(page, size, spot);
+        await sleep(200);
+        assert.equal(await field.isVisible(), true);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await field.waitFor({ state: "detached" });
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`a tap where None comes up as fewer pages are found leaves the field as it is, at ${size.width} px`, async () => {
       const w = await table();
       const [docks] = [await newPage(w.dm, w.id, "place", "The Docks"), await newPage(w.dm, w.id, "place", "Saltmere"), await newPage(w.dm, w.id, "place", "The Reeds"), await newPage(w.dm, w.id, "place", "Old Mill")];

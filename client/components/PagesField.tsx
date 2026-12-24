@@ -10,9 +10,9 @@ import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts"
 import { pagesEntries, type PagesEntry } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
+import { PRESS_AGAIN_MS } from "../lib/pressAgain.ts";
 import { pagePath } from "../lib/router.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
-import { COUNTS_AFTER_MS } from "../lib/secondTap.ts";
 import { color, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
 import { AskStep } from "./AskStep.tsx";
@@ -26,7 +26,7 @@ import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
-import { useGuardBehind, usePressGuard } from "./rowsInPlace.ts";
+import { alwaysCounts, useGuardBehind, usePressGuard } from "./rowsInPlace.ts";
 
 /** The room that a list of names takes back above and below them, held by padding, since a name can take two lines. */
 const heldRoom: CSSProperties = { boxSizing: "border-box", paddingBlock: -linkTargetPull, lineHeight: leading.body };
@@ -348,8 +348,8 @@ export function PagesField({
                 kind="open"
                 label={`Close the list for ${field.label}`}
                 hangs={false}
-                onClick={() => {
-                  if (performance.now() - openedAt.current >= COUNTS_AFTER_MS) close();
+                onClick={(e) => {
+                  if (alwaysCounts(e.nativeEvent) || e.timeStamp - openedAt.current >= PRESS_AGAIN_MS) close();
                 }}
                 style={{ position: "absolute", right: 0, top: 0 }}
               />
