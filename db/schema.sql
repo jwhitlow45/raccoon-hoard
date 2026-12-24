@@ -1470,8 +1470,8 @@ alter table reader_cleanups enable row level security;
 -- is still updated, from the version that writer left. The lock and the read of the open row are two statements:
 -- under read committed a read inside the statement that waited would still see the state from before the wait
 -- (rule 9). The cleanup's row goes only when a last look, a statement of its own after the others, finds no list
--- and no stamp naming the account in the campaign, so no count decides that a cleanup is done. It runs only in a
--- call that took fewer than 2,000 rows, the call that would end the cleanup. The answer is the rows taken out and
+-- and no stamp naming the account in the campaign, so no count decides that a cleanup is done. It runs in every
+-- call that took fewer than 2,000 rows, and a row it finds leaves the cleanup open. The answer is the rows taken out and
 -- whether the cleanup is still open, so the queue calls again for a short call that left rows. A call whose row is
 -- gone does nothing, so two runners of one cleanup, or one that runs after the account rejoined and was shared a
 -- page, take no new name away. It refuses an account that is a Player there again, which only a write past

@@ -218,7 +218,6 @@ async function cutOff(m: Model, account: number, ids: string[]): Promise<void> {
 /** Every secret and real name of a campaign, in page order. */
 const itemsOf = (m: Model): Array<{ page: Page; item: Item }> => m.pages.flatMap((page) => [...page.secrets, ...(page.realName ? [page.realName] : [])].map((item) => ({ page, item })));
 
-/** Sets a role as a route's change would leave it, as the owner, and the model with the trigger's work. */
 /**
  * Sets a role as a route's change would leave it, as the owner, and the model with the trigger's work, refused while
  * the account's cleanup there is open when it would make a Player. Answers the cut-off to make once the change
