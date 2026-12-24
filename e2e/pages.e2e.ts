@@ -232,6 +232,9 @@ describe("a DM's pages, end to end", () => {
       await page.getByText("Only you see a new page. Share it from the chip under its title when the party should read it.").waitFor();
       await page.getByRole("button", { name: "Add page" }).tap();
       await page.locator("#day-one-name-error").getByText("Give the page a name.").waitFor();
+      // Opened anew, without the refusal, whose line goes with the next try.
+      await page.reload();
+      await line.tap();
       await page.getByLabel("Name", { exact: true }).fill("Maren Vosk");
       const add = page.getByRole("button", { name: "Add page" });
       const before = await add.boundingBox();

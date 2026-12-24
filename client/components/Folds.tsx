@@ -18,11 +18,12 @@ export function FoldCard({ children }: { children: ReactNode }) {
  * One line of a `FoldCard` and the part it opens. `mark` stands before the
  * `title`, `under` is what the line says in a second row, and `value` what
  * it says at its end, before the arrow, or under the title where that would
- * leave the title little more than a word a line. A part that was open once
- * stays in the page while its line is shut, so what was typed in it is still
- * there.
+ * leave the title little more than a word a line. `holds` is a value that
+ * comes while the page is open, whose room the line has from the start, so
+ * the title breaks where it did before. A part that was open once stays in
+ * the page while its line is shut, so what was typed in it is still there.
  */
-export function Fold({ id, label, title, mark, under, value, open, toggle, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: string | undefined; open: boolean; toggle: () => void; children: ReactNode }) {
+export function Fold({ id, label, title, mark, under, value, holds, open, toggle, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: string | undefined; holds?: string; open: boolean; toggle: () => void; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   return (
@@ -41,7 +42,9 @@ export function Fold({ id, label, title, mark, under, value, open, toggle, child
               <span style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</span>
               {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
             </span>
-            {value !== undefined && <span style={{ flex: "0 1 auto", maxWidth: "60%", overflowWrap: "break-word", textAlign: "right", fontSize: font.body, fontWeight: weight.strong, color: color.textMuted }}>{value}</span>}
+            {(value ?? holds) !== undefined && (
+              <span style={{ flex: "0 1 auto", maxWidth: "60%", overflowWrap: "break-word", textAlign: "right", fontSize: font.body, fontWeight: weight.strong, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined }}>{value ?? holds}</span>
+            )}
           </span>
           <OpenArrow open={open} />
         </button>

@@ -50,6 +50,10 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
   const paged = pages > 0;
   const roomy = useLayoutFrom(layout.smallestPhone);
   const next = !invited ? 1 : !paged ? 2 : null;
+  // The last step done keeps its yellow button while the page is open. On a phone that one fills the line, and any other is as wide as its words.
+  const [last, setLast] = useState(next);
+  if (next !== null && next !== last) setLast(next);
+  const main = next ?? last;
   const [open, setOpen] = useState({ 1: next === 1, 2: next === 2 });
   // A step that gets done while the page is open neither folds nor grows a second line, so nothing moves under the finger that did it.
   const [doneAtFirst] = useState({ 1: invited, 2: paged });
@@ -58,6 +62,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
     mark: <StepNumber n={n} next={next === n} />,
     under: doneAtFirst[n] && done ? under : undefined,
     value: done ? "Done" : undefined,
+    holds: "Done",
     open: open[n],
     toggle: () => setOpen((was) => ({ ...was, [n]: !was[n] })),
   });
@@ -90,10 +95,10 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
 
       <FoldCard>
         <Fold label="Step 1: Invite your players" title="Invite your players" {...step(1, invited, joinedWords(campaign.memberCount - 1))}>
-          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} current={next === 1} retry={retry} />}
+          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} current={main === 1} retry={retry} />}
         </Fold>
         <Fold label="Step 2: Add who and what they'll meet first" title="Add who and what they'll meet first" {...step(2, paged, pageCountWords(pages))}>
-          <AddPageStep campaign={campaign} dmCount={dmCount} current={next === 2} retry={retry} />
+          <AddPageStep campaign={campaign} dmCount={dmCount} current={main === 2} retry={retry} />
         </Fold>
       </FoldCard>
     </PageColumn>
@@ -192,6 +197,8 @@ function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Cam
   const titleRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const archived = campaign.archived;
+  // Once a page is added the name's field is empty, and a second tap would only say that it is.
+  const guard = usePressGuard([added?.id ?? ""]);
 
   async function add(e: FormEvent) {
     e.preventDefault();
@@ -248,7 +255,7 @@ function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Cam
     );
   }
   return (
-    <form onSubmit={(e) => void add(e)} noValidate style={stepParts}>
+    <form {...guard} onSubmit={(e) => void add(e)} noValidate style={{ ...stepParts, gap: gap.between }}>
       <Row align="flex-end">
         <div style={{ flex: "1 1 200px", minWidth: 0 }}>
           <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
@@ -263,20 +270,23 @@ function AddPageStep({ campaign, dmCount, current, retry }: { campaign: Pick<Cam
           </select>
         </Field>
       </Row>
-      <p ref={statusRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere, ...(error !== null && error.field === null ? { color: color.dangerText } : added === null ? visuallyHidden : {}) }}>
-        {error !== null && error.field === null ? error.text : added !== null ? `${added.title} is added.` : ""}
-      </p>
-      {added !== null && error === null && (
-        <Link href={pagePath(campaign.id, added.id)} style={linkAlone}>
-          Open
-        </Link>
-      )}
       <Foot>
         <Button kind={current ? "main" : "act"} type="submit" disabled={archived} aria-describedby={archived ? ARCHIVED_ID : undefined} aria-busy={busy || undefined} doing={DOING.create}>
           Add page
         </Button>
       </Foot>
-      <Hint>{dayOneHint(dmCount)}</Hint>
+      {/* Under the button, which stays under the finger that adds a page. */}
+      <div style={stepParts}>
+        <p ref={statusRef} role="status" tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere, ...(error !== null && error.field === null ? { color: color.dangerText } : added === null ? visuallyHidden : {}) }}>
+          {error !== null && error.field === null ? error.text : added !== null ? `${added.title} is added.` : ""}
+        </p>
+        {added !== null && error === null && (
+          <Link href={pagePath(campaign.id, added.id)} style={linkAlone}>
+            Open
+          </Link>
+        )}
+        <Hint>{dayOneHint(dmCount)}</Hint>
+      </div>
     </form>
   );
 }

@@ -9,7 +9,7 @@ import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type Te
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
  * Nothing moves under a finger (docs/design/ux-pass.md, section 5): a
@@ -691,6 +691,37 @@ describe("a page", () => {
 });
 
 describe("a button that means the next thing once its press is answered", () => {
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on Add page, the first step still to do, adds one page and opens nothing, and the button stays under the finger, at ${size.width} px`, async () => {
+      const w = await table();
+      await addMember(w.id, (await signedUpAccount(server, { displayName: "Tamsin" })).email, "player");
+      const { context, page, asked } = await open(size, `/c/${w.id}`, w.dm);
+      try {
+        await page.getByLabel("Name", { exact: true }).fill("Maren Vosk");
+        const add = page.getByRole("button", { name: "Add page", exact: true });
+        const spot = await spotOf(add);
+        const before = await add.boundingBox();
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await homeStep(page, 2).line.getByText("Done", { exact: true }).waitFor();
+        const opens = page.getByRole("link", { name: "Open", exact: true });
+        await opens.waitFor();
+        assert.deepEqual(await add.boundingBox(), before);
+        await pressSpot(page, size, spot);
+        await pressSpot(page, size, await spotOf(opens));
+        await sleep(300);
+        assert.deepEqual(asked, [`POST /api/campaigns/${w.id}/pages`]);
+        assert.equal(await page.getByText("Maren Vosk is added.").isVisible(), true);
+        assert.equal(await page.locator("#day-one-name-error").count(), 0, "the emptied field isn't called wrong");
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(opens));
+        await page.getByRole("textbox", { name: "Title" }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   for (const size of [PHONE, LAPTOP]) {
     test(`a double tap on Archive campaign archives it and never reopens it, at ${size.width} px`, async () => {
       const w = await table();
