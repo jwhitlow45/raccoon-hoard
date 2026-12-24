@@ -301,7 +301,7 @@ const wordsStart = (covers: boolean) => (covers ? ROW.coverSide + AVATAR.list : 
 function Row({ campaignId, row, covers, narrow }: { campaignId: string; row: PageListRow; covers: boolean; narrow: boolean }) {
   const status = statusWords(row.type, row.status);
   const also = row.otherName === null ? null : `also ${row.otherName}`;
-  const changed = <span style={{ flex: "0 0 auto", whiteSpace: "nowrap", fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
+  const changed = <span style={{ ...(narrow ? { minWidth: 0 } : { flex: "0 0 auto", whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
   const size = covers ? AVATAR.list : ROW.mark;
   return (
     <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: ROW.gap, minHeight: touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
