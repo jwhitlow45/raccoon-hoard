@@ -51,6 +51,11 @@ test("what is marked as opening over its line may lie past its place, and never 
   assert.deepEqual(await problems(bin(88)), []);
   assert.equal((await problems(bin(88, false))).length, 1);
   assert.equal((await problems(bin(330))).length, 1, "330 px end at the column's 320, so 10 px are past the window");
+  // A menu from the left edge of a face narrower than it, which holds more than its width without the mark, and beside words that do so themselves.
+  const face = (marked: boolean, beside = "") => `<div style="position:relative;width:112px;height:44px"><div ${marked ? "data-opens-over" : ""} style="position:absolute;left:0;top:44px;width:280px">Change cover</div>${beside}</div>`;
+  assert.deepEqual(await problems(face(true)), []);
+  assert.ok((await problems(face(false))).length >= 1);
+  assert.ok((await problems(face(true, '<p style="width:330px;margin:0">Too wide</p>'))).length >= 1);
 });
 
 test("words drawn nowhere never give a page or a sheet room to scroll to", async () => {

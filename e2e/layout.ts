@@ -71,8 +71,10 @@ export function sidewaysOverflow(): string[] {
     // `scrollWidth` starts inside the border.
     const border = Number.parseFloat(w.getComputedStyle(el).borderRightWidth) || 0;
     const over = el.scrollWidth - el.clientWidth - border;
-    if (over > HANGS + 1) return over;
     const end = el.getBoundingClientRect().right;
+    // A menu lies over the page and is no part of the box it hangs from, as a face that is narrower than its own menu. Whether it stays in the window is asked of the menu itself.
+    if (Array.from(el.querySelectorAll("[data-opens-over]")).some((menu) => Math.abs((menu.getBoundingClientRect().right - end) / scale - over) <= 2)) return 0;
+    if (over > HANGS + 1) return over;
     const hanging = Array.from(el.querySelectorAll("[data-hangs]")).map((h) => (h.getBoundingClientRect().right - end) / scale);
     return hanging.some((past) => Math.abs(past - over) <= 2) ? 0 : over;
   };
