@@ -18,6 +18,7 @@ import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /**
  * A pages field in the properties panel (docs/design/m3-pages.md, sections
@@ -96,6 +97,9 @@ export function PagesField({
     if (adding) menu.ask(text);
   }, [adding, text, menu]);
 
+  // `busy` holds back the second tap only until the write is answered, when the next page's **Remove** comes up in its place.
+  const guard = usePressGuard(named.map((n) => n.link));
+
   const kept = (n: PagesEntry): PagesFieldEntry => ({ link: n.link });
 
   const send = (entries: PagesFieldEntry[]) => {
@@ -169,7 +173,7 @@ export function PagesField({
     <div style={{ display: "flex", flexDirection: "column", gap: gap.within, width: "100%", minWidth: 0 }}>
       {named.length > 0 && (
         // With no button beside them the names are lines of text, which stand as far from their label as any value does.
-        <ul style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
+        <ul {...guard} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {named.map((n) => {
             const target = n.target;
             // An entry the reader cannot read, or whose page is gone, shows and goes by its stored text.

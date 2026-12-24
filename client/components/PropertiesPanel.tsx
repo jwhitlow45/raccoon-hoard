@@ -21,6 +21,7 @@ import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
 import { ValueReveal } from "./Reveals.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
 import type { ItemReveals } from "../lib/reveals.ts";
 
@@ -271,10 +272,12 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
  */
 function OtherNames({ names, store, state, canEdit }: { names: readonly string[]; store: PageStore; state: PageState; canEdit: boolean }) {
   const draft = state.nameDraft;
+  // A name goes at one tap, and the next one's **Remove** comes up in its place.
+  const guard = usePressGuard(names);
   return (
     <>
       {names.length > 0 && (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
+        <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
           {names.map((name, i) => (
             <li key={`${i}-${name}`} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0 }}>
               <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{name}</span>

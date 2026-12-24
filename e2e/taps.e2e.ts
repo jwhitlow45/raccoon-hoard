@@ -455,6 +455,45 @@ describe("a page", () => {
     });
   }
 
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on Remove takes one other name, and one page out of a field, and never the next, at ${size.width} px`, async () => {
+      const w = await table();
+      const factions = [await newPage(w.dm, w.id, "faction", "Lamplighters"), await newPage(w.dm, w.id, "faction", "Tide Wardens"), await newPage(w.dm, w.id, "faction", "Reed Runners")];
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const path = `/api/campaigns/${w.id}/pages/${made.id}/properties`;
+      await api(w.dm, "POST", path, { otherNames: ["Harbormaster", "Old Mira", "The Heron"], otherNamesBase: [], fields: { factions: factions.map((f) => ({ pageId: f.id })) } });
+      // Tall enough that nothing scrolls, since a page that gets shorter while at its foot comes down under the finger.
+      const { context, page, asked } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        const removes = panel.getByRole("button", { name: /^Remove / });
+        const left = () => removes.evaluateAll((buttons: Array<{ getAttribute(name: string): string | null }>) => buttons.map((b) => b.getAttribute("aria-label")!.slice("Remove ".length)));
+        await panel.getByRole("button", { name: "Remove Harbormaster", exact: true }).waitFor();
+        const all = await left();
+        assert.equal(all.length, 6);
+        await holdClock(page);
+        for (const gone of ["Harbormaster", "Lamplighters"]) {
+          const spot = await spotOf(panel.getByRole("button", { name: `Remove ${gone}`, exact: true }));
+          await pastDoubleTap(page);
+          asked.length = 0;
+          const before = await left();
+          await pressSpot(page, size, spot);
+          await waitFor("the next one in its place, to be pressed", async () => ((await left()).length === before.length - 1 && asked.length === 1 && (await removes.evaluateAll((buttons: Array<{ disabled: boolean }>) => buttons.every((b) => !b.disabled)))) || null);
+          await pressSpot(page, size, spot);
+          await sleep(300);
+          assert.deepEqual(await left(), before.filter((name) => name !== gone));
+          assert.deepEqual(asked, [`POST ${path}`]);
+          // The same tap a moment later is one of its own, which shows that the next one was there.
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          await waitFor("the next one gone", async () => (await left()).length === before.length - 2 || null);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a tap where Reveal… the real name stood, just after Remove alias opened its step there, shows no one the real name, on a phone", async () => {
     const w = await table();
     const made = await newPage(w.dm, w.id, "person", "Mira Vell");
