@@ -39,6 +39,7 @@ import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
 import { TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
+import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius } from "../lib/theme.ts";
 import "../editor.css";
@@ -1256,9 +1257,10 @@ function EditorSurface({
   const barRoom = useRef(0);
   const coverBy = useCallback((covered: BarCover) => {
     barCover.current = covered;
-    if (covered.bottom <= barRoom.current) return;
-    barRoom.current = covered.bottom;
-    document.documentElement.style.setProperty(PAGE_END_ROOM, `${covered.bottom}px`);
+    const room = inLayout(covered.bottom);
+    if (room <= barRoom.current) return;
+    barRoom.current = room;
+    document.documentElement.style.setProperty(PAGE_END_ROOM, `${room}px`);
   }, []);
   useEffect(() => () => void document.documentElement.style.removeProperty(PAGE_END_ROOM), []);
 
