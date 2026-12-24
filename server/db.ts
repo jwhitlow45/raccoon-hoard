@@ -338,6 +338,32 @@ const POOL_LIMITS: pg.PoolConfig = {
 };
 
 /**
+ * A pg Client whose statements each have `ms` as their limit, whatever
+ * DATABASE_URL says (WAITING-SOL-01). pg lets every parameter in the
+ * address's query outrank the client's own options, so a `query_timeout`
+ * there, empty or 0, would switch the limit off. The class sets it again
+ * once pg has read the address. A statement's own limit, as the schema
+ * run's, still outranks it, and every other parameter, such as `sslmode`,
+ * goes through as before. The logins' and the pools' waits for a
+ * connection are pg's options alone, which no address changes, and the
+ * runtime pool copies only named fields of the address (appPoolConfig()).
+ */
+export function clientLimitedTo(ms: number): typeof pg.Client {
+  return class LimitedClient extends pg.Client {
+    constructor(config?: string | pg.ClientConfig) {
+      super(config);
+      // Where pg reads a statement's default limit, at each query.
+      (this as unknown as { connectionParameters: { query_timeout: unknown } }).connectionParameters.query_timeout = ms;
+    }
+  };
+}
+
+/** The owner's pool for the admin command, its query limit one the address cannot lift. `queryMs` is for a test. */
+export function ownerPoolConfig(databaseUrl: string, queryMs = POOL_LIMITS.query_timeout ?? 30_000): pg.PoolConfig {
+  return { connectionString: databaseUrl, ...POOL_LIMITS, Client: clientLimitedTo(queryMs) };
+}
+
+/**
  * No database connection came within the pool's wait (POOL-BUSY): every one
  * was in use, or a new one's login took too long. `afterWork` says whether
  * the request had already committed work, which trying again would repeat.
@@ -414,7 +440,7 @@ export function getPool(settings: DatabaseSettings, log: PoolErrorLog = logToStd
 /** A pool as the owner in DATABASE_URL, for the admin command, which acts for the server's owner. */
 export function getOwnerPool(databaseUrl: string, log: PoolErrorLog = logToStderr): pg.Pool {
   if (!ownerPool) {
-    ownerPool = new pg.Pool({ connectionString: databaseUrl, ...POOL_LIMITS });
+    ownerPool = new pg.Pool(ownerPoolConfig(databaseUrl));
     watchPoolErrors(ownerPool, log);
   }
   return ownerPool;
@@ -544,7 +570,8 @@ const NO_PRIVILEGE = "42501";
  * `queryMs` is each statement's limit but the run's, which a test cuts.
  */
 export async function prepareDatabase(settings: BootSettings, log: BootLog, queryMs: number = BOOT_QUERY_MS): Promise<void> {
-  const owner = new pg.Client({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS, query_timeout: queryMs });
+  const Owner = clientLimitedTo(queryMs);
+  const owner = new Owner({ connectionString: settings.DATABASE_URL, connectionTimeoutMillis: CONNECT_MS });
   // A failure on the connection reaches the query waiting on it, which stops the boot.
   owner.on("error", () => undefined);
   await owner.connect();

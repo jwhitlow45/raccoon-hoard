@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
 import pg from "pg";
 import { asOneRequest, noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
-import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, guardPoolWaits, HARMLESS_SETTINGS, PINNED_SETTINGS, PoolBusy, prepareDatabase, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
+import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, clientLimitedTo, guardPoolWaits, HARMLESS_SETTINGS, ownerPoolConfig, PINNED_SETTINGS, PoolBusy, prepareDatabase, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 import { schemaKey } from "./schemaRun.ts";
 
 /** An owner's connection that answers the version check as `version`, finds the run's lock free and records every other query. */
@@ -174,13 +174,64 @@ describe("the boot's limits (BOOT-DEADLINES)", () => {
   });
 });
 
+describe("a limit the address cannot lift (WAITING-SOL-01)", () => {
+  // pg lets each parameter of the address's query outrank the client's own options.
+  const lifts = ["?query_timeout=0", "?query_timeout=", "?sslmode=disable&query_timeout=0&application_name=hoard"];
+
+  test("the boot's statements keep their limit whatever query_timeout the address names", async () => {
+    const silent = await silentPostgres();
+    try {
+      for (const lift of lifts) {
+        const boot = prepareDatabase({ DATABASE_URL: silent.url + lift, appRole: "hoard_app", secretKey: DEVELOPMENT_SECRET_KEY }, { warn: () => undefined }, 200);
+        assert.equal(await within(5_000, boot), "Query read timeout", lift);
+      }
+    } finally {
+      await silent.close();
+    }
+  });
+
+  test("so do the admin command's, through the owner's pool", async () => {
+    for (const lift of lifts) {
+      const silent = await silentPostgres();
+      const pool = new pg.Pool(ownerPoolConfig(silent.url + lift, 200));
+      pool.on("error", () => undefined);
+      try {
+        assert.equal(await within(5_000, pool.query("select 1")), "Query read timeout", lift);
+      } finally {
+        // The server goes first, so a statement still waiting fails and the pool's end() has its connection back.
+        await silent.close();
+        await pool.end();
+      }
+    }
+  });
+
+  test("a statement's own limit still outranks the client's, as the schema run's ten minutes do", async () => {
+    const silent = await silentPostgres();
+    const Limited = clientLimitedTo(100);
+    const client = new Limited({ connectionString: `${silent.url}?query_timeout=0` });
+    client.on("error", () => undefined);
+    try {
+      await client.connect();
+      const started = Date.now();
+      // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.
+      const own: pg.QueryConfig & { query_timeout: number } = { text: "select 1", query_timeout: 600 };
+      await assert.rejects(client.query(own), /Query read timeout/);
+      assert.ok(Date.now() - started >= 500, "its own 600 ms, not the client's 100");
+    } finally {
+      await client.end();
+      await silent.close();
+    }
+  });
+});
+
 describe("a wait for a database connection that runs out (POOL-BUSY)", () => {
   test("a checkout that waits past the pool's limit for a connection in use, and a new connection whose login takes too long, are each PoolBusy, through connect() and query()", async () => {
     const silent = await silentPostgres();
     const mute = await silentPostgres({ login: false });
     // Long enough for the held connection's own login on a busy machine.
     const full = guardPoolWaits(new pg.Pool({ connectionString: silent.url, max: 1, connectionTimeoutMillis: 1_000 }));
-    const slow = guardPoolWaits(new pg.Pool({ connectionString: mute.url, connectionTimeoutMillis: 100 }));
+    // An address that names a wait of its own changes none: pg reads the pool's and the login's from its options alone.
+    const slow = guardPoolWaits(new pg.Pool({ connectionString: `${mute.url}?connectionTimeoutMillis=0&connect_timeout=0`, connectionTimeoutMillis: 100 }));
     full.on("error", () => undefined);
     slow.on("error", () => undefined);
     let held: pg.PoolClient | undefined;
