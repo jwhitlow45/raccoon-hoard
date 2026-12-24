@@ -56,6 +56,7 @@ const POLICIES_WITHOUT: Readonly<Record<string, string>> = {};
  * through.
  */
 const WRITING_DEFINERS = [
+  "hoard_clean_readers(uuid,uuid)",
   "hoard_files_moved(uuid,uuid[])",
   "hoard_forget_account()",
   "hoard_free_seat(uuid)",
@@ -80,6 +81,7 @@ const READING_DEFINERS = [
   "hoard_invite_live(uuid)",
   "hoard_invite_preview(bytea,boolean)",
   "hoard_named_campaigns(uuid)",
+  "hoard_open_reader_cleanups()",
   "hoard_owns_only_me()",
   "hoard_purge_due()",
   "hoard_role(uuid)",
@@ -447,8 +449,34 @@ describe("in a preview the database writes no campaign row, through a policy, a 
       await owner.query("update users set deleting = false where id = $1", [w.departed]);
     }
 
+    // hoard_clean_readers() refuses by raising too, and runs with no scope, as the app's queue calls it. The departed
+    // member's cleanup in One is opened by the owner for these calls alone, so with no preview the call has its row to
+    // take, and in a preview its transaction writes nothing at all (D-261223-44).
+    const clean = async (preview: string) =>
+      as(null, preview, async (tx) => {
+        await tx.query("savepoint attempt");
+        let code: string | undefined;
+        try {
+          await tx.query("select hoard_clean_readers($1, $2)", [w.one, w.departed]);
+        } catch (err) {
+          code = (err as { code?: string }).code;
+        }
+        await tx.query("rollback to savepoint attempt");
+        // The call's deletion of the row it ended gives the transaction an ID, which outlives the rollback.
+        const { xid } = (await tx.query<{ xid: string | null }>("select pg_current_xact_id_if_assigned()::text as xid")).rows[0]!;
+        return { code, xid };
+      });
+    await owner.query("insert into reader_cleanups (campaign_id, account_id) values ($1, $2)", [w.one, w.departed]);
+    try {
+      const done = await clean("");
+      assert.ok(done.code === undefined && done.xid !== null, "hoard_clean_readers with no preview takes its row");
+      for (const preview of ["party", w.player]) assert.deepEqual(await clean(preview), { code: "42501", xid: null }, `hoard_clean_readers in a preview of ${preview}`);
+    } finally {
+      await owner.query("delete from reader_cleanups where campaign_id = $1 and account_id = $2", [w.one, w.departed]);
+    }
+
     const names = WRITING_DEFINERS.map((signature) => signature.slice(0, signature.indexOf("(")));
-    assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign", "hoard_forget_account"].sort(), names, "every definer that writes");
+    assert.deepEqual([...calls.map((c) => c.name), "hoard_join_campaign", "hoard_forget_account", "hoard_clean_readers"].sort(), names, "every definer that writes");
   });
 
   test("deleting a Player's account in a preview is refused, leaving every campaign row and the record of deleted accounts as they were, and with no preview it goes through", async () => {

@@ -29,6 +29,7 @@ import {
   type InviteSecret,
 } from "../campaigns/invites.ts";
 import { requireMember } from "../campaigns/membership.ts";
+import { waitingForCleanup } from "../campaigns/readerCleanups.ts";
 import { lockCampaign, withScope } from "../campaigns/scope.ts";
 import { INVITEE, INVITER, MAIL_BUDGETS, MAIL_CAMPAIGN_INVITES_KEY, mailInviteeKey, mailInviterKey } from "../mail/budgets.ts";
 import { answerThenQueue, campaignInviteJob } from "../mail/jobs.ts";
@@ -261,7 +262,8 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
       await requireConfirmed(pool, accountId, deps.email);
       await siteCheck(req, secret, body.turnstileToken);
       const ip = limitIp(req, config);
-      const outcome = await withScope(pool, { account: accountId }, async (tx) => {
+      // A rejoin while the account's last leave is still being taken out of the campaign's lists waits for it.
+      const outcome = await waitingForCleanup(deps.readerCleanups, body.campaignId.toLowerCase(), accountId, () => withScope(pool, { account: accountId }, async (tx) => {
         const found = await lookUp(tx, req, ip, secret);
         // An invite for another campaign than the one its preview showed
         // answers as gone before that campaign's join budget is read.
@@ -284,7 +286,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
         }
         afterCommit(tx, () => req.log.info({ campaignId, accountId, role: redeemed.role, inviteId: redeemed.inviteId }, "member joined"));
         return { campaignId, role: redeemed.role };
-      });
+      }));
       if (outcome === REFUSED) throw new HttpError(410, "invite_gone");
       return outcome;
     });

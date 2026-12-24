@@ -43,6 +43,14 @@ const M4_TRIGGERS: ReadonlyArray<{ fn: string; table: string; on: string; each: 
     update: "update spoof set role = 'viewer'",
   },
   {
+    fn: "hoard_wait_for_cleanup",
+    table: "campaign_members",
+    on: "before insert or update of role",
+    each: "for each row",
+    fire: "insert into spoof (campaign_id, account_id, role) values ($1, $2, 'player')",
+    update: "update spoof set role = 'player'",
+  },
+  {
     fn: "hoard_check_readers",
     table: "pages",
     on: "before insert or update of readers, campaign_id",
@@ -307,6 +315,7 @@ describe("milestone 4's functions (docs/design/m4-audiences.md, section 12, Cata
         hoard_trim_history: row(true, false),
         hoard_viewer_id: row(true, true),
         hoard_viewer_role: row(true, true),
+        hoard_wait_for_cleanup: row(true, false),
       });
       assert.deepEqual(await catalogProblems(owner, TEST_APP_ROLE), [], "and the catalog's rules hold for each");
     } finally {
@@ -712,6 +721,7 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_page_bytes_moved: "pages/schema.itest.ts",
     hoard_record_departure: "pages/departures.itest.ts",
     hoard_forget_reader: "campaigns/catalog.itest.ts",
+    hoard_wait_for_cleanup: "campaigns/catalog.itest.ts",
     hoard_trim_history: "campaigns/catalog.itest.ts",
     hoard_history_gone: "campaigns/catalog.itest.ts",
     hoard_lock_history: "campaigns/catalog.itest.ts",
@@ -758,6 +768,8 @@ describe("every guard has its test (docs/design/m4b-images.md, OPUS-5)", () => {
     hoard_campaign_rows: ["campaigns/catalog.itest.ts"],
     hoard_secrets_within_cap: ["http/secretCap.itest.ts"],
     hoard_forget_account: ["http/secretCap.itest.ts"],
+    hoard_clean_readers: ["campaigns/readerCleanups.itest.ts"],
+    hoard_open_reader_cleanups: ["campaigns/readerCleanups.itest.ts"],
   };
 
   test("the trigger functions and the definers the app's role executes are exactly the ones listed with a test of their guard, so a new one fails here until its guard is tested", async () => {

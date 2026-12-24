@@ -1446,15 +1446,121 @@ create trigger secret_deleting before delete on page_secrets for each row execut
 drop trigger if exists value_deleting on page_true_values;
 create trigger value_deleting before delete on page_true_values for each row execute function hoard_lock_history();
 
--- Takes a Player who leaves, is removed or stops being a Player out of every reader list in the campaign, its
--- pages', secrets' and true values' alike, and deletes their deleted secrets' stamps, an emptied list falling back to only you (D-261206-3, and
--- docs/design/m4-audiences.md, section 2, for milestone 4c). A list is never put back, so a rejoin starts in none. It
--- writes no history and no updated_at. Each stamp counts 64 bytes of its page (hoard_page_bytes()), so each page's
--- count falls by its deleted stamps, and the page_bytes trigger moves its budget's total with it (M4C4-ASTRA-05).
--- It runs as the owner, so it refuses any table but campaign_members, and
--- the app's role may not execute it. It acts only while the campaign exists, as hoard_keep_a_dm() and
--- hoard_record_departure() do, so a campaign's deletion never depends on the order of its cascades (OPUS-9),
--- and takes the campaign's lock, which every membership change already holds.
+-- A leave in two steps (docs/design/m4-audiences.md, section 2, D-261223-44). A Player who leaves, is removed or
+-- stops being a Player comes out of every reader list in the campaign, its pages', secrets' and true values' alike,
+-- and their deleted secrets' stamps go, an emptied list falling back to the DMs. A list is never put back. One query
+-- for all of them took 11 seconds at 50,000 secrets, past the pool's 30 at a load, and later milestones add lists,
+-- so a leave takes out at most 2,000 rows in its own transaction and leaves the rest to batches of 2,000 after its
+-- commit, each in a transaction of its own. No policy lets a stale name read, since `chosen` asks for the viewer's
+-- role `player` now, and every reader of a list goes through the current Players, so a name left over changes
+-- nothing anybody reads. The one case it would change, the account becoming a Player there again, waits for the
+-- cleanup (hoard_wait_for_cleanup()). A row here is an open cleanup. It has no key to the account, whose deletion it
+-- outlives, and the app's role takes no grant on it, so only these definers read or write it.
+create table if not exists reader_cleanups (
+  campaign_id uuid not null references campaigns on delete cascade,
+  account_id uuid not null,
+  since timestamptz not null default now(),
+  primary key (campaign_id, account_id)
+);
+alter table reader_cleanups enable row level security;
+
+-- One call of a cleanup: under the campaign's lock, at most 2,000 rows taken out, a page's list, a secret's or a
+-- true value's, or a deleted secret's stamp each one row, and the cleanup's row deleted once none is left, so a call
+-- that answers under 2,000 ended it. The lock and the read of the open row are two statements: under read
+-- committed a read inside the statement that waited would still see the state from before the wait (rule 9). A call
+-- whose row is gone does nothing, so two runners of one cleanup, or one that runs after the account rejoined and was
+-- shared a page, take no new name away. It refuses an account that is a Player there again, which only a write
+-- past hoard_wait_for_cleanup() can make, and leaves the row for someone to look at, since taking a current Player
+-- out of a list would take away what a DM shared with them. It writes no history and no updated_at. Each stamp
+-- counts 64 bytes of its page (hoard_page_bytes()), so each page's count falls by its deleted stamps, and the
+-- page_bytes trigger moves its budget's total with it (M4C4-ASTRA-05). It runs as the owner, since the app's role
+-- may not rewrite a list it did not write, and raises in a preview and for a missing argument, never answering 0,
+-- which would read as done. The app's role calls it after a leave's commit and in the hourly sweep, and
+-- hoard_forget_reader() makes the first call inside the leave.
+create or replace function hoard_clean_readers(c uuid, a uuid) returns int language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+declare
+  budget int := 2000;
+  n int;
+begin
+  if c is null or a is null or not public.hoard_no_preview() then
+    raise exception 'hoard_clean_readers() needs a campaign and an account, outside a preview' using errcode = 'insufficient_privilege';
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
+  if not exists (select 1 from public.reader_cleanups r where r.campaign_id = c and r.account_id = a) then
+    return 0;
+  end if;
+  if exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = a and m.role = 'player') then
+    raise exception 'the account is a Player in the campaign again, so its reader cleanup was left open'
+      using errcode = 'check_violation', constraint = 'reader_cleanups_player';
+  end if;
+  -- Lets hoard_check_readers() pass each list below with no query, until the stamps' delete.
+  perform set_config('hoard.forgetting', a::text, true);
+  update public.pages p
+     set readers = array_remove(p.readers, a),
+         audience = case when p.audience = 'chosen' and cardinality(array_remove(p.readers, a)) = 0 then 'dms' else p.audience end
+   where p.campaign_id = c
+     and p.id = any(array(select q.id from public.pages q where q.campaign_id = c and a = any(q.readers) limit budget));
+  get diagnostics n = row_count;
+  budget := budget - n;
+  -- `cardinality(readers) > 0` lets each search read its table's index of lists with readers.
+  if budget > 0 then
+    update public.page_secrets s
+       set readers = array_remove(s.readers, a),
+           audience = case when s.audience = 'chosen' and cardinality(array_remove(s.readers, a)) = 0 then 'dms' else s.audience end
+     where s.ctid = any(array(select q.ctid from public.page_secrets q
+                               where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers) limit budget));
+    get diagnostics n = row_count;
+    budget := budget - n;
+  end if;
+  if budget > 0 then
+    update public.page_true_values v
+       set readers = array_remove(v.readers, a),
+           audience = case when v.audience = 'chosen' and cardinality(array_remove(v.readers, a)) = 0 then 'dms' else v.audience end
+     where v.ctid = any(array(select q.ctid from public.page_true_values q
+                               where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers) limit budget));
+    get diagnostics n = row_count;
+    budget := budget - n;
+  end if;
+  perform set_config('hoard.forgetting', '', true);
+  -- Each page by its key alone: a stamp's foreign key already holds its page in the campaign. Postgres counts the
+  -- deleted stamps as one row, so with the campaign named here too and its pages not yet in the statistics, it read
+  -- every page once for each stamp, 2.4 of a 5-second leave at 5,000 pages (LEAVE-AT-CAPS).
+  if budget > 0 then
+    with gone as (
+      delete from public.secret_stamps t
+       where t.ctid = any(array(select q.ctid from public.secret_stamps q where q.campaign_id = c and q.reader = a limit budget))
+      returning t.page_id
+    ), counted as (
+      select g.page_id, count(*)::int as n from gone g group by g.page_id
+    ), moved as (
+      update public.pages p set text_bytes = p.text_bytes - 64 * k.n from counted k where p.id = k.page_id returning k.n
+    )
+    select coalesce(sum(m.n), 0)::int into n from moved m;
+    budget := budget - n;
+  end if;
+  if budget > 0 then
+    delete from public.reader_cleanups r where r.campaign_id = c and r.account_id = a;
+  end if;
+  return 2000 - budget;
+end $$;
+
+-- The open cleanups, oldest first, for the sweep at the start and every hour, which finishes what a crash or a failed
+-- batch left. It answers nothing in a preview.
+create or replace function hoard_open_reader_cleanups() returns table (campaign_id uuid, account_id uuid, since timestamptz)
+  language sql stable security definer set search_path = pg_catalog, public, pg_temp
+  as $$ select r.campaign_id, r.account_id, r.since from public.reader_cleanups r
+         where public.hoard_no_preview() order by r.since, r.campaign_id, r.account_id $$;
+
+-- Opens a cleanup when a Player leaves, is removed or stops being a Player, and makes its first call in the same
+-- transaction, which in nearly every campaign takes every row and deletes the cleanup's row again, so there is one
+-- path and every call depends on its open row (rule 1). An account's deletion holds the lock of every campaign it is
+-- in at once, so there it only opens the rows and the batches do the rest after the commit (rule 5): deleteAccount()
+-- marks the account (users.deleting), which no commit keeps while the row stands, and finish-restore's deletions
+-- leave no users row. It acts only while the campaign exists, as
+-- hoard_keep_a_dm() and hoard_record_departure() do, so a campaign's deletion never depends on the order of its
+-- cascades (OPUS-9). It runs as the owner, so it refuses any table but campaign_members, and the app's role may not
+-- execute it.
 create or replace function hoard_forget_reader() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -1466,47 +1572,51 @@ begin
     return null;
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(old.campaign_id));
-  -- Lets hoard_check_readers() pass each list below with no query, until the stamps' delete.
-  perform set_config('hoard.forgetting', old.account_id::text, true);
-  update public.pages
-     set readers = array_remove(readers, old.account_id),
-         audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
-                         then 'dms' else audience end
-   where campaign_id = old.campaign_id and old.account_id = any(readers);
-  -- `cardinality(readers) > 0` lets each update read its table's index of lists with readers.
-  update public.page_secrets
-     set readers = array_remove(readers, old.account_id),
-         audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
-                         then 'dms' else audience end
-   where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
-  update public.page_true_values
-     set readers = array_remove(readers, old.account_id),
-         audience = case when audience = 'chosen' and cardinality(array_remove(readers, old.account_id)) = 0
-                         then 'dms' else audience end
-   where campaign_id = old.campaign_id and cardinality(readers) > 0 and old.account_id = any(readers);
-  perform set_config('hoard.forgetting', '', true);
-  -- Each page by its key alone: a stamp's foreign key already holds its page in the campaign. Postgres counts the
-  -- deleted stamps as one row, so with the campaign named here too and its pages not yet in the statistics, it read
-  -- every page once for each stamp, 2.4 of a 5-second leave at 5,000 pages (LEAVE-AT-CAPS).
-  with gone as (
-    delete from public.secret_stamps where campaign_id = old.campaign_id and reader = old.account_id returning page_id
-  )
-  update public.pages p set text_bytes = p.text_bytes - 64 * g.n
-    from (select page_id, count(*)::int as n from gone group by page_id) g
-   where p.id = g.page_id;
+  insert into public.reader_cleanups (campaign_id, account_id) values (old.campaign_id, old.account_id)
+    on conflict (campaign_id, account_id) do nothing;
+  if exists (select 1 from public.users where id = old.account_id and not deleting) then
+    perform public.hoard_clean_readers(old.campaign_id, old.account_id);
+  end if;
   return null;
 end $$;
 drop trigger if exists campaign_member_forgotten on campaign_members;
 create trigger campaign_member_forgotten after delete or update of role on campaign_members
   for each row execute function hoard_forget_reader();
 
--- A page's readers are current Players of its campaign, each listed once (D-261207-2), and so are a secret's
--- and a true value's, so no write puts a Viewer, a DM, a stranger or another campaign's member in a list, where
--- a later role change would let them read. It checks every ID a write adds, and every ID on an insert or a move
--- to another campaign. An ID the row already listed was a Player when it was added and leaves through
--- hoard_forget_reader() when it stops
--- being one, so that trigger's removals, which can run while another member of the same statement is already
--- gone, are never refused. It checks the added IDs under the campaign's lock in shared mode, which every
+-- Nobody becomes a Player in a campaign while their cleanup there is open (rule 3), since a list the cleanup has not
+-- reached yet would let them read what it still names them in. It refuses an insert, a rejoin, an invite, a sign-up's
+-- join or finish-restore's, and a change of role to `player`, a demotion or a hand-over, with check_violation and
+-- this trigger's name, which each route answers as `429 busy`. It takes the campaign's lock before it reads, in a
+-- statement of its own: a rejoin that started before the removal committed, waiting on the unique key, would
+-- otherwise read from before the cleanup's row. It runs as the owner, so it refuses any table but campaign_members,
+-- and the app's role may not execute it.
+create or replace function hoard_wait_for_cleanup() returns trigger language plpgsql security definer
+  set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if tg_relid is distinct from 'public.campaign_members'::regclass then
+    raise exception 'hoard_wait_for_cleanup() runs only as the trigger on campaign_members' using errcode = 'insufficient_privilege';
+  end if;
+  if new.role is distinct from 'player' or (tg_op = 'UPDATE' and old.role = 'player') then
+    return new;
+  end if;
+  perform pg_advisory_xact_lock(public.hoard_campaign_lock(new.campaign_id));
+  if exists (select 1 from public.reader_cleanups r where r.campaign_id = new.campaign_id and r.account_id = new.account_id) then
+    raise exception 'the account''s reader cleanup in this campaign is still open'
+      using errcode = 'check_violation', constraint = 'campaign_member_waits';
+  end if;
+  return new;
+end $$;
+drop trigger if exists campaign_member_waits on campaign_members;
+create trigger campaign_member_waits before insert or update of role on campaign_members
+  for each row execute function hoard_wait_for_cleanup();
+
+-- A page's readers were current Players of its campaign when the write added them, each listed once (D-261207-2),
+-- and so are a secret's and a true value's, so no write puts a Viewer, a DM, a stranger or another campaign's member
+-- in a list, where a later role change would let them read. It checks every ID a write adds, and every ID on an
+-- insert or a move to another campaign, so a copy can carry no name of somebody who left. An ID the row already
+-- listed was a Player when it was added and leaves through hoard_clean_readers() once it stops being one, perhaps
+-- in a later batch (D-261223-44), so the cleanup's removals, which can run while other names of the same list are
+-- already gone, are never refused. It checks the added IDs under the campaign's lock in shared mode, which every
 -- membership change holds exclusively, so a removal or a demotion cannot commit between the check and the
 -- write's commit and miss an ID it never saw. The lock is only tried, never waited for, so it cannot be taken
 -- after the page's row against section 6's order: the audience route holds it already, and a write that meets
@@ -2428,9 +2538,9 @@ begin
   -- An image is inserted whole and never changed or deleted by the app's role: its counts move by the use trigger
   -- and hoard_keep_image(), and only the sweep, the purge and the cascades delete one. Uses are inserted and
   -- deleted whole, so moving a cover replaces its row (docs/design/m4b-covers.md, section 2). Only the triggers
-  -- write the budgets and the queue (docs/design/m4b-images.md, section 2). The record of deleted accounts and the
-  -- restore's mark take no grant at all.
-  execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone, deleted_accounts, restore_pending from %I', app);
+  -- write the budgets and the queue (docs/design/m4b-images.md, section 2). The record of deleted accounts, the
+  -- restore's mark and the open reader cleanups take no grant at all.
+  execute format('revoke all on assets, asset_uses, image_bytes, image_files_gone, deleted_accounts, restore_pending, reader_cleanups from %I', app);
   execute format('grant select, insert (campaign_id, id, owner_id, sha256, pipeline, width, height, phone, still, bytes, created_by) '
                  'on assets to %I', app);
   execute format('grant select, insert (campaign_id, page_id, part, source_secret, asset_id, focus_x, focus_y, description), delete '
@@ -2445,7 +2555,7 @@ begin
                            'hoard_viewer_role()', 'hoard_owns_only_me()', 'hoard_history_trimmed()', 'hoard_image_in_budget(uuid, uuid)',
                            'hoard_lock_images(uuid[])', 'hoard_keep_image(uuid)', 'hoard_sweep_images(uuid)', 'hoard_files_gone(uuid)',
                            'hoard_files_moved(uuid, uuid[])', 'hoard_image_rows(uuid, uuid[])', 'hoard_campaign_rows(uuid[])',
-                           'hoard_secrets_within_cap()'] loop
+                           'hoard_secrets_within_cap()', 'hoard_clean_readers(uuid, uuid)', 'hoard_open_reader_cleanups()'] loop
     execute format('revoke all on function %s from public', f);
     execute format('grant execute on function %s to %I', f, app);
   end loop;
@@ -2456,7 +2566,7 @@ begin
                            'hoard_trim_history()', 'hoard_history_gone()', 'hoard_lock_history()', 'hoard_check_readers()',
                            'hoard_image_bytes_moved()', 'hoard_image_gone()', 'hoard_campaign_images_gone()',
                            'hoard_image_use_counted()', 'hoard_lock_page_images()', 'hoard_account_gone()',
-                           'hoard_secrets_capped()', 'hoard_deleting_unkept()'] loop
+                           'hoard_secrets_capped()', 'hoard_deleting_unkept()', 'hoard_wait_for_cleanup()'] loop
     execute format('revoke all on function %s from public, %I', f, app);
   end loop;
   revoke all on function hoard_join_campaign(uuid, uuid, int) from public;

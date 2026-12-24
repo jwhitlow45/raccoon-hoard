@@ -11,6 +11,7 @@ import { endSessions, type SessionLog } from "./auth/sessions.ts";
 import { everyCampaign, readCampaign } from "./campaigns/campaigns.ts";
 import { deleteNamedCampaign } from "./campaigns/deletion.ts";
 import { afterKeepsADm, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "./campaigns/membership.ts";
+import { ReaderCleanups, type CleanupLog as ReaderCleanupLog } from "./campaigns/readerCleanups.ts";
 import { lockCampaign } from "./campaigns/scope.ts";
 import { HttpError } from "./auth/http.ts";
 import { withTx, type Queryable } from "./auth/tx.ts";
@@ -73,7 +74,7 @@ class UsageError extends Error {}
 class CommandFailed extends Error {}
 
 /** One line for stderr, scrubbed as the server's log lines are, at info unless a warning. */
-function record(msg: string, fields: Record<string, unknown>, level: 30 | 40 = 30): void {
+function record(msg: string, fields: Record<string, unknown>, level: 30 | 40 | 50 = 30): void {
   process.stderr.write(scrubLine(JSON.stringify({ level, time: Date.now(), msg, ...fields })));
 }
 
@@ -81,6 +82,12 @@ function record(msg: string, fields: Record<string, unknown>, level: 30 | 40 = 3
 const cleanupLog: CleanupLog = {
   info: ((fields: Record<string, unknown>, msg: string) => record(msg, fields)) as CleanupLog["info"],
   warn: ((fields: Record<string, unknown>, msg: string) => record(msg, fields, 40)) as CleanupLog["warn"],
+};
+
+/** The reader cleanups' lines, on stderr as the server's log would hold them. */
+const readerLog: ReaderCleanupLog = {
+  warn: (fields, msg) => record(msg, fields, 40),
+  error: (fields, msg) => record(msg, fields, 50),
 };
 
 /** A warning from the schema run, such as the settings it removed from the app's role, in the line the server's boot writes. */
@@ -418,6 +425,11 @@ async function main(argv: string[]): Promise<void> {
         await noteDeletedAccount(config.IMAGE_DIR, found.id, cleanupLog);
         // The files the deletion queued go to the image trash, as after Delete account (docs/design/m4b-images.md, section 5.10).
         await new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: cleanupLog }).afterDeletion(deleted.campaigns);
+        // The account's names left in reader lists, which the deletion only marked for the cleanup (D-261223-44). A
+        // server's sweep would take them within the hour, so the command takes them now.
+        const readers = new ReaderCleanups({ pool, log: readerLog });
+        for (const campaignId of deleted.campaigns) readers.after(campaignId, [found.id]);
+        await readers.drained();
         console.log(`Deleted the account that used ${email}.`);
         break;
       }

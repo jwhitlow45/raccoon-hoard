@@ -22,6 +22,7 @@ import { deleteForGood } from "./trash.ts";
  * finding a former DM named only in
  * history, and `hoard_forget_reader()` taking a departing Player out of
  * every reader list, a secret's and a real name's too since milestone 4c,
+ * in the leave's own call of `hoard_clean_readers()` (D-261223-44),
  * whose deletion of a secret keeps the same lock order. Milestone 4's audience route comes in commit 3, so a
  * change here is the steps section 5.2 gives it, run as SQL: the campaign's
  * shared lock, the page's row under W, `seq` one past the page's highest,
@@ -707,7 +708,7 @@ describe("reader lists follow the members (Appendix I)", () => {
   }
   const kept = (audience: string, readers: string[]) => ({ audience, readers, updated: false });
 
-  test("a Player removed, leaving, made a Viewer or made a DM leaves every list at once, an emptied list falls back to only you, and no history or updated_at moves", async () => {
+  test("a Player removed, leaving, made a Viewer or made a DM leaves every list at once, a deleted one once the queue runs its cleanup, an emptied list falls back to only you, and no history or updated_at moves", async () => {
     const dm = (w: World) => ({ account: w.dm, campaign: w.campaign });
     const steps: Array<[string, (w: World) => Promise<unknown>]> = [
       ["removed", (w) => withScope(app, dm(w), (tx) => removeMember(tx, dm(w), w.p1, false))],
@@ -728,6 +729,11 @@ describe("reader lists follow the members (Appendix I)", () => {
     for (const [label, step] of steps) {
       const { w, read } = await shared();
       await step(w);
+      if (label.startsWith("deleted")) {
+        // A deletion only opens the account's cleanup, which the app's queue runs after its commit (D-261223-44).
+        assert.deepEqual(await read(), { onlyP1: kept("chosen", [w.p1]), onlyP2: kept("chosen", [w.p2]), both: kept("chosen", [w.p1, w.p2].sort()) }, `${label}, before the queue`);
+        await withTx(app, (tx) => tx.query("select hoard_clean_readers($1, $2)", [w.campaign, w.p1]));
+      }
       assert.deepEqual(await read(), { onlyP1: kept("dms", []), onlyP2: kept("chosen", [w.p2]), both: kept("chosen", [w.p2]) }, label);
       assert.deepEqual(await totals(w.campaign), { kept: 0, sum: 0, rows: 0 }, `${label} writes no history`);
     }

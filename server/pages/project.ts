@@ -107,6 +107,28 @@ export const WRITES_BY_ROLE = `((p.owner_id is null and (select hoard_viewer_rol
        or (p.owner_id = (select hoard_account_id()) and (select hoard_preview()) = ''))`;
 
 /**
+ * A chosen list as its current Players leave it, by display name, as a DM
+ * reads it (docs/design/m4-audiences.md, section 2, D-261223-44, rule 4).
+ * A leave's cleanup may still name somebody who left or stopped being a
+ * Player, which lets them read nothing, so no answer shows or counts such
+ * a name, and the DM's next change, which sends back what it showed,
+ * compares equal. An expression over a row's alias.
+ */
+const READERS_JSON = (i: string) => `(select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
+                 from campaign_members m join users u on u.id = m.account_id
+                where m.campaign_id = ${i}.campaign_id and m.role = 'player' and m.account_id = any(${i}.readers))`;
+
+/**
+ * An audience's kind as its current Players leave it: a chosen list with
+ * none of them left is the DMs', as its cleanup will store it, and reads
+ * the same meanwhile, since only a Player it names reads beyond the DMs.
+ * An expression over a row's alias.
+ */
+const SHOWN_KIND = (i: string) => `case when ${i}.audience = 'chosen'
+                   and not exists (select 1 from campaign_members m where m.campaign_id = ${i}.campaign_id and m.role = 'player' and m.account_id = any(${i}.readers))
+              then 'dms' else ${i}.audience end`;
+
+/**
  * A page's audience as its reader may read it (section 5.3), shaped by
  * `hoard_viewer_role()` in the statement, so the shape follows the viewer
  * the policies read for: the chosen Players by name for a DM, each a
@@ -114,14 +136,10 @@ export const WRITES_BY_ROLE = `((p.owner_id is null and (select hoard_viewer_rol
  * alone for anyone else. A reader who is no DM never receives a reader's
  * ID, nor whether anyone else reads it (D-261206-14). Columns over `p`.
  */
-const AUDIENCE = `p.audience,
+const AUDIENCE = `${SHOWN_KIND("p")} as audience,
             (select hoard_viewer_role()) = 'dm' as audience_dm,
             (p.audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(p.readers)) as audience_you,
-            case when (select hoard_viewer_role()) = 'dm' then
-              (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
-                 from campaign_members m join users u on u.id = m.account_id
-                where m.campaign_id = p.campaign_id and m.account_id = any(p.readers))
-            end as audience_readers`;
+            case when (select hoard_viewer_role()) = 'dm' then ${READERS_JSON("p")} end as audience_readers`;
 
 type AudienceRow = { audience: Audience; audience_dm: boolean; audience_you: boolean; audience_readers: Array<{ id: string; displayName: string }> | null };
 
@@ -140,12 +158,8 @@ function audienceOf(row: AudienceRow): PageAudience {
  */
 const ITEM_AUDIENCE = (i: "s" | "v") => `(select hoard_viewer_role()) = 'dm' as audience_dm,
             (${i}.audience = 'chosen' and (select hoard_viewer_role()) = 'player' and (select hoard_viewer_id()) = any(${i}.readers)) as audience_you,
-            case when (select hoard_viewer_role()) = 'dm' then ${i}.audience end as audience,
-            case when (select hoard_viewer_role()) = 'dm' then
-              (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
-                 from campaign_members m join users u on u.id = m.account_id
-                where m.campaign_id = ${i}.campaign_id and m.account_id = any(${i}.readers))
-            end as audience_readers`;
+            case when (select hoard_viewer_role()) = 'dm' then ${SHOWN_KIND(i)} end as audience,
+            case when (select hoard_viewer_role()) = 'dm' then ${READERS_JSON(i)} end as audience_readers`;
 
 const SECRET_AUDIENCE = ITEM_AUDIENCE("s");
 
@@ -414,10 +428,7 @@ export async function projectValues(q: Queryable, campaignId: string, pageId: st
   const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null; linked_from: number | null }>(
     `select (select hoard_viewer_role()) = 'dm' and p.owner_id is null as dm, p.title,
             exists (select 1 from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as aliased,
-            (select json_agg(json_build_object('part', v.part, 'audience', v.audience, 'readers',
-                      (select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
-                         from campaign_members m join users u on u.id = m.account_id
-                        where m.campaign_id = v.campaign_id and m.account_id = any(v.readers))) order by v.part)
+            (select json_agg(json_build_object('part', v.part, 'audience', ${SHOWN_KIND("v")}, 'readers', ${READERS_JSON("v")}) order by v.part)
                from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id) as parts,
             (select json_object_agg(f.key, f.value order by f.key) from page_fields f
               where f.campaign_id = p.campaign_id and f.page_id = p.id
@@ -788,11 +799,6 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
 /** How much of a secret's words its entry in Who knows what carries, so the DM tells two secrets of a page apart. */
 const KNOWS_EXCERPT_MAX = 80;
 
-/** A chosen list by display name, as a DM reads a page's. An expression over an item's alias. */
-const READERS_JSON = (i: string) => `(select coalesce(json_agg(json_build_object('id', m.account_id, 'displayName', u.display_name) order by u.display_name, m.account_id), '[]'::json)
-                 from campaign_members m join users u on u.id = m.account_id
-                where m.campaign_id = ${i}.campaign_id and m.account_id = any(${i}.readers))`;
-
 /**
  * Who knows what's statement, apart so the plan tests and the probe read
  * the same text. `$1` is the campaign, `$2` the member or null for the
@@ -913,8 +919,8 @@ export const WHO_KNOWS_SQL = `with hist as (
         order by s.part, s.sort_at desc, s.entry
         limit $4)
 select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
-       case when si.id is not null then json_build_object('kind', si.audience, 'readers', ${READERS_JSON("si")})
-            when vi.id is not null then json_build_object('kind', vi.audience, 'readers', ${READERS_JSON("vi")}) end as item_audience,
+       case when si.id is not null then json_build_object('kind', ${SHOWN_KIND("si")}, 'readers', ${READERS_JSON("si")})
+            when vi.id is not null then json_build_object('kind', ${SHOWN_KIND("vi")}, 'readers', ${READERS_JSON("vi")}) end as item_audience,
        si.body as secret_body, ${COVER_COLUMNS}
   from shown s
   -- Each row's page and item by its key, one lookup for each row sent. The offset keeps each a lookup: a join planned on

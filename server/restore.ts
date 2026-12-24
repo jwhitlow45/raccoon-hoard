@@ -347,8 +347,9 @@ async function deleteCampaign(tx: pg.ClientBase, id: string): Promise<void> {
  * One of finish-restore's deletions, with the schema run's limit in place
  * of the pool's 30 seconds a query: no server runs while a restore waits,
  * and its accounts' delete takes them out of every campaign in one query,
- * every reader list that names them rewritten, as a campaign's delete
- * takes all its rows (LEAVE-AT-CAPS).
+ * as a campaign's delete takes all its rows (LEAVE-AT-CAPS). Their reader
+ * lists are left to the cleanups that delete opens, which the server's
+ * sweep at its next start runs (D-261223-44).
  */
 function longQuery<R extends pg.QueryResultRow = pg.QueryResultRow>(tx: pg.ClientBase, text: string, values: unknown[] = []): Promise<pg.QueryResult<R>> {
   // @types/pg leaves query_timeout off QueryConfig, though pg's Client.query reads it.

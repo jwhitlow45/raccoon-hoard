@@ -1089,30 +1089,42 @@ The app follows the classic principles of Saltzer and Schroeder:
   ([schema.sql](../db/schema.sql),
   [tests](../server/pages/access.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts)).
-- A Player who leaves, is removed or stops being a Player leaves every
-  reader list in the campaign in the same transaction, those of its pages,
+- A Player who leaves, is removed or stops being a Player reads nothing
+  through a reader list from their next request, since a list shared with
+  chosen Players lets a name read only while its account is a Player of
+  the campaign. Every answer that shows a list, the audience shown, the
+  picker, **Who knows what** and the counts, reads it through the current
+  Players, and a list with none left reads as only you. The account
+  then leaves every reader list in the campaign, those of its pages,
   secrets, true names and DM-only field values alike, through a trigger
-  the app's database role cannot run or attach to a table of its own, and
-  a list left empty falls back to only you. So a member who leaves or is
-  removed reads nothing of the campaign from their next request. One whose
-  role changes leaves every list and from then on reads what the new role
-  reads, so a Player made a Viewer still reads the party's pages and no
-  page shared with chosen Players. One who rejoins, or becomes a Player
-  again, starts in no list. A restore's deleting again of an account
-  deleted after its backup takes the same path. A campaign holds at most
-  50,000 secrets, so at the default page cap a leave, a removal or a role
-  change ends well inside the 30 seconds the database pool gives a query,
-  and an account's deletion takes its campaigns one query at a time
-  ([operations.md](operations.md) says where a higher page cap takes a
-  leave past them). finish-restore's deletions, which take every account
-  deleted since the backup in one query, have the schema run's 10
-  minutes, since no server runs then. One that fails anyway is undone
-  whole and answers an error, never a leave that half happened
+  the app's database role cannot run or attach to a table of its own: the
+  first 2,000 rows in the leave's own transaction, which in nearly every
+  campaign is all of them, and the rest in batches of 2,000 after its
+  commit, each under the campaign's lock, with a sweep at the start and
+  every hour for what a crash or a failed batch left. A list left empty
+  falls back to only you. While its cleanup is open the account cannot
+  become a Player there again: the database refuses it and the routes
+  answer that the server is busy, so a rejoin never reads what an old list
+  still names it in. One whose role changes from then on reads what the
+  new role reads, so a Player made a Viewer still reads the party's pages
+  and no page shared with chosen Players. One who rejoins, or becomes a
+  Player again, starts in no list. An account's deletion, and a restore's
+  deleting again of an account deleted after its backup, only open the
+  cleanups, which the server runs after the commit or at its next start.
+  So a leave, a removal or a role change ends well inside the 30 seconds
+  the database pool gives a query whatever the campaign holds, and an
+  account's deletion takes its campaigns one query at a time.
+  finish-restore's deletions, which take every account deleted since the
+  backup in one query, have the schema run's 10 minutes, since no server
+  runs then. One that fails anyway is undone whole and answers an error,
+  never a leave that half happened
   ([schema.sql](../db/schema.sql),
-  [tests](../server/pages/history.itest.ts),
+  [readerCleanups.ts](../server/campaigns/readerCleanups.ts),
+  [tests](../server/campaigns/readerCleanups.itest.ts),
+  [history tests](../server/pages/history.itest.ts),
   [the cap's tests](../server/http/secretCap.itest.ts),
   [random checks](../server/pages/access.prop.itest.ts),
-  [D-261206-3](design/m4-audiences.md#15-decisions)).
+  [D-261206-3, D-261223-44](design/m4-audiences.md#15-decisions)).
 - Every change of a page's audience goes through one module, which writes
   the change and its history row in one transaction, under the campaign's
   lock in shared mode, the page's row lock and the note's lock order, and
@@ -1129,7 +1141,9 @@ The app follows the classic principles of Saltzer and Schroeder:
   [tests](../server/http/audiences.itest.ts),
   [m4-audiences.md](design/m4-audiences.md#52-sharing-a-page-and-hiding-it-again)).
 - A reader list, a page's, a secret's, a true name's or a DM-only field
-  value's, holds only current Players of its campaign, each once. The database refuses any other ID a
+  value's, holds only current Players of its campaign, each once, and for a
+  while after a leave the name of a former Player whose cleanup has not
+  reached it yet, which reads nothing. The database refuses any other ID a
   write puts in a list, a Viewer's, a DM's, a stranger's or another
   campaign's member's, so no role change later lets one of them read what
   is shared with chosen Players ([schema.sql](../db/schema.sql),
@@ -2288,7 +2302,12 @@ network that the two stacks share.
   Each deletion records the account's ID, by a trigger in the same
   transaction and in a file on the image volume once it has committed, so
   a restore of an older backup deletes the account again
-  ([Backups](#backups)).
+  ([Backups](#backups)). The account's bare ID can stand in its campaigns'
+  reader lists after the deletion, reading nothing, until the cleanups the
+  deletion opened take it out, in batches the server runs at once after the
+  commit, or at the latest at the next hourly sweep or start after a crash
+  ([readerCleanups.ts](../server/campaigns/readerCleanups.ts),
+  [tests](../server/campaigns/readerCleanups.itest.ts)).
   Campaign content the person wrote stays for the campaign's DMs to keep
   or delete, no longer linked to the account. A
   person who is the only DM of a campaign, a campaign of one included,

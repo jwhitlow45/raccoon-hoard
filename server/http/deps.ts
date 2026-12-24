@@ -3,6 +3,7 @@ import type { Dispatcher } from "undici";
 import type { PasswordHasher } from "#core/server/passwords.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import type { SessionStore } from "../auth/sessions.ts";
+import type { ReaderCleanups } from "../campaigns/readerCleanups.ts";
 import type { Config } from "../config.ts";
 import type { ImageCleanup } from "../images/cleanup.ts";
 import type { MailQueue } from "../mail/queue.ts";
@@ -28,4 +29,6 @@ export type AuthDeps = {
   sso: OidcClient | null;
   /** The image cleanup, whose mover a deletion of an account or a campaign starts once it commits (docs/design/m4b-images.md, section 5.10). */
   imageCleanup: Pick<ImageCleanup, "moveAfter">;
+  /** The queue of reader cleanups, which a leave, a removal, a role change or a deletion feeds once it commits (D-261223-44). */
+  readerCleanups: Pick<ReaderCleanups, "after" | "hurry">;
 };

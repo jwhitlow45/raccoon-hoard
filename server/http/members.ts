@@ -3,6 +3,7 @@ import { ChangeRoleBody, LeaveCampaignBody, RemoveMemberBody, type CampaignMembe
 import { HttpError, parseBody, requireSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
 import { changeRole, freeSeat, heldSeats, leaveCampaign, listMembers, membershipChanged, removeMember, requireMember } from "../campaigns/membership.ts";
+import { waitingForCleanup } from "../campaigns/readerCleanups.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { AuthDeps } from "./deps.ts";
 
@@ -69,16 +70,21 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       const { role } = parseBody(ChangeRoleBody, req.body);
       const session = await requireSession(sessions, req);
       const actor = actorOf(session.accountId, req);
-      const member = await withScope(pool, actor, async (tx) => {
-        const { member, from } = await changeRole(tx, actor, memberParam(req), role);
-        if (from !== role) {
-          afterCommit(tx, () => {
-            req.log.info({ campaignId: actor.campaign, accountId: member.accountId, role, from, by: actor.account }, "member role changed");
-            membershipChanged(actor.campaign, [member.accountId]);
-          });
-        }
-        return member;
-      });
+      // A Player again while their last leave is still being taken out of the campaign's lists waits for it.
+      const cleanups = deps.readerCleanups;
+      const member = await waitingForCleanup(cleanups, actor.campaign, memberParam(req).toLowerCase(), () =>
+        withScope(pool, actor, async (tx) => {
+          const { member, from } = await changeRole(tx, actor, memberParam(req), role);
+          if (from !== role) {
+            afterCommit(tx, () => {
+              req.log.info({ campaignId: actor.campaign, accountId: member.accountId, role, from, by: actor.account }, "member role changed");
+              membershipChanged(actor.campaign, [member.accountId]);
+              if (from === "player") cleanups.after(actor.campaign, [member.accountId]);
+            });
+          }
+          return member;
+        }),
+      );
       return { member };
     });
 
@@ -91,6 +97,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
         afterCommit(tx, () => {
           req.log.info({ campaignId: actor.campaign, accountId: removed.accountId, by: actor.account, sharedInvitesEnded: removed.sharedInvitesEnded }, "member removed");
           membershipChanged(actor.campaign, [removed.accountId]);
+          deps.readerCleanups.after(actor.campaign, [removed.accountId]);
         });
       });
       return reply.code(204).send();
@@ -106,6 +113,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
           req.log.info({ campaignId: actor.campaign, accountId: actor.account, ...(handedTo === null ? {} : { handedTo }), ...(freed === null ? {} : { seatFreed: true }) }, "member left");
           if (freed !== null) req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: actor.account, departureId: freed }, "seat freed");
           membershipChanged(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
+          deps.readerCleanups.after(actor.campaign, handedTo === null ? [actor.account] : [actor.account, handedTo]);
         });
       });
       return reply.code(204).send();

@@ -46,10 +46,11 @@ export async function deleteAccount(tx: Queryable, accountId: string, opts: { by
  * name it, one campaign at a time, in the order of the campaigns' IDs,
  * before its row goes (LEAVE-AT-CAPS, docs/design/m4-audiences.md,
  * section 7). The pool gives each query 30 seconds, its triggers and
- * cascades included. A membership's delete rewrites every reader list of
- * its campaign that names the account, and the account's own delete would
- * clear it from every campaign's pages, history and images, so in one
- * query for the account the work of all its campaigns would add up. In
+ * cascades included. A membership's delete only opens the account's reader
+ * cleanup there, which the app runs after the commit (D-261223-44), and the
+ * account's own delete would clear it from every campaign's pages, history
+ * and images, so in one query for the account the work of all its campaigns
+ * would add up. In
  * each campaign's scope, it deletes the membership, which the policy
  * `members_remove` lets only that scope do and which must take exactly one
  * row, since one that matched none would raise nothing and leave the work

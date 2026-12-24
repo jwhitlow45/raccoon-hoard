@@ -27,11 +27,11 @@ import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, 
  * - **W:** a scope changes and deletes a page only in its own open campaign, as a DM or Player, a page with no owner only as a DM and an only-me page only as its owner. So a Viewer, an archived campaign's members, and a Player who reads a shared page write none of it.
  * - **Making a page:** a DM makes `dms` pages, and an only-me page of their own only while they own one there, and a Player their own `author` pages, each in the scope's open campaign and as themselves (D-261206-45).
  * - **The column privileges and checks** let a writer change a page's audience and readers, refuse a DM's page made only me and a Player's widened, and refuse a change to a page's owner or campaign, and to a link's target, in any scope.
- * - **Reader lists** hold only current Players after every step, a Player who leaves, is removed or changes role leaving every list, an emptied `chosen` falling back to `dms`, and a rejoin starting in none (D-261206-3).
+ * - **Reader lists** hold only current Players after every step, a Player who leaves, is removed or changes role leaving every list, an emptied `chosen` falling back to `dms`, and a rejoin starting in none (D-261206-3), but for a cleanup cut off between batches (D-261223-44): the lists it has not reached still name its account, which is no Player there and reads nothing through them, nobody becomes a Player there until it ends, and once every cleanup has ended every list holds only current Players.
  * - **The role read is live:** each statement reads the role and archive the last change left.
  * - **A secret or a real name** reads under its page's R and then its own audience read as R reads a page's, and so do a link and an image's use inside a secret and a real name's true cover. A true cover with no real name beside it reads to a DM with no preview alone. An image reads to a DM of its budget with no preview, and otherwise through a use the viewer reads.
  * - **Only a DM who writes a page** writes its secrets and real names and deletes its true covers, and makes a secret only on a DM page, and no one puts a true cover on a page with an owner, its owner included.
- * - **Every secret's and real name's reader list** holds only current Players after every step, as a page's does, an emptied `chosen` falling back to `dms`.
+ * - **Every secret's and real name's reader list** holds only current Players after every step, as a page's does, an emptied `chosen` falling back to `dms`, and a cleanup cut off between batches leaves its account in them as in a page's.
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -95,13 +95,21 @@ const campaignShape = fc
     return shape;
   });
 
+/**
+ * Where a leave's cleanup is cut off: which of the lists that name the account it has not reached yet, by place
+ * among them, and whether its row stays open when it reached them all, as between the last list and the row's delete.
+ */
+const cutShape = fc.record({ unreached: fc.array(fc.boolean(), { maxLength: 8 }), open: fc.boolean() });
+type Cut = { unreached: boolean[]; open: boolean };
+
 /** A preview a transaction sets: none, the party, an account by place, or text that is neither. */
 const previewShape = fc.oneof(fc.constant(null), fc.constant("party" as const), fc.nat({ max: ACCOUNTS - 1 }), fc.constantFrom("Party", "nobody", "00000000-0000-4000-8000-000000000000"));
 
 /** A step: a role change, removal or rejoin, a hand-over, a share, a trash move, an archive or reopening, or a check from one scope, its campaign by place, none or one that does not exist. */
 const stepShape = fc.oneof(
-  fc.record({ kind: fc.constant("role" as const), campaign: fc.nat(), account: fc.nat({ max: ACCOUNTS - 1 }), role: fc.option(fc.constantFrom(...ROLES), { nil: null }) }),
-  fc.record({ kind: fc.constant("handover" as const), campaign: fc.nat(), from: fc.nat({ max: ACCOUNTS - 1 }), to: fc.nat({ max: ACCOUNTS - 1 }) }),
+  fc.record({ kind: fc.constant("role" as const), campaign: fc.nat(), account: fc.nat({ max: ACCOUNTS - 1 }), role: fc.option(fc.constantFrom(...ROLES), { nil: null }), cut: cutShape }),
+  fc.record({ kind: fc.constant("handover" as const), campaign: fc.nat(), from: fc.nat({ max: ACCOUNTS - 1 }), to: fc.nat({ max: ACCOUNTS - 1 }), cut: cutShape }),
+  fc.record({ kind: fc.constant("clean" as const), campaign: fc.nat(), cleanup: fc.nat() }),
   fc.record({ kind: fc.constant("share" as const), campaign: fc.nat(), page: fc.nat(), audience: fc.constantFrom<Audience>("dms", "party", "chosen"), readers: fc.array(fc.boolean(), { minLength: ACCOUNTS, maxLength: ACCOUNTS }) }),
   fc.record({ kind: fc.constant("trash" as const), campaign: fc.nat(), page: fc.nat() }),
   fc.record({ kind: fc.constant("reveal" as const), campaign: fc.nat(), item: fc.nat(), to: itemShape }),
@@ -125,7 +133,8 @@ type Page = {
   /** The image of a true cover with no real name beside it. */
   loneCover: string | null;
 };
-type Model = { id: string; roles: Array<Role | null>; archived: boolean; pages: Page[] };
+/** A campaign, with the accounts whose cleanup there is still open (D-261223-44). */
+type Model = { id: string; roles: Array<Role | null>; archived: boolean; pages: Page[]; open: Set<number> };
 type Preview = number | string | null;
 
 const sorted = (ids: string[]) => [...ids].sort();
@@ -164,25 +173,76 @@ function writable(m: Model, actor: number, p: Page): boolean {
   return p.owner === null ? role === "dm" : p.owner === actor;
 }
 
-/** What hoard_forget_reader() does when an account stops being a Player: out of every list, a page's, a secret's and a real name's, an emptied `chosen` back to `dms`. */
-function forget(m: Model, account: number): void {
-  for (const listed of m.pages.flatMap((p): Array<{ audience: string; readers: number[] }> => [p, ...p.secrets, ...(p.realName ? [p.realName] : [])])) {
-    if (!listed.readers.includes(account)) continue;
+/** Every list of a campaign, a page's, a secret's and a real name's, in page order, each with its table. */
+type Listed = { table: "pages" | Item["table"]; list: { id: string; audience: string; readers: number[] } };
+const listsOf = (m: Model): Listed[] =>
+  m.pages.flatMap((p): Listed[] => [{ table: "pages", list: p }, ...p.secrets.map((i) => ({ table: i.table, list: i })), ...(p.realName ? [{ table: p.realName.table, list: p.realName }] : [])]);
+
+/**
+ * What hoard_clean_readers() does to the lists it reaches when an account stops being a Player: out of each, an
+ * emptied `chosen` back to `dms`. Those `keep` names it has not reached yet.
+ */
+function forget(m: Model, account: number, keep: (place: number) => boolean = () => false): string[] {
+  const unreached: string[] = [];
+  for (const [place, { list: listed }] of listsOf(m)
+    .filter((l) => l.list.readers.includes(account))
+    .entries()) {
+    if (keep(place)) {
+      unreached.push(listed.id);
+      continue;
+    }
     listed.readers = listed.readers.filter((r) => r !== account);
     if (listed.audience === "chosen" && listed.readers.length === 0) listed.audience = "dms";
   }
+  return unreached;
+}
+
+/**
+ * Cuts a cleanup off as a batch between two calls leaves it: the database's leave reached every list, since the
+ * model's are short, so the account goes back into the lists the cut has not reached yet, with the checks that
+ * refuse a name of somebody who is no Player off for that alone, and its row opens again.
+ */
+async function cutOff(m: Model, account: number, ids: string[]): Promise<void> {
+  const byTable = new Map<string, string[]>();
+  for (const l of listsOf(m)) if (ids.includes(l.list.id)) byTable.set(l.table, [...(byTable.get(l.table) ?? []), l.list.id]);
+  await withTx(owner, async (tx) => {
+    for (const [table, rows] of byTable) {
+      await tx.query(`alter table ${table} disable trigger ${table}_readers_players`);
+      await tx.query(`update ${table} set audience = 'chosen', readers = array(select distinct r from unnest(readers || $2::uuid) r order by r) where id = any($1::uuid[])`, [rows, accounts[account]]);
+      await tx.query(`alter table ${table} enable trigger ${table}_readers_players`);
+    }
+    await tx.query("insert into reader_cleanups (campaign_id, account_id) values ($1, $2) on conflict do nothing", [m.id, accounts[account]]);
+  });
 }
 
 /** Every secret and real name of a campaign, in page order. */
 const itemsOf = (m: Model): Array<{ page: Page; item: Item }> => m.pages.flatMap((page) => [...page.secrets, ...(page.realName ? [page.realName] : [])].map((item) => ({ page, item })));
 
 /** Sets a role as a route's change would leave it, as the owner, and the model with the trigger's work. */
-async function setRole(m: Model, account: number, role: Role | null, q: pg.ClientBase | pg.Pool = owner): Promise<void> {
+/**
+ * Sets a role as a route's change would leave it, as the owner, and the model with the trigger's work, refused while
+ * the account's cleanup there is open when it would make a Player. Answers the cut-off to make once the change
+ * commits, for a Player who stopped being one.
+ */
+async function setRole(m: Model, account: number, role: Role | null, cut: Cut, q: pg.ClientBase | pg.Pool = owner): Promise<(() => Promise<void>) | "waits"> {
   const id = accounts[account];
-  if (role === null) await q.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [m.id, id]);
-  else await q.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3) on conflict (campaign_id, account_id) do update set role = excluded.role", [m.id, id, role]);
-  if (m.roles[account] === "player" && role !== "player") forget(m, account);
+  const becomesPlayer = role === "player" && m.roles[account] !== "player";
+  try {
+    if (role === null) await q.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [m.id, id]);
+    else await q.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, $3) on conflict (campaign_id, account_id) do update set role = excluded.role", [m.id, id, role]);
+  } catch (err) {
+    const { code, constraint } = err as { code?: string; constraint?: string };
+    if (becomesPlayer && m.open.has(account) && code === "23514" && constraint === "campaign_member_waits") return "waits";
+    throw err;
+  }
+  assert.ok(!(becomesPlayer && m.open.has(account)), "a Player again while their cleanup is open");
+  const was = m.roles[account];
   m.roles[account] = role;
+  if (was !== "player" || role === "player") return async () => undefined;
+  const unreached = forget(m, account, (place) => cut.unreached.length > 0 && cut.unreached[place % cut.unreached.length]!);
+  if (unreached.length === 0 && !cut.open) return async () => undefined;
+  m.open.add(account);
+  return () => cutOff(m, account, unreached);
 }
 
 const players = (roles: Array<Role | null>, picks: boolean[]) => picks.flatMap((on, i) => (on && roles[i] === "player" ? [i] : []));
@@ -254,7 +314,7 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           await linkTo(page, target, null);
           for (const [j, secret] of page.secrets.entries()) await linkTo(page, secrets[j]!.target, secret);
         }
-        models.push({ id, roles: shape.roles, archived: shape.archived, pages });
+        models.push({ id, roles: shape.roles, archived: shape.archived, pages, open: new Set() });
       }
 
       for (const step of steps) {
@@ -264,15 +324,23 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           next[step.account] = step.role;
           // The trigger keeps a DM, so a change that would leave none is not a step a route can take.
           if (!next.includes("dm")) continue;
-          await setRole(m, step.account, step.role);
+          const done = await setRole(m, step.account, step.role, step.cut);
+          if (done !== "waits") await done();
         } else if (step.kind === "handover") {
           // A DM leaves, the heir made a DM first, in one transaction, as Leave with a hand-over does.
           const m = models[step.campaign % models.length]!;
           if (m.roles[step.from] !== "dm" || step.to === step.from || m.roles[step.to] === null || m.roles[step.to] === "dm") continue;
-          await withTx(owner, async (tx) => {
-            await setRole(m, step.to, "dm", tx);
-            await setRole(m, step.from, null, tx);
-          });
+          const cuts = await withTx(owner, async (tx) => [await setRole(m, step.to, "dm", step.cut, tx), await setRole(m, step.from, null, step.cut, tx)]);
+          for (const done of cuts) if (done !== "waits") await done();
+        } else if (step.kind === "clean") {
+          // One call of an open cleanup as the app's queue makes it, which the model's short lists end.
+          const m = models[step.campaign % models.length]!;
+          const open = [...m.open].sort();
+          const account = open[step.cleanup % Math.max(1, open.length)];
+          if (account === undefined) continue;
+          await withTx(app, (tx) => tx.query("select hoard_clean_readers($1, $2)", [m.id, accounts[account]]));
+          forget(m, account);
+          m.open.delete(account);
         } else if (step.kind === "share") {
           const m = models[step.campaign % models.length]!;
           const dmPages = m.pages.filter((p) => p.owner === null);
@@ -312,8 +380,11 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           const stored = new Map(rows.map((r) => [r.id, { audience: r.audience, readers: r.readers }]));
           for (const p of m.pages) {
             assert.deepEqual(stored.get(p.id), { audience: p.audience, readers: p.readers.map((r) => accounts[r]!).sort() }, `page ${p.id} after ${JSON.stringify(step)}`);
-            for (const r of p.readers) assert.equal(m.roles[r], "player", "a reader list names only current Players");
+            for (const r of p.readers) assert.ok(m.roles[r] === "player" || m.open.has(r), "a reader list names only current Players, and accounts whose cleanup there is open");
           }
+          const { rows: open } = await owner.query<{ account_id: string }>("select account_id from reader_cleanups where campaign_id = $1", [m.id]);
+          assert.deepEqual(open.map((r) => r.account_id).sort(), [...m.open].map((a) => accounts[a]!).sort(), `open cleanups after ${JSON.stringify(step)}`);
+          for (const a of m.open) assert.notEqual(m.roles[a], "player", "nobody is a Player where their cleanup is open");
           const items = await owner.query<{ id: string; audience: Audience; readers: string[] }>(
             "select id, audience, readers from page_secrets where campaign_id = $1 union all select id, audience, readers from page_true_values where campaign_id = $1",
             [m.id],
@@ -322,9 +393,23 @@ test("every scope reads and writes exactly the pages, fields and links R, O and 
           assert.equal(storedItems.size, itemsOf(m).length, "no secret or real name went but with its page");
           for (const { item } of itemsOf(m)) {
             assert.deepEqual(storedItems.get(item.id), { audience: item.audience, readers: item.readers.map((r) => accounts[r]!).sort() }, `${item.table} ${item.id} after ${JSON.stringify(step)}`);
-            for (const r of item.readers) assert.equal(m.roles[r], "player", "a secret's or a real name's reader list names only current Players");
+            for (const r of item.readers) assert.ok(m.roles[r] === "player" || m.open.has(r), "a secret's or a real name's reader list names only current Players, and accounts whose cleanup there is open");
           }
         }
+      }
+
+      // Once every cleanup has ended, every list holds only current Players.
+      for (const m of models) {
+        for (const account of m.open) await withTx(app, (tx) => tx.query("select hoard_clean_readers($1, $2)", [m.id, accounts[account]]));
+        const players = m.roles.flatMap((role, i) => (role === "player" ? [accounts[i]!] : []));
+        const { rows } = await owner.query<{ n: number }>(
+          `select count(*)::int as n from (select readers from pages where campaign_id = $1 union all select readers from page_secrets where campaign_id = $1
+                                            union all select readers from page_true_values where campaign_id = $1) l
+            where not l.readers <@ $2::uuid[]`,
+          [m.id, players],
+        );
+        assert.equal(rows[0]!.n, 0, "every list holds only current Players once every cleanup has ended");
+        assert.equal((await owner.query("select 1 from reader_cleanups where campaign_id = $1", [m.id])).rowCount, 0);
       }
     }),
     { seed, numRuns: runs ?? 100 },

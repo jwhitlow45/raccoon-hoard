@@ -14,6 +14,7 @@ import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/rateli
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
 import { asOneRequest } from "./auth/tx.ts";
 import { pruneCampaignInvites } from "./campaigns/invites.ts";
+import { attachReaderCleanups, ReaderCleanups } from "./campaigns/readerCleanups.ts";
 import { hasEmail, type Config } from "./config.ts";
 import { checkAppRole, PoolBusy } from "./db.ts";
 import { FreeDisk, type MeasureDisk } from "./disk.ts";
@@ -287,16 +288,20 @@ export async function buildApp({
   // Slow-limit rows older than every window, expired sessions, spent or
   // expired email links, sign-up and campaign invites that ended over a
   // week ago, the pages, departures and detached links the purge has due,
-  // and the images unused for 48 hours, the files deletions left and the
-  // image trash (docs/design/m4b-images.md, section 5.10), one minute after
+  // the images unused for 48 hours, the files deletions left and the image
+  // trash (docs/design/m4b-images.md, section 5.10), and the reader cleanups
+  // a crash or a failed batch left open (D-261223-44), one minute after
   // the start and hourly, when the server passes its times. Unref'd so the
   // timers never keep a test process alive.
   const limits = new SlowLimits(pool);
   const imageCleanup = new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: app.log, measureDisk });
   cleanups.set(app, imageCleanup);
   app.addHook("onClose", () => imageCleanup.close());
+  const readerCleanups = new ReaderCleanups({ pool, log: app.log });
+  attachReaderCleanups(app, readerCleanups);
+  app.addHook("onClose", () => readerCleanups.close());
   const runCleanup = () => {
-    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), pruneTrips(pool), pruneProofs(pool), imageCleanup.hourly()]).catch((err: unknown) =>
+    void Promise.all([limits.prune(), sessions.cleanup(), pruneEmailLinks(pool), pruneInvites(pool), pruneCampaignInvites(pool), pruneTrips(pool), pruneProofs(pool), imageCleanup.hourly(), readerCleanups.sweep()]).catch((err: unknown) =>
       app.log.warn({ err }, "hourly cleanup failed"),
     );
   };
@@ -357,7 +362,7 @@ export async function buildApp({
   }
 
   const sso = config.sso === null ? null : new OidcClient(config.sso, providerWay(config.sso, egress));
-  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, sso, imageCleanup };
+  const auth: AuthDeps = { pool, config, sessions, hasher, limits, addressKey: key, email, mail, strict: egress, sso, imageCleanup, readerCleanups };
   await registerAccountRoutes(app, auth);
   await registerSignInRoutes(app, auth);
   await registerSsoRoutes(app, auth);

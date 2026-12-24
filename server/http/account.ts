@@ -247,6 +247,8 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
       // The files of its own images, which the deletion queued, go to the image trash, read from the queue now that the
       // deletion committed (docs/design/m4b-images.md, section 5.10).
       deps.imageCleanup.moveAfter(campaigns);
+      // The account's names left in reader lists, which the deletion only marked for the cleanup (D-261223-44).
+      for (const campaignId of campaigns) deps.readerCleanups.after(campaignId, [session.accountId]);
       clearDevice(req, reply);
       return reply.code(204).send();
     });

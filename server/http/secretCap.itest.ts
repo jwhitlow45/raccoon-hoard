@@ -10,6 +10,7 @@ import { HttpError } from "../auth/http.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { CommitOutcomeUnknown, withTx } from "../auth/tx.ts";
+import { ReaderCleanups, readerCleanupsOf } from "../campaigns/readerCleanups.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { runSchemaOn } from "../db.ts";
@@ -507,7 +508,7 @@ describe("an account's deletion, one campaign at a time", () => {
     }
   }
 
-  test("Delete account takes the account out of each campaign in a query of its own, as the app's role in that campaign's scope, so nothing in any campaign names it when its row goes", async () => {
+  test("Delete account takes the account out of each campaign in a query of its own, as the app's role in that campaign's scope, so nothing in any campaign names it when its row goes but the reader lists, which the queue takes it out of after the commit", async () => {
     const { player, campaigns } = await playerOfEach(2);
     // A campaign the account left, whose pages, history and images still name it.
     const left = await campaignWith(await member(), 1);
@@ -532,12 +533,15 @@ describe("an account's deletion, one campaign at a time", () => {
       );
       assert.equal(res.statusCode, 204, res.body);
       assert.deepEqual((await owner.query("select account, naming from deletion_seen")).rows, [
-        { account: player.id, naming: { members: 0, lists: 0, pages: 0, changes: 0, images: 0, ownImages: 0, ownBytes: 0, queued: 3 } },
+        // The deletion only opens each campaign's cleanup, which holds no campaign's lock past the commit (D-261223-44, rule 5).
+        { account: player.id, naming: { members: 0, lists: 2, pages: 0, changes: 0, images: 0, ownImages: 0, ownBytes: 0, queued: 3 } },
       ]);
     } finally {
       await owner.query("drop table deletion_seen");
     }
+    await readerCleanupsOf(app).drained();
     for (const c of campaigns) assert.equal(await named(c.secret, player.id), false);
+    assert.equal((await owner.query("select 1 from reader_cleanups where account_id = $1", [player.id])).rowCount, 0, "each cleanup ended");
     assert.equal((await owner.query("select 1 from users where id = $1", [player.id])).rowCount, 0);
     assert.equal((await owner.query("select 1 from page_owner_departures where account_id = $1", [player.id])).rowCount, 0, "each departure it recorded went with the account");
   });
@@ -663,6 +667,11 @@ describe("an account's deletion, one campaign at a time", () => {
     });
     assert.deepEqual(after, { account: null, campaign: null });
     assert.equal(await membershipsOf(player.id), 0);
+    // The lists wait for the cleanups the deletion opened, which the command runs once it commits (D-261223-44).
+    for (const c of campaigns) assert.equal(await named(c.secret, player.id), true);
+    const cleanups = new ReaderCleanups({ pool, log: { warn: () => undefined, error: () => undefined } });
+    for (const c of campaigns) cleanups.after(c.id, [player.id]);
+    await cleanups.drained();
     for (const c of campaigns) assert.equal(await named(c.secret, player.id), false);
   });
 });

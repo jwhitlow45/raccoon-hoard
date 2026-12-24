@@ -407,6 +407,22 @@ box. The log writes `member role changed` with `role`, `from` and `by`,
 invites it ended, and `member left`, with `handedTo` when the last DM
 handed the campaign on, each with IDs only.
 
+A Player who leaves, is removed or stops being a Player comes out of the
+campaign's reader lists in the same request for the first 2,000 rows,
+which in nearly every campaign is all of them, and in batches of 2,000
+after it for the rest, each a moment under the campaign's lock. A
+deleted account's lists all go in those batches. While one is still
+running, a rejoin or a role change back to Player there answers "The
+server is busy. Try again in a moment." A batch that fails writes
+`reader cleanup batch failed` at warn with the campaign's and the
+account's IDs and its SQLSTATE `code`, and one that finds the account a
+Player there again writes `reader cleanup left open` at error. The next
+start and every hour try the open ones again. A cleanup open for more
+than an hour is stuck, and the person cannot rejoin until it ends. Find
+those as the owner with
+`select campaign_id, account_id, since from reader_cleanups where since < now() - interval '1 hour';`
+and read the warnings with their IDs.
+
 A member who leaves or is removed keeps a seat for 30 days, as their
 only-me pages stay that long, unless they rejoin or a DM frees it from
 **Members**. A join counts held seats against `MEMBERS_PER_CAMPAIGN`,
@@ -451,7 +467,7 @@ You can set them in `.env`, then recreate the containers with
 
 | Setting | Value |
 | --- | --- |
-| `PAGES_PER_CAMPAIGN` | how many DM pages one campaign holds, the trash included, 100 to 100,000. 5,000 by default. Setting or changing an alias rewrites every DM page that links the page in one transaction while the campaign's other writes wait. The wait follows the bytes those pages hold more than their number: about 3 seconds for 5,000 pages that fill the DMs' 256 MiB under docker-compose.server.yml's limits, so a higher `PAGE_BYTES_DMS` lengthens it in proportion. A Player's leave, removal or account deletion takes them out of every reader list in the campaign in one transaction, and each page's real name and field values have lists of their own: 105,000 values that name one Player took 5 to 15 seconds under those limits. So past about 20,000 pages, each with its real name and fields shared with a Player, a leave can pass the 30 seconds the server gives a query. It is then undone whole: the Player stays a member and reads what they read before. Secrets have a cap of their own, 50,000 a campaign, which no setting changes |
+| `PAGES_PER_CAMPAIGN` | how many DM pages one campaign holds, the trash included, 100 to 100,000. 5,000 by default. Setting or changing an alias rewrites every DM page that links the page in one transaction while the campaign's other writes wait. The wait follows the bytes those pages hold more than their number: about 3 seconds for 5,000 pages that fill the DMs' 256 MiB under docker-compose.server.yml's limits, so a higher `PAGE_BYTES_DMS` lengthens it in proportion. A Player's leave, removal or account deletion takes them out of the campaign's reader lists 2,000 rows at a time, so a higher cap makes it longer, not riskier, and secrets have a cap of their own, 50,000 a campaign, which no setting changes |
 | `PAGES_PER_PLAYER` | how many only-me pages each member holds in one campaign, the trash included, 1 to 10,000. 100 by default |
 | `NEW_PAGES_PER_DAY` | how many pages one account makes in a day, 1 to 10,000, counted apart for DM pages and for only-me pages. 500 by default |
 | `PAGE_BYTES_DMS` | how many bytes of text a campaign's DM pages hold, the trash included, from 1 MiB (`1048576`) to 64 GiB (`68719476736`). 256 MiB (`268435456`) by default |

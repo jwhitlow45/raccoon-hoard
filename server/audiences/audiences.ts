@@ -89,7 +89,11 @@ function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof IT
  *    page no longer holds answers `409 audience_changed` to a request that
  *    says what it read, since the screen that sent it is older than the
  *    page, and `404 not_found` otherwise.
- * 4. When the request says which audience its asker read, an item whose
+ * 4. The stored audience is read through the campaign's current Players
+ *    (`shownAudience()`), as every answer shows it, so a name a leave's
+ *    cleanup has not reached yet neither fails the comparison below nor
+ *    goes into history, where no cleanup finds it (D-261223-44, rule 10).
+ *    When the request says which audience its asker read, an item whose
  *    audience is no longer that one answers `409 audience_changed`, so a
  *    change built on a stale read, such as **Share again** from a list
  *    another DM has changed since or **Reveal…** on a secret's frame drawn
@@ -102,7 +106,7 @@ function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof IT
  *    change takes the campaign's lock exclusively, so none can land
  *    between this check and the commit, and one that waited for the lock
  *    to leave takes the account out of the list through
- *    `hoard_forget_reader()`.
+ *    `hoard_clean_readers()`, perhaps in a later batch.
  * 6. The audience the item has already answers with no write and no
  *    history row, so the same request sent twice records one change.
  * 7. A widening meets the free-disk stop. A narrowing never does, since
@@ -130,7 +134,7 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   const stored = item.kind === "page" ? { audience: page.audience, readers: page.readers, id: pageId } : await lockItem(tx, actor.campaign, pageId, item);
   if (stored === null) throw to.from !== undefined ? new HttpError(409, "audience_changed") : new HttpError(404, "not_found", { extra: { field: "item" } });
   const readers = to.audience === "chosen" ? readerList(to.readers) : [];
-  const from: AudienceIds = { kind: stored.audience, readers: readerList(stored.readers) };
+  const from = await shownAudience(tx, actor.campaign, stored);
   if (to.from !== undefined && !sameAudience(from, { kind: to.from.kind, readers: readerList(to.from.readers) })) throw new HttpError(409, "audience_changed");
   const next: AudienceIds = { kind: to.audience, readers };
   await requirePlayers(tx, actor.campaign, readers);
@@ -155,6 +159,28 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   // review fixes).
   if (item.kind === "page") await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.owner_id, textBytes: page.text_bytes });
   return { item, from: from.kind, to: next.kind, readers: readers.length };
+}
+
+/**
+ * An audience as its current Players leave it (docs/design/m4-audiences.md,
+ * section 2, D-261223-44, rules 4 and 10): the stored list read through the
+ * campaign's Players, sorted, and a chosen list with none of them left the
+ * DMs', as every answer shows it. A name a leave's cleanup has not reached
+ * yet lets nobody read, so the route compares, decides and records what the
+ * DM's screen shows. Read under the campaign's lock the route holds, which
+ * every membership change takes exclusively.
+ */
+export async function shownAudience(tx: Queryable, campaignId: string, stored: { audience: Audience; readers: readonly string[] }): Promise<AudienceIds> {
+  if (stored.audience !== "chosen") return { kind: stored.audience, readers: [] };
+  const readers = await currentPlayers(tx, campaignId, stored.readers);
+  return readers.length === 0 ? DMS_ALONE : { kind: "chosen", readers };
+}
+
+/** Which of these IDs are the campaign's Players now, sorted, each once. */
+async function currentPlayers(tx: Queryable, campaignId: string, ids: readonly string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const { rows } = await tx.query<{ account_id: string }>("select m.account_id from campaign_members m where m.campaign_id = $1 and m.role = 'player' and m.account_id = any($2::uuid[])", [campaignId, ids]);
+  return readerList(rows.map((r) => r.account_id));
 }
 
 /** An item's stored audience and ID, its row locked after its page's, or null when the page no longer holds it. */
@@ -244,7 +270,7 @@ export async function realNameRevealed(tx: Queryable, actor: Actor, pageId: stri
   );
   const real = rows[0];
   if (real === undefined || real.audience === "party" || !(await readBeyondDms(tx, actor.campaign, pageId))) return;
-  await recordChange(tx, actor, pageId, { kind: "title" }, { kind: real.audience, readers: real.readers }, EVERY_READER);
+  await recordChange(tx, actor, pageId, { kind: "title" }, await shownAudience(tx, actor.campaign, real), EVERY_READER);
 }
 
 /**
@@ -288,13 +314,18 @@ export async function valueDeletionStamps(tx: Queryable, campaignId: string, pag
   return stampsOf(tx, campaignId, pageId, rows);
 }
 
-/** The stamps for deleted items of these audiences, as the page's audience lets their readers read them now, or null for none. */
+/**
+ * The stamps for deleted items of these audiences, as the page's audience
+ * lets their readers read them now, or null for none. Only current Players
+ * get one: a name a leave's cleanup has not reached yet reads nothing, and
+ * a stamp the cleanup has passed would stay (D-261223-44, rule 7).
+ */
 async function stampsOf(tx: Queryable, campaignId: string, pageId: string, rows: ReadonlyArray<{ audience: Audience; readers: string[] }>): Promise<DeletionStamps | null> {
   if (rows.length === 0) return null;
   const { rows: pages } = await tx.query<{ audience: Audience; readers: string[] }>("select p.audience, p.readers from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
   const page = pages[0];
   const readsPage = (id: string) => page !== undefined && (page.audience === "party" || (page.audience === "chosen" && page.readers.includes(id)));
-  const readers = readerList(rows.flatMap((r) => (r.audience === "chosen" ? r.readers : [])).filter(readsPage));
+  const readers = await currentPlayers(tx, campaignId, rows.flatMap((r) => (r.audience === "chosen" ? r.readers : [])).filter(readsPage));
   return { party: rows.some((r) => r.audience === "party"), readers };
 }
 
