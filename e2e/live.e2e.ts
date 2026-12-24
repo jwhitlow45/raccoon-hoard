@@ -7,6 +7,7 @@ import { CLOSE, LIVE_VERSION, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
+import { SECRET_WORDS } from "../client/lib/secretWords.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -990,7 +991,7 @@ describe("a copy another tab took before the closing editor's last write", () =>
       const frame = page.getByRole("group", { name: "Secret: Only you" });
       await frame.getByRole("button", { name: "Secret's menu", exact: true }).click();
       await frame.getByRole("button", { name: "Delete secret", exact: true }).click();
-      await frame.getByRole("group", { name: "Delete secret" }).getByRole("button", { name: "Delete secret", exact: true }).click();
+      await frame.getByRole("group", { name: SECRET_WORDS.deleteStep }).getByRole("button", { name: "Delete secret", exact: true }).click();
       await waitFor("the deletion's save held", () => saves.held() >= 1);
       await waitFor("the deletion in the copy", () => deviceHolds(page, secret));
       await copyTakenElsewhere(page, made);
