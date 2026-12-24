@@ -386,6 +386,10 @@ for (const size of WIDTHS) {
         if (size.width === 768) assert.equal(drawn, "flexible");
         assert.equal(await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { textContent: string | null } | null } }).document.activeElement?.textContent), "Confirm you're a person to sign in with this address.", "focus goes to the check's words");
         await layoutOk(page, size, "sign-in-check");
+        // The button waits for the check, and only a sign-in on its way is said to be one.
+        await page.locator('form button[aria-busy="true"]').filter({ hasText: "Sign in" }).waitFor();
+        await page.waitForTimeout(700);
+        assert.ok(!(await page.locator("[data-hoard-working]").allTextContents()).includes("Signing in"));
         // A refused token: the words stay, and a fresh check takes its place.
         assert.equal(await page.locator("[data-stub-id]").getAttribute("data-stub-id"), "stub-1");
         await page.evaluate(() => (globalThis as unknown as { __stubSolve(): void }).__stubSolve());

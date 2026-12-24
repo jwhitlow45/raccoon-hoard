@@ -163,7 +163,10 @@ async function editorReady(page: Page): Promise<void> {
 
 async function deleteFromMenu(page: Page, size: Size): Promise<void> {
   await press(size, page.getByRole("button", { name: "Page actions" }));
-  await press(size, page.getByRole("group", { name: "Page actions" }).getByRole("button", { name: "Delete page" }));
+  const remove = page.getByRole("group", { name: "Page actions" }).getByRole("button", { name: "Delete page" });
+  assert.match((await remove.getAttribute("data-kind")) ?? "", /^remove/, "red");
+  assert.equal(await remove.locator("svg").count(), 1, "with its bin");
+  await press(size, remove);
 }
 
 /**
