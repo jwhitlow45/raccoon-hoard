@@ -546,6 +546,13 @@ describe("a question that opens under a field", () => {
   });
 });
 
+/** The edge and the ground a button is drawn with, which only a step that acts has in red. */
+const redOf = (button: Locator) =>
+  button.evaluate((el) => {
+    const { borderTopColor, backgroundColor } = (globalThis as unknown as { getComputedStyle(el: unknown): { borderTopColor: string; backgroundColor: string } }).getComputedStyle(el);
+    return [borderTopColor, backgroundColor];
+  });
+
 describe("an answer given while another is on its way", () => {
   test("is sent as well, for a second invite and a second device, and each row shows its own wait", async () => {
     await clearLoopbackLimits();
@@ -563,8 +570,13 @@ describe("an answer given while another is on its way", () => {
         // The one asked before says Revoke again, and waits.
         await revokes.nth(n - 1).click();
         await page.waitForTimeout(600);
-        await invites.getByRole("button", { name: "Revoke?", exact: true }).click();
+        const question = invites.getByRole("button", { name: "Revoke?", exact: true });
+        const armed = await redOf(question);
+        await question.click();
         await waitFor(`${n} sent`, () => revoked.held.length === n || null);
+        await page.mouse.move(0, 0);
+        assert.deepEqual(await redOf(revokes.nth(n - 1)), armed, "it keeps the red of the question while its answer is out");
+        assert.notDeepEqual(await redOf(revokes.nth(2)), armed);
         assert.deepEqual(await revokes.evaluateAll((all) => all.map((el) => (el as unknown as El).getAttribute("aria-busy"))), n === 1 ? ["true", null, null] : ["true", "true", null]);
       }
       await revoked.letGo();

@@ -70,9 +70,11 @@ function Said({ words }: { words: string }) {
  */
 export function AskTwiceButton({ word, of, onAct, lost, sign = "trash-2", ...rest }: Omit<ComponentProps<typeof Button>, "children" | "kind" | "armed" | "onClick" | "ref"> & { word: string; /** What it takes away, said to a screen reader with the question. */ of?: string; /** What a screen reader says of the loss after it, where the line has no room to show it. */ lost?: string; onAct: () => void }) {
   const { armed, button, on } = useSecondTap(onAct);
+  // The answer sets off what makes it busy, and keeps the red it was given in until that is done.
+  const answered = rest["aria-busy"] === true;
   return (
     <>
-      <Button {...rest} {...on} ref={button} kind="remove" armed={armed} sign={sign} widest={`${word}?`}>
+      <Button {...rest} {...on} ref={button} kind="remove" armed={armed || answered} sign={sign} widest={`${word}?`}>
         {armed ? `${word}?` : word}
       </Button>
       <Said words={armed ? askWords(word, of, lost) : ""} />
