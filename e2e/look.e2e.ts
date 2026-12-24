@@ -22,16 +22,20 @@ import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, screenAccount,
  * names it with E2E_WEBKIT_PATH.
  */
 
+/** `phone` for a finger's, which has touch and no mouse, however it is held. */
 type Size = { width: number; height: number; phone: boolean; scales: readonly Look["scale"][] };
 const SIZES: readonly Size[] = [
   { width: 320, height: 640, phone: true, scales: [85, 100, 130] },
-  { width: 360, height: 740, phone: true, scales: [85, 100, 130] },
+  // At 115% this one lays out 313 px wide, just under the narrowest phone at its usual size.
+  { width: 360, height: 740, phone: true, scales: [100, 115, 130] },
   { width: 390, height: 844, phone: true, scales: [85, 100, 130] },
-  { width: 768, height: 1024, phone: false, scales: [100, 130] },
+  { width: 768, height: 1024, phone: false, scales: [100, 115, 130] },
   { width: 1280, height: 800, phone: false, scales: [100, 130] },
   // A phone held sideways, 300 px tall at 130%. Its index stands at the side, as a laptop's does.
-  { width: 844, height: 390, phone: false, scales: [130] },
+  { width: 844, height: 390, phone: true, scales: [130] },
 ];
+/** Below this the index opens from Menu (`layout.narrowBelow` in client/lib/theme.ts). */
+const INDEX_AT_THE_SIDE = 640;
 const PHONE = SIZES[2]!;
 const LAPTOP = SIZES[4]!;
 const LARGE: Look = { scale: 130, easyFont: false };
@@ -89,9 +93,12 @@ function keptLook(page: Page): Promise<string | null> {
   return page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.look"));
 }
 
+/** A row of the index at the side, 36 px tall under a finger too (`CampaignShell`), over the 24 px of WCAG 2.5.8. The sheet that Menu opens has 44. */
+const SIDE_ROW = /^<a> ".*" is \d+ by 36 px$/;
+
 /** What a screen's layout breaks. A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows. */
 async function layoutProblems(page: Page, size: Size, inText: string): Promise<string[]> {
-  const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`)) : [];
+  const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`) && !(size.width / 1.3 >= INDEX_AT_THE_SIDE && SIDE_ROW.test(p))) : [];
   return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkTitle(page)), ...targets];
 }
 
@@ -127,7 +134,7 @@ describe("every screen at every interface size, in both fonts", () => {
     test(`and so does what opens over them, at ${size.width} by ${size.height} px`, async () => {
       const problems: string[] = [];
       const screens = new Map(lookScreens(world).map((s) => [s.name, s]));
-      for (const layer of LOOK_LAYERS.filter((l) => size.phone || !l.phoneOnly)) {
+      for (const layer of LOOK_LAYERS.filter((l) => size.width / 1.3 < INDEX_AT_THE_SIDE || !l.phoneOnly)) {
         // A device of its own for each, so no text one of them typed waits in the next.
         const { context, page } = await openContext(size);
         try {
@@ -523,6 +530,40 @@ function selected(page: Page): Promise<{ text: string; at: number }> {
 
 describe("the caret, a selection and the menus at the cursor", () => {
   for (const scale of [85, 130] as const) {
+    test(`a link's preview and the picker of who sees the page stand by what opened them, at ${scale}%`, async () => {
+      // At 130% wide enough for the picker to hang from its chip, which takes a layout of 1,024 px, and tall enough to leave it there.
+      const window = { width: 1440, height: 1300, phone: false };
+      const { context, page } = await openContext(window);
+      const by = async (what: string, opener: Locator, opened: Locator, gap: number) => {
+        await opened.waitFor();
+        await settledLook(page);
+        const [from, to] = [await opener.boundingBox(), await opened.boundingBox()];
+        assert.ok(from && to, what);
+        assert.ok(Math.abs(to.x - from.x) <= 2, `${what} starts where its opener does: ${to.x} beside ${from.x}`);
+        const apart = Math.max(to.y - (from.y + from.height), from.y - (to.y + to.height));
+        assert.ok(Math.abs(apart - gap * (scale / 100)) <= 2, `${what} stands ${apart} px from its opener`);
+        assert.ok(to.x + to.width <= window.width && to.y >= 0 && to.y + to.height <= window.height, `${what} lies in the window: ${JSON.stringify(to)}`);
+      };
+      try {
+        const written = lookScreens(world).find((s) => s.name === "page")!;
+        await screenAccount(context, server, world, written);
+        await showScreen(page, server, written);
+        await lookFromAnotherTab(page, { scale, easyFont: false });
+        assert.equal((await drawnLook(page)).zoom, String(scale / 100), "this browser takes a size");
+        const link = page.locator(".hoard-editor a[data-hoard-page]").first();
+        await link.scrollIntoViewIfNeeded();
+        await link.hover();
+        await by("the preview", link, page.getByRole("tooltip").filter({ hasText: "The Docks of Saltmere" }), 8);
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 0));
+        const chip = page.getByRole("button", { name: /^Who sees this page: / }).first();
+        await chip.click();
+        await by("the picker", chip, page.getByRole("dialog", { name: /^Who sees / }), 8);
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`stand where the text is, at ${scale}%`, async () => {
       const { context, page } = await openContext(LAPTOP);
       try {
