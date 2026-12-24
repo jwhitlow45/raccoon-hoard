@@ -494,8 +494,8 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
   }, [menu, pageMode, text]);
 
   if (!editing) {
-    // Each keeps the body's focus as the bar's buttons do, since on a phone the bar moves when the body loses it,
-    // and the tap's click would land wherever the bar went.
+    // Each keeps the body's focus as the bar's buttons do, since on a phone the bar goes when the body loses it, and
+    // the tap's click would land on what stands under it.
     const keep = (e: { preventDefault: () => void }) => e.preventDefault();
     const remove = () => (handle !== null ? editor.chain().focus().extendMarkRange("pageLink").unsetMark("pageLink").run() : editor.chain().focus().extendMarkRange("link").unsetLink().run());
     return (

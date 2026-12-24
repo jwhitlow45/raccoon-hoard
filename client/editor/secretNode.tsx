@@ -35,10 +35,9 @@ function fromControl(event: Event): boolean {
 }
 
 /**
- * A press on a control keeps the editor's focus. On a phone the editor
- * losing it moves the formatting bar from above the keyboard into the
- * page, and the page's text with it, so the press's click would land
- * where the control no longer is.
+ * A press on a control keeps the editor's focus. On a phone the keyboard
+ * goes as the editor loses it, and the formatting bar with it, so the page
+ * may scroll and the press's click land where the control no longer is.
  */
 const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
 
