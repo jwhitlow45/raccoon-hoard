@@ -187,13 +187,13 @@ a:hover {
 
 /* In a narrow column the main step is as wide as the way out leaves
    (components/Foot.tsx). A red button never is: a wide one looks like the
-   thing to press. */
+   thing to press. !important, since the button's own width is inline. */
 [data-main-fills]:has(> [data-kind="main"]) {
   flex: 1 1 auto;
 }
 
 [data-main-fills] > [data-kind="main"] {
-  flex: 1 1 auto;
+  flex: 1 1 auto !important;
 }
 
 /* theme.ts textMuted, 7.4:1 on a field's bg fill. RaccoonVTT's #7c7a84

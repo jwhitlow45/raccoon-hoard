@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { layout } from "./theme.ts";
 
 /**
@@ -18,7 +19,8 @@ export function useColumn(at: RefObject<HTMLElement | null>, guess: boolean): bo
       if (width > 0) setNarrow(width <= layout.narrowColumn);
     };
     measure();
-    const watch = new ResizeObserver(measure);
+    // At once: a sheet has its width only as it opens, and would show for a frame laid out by the guess.
+    const watch = new ResizeObserver(() => flushSync(measure));
     watch.observe(el);
     return () => watch.disconnect();
   }, []);

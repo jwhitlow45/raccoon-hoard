@@ -214,7 +214,7 @@ describe("Foot", () => {
     const fills = [...css.matchAll(/([^{}]*data-main-fills[^{}]*)\{([^}]*)\}/g)].map((m) => [m[1]!.replace(/\/\*[\s\S]*?\*\//g, "").trim(), m[2]!.trim()]);
     assert.deepEqual(fills, [
       ['[data-main-fills]:has(> [data-kind="main"])', "flex: 1 1 auto;"],
-      ['[data-main-fills] > [data-kind="main"]', "flex: 1 1 auto;"],
+      ['[data-main-fills] > [data-kind="main"]', "flex: 1 1 auto !important;"],
     ]);
   });
 
