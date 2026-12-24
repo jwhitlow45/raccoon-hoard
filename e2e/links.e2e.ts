@@ -583,7 +583,8 @@ describe("links, mentions and stubs", () => {
         await list.waitFor({ state: "detached" });
         await link.waitFor();
         assert.equal(await focusedName(page), "Change Location");
-        assert.equal((await linkRows(corin.id)).length, 1, "shutting it changed nothing");
+        const linked = async () => (await linkRows(corin.id)).map((row) => row.target).sort();
+        assert.deepEqual(await linked(), [salt.id, tide.id].sort(), "shutting it changed nothing");
 
         // None empties it. Its label and an Add hold the place, so no later field comes up under the finger.
         const apart = async () => (await boxOf(below)).y - (await boxOf(label)).y;
@@ -593,7 +594,7 @@ describe("links, mentions and stubs", () => {
         const add = panel.getByRole("button", { name: "Add Location", exact: true });
         await add.waitFor();
         assert.equal(await focusedName(page), "Add Location");
-        assert.deepEqual(await linkRows(corin.id), []);
+        assert.deepEqual(await linked(), [tide.id]);
         assert.ok(Math.abs((await apart()) - before) <= 1, "nothing under it moved");
         await layoutOk(page, size, "one-page-emptied");
 
