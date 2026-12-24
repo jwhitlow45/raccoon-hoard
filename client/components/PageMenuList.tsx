@@ -10,6 +10,8 @@ import { color, font, gap, layout, radius, space, touch, weight } from "../lib/t
 import { AudienceChip } from "./AudienceChip.tsx";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { selectStyle } from "./Field.tsx";
+import { Icon } from "./Icon.tsx";
+import { visuallyHidden } from "./Index.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 
 /**
@@ -24,7 +26,8 @@ import { MarkedName } from "./MarkedName.tsx";
  * while the answer to the text typed is on its way acts once it comes and
  * still holds that row (M3E-ASTRA-09). `pick` and `create` get the
  * interaction the click began in, for the caller to take once it can act
- * (M3E-SEC-06).
+ * (M3E-SEC-06). The row of a page that the field holds already ends in a
+ * check (`held`), since the dark row is only where the keys stand.
  */
 export function PageMenuList({
   menu,
@@ -32,6 +35,7 @@ export function PageMenuList({
   types,
   label,
   id,
+  held = [],
   pick,
   create,
   typeChosen,
@@ -43,6 +47,7 @@ export function PageMenuList({
   types?: readonly PageType[] | undefined;
   label: string;
   id: string;
+  held?: readonly string[];
   pick: (row: MatchRow, turn: number) => void;
   create: (type: PageType, title: string, turn: number) => void;
   /** The type picker changed, so the caller can give the focus back. */
@@ -69,6 +74,12 @@ export function PageMenuList({
               {row.name !== null && <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: color.textMuted }}>· {alsoWords(row.name)}</span>}
             </span>
             <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[row.type].label}</span>
+            {held.includes(row.id) && (
+              <>
+                <Icon name="check" size={16} />
+                <span style={visuallyHidden}>{LINK_WORDS.held}</span>
+              </>
+            )}
           </div>
         ))}
         {state.create !== null && state.status !== "offline" && (

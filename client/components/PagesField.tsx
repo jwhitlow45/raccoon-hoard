@@ -355,7 +355,7 @@ export function PagesField({
               />
             </span>
             <div style={{ width: "100%", padding: space(1), boxSizing: "border-box", borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
-              <PageMenuList menu={menu} audience={audience} types={field.types} label={field.label} id={`${id}-pages`} pick={choose} create={make} />
+              <PageMenuList menu={menu} audience={audience} types={field.types} label={field.label} id={`${id}-pages`} held={named.flatMap((n) => (n.target === null ? [] : [n.target.pageId]))} pick={choose} create={make} />
               {single && named.length > 0 && (
                 <div {...noneGuard} style={{ marginTop: gap.line, borderTop: `1px solid ${color.border}` }}>
                   <button

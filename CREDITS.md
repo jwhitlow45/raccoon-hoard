@@ -241,7 +241,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The icons in `client/components/Icon.tsx` are path data copied from [Lucide](https://github.com/lucide-icons/lucide) ([lucide.dev](https://lucide.dev)), version 0.525.0, used under the ISC License. The app does not ship the Lucide package. The icons copied, by Lucide's names:
 
-`arrow-left`, `bold`, `book-open`, `chevron-down`, `chevron-right`, `chevron-up`, `circle-question-mark`, `circle-user-round`, `copy`, `ellipsis`, `eye`, `image`, `italic`, `link`, `list`, `list-ordered`, `list-todo`, `loader-circle`, `lock`, `log-out`, `menu`, `minus`, `move`, `pencil`, `plus`, `quote`, `redo-2`, `shapes`, `shield-off`, `skull`, `table`, `text`, `trash-2`, `undo-2`, `unlink`, `user`, `venetian-mask`, `x`.
+`arrow-left`, `bold`, `book-open`, `check`, `chevron-down`, `chevron-right`, `chevron-up`, `circle-question-mark`, `circle-user-round`, `copy`, `ellipsis`, `eye`, `image`, `italic`, `link`, `list`, `list-ordered`, `list-todo`, `loader-circle`, `lock`, `log-out`, `menu`, `minus`, `move`, `pencil`, `plus`, `quote`, `redo-2`, `shapes`, `shield-off`, `skull`, `table`, `text`, `trash-2`, `undo-2`, `unlink`, `user`, `venetian-mask`, `x`.
 
 ```
 ISC License
@@ -261,7 +261,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `arrow-left`, `bold`, `book-open`, `chevron-down`, `chevron-right`, `chevron-up`, `circle-question-mark`, `copy`, `ellipsis`, `image`, `italic`, `link`, `list`, `lock`, `log-out`, `minus`, `move`, `pencil`, `plus`, `shield-off`, `trash-2`, `user` and `x` are derived from Feather.
+Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `arrow-left`, `bold`, `book-open`, `check`, `chevron-down`, `chevron-right`, `chevron-up`, `circle-question-mark`, `copy`, `ellipsis`, `image`, `italic`, `link`, `list`, `lock`, `log-out`, `minus`, `move`, `pencil`, `plus`, `shield-off`, `trash-2`, `user` and `x` are derived from Feather.
 
 ```
 The MIT License (MIT)

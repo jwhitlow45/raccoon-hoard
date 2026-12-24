@@ -575,6 +575,9 @@ describe("links, mentions and stubs", () => {
         await tapAt(...at);
         await sleep(700);
         await list.getByRole("option", { name: /Saltmere/ }).waitFor();
+        const marked = list.getByRole("option", { name: /in this field now/ });
+        assert.equal(await marked.count(), 1);
+        assert.match((await marked.textContent())!, /Saltmere/, "the page it holds, which another row's highlight says nothing of");
         await layoutOk(page, size, "one-page-list");
         // Nor does a tap beside it, which would move the page under the finger.
         await panel.getByRole("heading").first().click();

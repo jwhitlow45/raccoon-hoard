@@ -14,6 +14,8 @@ export const LINK_WORDS = {
   // Appendix G leaves this out: the menu with nothing found and no row to make one.
   none: "No page matches.",
   createType: "Type of the new page",
+  // For a screen reader, on a page that the field holds already, whose row ends in a check.
+  held: "in this field now",
   previewFailed: "The preview couldn't load.",
   nothingWritten: "Nothing written yet.",
   linkedFromEmpty: "No page links here yet.",

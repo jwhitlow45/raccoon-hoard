@@ -17,7 +17,7 @@ import { MARK_SHAPES, type Shape } from "./markIcons.ts";
  * on hover, on keyboard focus and on a long press (editor/useTooltip.tsx),
  * since a phone has no hover.
  */
-export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | "loader-circle" | SignName | MenuSignName | BarIconName;
+export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off" | "circle-question-mark" | "ellipsis" | "pencil" | "loader-circle" | "check" | SignName | MenuSignName | BarIconName;
 
 /**
  * The signs that say what a control does before it is tapped
@@ -128,6 +128,7 @@ const PATHS: Record<IconName, ReactNode> = {
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   "chevron-up": <path d="m18 15-6-6-6 6" />,
   "chevron-right": <path d="m9 18 6-6-6-6" />,
+  check: <path d="M20 6 9 17l-5-5" />,
   "arrow-left": (
     <>
       <path d="m12 19-7-7 7-7" />
