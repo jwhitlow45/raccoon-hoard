@@ -125,6 +125,8 @@ export async function lookWorld(server: Server, db: pg.Pool, provider: OidcProvi
   await post(server, dm, `${pages}/${place}/audience`, { audience: "party" });
   await post(server, dm, `${pages}/${person}/audience`, { audience: "party" });
   await post(server, dm, `${pages}/${gone}`, undefined, "DELETE");
+  // The longest words a list has for when a page changed.
+  await db.query("update pages set updated_at = now() - interval '23 minutes' where campaign_id = $1", [campaign]);
   const { rows } = await db.query<{ body: unknown }>("select body from pages where id = $1", [plain]);
   return { provider, linked, bare, invite: invited.pathname + invited.hash, endProofs: () => db.query("delete from sso_proofs"), dm, player, campaign, person, plain, plainBody: JSON.stringify(rows[0]!.body) };
 }
@@ -250,11 +252,14 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
 
 const press = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first().click();
 /** The editor's cursor at the start of a new line at the end of the page's text. */
-async function newLine(page: Page): Promise<void> {
-  const text = page.getByRole("textbox", { name: "Page text" });
+export async function newLine(page: Page): Promise<void> {
+  await page.getByRole("textbox", { name: "Page text" }).locator("p").last().click();
+  // A phone has the bar only while its writer writes.
   await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
-  await text.locator("p").last().click();
   await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowDown" : "Control+End");
+  // The editor hears where the caret went from an event the browser sends a moment later. A script's Enter can be quicker
+  // than that, which no hand is, and would break the line the caret was in before.
+  await settledLook(page);
   await page.keyboard.press("Enter");
 }
 

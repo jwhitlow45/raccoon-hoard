@@ -5,9 +5,9 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets, checkTitle, type LowerRows } from "./layout.ts";
-import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
+import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -302,11 +302,13 @@ describe("the account's look", () => {
         await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
       });
       await again.focus();
-      const before = await again.boundingBox();
+      // Its words are measured in 64ths of a pixel, which a new layout rounds anew.
+      const place = async () => Object.values((await again.boundingBox())!).map((px) => Math.round(px * 10) / 10);
+      const before = await place();
       await again.press("Enter");
       await waitFor("the try under way", async () => (await again.getAttribute("aria-busy")) === "true");
       assert.equal(await look(page).getByText("Not saved to your account.", { exact: true }).count(), 0, "a failure is said again only once there is another");
-      assert.deepEqual(await again.boundingBox(), before, "the words' room stays, and so does the button");
+      assert.deepEqual(await place(), before, "the words' room stays, and so does the button");
       await again.locator("[data-hoard-spinner]").waitFor();
       await again.press("Enter");
       answer();
@@ -655,6 +657,139 @@ describe("the caret, a selection and the menus at the cursor", () => {
       }
     });
   }
+});
+
+describe("the controls at every interface size", () => {
+  const box = async (part: Locator) => (await part.boundingBox())!;
+  /** Opens one of the screens as its account sees it, drawn at `scale`. */
+  const opened = async (page: Page, name: string, scale: Look["scale"]) => {
+    const screen = lookScreens(world).find((s) => s.name === name)!;
+    await screenAccount(page.context(), server, world, screen);
+    await showScreen(page, server, screen);
+    await lookFromAnotherTab(page, { scale, easyFont: false });
+  };
+
+  test("a form ends the same way at each size: its button fills a narrow column, and in a wide one is as wide as its word at the left", async () => {
+    const { context, page } = await openContext(LAPTOP);
+    const ends: Record<string, string[]> = {};
+    try {
+      for (const [name, label, act] of [["sign-in", "Password", "Sign in"], ["account", "Display name", "Save"]] as const) {
+        await opened(page, name, 100);
+        for (const scale of LOOK_SCALES) {
+          await lookFromAnotherTab(page, { scale, easyFont: false });
+          const [field, button] = [await box(page.getByLabel(label, { exact: true }).last()), await box(page.getByRole("button", { name: act, exact: true }))];
+          (ends[name] ??= []).push(Math.abs(button.x - field.x) > 1 ? "not at the left" : Math.abs(button.width - field.width) <= 1 ? "fills" : button.width < field.width / 2 ? "its own width" : "between");
+        }
+      }
+    } finally {
+      await context.close();
+    }
+    assert.deepEqual(ends, { "sign-in": LOOK_SCALES.map(() => "fills"), account: LOOK_SCALES.map(() => "its own width") });
+  });
+
+  for (const scale of [85, 130] as const) {
+    test(`a step that opens at the window's edge comes up until it shows with 16 px under it, or its nearest control stands 4 px from the finger, at ${scale}%`, async () => {
+      const { context, page } = await openContext({ width: 390, height: 640, phone: true });
+      try {
+        await opened(page, "settings", scale);
+        const ask = page.getByRole("button", { name: "Delete campaign", exact: true }).first();
+        const low = 640 - 4;
+        const { y, height } = await box(ask);
+        await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), y + height - low);
+        const at = await box(ask);
+        assert.ok(Math.abs(at.y + at.height - low) < 1, "the button stands at the window's edge");
+        await ask.tap();
+        const step = page.getByRole("group", { name: /^Delete / });
+        await step.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+        const now = await box(step);
+        const under = (640 - (now.y + now.height)) / (scale / 100);
+        const beside = (await Promise.all((await step.locator("button, input, label").all()).map(box))).filter((b) => b.x < at.x + at.width && b.x + b.width > at.x);
+        const away = Math.min(...beside.map((b) => Math.max(b.y - (at.y + at.height), at.y - (b.y + b.height)) / (scale / 100)));
+        const seen = JSON.stringify({ under, away, step: now, finger: at });
+        assert.ok(now.y >= 0 && now.y < at.y, `the step came up: ${seen}`);
+        assert.ok(away > 3.6 && (Math.abs(away - 4) < 0.4 || Math.abs(under - 16) < 0.6), seen);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a phone's bar stands on the window's edge, no higher than the window, and the line that is written stays over it, at ${scale}%`, async () => {
+      // What a phone's keyboard leaves of the page.
+      const { context, page } = await openContext({ width: 390, height: 420, phone: true });
+      try {
+        await opened(page, "page-plain", scale);
+        const text = page.getByRole("textbox", { name: "Page text" });
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await newLine(page);
+        await page.keyboard.type("The tide turns again.");
+        await waitFor("the new line over the bar", async () => {
+          const line = await box(text.locator("p").last());
+          return line.y + line.height <= (await box(bar)).y + 1;
+        });
+        const last = await page.evaluate(() => {
+          type El = { childElementCount: number; textContent: string; closest(s: string): El | null; getBoundingClientRect(): { bottom: number } };
+          const w = globalThis as unknown as { document: { scrollingElement: { scrollTop: number; scrollHeight: number }; querySelectorAll(s: string): ArrayLike<El> } };
+          w.document.scrollingElement.scrollTop = w.document.scrollingElement.scrollHeight;
+          return Math.max(...Array.from(w.document.querySelectorAll("main *")).filter((el) => el.childElementCount === 0 && el.textContent.trim() !== "" && el.closest('[role="toolbar"], .hoard-sr') === null).map((el) => el.getBoundingClientRect().bottom));
+        });
+        assert.ok(last <= (await box(bar)).y - 32 * (scale / 100) + 1, `the page's end comes clear of the bar: ${JSON.stringify([last, await box(bar)])}`);
+        await bar.getByRole("button", { name: "Link", exact: true }).tap();
+        const field = bar.locator("input").last();
+        await field.waitFor();
+        await field.fill("The");
+        await page.getByRole("option").first().waitFor();
+        const [whole, link] = [await box(bar), await box(bar.getByRole("button", { name: "Link", exact: true }))];
+        assert.ok(whole.y >= -0.5 && Math.abs(whole.y + whole.height - 420) < 1 && Math.abs(whole.width - 390) < 1, `the bar in a window 390 by 420: ${JSON.stringify(whole)}`);
+        assert.ok(link.y >= whole.y && link.y + link.height <= 420, `its icons stay in view: ${JSON.stringify(link)}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a press right after the page was scrolled counts, at ${scale}%`, async () => {
+      const { context, page } = await openContext(PHONE);
+      try {
+        await opened(page, "members", scale);
+        await sleep(600);
+        await hurried(page);
+        const remove = page.getByRole("button", { name: /^Remove/ }).first();
+        await page.evaluate(() => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, 40));
+        const at = await box(remove);
+        await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+        await page.getByRole("group", { name: /^Remove / }).waitFor({ timeout: 3_000 });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  test("every button that takes a second line looks the same at it, in a layout under 320 px", async () => {
+    const { context, page } = await openContext(SIZES[0]!);
+    const looks = new Map<string, string[]>();
+    try {
+      for (const screen of lookScreens(world).filter((s) => ["account", "settings", "join", "sso-question-new", "sso-question-join", "sso-confirm"].includes(s.name))) {
+        await screenAccount(context, server, world, screen);
+        await showScreen(page, server, screen);
+        await lookFromAnotherTab(page, LARGE_EASY);
+        const found = await page.locator("[data-kind]").evaluateAll((all) => {
+          type El = { textContent: string; querySelector(s: string): El | null; getClientRects(): ArrayLike<unknown> };
+          const w = globalThis as unknown as { document: { createRange(): { selectNodeContents(n: El): void; getClientRects(): ArrayLike<{ top: number }> } }; getComputedStyle(el: El): Record<string, string> };
+          return (all as unknown as El[]).flatMap((el) => {
+            const range = w.document.createRange();
+            range.selectNodeContents(el.querySelector("[data-words]") ?? el);
+            const lines = new Set(Array.from(range.getClientRects(), (r) => Math.round(r.top)));
+            const s = w.getComputedStyle(el);
+            return lines.size > 1 ? [[`${s.textAlign}, ${s.paddingTop} over and ${s.paddingBottom} under`, el.textContent]] : [];
+          });
+        });
+        for (const [as, words] of found) looks.set(as!, [...(looks.get(as!) ?? []), `${screen.name}: ${words}`]);
+      }
+    } finally {
+      await context.close();
+    }
+    assert.deepEqual([...looks.keys()], ["center, 8px over and 8px under"], JSON.stringify([...looks]));
+    assert.ok([...looks.values()].flat().length >= 4, JSON.stringify([...looks]));
+  });
 });
 
 test("a 320 px phone at 130% shows whole what a new page is named, who sees it, and the example of a date", async () => {
