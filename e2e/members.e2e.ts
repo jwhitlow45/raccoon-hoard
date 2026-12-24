@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
@@ -51,6 +51,9 @@ after(async () => {
   await db?.end();
   await server?.stop();
 });
+
+// The file signs up about as many accounts as one address may in an hour.
+beforeEach(clearLoopbackLimits);
 
 async function open(size: Size, path: string, account: TestAccount): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
@@ -524,7 +527,6 @@ describe("Leave campaign, end to end", () => {
 describe("narrow screens", () => {
   for (const size of WIDTHS) {
     test(`Members' role picker, its confirm steps and Remove, and Settings' Leave campaign at ${size.width} px, with long names`, async () => {
-      await clearLoopbackLimits();
       const name = longCampaignName();
       const dm = await signedUpAccount(server, { displayName: "Bree Ashgrove of the Long Name Guild Xyz" });
       const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: LONG_NAME });

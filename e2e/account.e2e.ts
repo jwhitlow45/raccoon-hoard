@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
@@ -47,6 +47,9 @@ after(async () => {
   await db?.end();
   await server?.stop();
 });
+
+// The file signs up about as many accounts as one address may in an hour.
+beforeEach(clearLoopbackLimits);
 
 async function open(size: Size, path: string, cookie: string): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
