@@ -733,20 +733,24 @@ function PageActions({
         </Button>
       </Foot>
       <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: gap.between }}>
-        <Button
-          kind="remove"
-          sign="trash-2"
-          disabled={copying}
-          onClick={() => {
-            // A title typed and not yet answered goes before the page moves, so the list names the page by it.
-            const title = pageTitle(textOf(state, TITLE)) ?? page.title;
-            void deletePage({ session, campaignId, pageId: page.id, title, type: page.type, drained: closeNow(campaignId, page.id, store), moved });
-            navigate(sectionPath(campaignId, sectionOfType(page.type)));
-            window.scrollTo(0, 0);
-          }}
-        >
-          {TRASH_WORDS.deletePage}
-        </Button>
+        <Foot
+          far={
+            <Button
+              kind="remove"
+              sign="trash-2"
+              disabled={copying}
+              onClick={() => {
+                // A title typed and not yet answered goes before the page moves, so the list names the page by it.
+                const title = pageTitle(textOf(state, TITLE)) ?? page.title;
+                void deletePage({ session, campaignId, pageId: page.id, title, type: page.type, drained: closeNow(campaignId, page.id, store), moved });
+                navigate(sectionPath(campaignId, sectionOfType(page.type)));
+                window.scrollTo(0, 0);
+              }}
+            >
+              {TRASH_WORDS.deletePage}
+            </Button>
+          }
+        />
       </div>
     </div>
   );

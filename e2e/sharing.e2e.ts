@@ -638,7 +638,10 @@ describe("a second tap as the audience picker closes", () => {
       await press(PHONE, page.getByRole("button", { name: "Page actions" }));
       const picker = await openPicker(page, PHONE, "Only you", "Ledger");
       await press(PHONE, picker.getByRole("radio", { name: /^The party/ }));
-      const spot = await middleOf(picker.getByRole("button", { name: "Share", exact: true }));
+      // Share is as wide as what Cancel leaves, so it lies over the place at the right where Delete page stands.
+      const share = await middleOf(picker.getByRole("button", { name: "Share", exact: true }));
+      const under = (await page.getByRole("group", { name: "Page actions", includeHidden: true }).getByRole("button", { name: "Delete page", exact: true, includeHidden: true }).boundingBox())!;
+      const spot = { x: under.x + under.width / 2, y: share.y };
       type Win = { document: { body: { style: { padding: string } }; elementFromPoint(x: number, y: number): { textContent: string } | null }; scrollBy(x: number, y: number): void };
       await page.evaluate(() => void ((globalThis as unknown as Win).document.body.style.padding = "100vh 0"));
       await holdClock(page);

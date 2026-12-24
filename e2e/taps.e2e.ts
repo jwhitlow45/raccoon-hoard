@@ -501,7 +501,8 @@ describe("a page", () => {
     });
   }
 
-  for (const size of [SMALL, PHONE, LAPTOP]) {
+  // On a laptop Change type stands at the left and Delete page at the right, so neither comes up under a tap on the other.
+  for (const size of [SMALL, PHONE]) {
     test(`a double tap on Change type, whose first takes the line of a refusal away and brings Delete page up, deletes nothing, at ${size.width} px`, async () => {
       const w = await table();
       const made = await newPage(w.dm, w.id, "person", "Mira Vell");
@@ -519,7 +520,8 @@ describe("a page", () => {
         await line.waitFor();
         await change.click({ trial: true });
         const [at, below] = [(await change.boundingBox())!, (await remove.boundingBox())!];
-        // On a phone Change type is as wide as the menu, and Delete page only as its words.
+        // Change type is as wide as the menu, and Delete page only as its words, at the right end.
+        assert.ok(Math.abs(below.x + below.width - at.x - at.width) < 1, `Delete page stands at the right end (${JSON.stringify([at, below])})`);
         const spot = { x: below.x + below.width / 2, y: at.y + at.height - 1 };
         await holdClock(page);
         await pressSpot(page, size, spot);
