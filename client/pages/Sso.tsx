@@ -14,8 +14,9 @@ import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
+import { useMaybeAtProvider } from "../lib/signOut.ts";
 import { closeQuestion, finishTrip, linkPerson, makeAccount, pageLeft, tryAgain, useAnotherPerson, useSsoView, type SsoView } from "../lib/ssoTrip.ts";
-import { againWords, finishingWords, hasPasswordInstead, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, onTheWay, orSignOutAt, signInToLink, signInWith, signsUpByAddress, signUpToLink, someoneElse, SSO_WORDS, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
+import { againWords, finishingWords, hasPasswordInstead, LINK_BY_OWNER, linkQuestion, nobodyWords, notVerifiedWords, onTheWay, orSignOutAt, signInToLink, signInWith, signsUpByAddress, signUpToLink, someoneElse, SSO_WORDS, stillAtProvider, takenWords, tripError, useAnother, willUse } from "../lib/ssoWords.ts";
 import { color, gap, leading } from "../lib/theme.ts";
 
 type Asking = Extract<SsoView, { status: "asking" }>;
@@ -88,8 +89,10 @@ function Over({ config, title, name, view, account }: { config: ServerConfig; ti
   const text = taken !== null ? takenWords(taken, name, config.passwordLogin) : failed ? tripError(failed.error, what, name, ways) : SSO_WORDS.expired;
   // A link's or a confirm's trip starts again from its card, and somebody signed in has nothing to sign in to.
   const again = config.sso !== null && taken === null && (failed?.resend != null || (account === null && what.kind === "sign_in"));
+  const still = useMaybeAtProvider();
   return (
     <Notice title={title} text={text} tone="info">
+      {again && still && <StatusLine message={stillAtProvider(name)} drawn tone="info" />}
       {trip.status}
       <NoticeActions>
         {again && (

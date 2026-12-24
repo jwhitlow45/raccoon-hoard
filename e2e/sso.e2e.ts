@@ -619,6 +619,10 @@ served("with passwords on", {}, () => {
         await said(page, EXPIRED);
         assert.equal(await focused(page), EXPIRED, "the words take the focus of the field that went");
         assert.equal(await page.getByText(who.label).count(), 0);
+        const still = page.getByText("You may still be signed in to Example ID.");
+        const [words, again] = [await still.boundingBox(), await button(page, "Try again").boundingBox()];
+        assert.ok(words!.y + words!.height <= again!.y, "the words come before the button that may bring the last person back");
+        await layoutOk(page, PHONE, "ended-elsewhere");
         await page.getByRole("link", { name: "Back to Sign in" }).tap();
         await page.getByText("You may still be signed in to Example ID.").waitFor();
         // Within the same page load, as the app's own links go.

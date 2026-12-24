@@ -221,7 +221,7 @@ Words that send a person to a password, or to **Forgot password**, show only whe
 | Forgot password, with passwords off | The same, then "If you can't sign in, ask whoever runs this server for a reset link." and **Back to Sign in** |
 | Reset, on a linked account | "This also unlinks {name}. If you didn't link it, whoever did loses the account." |
 | After a reset with passwords off | "You're signed in. Link {name} now, since this browser is the only way into your account until you do." |
-| After any **Sign out** of a linked account, and one of any account in another tab, also by another account's sign-in there, or whose answer was lost, which can't tell | "You may still be signed in to {name}." above the provider's button on every page that has it, until the page loads anew |
+| After any **Sign out** of a linked account, and one of any account in another tab, also by another account's sign-in there, or whose answer was lost, which can't tell | "You may still be signed in to {name}." above the provider's button on every page that has it, and above **Try again** where that begins a sign-in on `/sso`, until the page loads anew |
 
 ## 10. Tests
 
