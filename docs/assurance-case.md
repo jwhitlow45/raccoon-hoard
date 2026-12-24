@@ -1101,9 +1101,11 @@ The app follows the classic principles of Saltzer and Schroeder:
   first 2,000 rows in the leave's own transaction, which in nearly every
   campaign is all of them, and the rest in batches of 2,000 after its
   commit, each under the campaign's lock, with a sweep at the start and
-  every hour for what a crash or a failed batch left. A list left empty
-  falls back to only you. While its cleanup is open the account cannot
-  become a Player there again: the database refuses it and the routes
+  every hour for what a crash or a failed batch left. A cleanup ends only
+  once a last look finds no list and no stamp still naming the account.
+  A list left empty falls back to only you. While its cleanup is open
+  the account cannot become a Player there again: the database refuses
+  it and the routes
   answer that the server is busy, so a rejoin never reads what an old list
   still names it in. One whose role changes from then on reads what the
   new role reads, so a Player made a Viewer still reads the party's pages

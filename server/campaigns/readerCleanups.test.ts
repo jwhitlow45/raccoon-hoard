@@ -11,7 +11,12 @@ import { CLEANUP_BATCH, ReaderCleanups, waitingForCleanup } from "./readerCleanu
  * server/campaigns/readerCleanups.itest.ts runs it against the database.
  */
 
-type Answer = number | { code: string; constraint?: string };
+type Answer = { taken: number; left_open: boolean } | { code: string; constraint?: string };
+
+/** A call that leaves the cleanup open, a full batch unless it says otherwise. */
+const more = (taken: number = CLEANUP_BATCH): Answer => ({ taken, left_open: true });
+/** A call that ended the cleanup. */
+const ended = (taken: number): Answer => ({ taken, left_open: false });
 
 /** A pool whose calls answer from each cleanup's script, in order, recording each call and how many ran at once. */
 function scripted(scripts: Record<string, Answer[]>, open: Array<{ campaign_id: string; account_id: string }> = []) {
@@ -27,9 +32,9 @@ function scripted(scripts: Record<string, Answer[]>, open: Array<{ campaign_id: 
       most = Math.max(most, running);
       await new Promise((resolve) => setImmediate(resolve));
       running -= 1;
-      const answer = scripts[key]?.shift() ?? 0;
-      if (typeof answer !== "number") throw Object.assign(new Error("refused"), answer);
-      return { rows: [{ n: answer }], rowCount: 1 };
+      const answer = scripts[key]?.shift() ?? ended(0);
+      if ("code" in answer) throw Object.assign(new Error("refused"), answer);
+      return { rows: [answer], rowCount: 1 };
     },
     release() {},
   };
@@ -53,7 +58,7 @@ function logs() {
 
 describe("the queue of reader cleanups", () => {
   test("runs one call at a time, puts a cleanup with rows left at the back, and moves a refused rejoin's cleanup to the front without a second loop", async () => {
-    const { pool, calls, most } = scripted({ "c1 a": [CLEANUP_BATCH, CLEANUP_BATCH, 5], "c2 x": [3], "c3 y": [1] });
+    const { pool, calls, most } = scripted({ "c1 a": [more(), more(), ended(5)], "c2 x": [ended(3)], "c3 y": [ended(1)] });
     const { lines, log } = logs();
     const cleanups = new ReaderCleanups({ pool, log, pauseMs: 0 });
     cleanups.after("c1", ["a"]);
@@ -69,7 +74,7 @@ describe("the queue of reader cleanups", () => {
   });
 
   test("a cleanup moved to the front while its call runs is called once after it, not twice", async () => {
-    const { pool, calls } = scripted({ "c1 a": [CLEANUP_BATCH, 1], "c2 b": [1] });
+    const { pool, calls } = scripted({ "c1 a": [more(), ended(1)], "c2 b": [ended(1)] });
     const cleanups = new ReaderCleanups({ pool, log: logs().log, pauseMs: 0 });
     cleanups.after("c1", ["a"]);
     cleanups.after("c2", ["b"]);
@@ -79,7 +84,7 @@ describe("the queue of reader cleanups", () => {
   });
 
   test("a failed call is a warning with both IDs and its code, a Player again is an error, and either leaves the cleanup to the next sweep", async () => {
-    const { pool, calls } = scripted({ "c1 a": [{ code: "57014" }], "c2 b": [{ code: "23514", constraint: "reader_cleanups_player" }], "c3 c": [1] });
+    const { pool, calls } = scripted({ "c1 a": [{ code: "57014" }], "c2 b": [{ code: "23514", constraint: "reader_cleanups_player" }], "c3 c": [ended(1)] });
     const { lines, log } = logs();
     const cleanups = new ReaderCleanups({ pool, log, pauseMs: 0 });
     cleanups.after("c1", ["a"]);
@@ -93,12 +98,27 @@ describe("the queue of reader cleanups", () => {
     ]);
   });
 
+  test("a short call that leaves the cleanup open is called again, not left to the sweep, and a cleanup whose calls take nothing three times in a row is a warning and waits for the sweep", async () => {
+    const stuck = more(0);
+    const { pool, calls } = scripted({ "c1 a": [more(5), stuck, more(1), stuck, stuck, stuck, ended(0)], "c2 b": [ended(1)] });
+    const { lines, log } = logs();
+    const cleanups = new ReaderCleanups({ pool, log, pauseMs: 0 });
+    cleanups.after("c1", ["a"]);
+    cleanups.after("c2", ["b"]);
+    await cleanups.drained();
+    assert.deepEqual(calls, ["c1 a", "c2 b", "c1 a", "c1 a", "c1 a", "c1 a", "c1 a"], "a call that took rows counts the stalls afresh");
+    assert.deepEqual(lines, [{ level: "warn", fields: { campaignId: "c1", accountId: "a" }, msg: "reader cleanup took nothing in three calls and waits for the sweep" }]);
+    cleanups.after("c1", ["a"]);
+    await cleanups.drained();
+    assert.equal(calls.length, 8, "queued again, it is called again");
+  });
+
   test("the sweep queues every open cleanup behind those queued already, and a closed queue starts no call", async () => {
     const open = [
       { campaign_id: "c2", account_id: "b" },
       { campaign_id: "c1", account_id: "a" },
     ];
-    const { pool, calls } = scripted({ "c1 a": [CLEANUP_BATCH, 1] }, open);
+    const { pool, calls } = scripted({ "c1 a": [more(), ended(1)] }, open);
     const cleanups = new ReaderCleanups({ pool, log: logs().log, pauseMs: 0 });
     cleanups.after("c1", ["a"]);
     await cleanups.sweep();

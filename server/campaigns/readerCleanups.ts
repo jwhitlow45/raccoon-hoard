@@ -15,8 +15,11 @@ import { withTx } from "../auth/tx.ts";
  * nothing anybody reads, so the queue is for order, not for access.
  *
  * The process has one queue and one loop. Each turn takes the cleanup at
- * the front, makes one call, and puts the cleanup at the back while rows
- * are left, so two large cleanups take turns. A cleanup stands in the
+ * the front, makes one call, and puts the cleanup at the back while the
+ * call answers it still open, so two large cleanups take turns. A cleanup
+ * whose calls take nothing three times in a row is given up to the sweep,
+ * so one that makes no progress does not take the campaign's lock after
+ * every pause. A cleanup stands in the
  * queue once: a refused rejoin moves it to the front and starts no second
  * loop, which would take the campaign's lock back to back. A call whose
  * cleanup another runner ended does nothing, so the sweep, a commit's
@@ -25,11 +28,14 @@ import { withTx } from "../auth/tx.ts";
  * what a crash or a failed call left.
  */
 
-/** One call's rows, the most `hoard_clean_readers()` takes out. A call that takes fewer ended its cleanup. */
+/** One call's rows, the most `hoard_clean_readers()` takes out. */
 export const CLEANUP_BATCH = 2000;
 
 /** The pause between two calls, so a campaign's saves and reads take the lock between batches. */
 const PAUSE_MS = 100;
+
+/** How many calls in a row may take nothing and leave a cleanup open before the queue gives it up to the sweep. */
+const STALL_TRIES = 3;
 
 /** The refusal of `hoard_clean_readers()` for an account that is a Player there again, which leaves the cleanup open. */
 const PLAYER_AGAIN = "reader_cleanups_player";
@@ -45,7 +51,11 @@ export type CleanupLog = {
   error(fields: Record<string, unknown>, msg: string): void;
 };
 
-type Cleanup = { campaignId: string; accountId: string };
+/** A queued cleanup, with how many calls in a row took nothing and left it open. */
+type Cleanup = { campaignId: string; accountId: string; stalls: number };
+
+/** What one call answered: the rows it took out, and whether the cleanup is still open. */
+type Answer = { taken: number; leftOpen: boolean };
 
 const keyOf = (c: Cleanup) => `${c.campaignId} ${c.accountId}`;
 
@@ -67,7 +77,7 @@ export class ReaderCleanups {
   /** Queues, at the back, the cleanups a committed membership change may have left open. */
   after(campaignId: string, accountIds: readonly string[]): void {
     for (const accountId of accountIds) {
-      const cleanup = { campaignId, accountId };
+      const cleanup = { campaignId, accountId, stalls: 0 };
       if (!this.#queue.has(keyOf(cleanup))) this.#queue.set(keyOf(cleanup), cleanup);
     }
     this.#start();
@@ -75,7 +85,7 @@ export class ReaderCleanups {
 
   /** Moves a cleanup to the front, queuing it when it is not there, for a rejoin it refused. */
   hurry(campaignId: string, accountId: string): void {
-    const cleanup = { campaignId, accountId };
+    const cleanup = { campaignId, accountId, stalls: 0 };
     const rest = [...this.#queue].filter(([key]) => key !== keyOf(cleanup));
     this.#queue = new Map([[keyOf(cleanup), cleanup], ...rest]);
     this.#start();
@@ -113,26 +123,32 @@ export class ReaderCleanups {
       const cleanup = next.value;
       this.#queue.delete(keyOf(cleanup));
       if (!first) await new Promise((resolve) => setTimeout(resolve, this.#pauseMs));
-      if ((await this.#call(cleanup)) && !this.#queue.has(keyOf(cleanup))) this.#queue.set(keyOf(cleanup), cleanup);
+      const answer = await this.#call(cleanup);
+      if (!answer?.leftOpen || this.#queue.has(keyOf(cleanup))) continue;
+      const stalls = answer.taken > 0 ? 0 : cleanup.stalls + 1;
+      if (stalls < STALL_TRIES) this.#queue.set(keyOf(cleanup), { ...cleanup, stalls });
+      else this.#log.warn({ campaignId: cleanup.campaignId, accountId: cleanup.accountId }, "reader cleanup took nothing in three calls and waits for the sweep");
     }
   }
 
   /**
-   * One call, true while rows are left. A failure is logged with both IDs
-   * and leaves the cleanup to the next sweep. Milestone 5's hold setting
+   * One call and its answer, or null for a failure, which is logged with
+   * both IDs and leaves the cleanup to the next sweep. Milestone 5's hold setting
    * belongs here, set in this transaction alone, and never in the function,
    * whose first call runs inside the leave's own transaction.
    */
-  async #call(cleanup: Cleanup): Promise<boolean> {
+  async #call(cleanup: Cleanup): Promise<Answer | null> {
     const ids = { campaignId: cleanup.campaignId, accountId: cleanup.accountId };
     try {
-      const n = await withTx(this.#pool, async (tx) => (await tx.query<{ n: number }>("select hoard_clean_readers($1, $2) as n", [ids.campaignId, ids.accountId])).rows[0]?.n);
-      return n === CLEANUP_BATCH;
+      const { rows } = await withTx(this.#pool, (tx) =>
+        tx.query<{ taken: number; left_open: boolean }>("select taken, left_open from hoard_clean_readers($1, $2)", [ids.campaignId, ids.accountId]),
+      );
+      return rows[0] ? { taken: rows[0].taken, leftOpen: rows[0].left_open } : null;
     } catch (err) {
       const { code, constraint } = err as { code?: unknown; constraint?: unknown };
       if (constraint === PLAYER_AGAIN) this.#log.error(ids, "reader cleanup left open: the account is a Player there again");
       else this.#log.warn({ ...ids, code }, "reader cleanup batch failed");
-      return false;
+      return null;
     }
   }
 }

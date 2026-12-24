@@ -156,6 +156,11 @@ async function naming(c: string, account: string): Promise<{ pages: number; secr
 const total = (n: Awaited<ReturnType<typeof naming>>) => n.pages + n.secrets + n.values + n.stamps;
 const NONE = { pages: 0, secrets: 0, values: 0, stamps: 0 };
 
+/** One call of the cleanup in a transaction of its own, as the queue makes it, and its answer. */
+async function cleanOnce(c: string, account: string): Promise<{ taken: number; left_open: boolean }> {
+  return (await withTx(pool, (tx) => tx.query<{ taken: number; left_open: boolean }>("select taken, left_open from hoard_clean_readers($1, $2)", [c, account]))).rows[0]!;
+}
+
 async function isOpen(c: string, account: string): Promise<boolean> {
   return (await owner.query("select 1 from reader_cleanups where campaign_id = $1 and account_id = $2", [c, account])).rowCount === 1;
 }
@@ -188,6 +193,16 @@ async function someoneWaitsOnAdvisory(): Promise<void> {
     await delay(10);
   }
   throw new Error("nobody waited on a campaign's lock");
+}
+
+/** Resolves once a backend of this database waits on a row another transaction holds, for a request whose backend the test cannot name. */
+async function someoneWaitsOnRow(): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    const waiting = await owner.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple')");
+    if (waiting.rowCount! > 0) return;
+    await delay(10);
+  }
+  throw new Error("nobody waited on a row");
 }
 
 /**
@@ -301,11 +316,10 @@ describe("a leave in two steps (D-261223-44)", () => {
     assert.deepEqual((await naming(c, l.id)).pages, 0, "pages first");
     assert.ok(await isOpen(c, l.id));
     // One call as the queue makes it, which takes the rest and ends the cleanup.
-    const n = (await withTx(pool, (tx) => tx.query<{ n: number }>("select hoard_clean_readers($1, $2) as n", [c, l.id]))).rows[0]!.n;
-    assert.equal(n, all - CLEANUP_BATCH);
+    assert.deepEqual(await cleanOnce(c, l.id), { taken: all - CLEANUP_BATCH, left_open: false });
     assert.deepEqual(await naming(c, l.id), NONE);
     assert.equal(await isOpen(c, l.id), false);
-    assert.equal((await withTx(pool, (tx) => tx.query<{ n: number }>("select hoard_clean_readers($1, $2) as n", [c, l.id]))).rows[0]!.n, 0, "a call on an ended cleanup does nothing");
+    assert.deepEqual(await cleanOnce(c, l.id), { taken: 0, left_open: false }, "a call on an ended cleanup does nothing");
     assert.deepEqual((await owner.query("select distinct audience from page_secrets where campaign_id = $1", [c])).rows, [{ audience: "dms" }]);
     assert.deepEqual((await owner.query("select distinct audience, readers from page_true_values where campaign_id = $1", [c])).rows, [{ audience: "dms", readers: [] }]);
     assert.deepEqual((await owner.query("select distinct readers from pages where campaign_id = $1 and audience = 'chosen'", [c])).rows, [{ readers: [y.id] }]);
@@ -526,7 +540,7 @@ describe("two connections, the second waiting on the campaign's lock when the fi
     const { l, c } = await setUp(2_010);
     await leaveBySql(c, l.id);
     const last = await holding(pool, async (tx) => {
-      assert.equal((await tx.query<{ n: number }>("select hoard_clean_readers($1, $2) as n", [c, l.id])).rows[0]!.n, 10);
+      assert.equal((await tx.query<{ taken: number }>("select taken from hoard_clean_readers($1, $2)", [c, l.id])).rows[0]!.taken, 10);
     });
     const second = await owner.connect();
     try {
@@ -549,15 +563,15 @@ describe("two connections, the second waiting on the campaign's lock when the fi
     await leaveBySql(c, l.id);
     const page = (await owner.query<{ id: string }>("select id from pages where campaign_id = $1 limit 1", [c])).rows[0]!.id;
     const first = await holding(owner, async (tx) => {
-      assert.equal((await tx.query<{ n: number }>("select hoard_clean_readers($1, $2) as n", [c, l.id])).rows[0]!.n, 10);
+      assert.equal((await tx.query<{ taken: number }>("select taken from hoard_clean_readers($1, $2)", [c, l.id])).rows[0]!.taken, 10);
       await tx.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [c, l.id]);
       await tx.query("update pages set audience = 'chosen', readers = array[$2::uuid] where id = $1", [page, l.id]);
     });
     const second = await pool.connect();
     try {
       const pid = await pidOf(second);
-      const run = second.query<{ n: number }>("select hoard_clean_readers($1, $2) as n", [c, l.id]).then(
-        (r) => r.rows[0]!.n,
+      const run = second.query<{ taken: number }>("select taken from hoard_clean_readers($1, $2)", [c, l.id]).then(
+        (r) => r.rows[0]!.taken,
         (err: { constraint?: string }) => err.constraint,
       );
       await waitsOnLock(pid);
@@ -586,6 +600,60 @@ describe("two connections, the second waiting on the campaign's lock when the fi
     const res = await change;
     assert.equal(res.statusCode, 200, res.body);
     assert.deepEqual((await owner.query("select from_audience, from_readers, to_audience from reveals where secret_id = $1", [shared.id])).rows, [{ from_audience: "chosen", from_readers: [y.id], to_audience: "dms" }]);
+  });
+
+  test("a secret that a writer without the campaign's lock changes while the leave waits on it is still taken out, so the account rejoins to read nothing of it", async () => {
+    const { l, c } = await setUp(3);
+    const edited = (await owner.query<{ id: string; page_id: string }>("select id, page_id from page_secrets where campaign_id = $1 order by id limit 1", [c])).rows[0]!;
+    await owner.query("update pages set audience = 'party' where id = $1", [edited.page_id]);
+    // A direct write of the secret's text holds its row and no campaign lock, and commits while the leave waits on that row.
+    const edit = await holding(owner, async (tx) => {
+      await tx.query("update page_secrets set body = $2 where id = $1", [edited.id, '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Edited"}]}]}']);
+    });
+    const leave = call("POST", `/api/campaigns/${c}/leave`, l, {}, paused);
+    await someoneWaitsOnRow();
+    await edit.commit();
+    const res = await leave;
+    assert.equal(res.statusCode, 204, res.body);
+    assert.deepEqual(await naming(c, l.id), NONE, "the leave's own call took the edited secret too");
+    assert.equal(await isOpen(c, l.id), false);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [c, l.id]);
+    const read = await call("GET", `/api/campaigns/${c}/pages/${edited.page_id}`, l);
+    assert.equal(read.statusCode, 200, read.body);
+    assert.deepEqual(read.json<{ page: Page }>().page.secrets, [], "the rejoined Player reads no secret shared before the leave");
+  });
+
+  test("the last look finds a stamp that a writer without the campaign's lock added while the last batch waited, and keeps the cleanup open for the next call", async () => {
+    const { dm, l, c } = await setUp(2_010);
+    const [stamped] = await lists(c, dm, [], { stamps: [l.id] });
+    await leaveBySql(c, l.id);
+    assert.deepEqual(await naming(c, l.id), { ...NONE, secrets: 10, stamps: 1 });
+    const late = (await owner.query<{ id: string }>(
+      `insert into pages (id, campaign_id, type, title, title_keys, audience, created_by, body, text_bytes)
+       values (gen_random_uuid(), $1, 'person', 'Stamped late', '{stamped}', 'party', $2, $3, 0) returning id`,
+      [c, dm.id, DOC],
+    )).rows[0]!.id;
+    // Holds the stamp the batch deletes last, so the batch waits on it after its search, then adds one it never saw.
+    const writer = await holding(owner, async (tx) => {
+      await tx.query("select 1 from secret_stamps where page_id = $1 and reader = $2 for update", [stamped, l.id]);
+      await tx.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, $3)", [c, late, l.id]);
+      await tx.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [late]);
+    });
+    const second = await pool.connect();
+    try {
+      const pid = await pidOf(second);
+      const run = second.query<{ taken: number; left_open: boolean }>("select taken, left_open from hoard_clean_readers($1, $2)", [c, l.id]);
+      await waitsOnLock(pid);
+      await writer.commit();
+      assert.deepEqual((await run).rows[0], { taken: 11, left_open: true }, "a short call that the last look keeps open");
+    } finally {
+      second.release();
+    }
+    assert.deepEqual(await naming(c, l.id), { ...NONE, stamps: 1 });
+    assert.ok(await isOpen(c, l.id));
+    assert.deepEqual(await cleanOnce(c, l.id), { taken: 1, left_open: false });
+    assert.deepEqual(await naming(c, l.id), NONE);
+    assert.equal(await isOpen(c, l.id), false);
   });
 
   test("a removal waiting on an account's deletion finds the member gone, and the deletion's cleanups end in no list", async () => {

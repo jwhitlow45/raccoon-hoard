@@ -416,8 +416,11 @@ running, a rejoin or a role change back to Player there answers "The
 server is busy. Try again in a moment." A batch that fails writes
 `reader cleanup batch failed` at warn with the campaign's and the
 account's IDs and its SQLSTATE `code`, and one that finds the account a
-Player there again writes `reader cleanup left open` at error. The next
-start and every hour try the open ones again. A cleanup open for more
+Player there again writes `reader cleanup left open` at error. One whose
+batches take nothing three times in a row while it stays open writes
+`reader cleanup took nothing in three calls and waits for the sweep` at
+warn with both IDs. The next start and every hour try the open ones
+again. A cleanup open for more
 than an hour is stuck, and the person cannot rejoin until it ends. Find
 those as the owner with
 `select campaign_id, account_id, since from reader_cleanups where since < now() - interval '1 hour';`

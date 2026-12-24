@@ -1465,19 +1465,31 @@ create table if not exists reader_cleanups (
 alter table reader_cleanups enable row level security;
 
 -- One call of a cleanup: under the campaign's lock, at most 2,000 rows taken out, a page's list, a secret's or a
--- true value's, or a deleted secret's stamp each one row, and the cleanup's row deleted once none is left, so a call
--- that answers under 2,000 ended it. The lock and the read of the open row are two statements: under read
--- committed a read inside the statement that waited would still see the state from before the wait (rule 9). A call
--- whose row is gone does nothing, so two runners of one cleanup, or one that runs after the account rejoined and was
--- shared a page, take no new name away. It refuses an account that is a Player there again, which only a write
--- past hoard_wait_for_cleanup() can make, and leaves the row for someone to look at, since taking a current Player
--- out of a list would take away what a DM shared with them. It writes no history and no updated_at. Each stamp
--- counts 64 bytes of its page (hoard_page_bytes()), so each page's count falls by its deleted stamps, and the
--- page_bytes trigger moves its budget's total with it (M4C4-ASTRA-05). It runs as the owner, since the app's role
--- may not rewrite a list it did not write, and raises in a preview and for a missing argument, never answering 0,
--- which would read as done. The app's role calls it after a leave's commit and in the hourly sweep, and
--- hoard_forget_reader() makes the first call inside the leave.
-create or replace function hoard_clean_readers(c uuid, a uuid) returns int language plpgsql security definer
+-- true value's, or a deleted secret's stamp each one row. Each statement finds its rows first and names them by their
+-- keys, which no write changes, so under read committed a row another writer changed while the statement waited on it
+-- is still updated, from the version that writer left. The lock and the read of the open row are two statements:
+-- under read committed a read inside the statement that waited would still see the state from before the wait
+-- (rule 9). The cleanup's row goes only when a last look, a statement of its own after the others, finds no list
+-- and no stamp naming the account in the campaign, so no count decides that a cleanup is done. It runs only in a
+-- call that took fewer than 2,000 rows, the call that would end the cleanup. The answer is the rows taken out and
+-- whether the cleanup is still open, so the queue calls again for a short call that left rows. A call whose row is
+-- gone does nothing, so two runners of one cleanup, or one that runs after the account rejoined and was shared a
+-- page, take no new name away. It refuses an account that is a Player there again, which only a write past
+-- hoard_wait_for_cleanup() can make, and leaves the row for someone to look at, since taking a current Player out of
+-- a list would take away what a DM shared with them. It writes no history and no updated_at. Each stamp counts 64
+-- bytes of its page (hoard_page_bytes()), so each page's count falls by its deleted stamps, and the page_bytes
+-- trigger moves its budget's total with it (M4C4-ASTRA-05). It runs as the owner, since the app's role may not
+-- rewrite a list it did not write, and raises in a preview and for a missing argument, never answering the cleanup
+-- closed, which would read as done. The app's role calls it after a leave's commit and in the hourly sweep, and
+-- hoard_forget_reader() makes the first call inside the leave. A database whose function answered a count alone
+-- needs it dropped first, since `create or replace` cannot change a function's result.
+do $$
+begin
+  if exists (select 1 from pg_proc where oid = to_regprocedure('public.hoard_clean_readers(uuid, uuid)') and prorettype = 'integer'::regtype) then
+    drop function public.hoard_clean_readers(uuid, uuid);
+  end if;
+end $$;
+create or replace function hoard_clean_readers(c uuid, a uuid, out taken int, out left_open boolean) language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
   budget int := 2000;
@@ -1487,8 +1499,10 @@ begin
     raise exception 'hoard_clean_readers() needs a campaign and an account, outside a preview' using errcode = 'insufficient_privilege';
   end if;
   perform pg_advisory_xact_lock(public.hoard_campaign_lock(c));
+  taken := 0;
+  left_open := false;
   if not exists (select 1 from public.reader_cleanups r where r.campaign_id = c and r.account_id = a) then
-    return 0;
+    return;
   end if;
   if exists (select 1 from public.campaign_members m where m.campaign_id = c and m.account_id = a and m.role = 'player') then
     raise exception 'the account is a Player in the campaign again, so its reader cleanup was left open'
@@ -1508,8 +1522,9 @@ begin
     update public.page_secrets s
        set readers = array_remove(s.readers, a),
            audience = case when s.audience = 'chosen' and cardinality(array_remove(s.readers, a)) = 0 then 'dms' else s.audience end
-     where s.ctid = any(array(select q.ctid from public.page_secrets q
-                               where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers) limit budget));
+      from (select q.page_id, q.id from public.page_secrets q
+             where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers) limit budget) k
+     where s.page_id = k.page_id and s.id = k.id;
     get diagnostics n = row_count;
     budget := budget - n;
   end if;
@@ -1517,8 +1532,9 @@ begin
     update public.page_true_values v
        set readers = array_remove(v.readers, a),
            audience = case when v.audience = 'chosen' and cardinality(array_remove(v.readers, a)) = 0 then 'dms' else v.audience end
-     where v.ctid = any(array(select q.ctid from public.page_true_values q
-                               where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers) limit budget));
+      from (select q.page_id, q.id from public.page_true_values q
+             where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers) limit budget) k
+     where v.page_id = k.page_id and v.id = k.id;
     get diagnostics n = row_count;
     budget := budget - n;
   end if;
@@ -1529,7 +1545,8 @@ begin
   if budget > 0 then
     with gone as (
       delete from public.secret_stamps t
-       where t.ctid = any(array(select q.ctid from public.secret_stamps q where q.campaign_id = c and q.reader = a limit budget))
+       where t.reader = a
+         and t.page_id = any(array(select q.page_id from public.secret_stamps q where q.campaign_id = c and q.reader = a limit budget))
       returning t.page_id
     ), counted as (
       select g.page_id, count(*)::int as n from gone g group by g.page_id
@@ -1539,10 +1556,18 @@ begin
     select coalesce(sum(m.n), 0)::int into n from moved m;
     budget := budget - n;
   end if;
-  if budget > 0 then
+  taken := 2000 - budget;
+  if budget = 0 then
+    left_open := true;
+    return;
+  end if;
+  left_open := exists (select 1 from public.pages q where q.campaign_id = c and a = any(q.readers))
+            or exists (select 1 from public.page_secrets q where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers))
+            or exists (select 1 from public.page_true_values q where q.campaign_id = c and cardinality(q.readers) > 0 and a = any(q.readers))
+            or exists (select 1 from public.secret_stamps q where q.campaign_id = c and q.reader = a);
+  if not left_open then
     delete from public.reader_cleanups r where r.campaign_id = c and r.account_id = a;
   end if;
-  return 2000 - budget;
 end $$;
 
 -- The open cleanups, oldest first, for the sweep at the start and every hour, which finishes what a crash or a failed
