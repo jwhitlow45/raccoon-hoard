@@ -4,9 +4,9 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
-import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { checkCrumbs, checkSideways, checkTargets, checkTitle, type LowerRows } from "./layout.ts";
+import { buttonsPast, checkCrumbs, checkSideways, checkTargets, checkTitle, doubleLetters, type LowerRows } from "./layout.ts";
 import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
@@ -780,6 +780,8 @@ describe("the controls at every interface size", () => {
   test("every button that takes a second line looks the same at it, and one with a sign keeps each line beside it, in a layout under 320 px", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     const looks = new Map<string, string[]>();
+    // A second device, without which there are no others to sign out.
+    await signInCookie(server, world.dm);
     try {
       for (const screen of lookScreens(world).filter((s) => ["account", "settings", "join", "sso-question-new", "sso-question-join", "sso-confirm"].includes(s.name))) {
         await screenAccount(context, server, world, screen);
@@ -808,6 +810,42 @@ describe("the controls at every interface size", () => {
     assert.deepEqual([...looks.keys()].sort(), ["8 px after its sign, 8px over and 8px under", "center, 8px over and 8px under"], JSON.stringify([...looks]));
     assert.ok([...looks.values()].flat().length >= 4, JSON.stringify([...looks]));
   });
+});
+
+test("every button keeps its words inside it and itself inside its place, on a 320 px phone whose reader's letters are twice as large", async () => {
+  const size = SIZES[0]!;
+  const problems: string[] = [];
+  const screens = new Map(lookScreens(world).map((s) => [s.name, s]));
+  const { context, page } = await openContext(size);
+  try {
+    for (const screen of screens.values()) {
+      await screenAccount(context, server, world, screen);
+      await showScreen(page, server, screen);
+      await page.evaluate(doubleLetters);
+      const found = await page.evaluate(buttonsPast);
+      if (found.length > 0) await shots.take(page, `look-doubled-${screen.name}`);
+      problems.push(...found.map((problem) => `${screen.name}: ${problem}`));
+    }
+  } finally {
+    await context.close();
+  }
+  for (const layer of LOOK_LAYERS) {
+    const over = await openContext(size);
+    try {
+      const screen = screens.get(layer.screen)!;
+      await screenAccount(over.context, server, world, screen);
+      await showScreen(over.page, server, screen);
+      await layer.open(over.page);
+      await settledLook(over.page);
+      await over.page.evaluate(doubleLetters);
+      const found = await over.page.evaluate(buttonsPast);
+      if (found.length > 0) await shots.take(over.page, `look-doubled-${layer.name}`, { fullPage: false });
+      problems.push(...found.map((problem) => `${layer.name}: ${problem}`));
+    } finally {
+      await over.context.close();
+    }
+  }
+  assert.deepEqual(problems, []);
 });
 
 test("a 320 px phone at 130% shows whole what a new page is named and who sees it", async () => {

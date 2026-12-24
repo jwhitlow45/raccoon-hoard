@@ -6,6 +6,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, launchChrome, startServer, waitFor, type Server } from "./harness.ts";
+import { doubleLetters } from "./layout.ts";
 
 /**
  * Where a form, a step and a sheet end (docs/design/ux-pass.md, section 6):
@@ -100,20 +101,6 @@ function watchCancel(): void {
     w.requestAnimationFrame(() => setTimeout(look));
   };
   look();
-}
-
-/** Draws every word of the page twice as large, as a reader's own letters may be, and leaves what is measured in pixels as it is. Runs in the page. */
-function doubleLetters(): void {
-  type El = { style: { fontSize: string; lineHeight: string } };
-  type Win = { document: { querySelectorAll(s: string): ArrayLike<El> }; getComputedStyle(el: El): { fontSize: string; lineHeight: string } };
-  const w = globalThis as unknown as Win;
-  const all = Array.from(w.document.querySelectorAll("body *")).map((el) => ({ el, now: w.getComputedStyle(el) }));
-  const twice = (px: string) => `${Number.parseFloat(px) * 2}px`;
-  const sizes = all.map(({ el, now }) => ({ el, letters: twice(now.fontSize), line: now.lineHeight.endsWith("px") ? twice(now.lineHeight) : now.lineHeight }));
-  for (const { el, letters, line } of sizes) {
-    el.style.fontSize = letters;
-    el.style.lineHeight = line;
-  }
 }
 
 describe("where a form ends", () => {

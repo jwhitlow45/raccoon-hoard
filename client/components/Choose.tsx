@@ -10,11 +10,11 @@ export type Choice<T extends string> = { value: T; label: ReactNode };
 /** Each choice lies over the frame's own edge, so the picked one's ring covers it rather than stand inside it. */
 const OVER_EDGE = -1;
 
-/** Above this many pixels the choices of an even frame stand in one row, and under it two by two, as on a small phone at a larger interface size. */
-const ONE_ROW = 200;
+/** Where four short choices have at least this many times their letters' size, they stand in one row, and two by two where they don't, as on a small phone at a larger interface size or with larger letters. */
+const ONE_ROW = 14;
 
 /** An even frame's choice: under a quarter or under a half of a row, which leaves room for rounding, and each grows into what is left. */
-const EVEN: CSSProperties = { flex: `1 1 clamp(24%, (${ONE_ROW}px - 100%) * 999, 45%)`, minWidth: 0, paddingInline: 0 };
+const EVEN: CSSProperties = { flex: `1 1 clamp(24%, (${ONE_ROW}em - 100%) * 999, 45%)`, minWidth: 0, paddingInline: 0 };
 
 const frame: CSSProperties = { display: "inline-flex", flexWrap: "wrap", alignSelf: "flex-start", boxSizing: "border-box", maxWidth: "100%", borderWidth: 1, borderStyle: "solid", borderRadius: radius.md, ...kindParts(KIND_COLORS).frame };
 

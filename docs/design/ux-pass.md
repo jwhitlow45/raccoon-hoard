@@ -67,11 +67,12 @@ second page.
       one all the same, inside their box and only where a whole line is too
       short for them: one that names the sign-in provider, since the owner
       chose that name and it can be 40 characters long, one that ends a form
-      or a step, for a reader who enlarges the letters, and any button in a
-      layout under 320 px, the width a larger interface size leaves of a small
-      phone ([D-261223-605](m6-players.md#15-decisions)). All of them look
-      the same at it, with 8 px over and under their lines, which are
-      centered, or begin beside the button's sign where it has one.
+      or a step or is long by itself, as **Sign out all other devices** is,
+      for a reader who enlarges the letters, and any button in a layout
+      under 320 px, the width a larger interface size leaves of a small phone
+      ([D-261223-605](m6-players.md#15-decisions)). All of them look the same
+      at it, with 8 px over and under their lines, which are centered, or
+      begin beside the button's sign where it has one.
     - Headings balance their lines (`text-wrap: balance`), and paragraphs
       avoid a lone last word (`text-wrap: pretty`).
     - A long title ends with an ellipsis in breadcrumbs and lists. The page

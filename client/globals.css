@@ -182,9 +182,10 @@ a:hover {
 /* The buttons that take another line inside their box where even a whole
    line is too short for them (docs/design/ux-pass.md, rule 11): the ones
    that name the sign-in provider (components/SsoButton.tsx), the ones that
-   end a form or a step (components/Foot.tsx and LostLine.tsx) and the one
-   that suggests a password (components/Form.tsx), which a reader's larger
-   letters make too long, and all of them in a layout under 320 px (App.tsx).
+   end a form or a step (components/Foot.tsx and LostLine.tsx), and the ones
+   that suggest a password (components/Form.tsx) and sign out every other
+   device (pages/Account.tsx), which a reader's larger letters make too long,
+   and all of them in a layout under 320 px (App.tsx).
    The lines around them wrap first. !important, since the button's own look
    is inline. */
 :is([data-wraps] > button, button[data-wraps], [data-hoard-small] :is([data-kind="main"], [data-kind="act"], [data-kind="actQuiet"], [data-kind="remove"], [data-kind="removeQuiet"], [data-kind="leave"], [data-kind="fillIn"], [data-kind="open"])) {

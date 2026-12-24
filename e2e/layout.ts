@@ -114,6 +114,46 @@ export function sidewaysOverflow(): string[] {
   return problems;
 }
 
+/** Draws every word of the page twice as large, as a reader's own letters may be, and leaves what is measured in pixels as it is. Runs in the page. */
+export function doubleLetters(): void {
+  type El = { style: { fontSize: string; lineHeight: string } };
+  type Win = { document: { querySelectorAll(s: string): ArrayLike<El> }; getComputedStyle(el: El): { fontSize: string; lineHeight: string } };
+  const w = globalThis as unknown as Win;
+  const all = Array.from(w.document.querySelectorAll("body *")).map((el) => ({ el, now: w.getComputedStyle(el) }));
+  const twice = (px: string) => `${Number.parseFloat(px) * 2}px`;
+  const sizes = all.map(({ el, now }) => ({ el, letters: twice(now.fontSize), line: now.lineHeight.endsWith("px") ? twice(now.lineHeight) : now.lineHeight }));
+  for (const { el, letters, line } of sizes) {
+    el.style.fontSize = letters;
+    el.style.lineHeight = line;
+  }
+}
+
+/** Every button and link drawn as one, whose words reach past it or whose box reaches past its place: any box around it, or the window. The page's own text is none of theirs, and one that ends in an ellipsis is cut on purpose. */
+export function buttonsPast(): string[] {
+  const w = globalThis as unknown as Win;
+  const root = w.document.querySelectorAll("#root")[0];
+  const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
+  const view = w.document.documentElement.clientWidth;
+  return Array.from(w.document.querySelectorAll("[data-kind]")).flatMap((el) => {
+    const box = el.getBoundingClientRect();
+    if (box.width === 0 || w.getComputedStyle(el).visibility === "hidden" || el.closest(".ProseMirror, [data-scrolls-sideways]")) return [];
+    const said = `"${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 50)}"`;
+    const past = [el.scrollWidth - el.clientWidth > 1 ? `${said} holds ${el.scrollWidth} px of words in ${el.clientWidth} px` : ""];
+    // Its target may reach 16 px past the edge that its letters stand on.
+    const give = (el.hasAttribute("data-hangs") || el.closest("[data-hangs]") ? 16 * scale : 0) + 1;
+    let place = view;
+    for (let around = el.parentElement; around && around.tagName !== "BODY"; around = around.parentElement) {
+      const { display, position } = w.getComputedStyle(around);
+      if (display === "contents") continue;
+      place = Math.min(place, around.getBoundingClientRect().right);
+      // What lies over the page stands in the window, whatever it is written inside.
+      if (position === "fixed") break;
+    }
+    if (box.right > place + give) past.push(`${said} ends ${Math.round(box.right - place)} px past its place`);
+    return past.filter((one) => one !== "");
+  });
+}
+
 /** Links that may be lower than a target: `tall` px, inside what the selector `within` names alone. */
 export type LowerRows = { within: string; tall: number };
 

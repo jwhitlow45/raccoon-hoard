@@ -755,7 +755,7 @@ function DevicesCard({ session, version }: { session: ScreenSession; version: nu
         </ul>
       )}
       {others.length > 0 && (
-        <Button {...guard} sign="log-out" aria-busy={busy.has("others") || undefined} onClick={() => act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
+        <Button {...guard} data-wraps="" sign="log-out" aria-busy={busy.has("others") || undefined} onClick={() => act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
           Sign out all other devices
         </Button>
       )}
