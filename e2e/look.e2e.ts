@@ -192,6 +192,12 @@ describe("the account's look", () => {
         await sizeOf(other.page, 130).focus();
         await other.page.keyboard.press("ArrowLeft");
         assert.deepEqual(await drawnLook(other.page), drawnAt(115, EASY));
+        const ring = await sizeOf(other.page, 115).evaluate((el) => {
+          const w = globalThis as unknown as { document: { activeElement: unknown }; getComputedStyle(el: unknown): { outlineStyle: string; outlineWidth: string; outlineOffset: string } };
+          const { outlineStyle, outlineWidth, outlineOffset } = w.getComputedStyle(el);
+          return { focused: w.document.activeElement === el, drawn: outlineStyle === "solid" && parseFloat(outlineWidth) >= 1.5, inside: parseFloat(outlineOffset) <= -3 };
+        });
+        assert.deepEqual(ring, { focused: true, drawn: true, inside: true }, "the focus shows, apart from the pick's own ring");
         await waitFor("the next size kept", async () => (await storedLook(account)).scale === 115);
         await easyFont(other.page).press("Space");
         await waitFor("the font off", async () => !(await storedLook(account)).easyFont);
@@ -398,6 +404,27 @@ describe("the account's look", () => {
       assert.deepEqual(await drawnLook(page), drawnAt(100, EASY));
       await waitFor("the font kept", async () => (await storedLook(account)).easyFont);
       assert.deepEqual(await storedLook(account), LARGE_EASY);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the pick shows in forced colors, which keep edges and drop every ground and shadow", async () => {
+    const account = await signedUpAccount(server);
+    await setLook(server, account, { scale: 115, easyFont: true });
+    const { context, page } = await openContext(LAPTOP);
+    try {
+      await page.emulateMedia({ forcedColors: "active" });
+      await accountPage(page, account);
+      const drawn = (percent: number) =>
+        sizeOf(page, percent).evaluate((el) => {
+          const w = globalThis as unknown as { getComputedStyle(el: unknown): Record<string, string> };
+          const s = w.getComputedStyle((el as unknown as { parentElement: unknown }).parentElement);
+          return [s.outlineStyle, s.borderTopStyle];
+        });
+      assert.notDeepEqual(await drawn(115), await drawn(100));
+      assert.deepEqual(await drawn(130), await drawn(100));
+      await shots.take(page, "look-forced-colors-1280");
     } finally {
       await context.close();
     }

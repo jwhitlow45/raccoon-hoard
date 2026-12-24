@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { WORDS } from "../lib/accountWords.ts";
 import { EASY_READ_STACK } from "../lib/easyReadFont.ts";
@@ -81,12 +81,23 @@ type Pick = (next: Look, control: HTMLElement) => void;
 function SizeChoice({ look, pick }: { look: Look; pick: Pick }) {
   const id = useId();
   const off = !canScale();
+  const [byKey, setByKey] = useState(false);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
       <span id={`${id}-label`} style={{ fontSize: font.small, color: color.textMuted }}>
         Interface size
       </span>
-      <div role="radiogroup" aria-labelledby={`${id}-label`} aria-describedby={off ? `${id}-off` : undefined} aria-disabled={off || undefined} style={{ ...frame, borderColor: off ? color.border : color.controlBorder }}>
+      <div
+        role="radiogroup"
+        aria-labelledby={`${id}-label`}
+        aria-describedby={off ? `${id}-off` : undefined}
+        aria-disabled={off || undefined}
+        // For the focus ring that WebKit leaves out after an arrow key (client/globals.css).
+        data-by-key={byKey || undefined}
+        onKeyDown={() => setByKey(true)}
+        onPointerDown={() => setByKey(false)}
+        style={{ ...frame, borderColor: off ? color.border : color.controlBorder }}
+      >
         {LOOK_SCALES.map((scale) => {
           const picked = look.scale === scale;
           return (
@@ -102,7 +113,7 @@ function SizeChoice({ look, pick }: { look: Look; pick: Pick }) {
                 onChange={(e) => {
                   if (!off) pick({ ...look, scale }, e.currentTarget);
                 }}
-                style={cover}
+                style={{ ...cover, outlineOffset: INSIDE }}
               />
             </label>
           );
@@ -129,7 +140,8 @@ function FontSwitch({ look, pick }: { look: Look; pick: Pick }) {
           {on ? "On" : ""}
         </span>
         <span aria-hidden="true" style={{ ...track, borderColor: on ? color.crest : color.controlBorder, background: on ? color.crest : color.bg, justifyContent: on ? "flex-end" : "flex-start" }}>
-          <span style={{ width: 18, height: 18, borderRadius: "50%", background: on ? color.ink : color.textMuted }} />
+          {/* The clear edge is drawn in forced colors, which drop the ground. */}
+          <span style={{ boxSizing: "border-box", width: 18, height: 18, borderRadius: "50%", border: "2px solid transparent", background: on ? color.ink : color.textMuted }} />
         </span>
         <input id={id} type="checkbox" role="switch" checked={on} aria-describedby={`${id}-sample`} onChange={(e) => pick({ ...look, easyFont: e.target.checked }, e.currentTarget)} style={cover} />
       </label>
@@ -142,6 +154,9 @@ function FontSwitch({ look, pick }: { look: Look; pick: Pick }) {
 
 /** Above this many pixels the four sizes stand in one row, and under it two by two, as on a 320 px phone at 130%. */
 const ONE_ROW = 200;
+
+/** The focus ring stands inside the frame, clear of the pick's ring on the edge, since both are crest yellow and the focus is always on the pick. */
+const INSIDE = -4;
 
 /** One frame around all four. The picked one's ring lies on its edge and a pixel past it, so no target overlaps the next. */
 const frame: CSSProperties = {
@@ -174,10 +189,11 @@ const cell: CSSProperties = {
   whiteSpace: "nowrap",
 };
 
-const ring = (of: string) => `0 0 0 1px ${of}, inset 0 0 0 1px ${of}`;
-const cellPicked: CSSProperties = { background: color.crestTint, boxShadow: ring(color.crest), color: color.crest };
+/** The pick's, an outline rather than a shadow, which forced colors, as Windows has them in high contrast, would drop. */
+const ring = (of: string): CSSProperties => ({ outline: `2px solid ${of}`, outlineOffset: -1 });
+const cellPicked: CSSProperties = { ...ring(color.crest), background: color.crestTint, color: color.crest };
 const cellOff: CSSProperties = { color: color.textDisabled };
-const cellPickedOff: CSSProperties = { color: color.textDisabled, boxShadow: ring(color.textDisabled) };
+const cellPickedOff: CSSProperties = { ...ring(color.textDisabled), color: color.textDisabled };
 
 const track: CSSProperties = { flex: "0 0 auto", display: "flex", alignItems: "center", boxSizing: "border-box", width: 44, height: 26, padding: 3, borderWidth: 1, borderStyle: "solid", borderRadius: 13 };
 
