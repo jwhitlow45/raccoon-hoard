@@ -72,6 +72,12 @@ beforeEach(clearLoopbackLimits);
 
 async function openContext(size: Pick<Size, "width" | "height" | "phone">): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+  // A size that a page changes while the browser tells of sizes is an error of the page's own. Safari tells Playwright of it, and Chrome only the page.
+  await context.addInitScript(() => {
+    (globalThis as unknown as { addEventListener(type: string, heard: (e: { message?: string }) => void): void }).addEventListener("error", ({ message }) => {
+      if (message?.startsWith("ResizeObserver loop")) console.error(message);
+    });
+  });
   const page = await context.newPage();
   const watch = new ConsoleWatch();
   watch.attach(page);

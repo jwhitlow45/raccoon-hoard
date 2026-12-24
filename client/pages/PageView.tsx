@@ -543,15 +543,19 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
     const box = ref.current;
     if (!box) return;
     let width = box.offsetWidth;
+    let frame = 0;
     const resized = new ResizeObserver(() => {
       if (box.offsetWidth === width) return;
       width = box.offsetWidth;
-      fit();
+      // In the next frame, since a height changed while the browser tells of sizes is an error that it logs: it can tell of that one no more.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
     });
     resized.observe(box);
     document.fonts.addEventListener("loadingdone", fit);
     return () => {
       resized.disconnect();
+      cancelAnimationFrame(frame);
       document.fonts.removeEventListener("loadingdone", fit);
     };
   }, [fit]);
