@@ -670,6 +670,14 @@ function PageActions({
   history: readonly HistoryChange[] | null;
 }) {
   const [to, setTo] = useState<PageType | null>(null);
+  // A menu still open closes with the focus in it or on its button, since it goes as the focus goes anywhere else.
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
   const [coverOffline, setCoverOffline] = useState(false);
   const busy = typeChanging(state);
   const error = state.typeError;
@@ -682,10 +690,9 @@ function PageActions({
   };
   const change = async (type: PageType) => {
     if (busy) return;
-    if (await store.changeType(type)) {
-      setTo(null);
-      changed();
-    }
+    if (!(await store.changeType(type)) || !shown.current) return;
+    setTo(null);
+    changed();
   };
 
   return (

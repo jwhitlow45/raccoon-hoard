@@ -182,8 +182,8 @@ describe("the page's menu", () => {
     return { asked: () => waitFor(`a request to ${route}`, () => sent > 0 || null), answer };
   }
 
-  const pickPlace = async (page: Page, menu: Locator) => {
-    await menu.getByLabel("Change type", { exact: true }).selectOption("place");
+  const pickType = async (menu: Locator, type: string) => {
+    await menu.getByLabel("Change type", { exact: true }).selectOption(type);
     await menu.getByRole("button", { name: "Change type", exact: true }).click();
   };
 
@@ -204,7 +204,7 @@ describe("the page's menu", () => {
 
       // The copy's refusal still stands under its line as the type's comes.
       const type = await refuses(page, "**/type");
-      await pickPlace(page, menu);
+      await pickType(menu, "place");
       await type.asked();
       await title.click();
       await menu.waitFor({ state: "detached" });
@@ -212,6 +212,43 @@ describe("the page's menu", () => {
       await menu.waitFor();
       assert.equal(await menu.getByRole("status").count(), 2);
       assert.equal(await kept(), true);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a type that has changed leaves the focus where somebody went meanwhile, and a menu they opened again as it is", async () => {
+    const { context, page, menu, actions } = await openPage(LAPTOP, "Wick Finch");
+    try {
+      const title = page.getByRole("textbox", { name: "Title" });
+      let answer = (): void => undefined;
+      await page.route("**/type", async (one) => {
+        await new Promise<void>((resolve) => (answer = resolve));
+        await one.continue();
+      });
+      const change = async (to: string) => {
+        const type = page.waitForRequest("**/type");
+        await actions.click();
+        await pickType(menu, to);
+        await type;
+        await title.click();
+        await menu.waitFor({ state: "detached" });
+      };
+      const changed = async (section: string) => {
+        answer();
+        await page.getByRole("navigation", { name: "Breadcrumb" }).getByText(section).waitFor();
+        await sleep(300);
+      };
+      await change("place");
+      await changed("Places");
+      assert.equal(await focused(page), "Title");
+      assert.equal(await menu.count(), 0);
+
+      await change("lore");
+      await actions.click();
+      await menu.waitFor();
+      await changed("Lore");
+      assert.equal(await menu.isVisible(), true);
     } finally {
       await context.close();
     }
