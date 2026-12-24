@@ -156,11 +156,11 @@ export function MenuLine({ kind = "act", sign, end, wraps = false, disabled = fa
   );
 }
 
-/** A line that goes somewhere else, as a real link. */
-export function MenuLink({ sign, end, style, children, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & Line & { href: string }) {
+/** A line that goes somewhere else, as a real link, with the arrow that says so. */
+export function MenuLink({ sign, style, children, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & Omit<Line, "end"> & { href: string }) {
   return (
     <Link {...rest} {...drawn(menuLines.actLine, "rest", { ...across, ...style })}>
-      <Parts sign={sign} end={end}>
+      <Parts sign={sign} end={<Icon name="chevron-right" size={16} />}>
         {children}
       </Parts>
     </Link>

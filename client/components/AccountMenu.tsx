@@ -154,10 +154,10 @@ export function AccountMenu({ account }: { account: Account }) {
               <span style={{ fontWeight: weight.strong }}>{account.displayName}</span>
               <span style={{ color: color.textMuted, fontSize: font.small }}>{account.email}</span>
             </div>
-            <MenuLink sign={null} href="/campaigns" onClick={() => close(true)}>
+            <MenuLink sign="book-open" href="/campaigns" onClick={() => close(true)}>
               Your campaigns
             </MenuLink>
-            <MenuLink sign={null} href="/account" onClick={() => close(true)}>
+            <MenuLink sign="circle-user-round" href="/account" onClick={() => close(true)}>
               Account
             </MenuLink>
             <MenuLine ref={signOut} sign="log-out" onClick={() => void signOutNow(false)} aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={(busy && !asking) || undefined} doing={DOING.signOut}>
