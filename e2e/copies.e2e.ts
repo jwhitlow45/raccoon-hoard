@@ -822,7 +822,7 @@ describe("unsaved edits kept on the device", () => {
       const context = await newContext(PHONE, dm);
       try {
         const first = await openPage(context, path);
-        await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await first.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await adopted(first);
         // Nothing this tab sends is ever answered, nor reaches the server.
         for (const route of ["**/body", "**/properties"]) await first.route(route, () => undefined);
