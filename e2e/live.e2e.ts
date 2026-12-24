@@ -376,6 +376,9 @@ async function deviceHolds(page: Page, words: string): Promise<boolean> {
 }
 
 describe("Reload after a new version's 4005", () => {
+  // Each part of the file starts with the address's slow limits cleared: its sign-ups pass the 30 invites an hour one
+  // address may redeem (REDEEM_IP).
+  before(() => clearLoopbackLimits());
   test("in a preview the banner says a reload ends it, and Reload ends it", async () => {
     const dm = await signedUpAccount(server, { displayName: "Corin" });
     const player = await signedUpAccount(server, { email: newAddress("player"), displayName: "Bree" });
@@ -660,6 +663,9 @@ describe("Reload after a new version's 4005", () => {
 });
 
 describe("Reload's question and the reload itself", () => {
+  // Each part of the file starts with the address's slow limits cleared: its sign-ups pass the 30 invites an hour one
+  // address may redeem (REDEEM_IP).
+  before(() => clearLoopbackLimits());
   test("an invite on Day one asks with its own sentence, and Members adds it to the changes, its role choice among them", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
@@ -885,6 +891,9 @@ function question(page: Page, campaignId: string) {
 const consoleErrors = (watch: ConsoleWatch) => watch.errors.filter((e) => !e.includes("Failed to load resource"));
 
 describe("the question after tries that never opened", () => {
+  // Each part of the file starts with the address's slow limits cleared: its sign-ups pass the 30 invites an hour one
+  // address may redeem (REDEEM_IP).
+  before(() => clearLoopbackLimits());
   test("a tab that previews asks with no preview's header, and the real server answers 204", async () => {
     const dm = await signedUpAccount(server, { displayName: "Corin" });
     const player = await signedUpAccount(server, { email: newAddress("player"), displayName: "Bree" });
