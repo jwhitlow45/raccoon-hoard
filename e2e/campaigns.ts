@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import type { Locator } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import type { Campaign, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
 import { pageHeaders, type TestAccount } from "./accounts.ts";
 import { DATABASE_URL, type Server } from "./harness.ts";
@@ -97,3 +97,29 @@ export function onlyDmLinks(words: Locator): Promise<OnlyDmLink[]> {
     });
   });
 }
+
+/** The word in a member's row of Members that says their role, which for a DM opens the list of roles. */
+export const roleButton = (list: Locator, name: string): Locator => list.getByRole("button", { name: `Role of ${name}: ` });
+
+/** Picks a line of that list: a role, or "Remove from campaign". Nothing changes yet, since each opens a step under the row. */
+export async function pickInRow(list: Locator, name: string, line: string, press: (button: Locator) => Promise<void> = (button) => button.click()): Promise<void> {
+  const roles = list.getByRole("group", { name: `Role of ${name}`, exact: true });
+  await press(roleButton(list, name));
+  await press(roles.getByRole("button", { name: new RegExp(`^${line}`) }));
+  await roles.waitFor({ state: "detached" });
+}
+
+/** Members' invite panel, opened by **Invite people** where it isn't open already, as it is for a DM alone or with an invite this tab made. */
+export async function invitePanel(page: Page, press: (button: Locator) => Promise<void> = (button) => button.click()): Promise<Locator> {
+  const button = page.getByRole("button", { name: "Invite people", exact: true });
+  if ((await button.getAttribute("aria-expanded")) === "false") await press(button);
+  const panel = page.getByRole("region", { name: "Invite people", exact: true });
+  await panel.waitFor();
+  return panel;
+}
+
+/** An invite's bin, whose name says which invite, whether it stands as a bin or asks. */
+export const REVOKE = /^Revoke .+ invite, works until /;
+
+/** The bin that was tapped, whose words ask in its place. */
+export const askedOf = (within: Page | Locator): Locator => within.getByRole("button", { name: REVOKE }).filter({ hasText: /^Revoke\?$/ });

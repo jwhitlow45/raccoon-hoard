@@ -48,6 +48,8 @@ export function sectionOfType(type: PageType): Section {
 
 /** The campaign's Members and Settings, below the page types in the index (docs/design/m2-campaigns.md, section 8). They hold no pages, so they have no count. */
 export const MEMBERS: Section = { slug: "members", label: "Members", mark: "#a7a5ad", empty: "" };
+/** The invite panel of Members, as the line that a link there can open (navigation.ts). */
+export const INVITE_LINE = "invite";
 export const SETTINGS: Section = { slug: "settings", label: "Settings", mark: "#a7a5ad", empty: "" };
 /**
  * **Who knows what**, below Members for DMs alone, at `/c/<id>/who-knows-what`

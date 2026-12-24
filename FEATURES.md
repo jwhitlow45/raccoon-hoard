@@ -94,8 +94,8 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 
 - An invite carries its role, Player, Viewer or DM, and only that role counts when someone joins with it. It is a link, and for a Player or Viewer also a 10-character code to type, such as "K7QH 2MXA 4F", which works for 24 hours or until the invite ends.
 - The link and the code show once, when the invite is made, and stay on screen while the DM moves around the app in that tab. A reload drops them, and the server keeps neither, so a lost link needs a new invite.
-- **Members** lists every member to every member, DMs first, then by name, with each one's role and "(you)" beside the account's own name. A DM sees each role in a role picker (see [Members and leaving](#members-and-leaving)).
-- A DM also sees the invite panel: "Join as" **Player**, **Viewer** or **DM**, each with what it reads, "How many people", 1 to 50, and "Works for", 1 to 30 days, starting at Player, 6 people and 7 days, and **Make invite**.
+- **Members** lists every member to every member, DMs first, then by name, with each one's role and "(you)" beside the account's own name. For a DM each role opens the list of roles (see [Members and leaving](#members-and-leaving)).
+- **Invite people** beside the title opens a DM's invite panel over the list, and closes it again with what was typed kept. It comes open by itself for a DM who is alone in the campaign, and while the tab still holds a link it made. The panel has "Join as" **Player**, **Viewer** or **DM**, each with what it reads, "How many people", 1 to 50, and "Works for", 1 to 30 days, starting at Player, 6 people and 7 days, and **Make invite**.
   - A DM invite works for one person, as a link only, since a DM reads every secret.
   - The new invite says "Anyone with this link can join as a Player until Dec 8, up to 6 people, and with the code for the next 24 hours. Copy them now: this is the only time they show." above its link, **Copy link**, **Share**, **Show QR code** and its code.
   - A campaign holds 50 invites that still work at most, "This campaign has 50 invites that still work. Revoke some first.", and a DM makes 100 invites by link and new codes a day at most, "You've made a lot of invites today. Try again tomorrow."
@@ -105,10 +105,10 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
   - The answer and the email are the same whether or not the address has an account, and the server keeps no record of the address. Whoever opens the link joins as at any invite link, signed in or by signing up.
   - A DM sends 20 invites by email a day at most, "You've sent 20 invites by email today, the most this server allows. Try again tomorrow.", one address gets 3 a day at most from every campaign on the server, "That address has had 3 invites from this server today. Try again tomorrow.", under the field, and the server sends 100 an hour at most, "This server has sent all the invite emails it can for now. Try again in 40 minutes."
   - The server makes the invite when its email's turn comes in its mail queue, so no email goes once the DM stops being a DM, the campaign is archived or deleted, or it holds 50 invites that still work. While a slow mail server keeps the email waiting, the list keeps asking for 2 minutes after each send and shows each invite once it is made. An email the mail server then refuses leaves its invite listed until it expires, and **Revoke** ends it.
-- "Invites that still work" lists each one, newest first, as "Player · 2 of 6 joined", "Until Dec 8 · made by Bree" and "Code works until 10:30 PM" or "No code", or "Sent by email" with no address for an invite sent by email, or "No invites are waiting." for none. It never shows a link or a code again.
-  - **New code** gives a Player or Viewer invite that went by link a fresh code, shown once in its row, and the old code stops working at once. The link keeps working. For the invite this tab just made, the new code also takes the old one's place above its link, on its QR sheet and on Day one.
-  - **Revoke** asks on its own spot, "Revoke?", and the next tap stops the invite at once, for every way in, and says "Invite revoked." Any DM can revoke any invite of the campaign, archived or not.
-  - An invite revoked by another DM, used up or ended leaves this tab's screens at the next list, and one deleted with its maker's account says "That invite no longer works." at the next press.
+- "Invites that still work", under the members, lists each one, newest first, as "Player · 2 of 6 joined", "Until Dec 8 · made by Bree" and "Code works until 10:30 PM" or "No code", or "Sent by email" with no address for an invite sent by email, or "No invites are waiting." for none. It never shows a link or a code again.
+  - **New code** gives a Player or Viewer invite that went by link a fresh code, and the old code stops working at once. Its row says "K7QH 2MXA 4F, shown only once", and the button turns into **Copy code**. The link keeps working. For the invite this tab just made, the new code also takes the old one's place above its link, on its QR sheet and on Day one.
+  - The bin at the row's end asks on its own spot, "Revoke?", and the next tap stops the invite at once, for every way in. The row keeps its place and says "Revoked" until Members is opened again, so the next tap never meets another invite. Any DM can revoke any invite of the campaign, archived or not.
+  - The row of an invite revoked by another DM, used up or ended says "No longer works" at the next list, and so does one deleted with its maker's account at the next press. Its link goes from this tab's screens.
   - An invite ends when it is revoked, expires or is used up, and goes from the server a week later.
 - **The QR sheet** shows the link as a QR code, dark on white, with "Scan to join Lanterns of Vel" above it, the code under it in groups of four, and **Done**.
 - **Join** opens from an invite link or from **Enter invite code**. A link opens it at once, and the code field, "Invite code", takes a code in any case, with or without its spaces or hyphens, and reads I and L as 1 and O as 0.
@@ -132,13 +132,13 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 
 ## Members and leaving
 
-- A DM changes any member's role with the role picker on their row in **Members**, their own and other DMs' included, and removes any other member with **Remove**. Each opens a step under the row that says what it does before it does it, with **Cancel**.
+- In **Members** a DM taps the role on any member's row, their own and other DMs' included, for a list of the three roles, each with what it may do. On every other member's row the list ends in **Remove from campaign**. Each opens a step under the row that says what it does before it does it, with **Cancel**.
   - Making a member a DM says "Make Corin a DM? A DM reads and changes everything in this campaign, your secrets included, and can remove anyone." with **Make DM**.
   - A DM made a Player or Viewer, by another DM or by stepping down, loses the invites they made at once: "Corin stops being a DM at once, and the invites Corin made stop working.", or "You stop being a DM at once, and the invites you made stop working.", with **Change role**. Between Player and Viewer the step says what the new role reads.
-  - The list then says "Corin is now a Player.", and a DM who stepped down sees the campaign as a Player at once.
+  - The row then shows the new role where it stands, and a DM who stepped down sees the campaign as a Player at once.
   - A DM whom another DM made a Player or Viewer meanwhile is told "You're no longer a DM." at their next change, and the page redraws for their new role.
-  - A campaign keeps a DM, so the only DM's own picker says "A campaign needs a DM. Make someone else a DM first."
-- **Remove** says "Remove Corin? Corin loses access to this campaign at once. Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Corin's seat stays taken until then, unless you free it from Members." It says the same whether or not Corin has any such pages. The removed member's own invites go with them, and the list then says "Corin is removed."
+  - A campaign keeps a DM, so the only DM's own row says "A campaign needs a DM. Make someone else a DM first."
+- **Remove from campaign** says "Remove Corin? Corin loses access to this campaign at once. Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Corin's seat stays taken until then, unless you free it from Members." with **Remove**. It says the same whether or not Corin has any such pages. The removed member's own invites go with them. The row keeps its place and says "Removed" until Members is opened again.
   - While the campaign has shared invites, for more than one person, a box starts ticked: "Also end the 2 shared invites, so the group link stops working. People who haven't joined yet will need a new one." Unticked, the step says "Corin can come back through a shared invite that still works."
   - Invites for one person, DM and email invites among them, stay either way, and while the campaign has one the step says "If Corin holds an invite for one person that still works, such as an unused email invite, it still lets Corin in."
   - A DM leaves rather than removes themselves.
@@ -151,7 +151,7 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
   - Held seats count toward the campaign's members, so a join past them is refused as a full campaign is. Seats freed but whose pages wait for the cleanup count too, up to twice the limit.
 - Role changes, removal, leaving and freeing a seat work in an archived campaign too.
 - A member who is removed, or whose role changes, sees it at their next tap: "This campaign isn't available to you. A DM may have removed you, or deleted it.", or the campaign as their new role.
-- Layout: on a narrow screen each row puts the role picker and **Remove** under the name, and its step under the row. Display names break anywhere.
+- Layout: each row has the name and, at its right end, the role, and its step opens under the row. On a phone an invite's buttons stand under its words. Display names break anywhere.
 
 ## Pages
 

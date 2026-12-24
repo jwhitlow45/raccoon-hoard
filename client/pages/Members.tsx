@@ -1,43 +1,68 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import { normalizeEmail } from "#shared/accounts.ts";
 import { EMAIL_INVITE_DAYS, INVITE_DAYS, INVITE_USES, type Campaign, type CampaignInvite, type Role } from "#shared/campaigns.ts";
-import { AskTwiceButton } from "../components/AskTwice.tsx";
+import { formatInviteCode } from "#shared/inviteCode.ts";
+import { AskTwiceIcon } from "../components/AskTwice.tsx";
 import { Button } from "../components/Button.tsx";
 import { Choose, type Choice } from "../components/Choose.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Field, fieldStyle, selectStyle } from "../components/Field.tsx";
 import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
+import { HeldRoom } from "../components/HeldRoom.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
 import { MemberList, type InvitesState } from "../components/MemberList.tsx";
+import { OpenButton } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { useUnsaved } from "../live/reload.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
-import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeWords, roleHint } from "../lib/inviteWords.ts";
+import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeSays, revokeLabel, roleHint } from "../lib/inviteWords.ts";
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
+import { inviteRows, type InviteRow } from "../lib/inviteRows.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useInvitesOnScreen, useMadeInvites } from "../lib/madeInvites.ts";
+import { navigate, useOpenLines } from "../lib/navigation.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
+import { layoutBox } from "../lib/scale.ts";
+import { INVITE_LINE } from "../lib/sections.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
-import { color, font, gap, leading, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 
 /**
  * A campaign's **Members**, `/c/<id>/members` (docs/design/m2-campaigns.md,
  * sections 5.2 and 8, Appendix F): every member sees the list, DMs first.
- * A DM also sees the invite panel, which makes an invite of a role, for a
- * number of people and days, and shows its link and code once, and the
- * invites that still work, each with **New code** and **Revoke**. On a
- * server with email the panel also has **Send by email**. An archived
- * campaign makes no invite, while its DMs still revoke them. A DM also
- * changes roles and removes members from the list (`MemberList`).
+ * For a DM **Invite people** beside the title opens the invite panel over
+ * it, which makes an invite of a role, for a number of people and days, and
+ * shows its link and code once. It comes open by itself for a DM who is
+ * alone in the campaign, and while the tab still holds an invite it made,
+ * since its link shows nowhere else. Under the list stand the invites that
+ * still work, each with **New code** and **Revoke**. On a server with email
+ * the panel also has **Send by email**. An archived campaign makes no
+ * invite, while its DMs still revoke them. A DM also changes roles and
+ * removes members from the list (`MemberList`).
  */
 export function Members({ campaign, role, narrow, retry }: { campaign: Campaign; role: Role; narrow: boolean; retry: () => void }) {
   const dm = role === "dm";
   const [screen] = useState(screenSession);
   const [invites, setInvites] = useState<InvitesState>({ status: "loading" });
+  const [rows, setRows] = useState<readonly InviteRow[]>([]);
+  const panel = useOpenLines();
+  const open = panel.isOpen(INVITE_LINE);
+  // What was typed or chosen in the panel stays while it is shut.
+  const [opened, setOpened] = useState(false);
+  if (open && !opened) setOpened(true);
+  const panelId = useId();
+  const { made } = useMadeInvites(campaign.id);
+  const byItself = dm && !campaign.archived && (campaign.memberCount === 1 || made !== null);
+  // As the page opens and never later, so nothing moves once somebody reads it.
+  const first = useRef(byItself);
+  useLayoutEffect(() => {
+    if (first.current) navigate(location.pathname + location.search, { replace: true, line: INVITE_LINE });
+    first.current = false;
+  }, []);
   const loadRef = useRef<() => void>(() => undefined);
   const [refresh] = useState(() => new InviteRefresh(() => loadRef.current()));
 
@@ -53,6 +78,7 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
         // An invite on show that another DM revoked, that was used up or that ended is no longer in the list, and its link no longer opens anything.
         forgetMissing(campaign.id, asked, list, since);
         setInvites({ status: "ready", invites: list });
+        setRows((shown) => inviteRows(shown, list));
       },
       (error: unknown) => {
         if (!refresh.isLatest(n)) return;
@@ -76,30 +102,43 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
 
   return (
     <PageColumn narrow={narrow} width="form">
-      <PageTitle>{INVITE_WORDS.membersTitle}</PageTitle>
+      <PageTitle
+        narrow={narrow}
+        line={dm && campaign.archived ? CAMPAIGN_WORDS.inviteArchived : undefined}
+        action={
+          dm &&
+          !campaign.archived && (
+            <OpenButton open={open} controls={panelId} onClick={() => panel.toggle(INVITE_LINE)}>
+              {INVITE_WORDS.panelTitle}
+            </OpenButton>
+          )
+        }
+      >
+        {INVITE_WORDS.membersTitle}
+      </PageTitle>
+      {dm && !campaign.archived && (
+        <section id={panelId} aria-label={INVITE_WORDS.panelTitle} style={{ ...card(), display: open ? "flex" : "none" }}>
+          {opened && <InvitePanel campaign={campaign} screen={screen} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
+        </section>
+      )}
       <MemberList campaign={campaign} dm={dm} invites={dm ? invites : null} reloadInvites={loadInvites} session={screen} retry={retry} />
       {dm && (
-        <>
-          <Card id="invite-panel" title={INVITE_WORDS.panelTitle}>
-            {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} screen={screen} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
-          </Card>
-          <Card id="live-invites" title={INVITE_WORDS.liveTitle}>
-            <LiveInvites campaign={campaign} screen={screen} state={invites} reload={loadInvites} retry={retry} />
-          </Card>
-        </>
+        <section aria-labelledby="live-invites" style={card()}>
+          <h2 id="live-invites" style={cardHeading}>
+            {INVITE_WORDS.liveTitle}
+          </h2>
+          <LiveInvites
+            campaign={campaign}
+            screen={screen}
+            state={invites}
+            rows={rows}
+            end={(id, ended) => setRows((shown) => shown.map((row) => (row.id === id ? { ...row, ended } : row)))}
+            reload={loadInvites}
+            retry={retry}
+          />
+        </section>
       )}
     </PageColumn>
-  );
-}
-
-function Card({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id} style={card()}>
-      <h2 id={id} style={cardHeading}>
-        {title}
-      </h2>
-      {children}
-    </section>
   );
 }
 
@@ -169,7 +208,9 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
             {INVITE_WORDS.roleLabel}
           </span>
           <Choose labelledBy="invite-role-label" value={role} choices={ROLES} onPick={setRole} />
-          <p style={{ ...muted, fontSize: font.small }}>{roleHint(role)}</p>
+          <HeldRoom room={ROLES.map((r) => roleHint(r.value))} style={{ ...muted, fontSize: font.small }}>
+            {roleHint(role)}
+          </HeldRoom>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: gap.between, alignItems: "flex-start" }}>
           <Field id="invite-uses" label={INVITE_WORDS.usesLabel} style={{ flex: "1 1 140px" }}>
@@ -291,7 +332,9 @@ function EmailInvite({ campaign, screen, role, retry, sent }: { campaign: Campai
       <h3 id="invite-email-title" style={{ ...cardHeading, fontSize: font.body }}>
         {INVITE_WORDS.emailTitle}
       </h3>
-      <p style={{ ...muted, fontSize: font.small }}>{emailHint(role, EMAIL_INVITE_DAYS)}</p>
+      <HeldRoom room={ROLES.map((r) => emailHint(r.value, EMAIL_INVITE_DAYS))} style={{ ...muted, fontSize: font.small }}>
+        {emailHint(role, EMAIL_INVITE_DAYS)}
+      </HeldRoom>
       <TextField id="invite-email" label={INVITE_WORDS.emailLabel} autoComplete="off" {...emailInput} value={address} onChange={(e) => setAddress(e.target.value)} error={error} inputRef={fieldRef} />
       {/* Every error reaches the status line, drawn there only when it belongs to no field, so a refusal is announced when focus is already in the field. */}
       <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
@@ -307,21 +350,44 @@ function EmailInvite({ campaign, screen, role, retry, sent }: { campaign: Campai
 /**
  * The invites that still work, newest first: each one's role and uses,
  * until when and who made it, and whether its code still works or it went
- * by email, never a secret, with **New code** for a Player or Viewer
- * invite and **Revoke**, which asks on its own spot, since a new invite
- * takes one tap. A new code shows in its row once. Each row waits for
- * itself, and a **Revoke** answered while the row's new code is out goes
- * after it.
+ * by email, never a secret. **New code**, for a Player or Viewer invite,
+ * puts the new code in the place of those last words, and turns into **Copy
+ * code** in its own. **Revoke** is a bin that asks on its own spot, since a
+ * new invite takes one tap. An invite that ended keeps its row until the
+ * page is opened again, with the word that says so where its buttons were
+ * (`inviteRows()`). Each row waits for itself, and a **Revoke** answered
+ * while the row's new code is out goes after it.
  */
-function LiveInvites({ campaign, screen, state, reload, retry }: { campaign: Campaign; screen: ScreenSession; state: InvitesState; reload: () => void; retry: () => void }) {
+function LiveInvites({
+  campaign,
+  screen,
+  state,
+  rows,
+  end,
+  reload,
+  retry,
+}: {
+  campaign: Campaign;
+  screen: ScreenSession;
+  state: InvitesState;
+  rows: readonly InviteRow[];
+  end: (id: string, ended: "revoked" | "gone") => void;
+  reload: () => void;
+  retry: () => void;
+}) {
   const { codes } = useMadeInvites(campaign.id);
   const { busy, during } = useRowsBusy();
   const [turns] = useState(() => new RowTurns());
-  const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  // The invite that was just ended here, and whether the word in its buttons' place takes the focus that one of them had.
+  const [ended, setEnded] = useState<{ id: string; focus: boolean } | null>(null);
+  const endedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (ended?.focus) endedRef.current?.focus();
+  }, [ended]);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  // Once an invite is revoked, the next one's **Revoke** stands where its own did, and an invite's first new code brings
-  // in a line that moves those under it. A later code moves nothing, so it guards its own button alone.
-  const guard = usePressGuard([message?.text ?? "", ...(state.status === "ready" ? state.invites.map((invite) => `${invite.id} ${codes.has(invite.id) ? "code" : ""}`) : [])]);
+  // Words over the list, and an invite that comes in at its top, move the rows under the finger.
+  const guard = usePressGuard([message ?? "", String(rows.length)]);
 
   function act(invite: CampaignInvite, what: "code" | "revoke") {
     if (busy.has(`${invite.id} ${what}`) || busy.has(`${invite.id} revoke`)) return;
@@ -336,16 +402,20 @@ function LiveInvites({ campaign, screen, state, reload, retry }: { campaign: Cam
     );
   }
 
+  /** Says in the row that the invite ended. An invite on show in the panel goes from there too. */
+  function gone(invite: CampaignInvite, how: "revoked" | "gone", since: number, waits: () => boolean) {
+    forgetInvite(campaign.id, invite.id, since);
+    end(invite.id, how);
+    setEnded({ id: invite.id, focus: waits() });
+  }
+
   async function send(invite: CampaignInvite, what: "code" | "revoke", since: number, waits: () => boolean) {
     setMessage(null);
     try {
       if (what === "revoke") {
         await screen.run((id) => revokeInvite(id, campaign.id, invite.id));
         if (since !== sessionGeneration()) return;
-        forgetInvite(campaign.id, invite.id, since);
-        setMessage({ text: INVITE_WORDS.revoked, tone: "info" });
-        // The row and its buttons go, so focus waits on the words.
-        if (waits()) statusRef.current?.focus();
+        gone(invite, "revoked", since, waits);
       } else {
         const fresh = await screen.run((id) => replaceInviteCode(id, campaign.id, invite.id));
         if (since !== sessionGeneration()) return;
@@ -353,27 +423,24 @@ function LiveInvites({ campaign, screen, state, reload, retry }: { campaign: Cam
       }
       reload();
     } catch (err) {
-      if (err instanceof ApiError && err.code === "invite_gone") {
-        forgetInvite(campaign.id, invite.id, since);
-        setMessage({ text: INVITE_WORDS.newCodeGone, tone: "error" });
+      const missing = err instanceof ApiError && err.code === "not_found";
+      if (missing || (err instanceof ApiError && err.code === "invite_gone")) {
+        if (since !== sessionGeneration()) return;
+        gone(invite, "gone", since, waits);
         reload();
-      } else if (err instanceof ApiError && err.code === "not_found") {
-        // The invite was deleted, with its maker's account, or the campaign or this DM's place in it went: the list says which, and the shell asks again.
-        forgetInvite(campaign.id, invite.id, since);
-        setMessage({ text: INVITE_WORDS.inviteMissing, tone: "error" });
-        reload();
-        retry();
-      } else {
-        const words = inviteRefusal(err, since, retry);
-        if (words !== null) setMessage({ text: words, tone: "error" });
+        // The invite was deleted, with its maker's account, or the campaign or this DM's place in it went: the shell asks which.
+        if (missing) retry();
+        return;
       }
+      const words = inviteRefusal(err, since, retry);
+      if (words !== null) setMessage(words);
       if (waits()) statusRef.current?.focus();
     }
   }
 
   return (
     <>
-      <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
+      <StatusLine message={message} drawn={message !== null} statusRef={statusRef} />
       {state.status === "loading" && <p style={muted}>{INVITE_WORDS.loadingInvites}</p>}
       {state.status === "failed" && (
         <>
@@ -383,38 +450,111 @@ function LiveInvites({ campaign, screen, state, reload, retry }: { campaign: Cam
           </Button>
         </>
       )}
-      {state.status === "ready" && state.invites.length === 0 && <p style={muted}>{INVITE_WORDS.noInvites}</p>}
-      {state.status === "ready" && state.invites.length > 0 && (
+      {state.status === "ready" && rows.length === 0 && <p style={muted}>{INVITE_WORDS.noInvites}</p>}
+      {state.status === "ready" && rows.length > 0 && (
         <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
-          {state.invites.map((invite, i) => {
-            const fresh = codes.get(invite.id);
-            const canCode = invite.role !== "dm" && !invite.byEmail && !campaign.archived;
-            return (
-              <li key={invite.id} style={{ display: "flex", flexDirection: "column", gap: gap.between, ...cardRow(i, state.invites.length) }}>
-                <div style={{ display: "flex", flexDirection: "column" }}>
-                  <span style={{ fontWeight: weight.strong, lineHeight: leading.body }}>{inviteSummary(invite)}</span>
-                  <span style={{ ...muted, ...breaksAnywhere }}>{inviteMadeBy(invite)}</span>
-                  <span style={muted}>{inviteCodeWords(invite)}</span>
-                </div>
-                {fresh !== undefined && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{newCodeWords(fresh)}</p>}
-                <Foot far={<AskTwiceButton word="Revoke" aria-busy={busy.has(`${invite.id} revoke`) || undefined} onAct={() => act(invite, "revoke")} />}>
-                  {canCode && <NewCode code={fresh} busy={busy.has(`${invite.id} code`)} make={() => act(invite, "code")} />}
-                </Foot>
-              </li>
-            );
-          })}
+          {rows.map((row, i) => (
+            <li key={row.id} style={cardRow(i, rows.length)}>
+              <InviteLine
+                invite={row}
+                code={codes.get(row.id)}
+                canCode={row.role !== "dm" && !row.byEmail && !campaign.archived}
+                making={busy.has(`${row.id} code`)}
+                revoking={busy.has(`${row.id} revoke`)}
+                act={(what) => act(row, what)}
+                endedRef={ended?.id === row.id ? endedRef : undefined}
+              />
+            </li>
+          ))}
         </ul>
       )}
     </>
   );
 }
 
-/** An invite's **New code**. Pressed again as `code` comes, it would end that one before anyone could read it. */
-function NewCode({ code, busy, make }: { code: string | undefined; busy: boolean; make: () => void }) {
+/** One of those invites. Its buttons stand beside its words, or on a phone under them, **Revoke** at the right end. */
+function InviteLine({
+  invite,
+  code,
+  canCode,
+  making,
+  revoking,
+  act,
+  endedRef,
+}: {
+  invite: InviteRow;
+  code: string | undefined;
+  canCode: boolean;
+  making: boolean;
+  revoking: boolean;
+  act: (what: "code" | "revoke") => void;
+  endedRef?: Ref<HTMLParagraphElement> | undefined;
+}) {
+  const [copied, setCopied] = useState<"copied" | "failed" | null>(null);
+  // "Revoke?" is wider than its bin. Where it lies over the button before it, that one goes from sight, or it would show at its edge.
+  const [covered, setCovered] = useState(false);
+  const codeButton = useRef<HTMLButtonElement>(null);
+  // Pressed again as the new code comes, it would copy what nobody has read yet.
   const guard = usePressGuard([code ?? ""]);
+
+  function make() {
+    setCopied(null);
+    act("code");
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(formatInviteCode(code!));
+      setCopied("copied");
+    } catch {
+      setCopied("failed");
+    }
+  }
+
   return (
-    <Button {...guard} aria-busy={busy || undefined} onClick={make}>
-      New code
-    </Button>
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
+      {/* A thousand times as much of the room that is left goes to the words, so beside them the buttons keep their size, and on a line of their own they fill it. */}
+      <div style={{ flex: "1000 1 240px", minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <span style={{ fontWeight: weight.strong, lineHeight: leading.body }}>{inviteSummary(invite)}</span>
+        <span style={{ ...muted, ...breaksAnywhere }}>{inviteMadeBy(invite)}</span>
+        <span role="status" style={{ ...muted, ...breaksAnywhere }}>
+          {code === undefined || invite.ended !== null ? (
+            inviteCodeWords(invite)
+          ) : (
+            <>
+              <strong style={{ fontWeight: weight.strong, color: color.text, whiteSpace: "nowrap" }}>{formatInviteCode(code)}</strong>, {newCodeSays(copied)}
+            </>
+          )}
+        </span>
+      </div>
+      <div style={{ flex: "1 0 auto", maxWidth: "100%", display: "grid", alignItems: "center" }}>
+        {/* The buttons hold their room once they are gone, so the row stays as tall and the rows under it where they are. */}
+        <div style={{ gridArea: "1 / 1", display: "flex", alignItems: "center", gap: gap.between, minHeight: touch, visibility: invite.ended === null ? undefined : "hidden" }}>
+          {canCode && (
+            <Button {...guard} ref={codeButton} widest="Copy code" aria-busy={making || undefined} onClick={() => (code === undefined ? make() : void copy())} style={covered ? { visibility: "hidden" } : undefined}>
+              {code === undefined ? "New code" : "Copy code"}
+            </Button>
+          )}
+          <span style={{ marginLeft: "auto", display: "inline-flex" }}>
+            <AskTwiceIcon
+              label={revokeLabel(invite)}
+              word="Revoke"
+              of="this invite"
+              busy={revoking}
+              onAct={() => act("revoke")}
+              onAsk={(over) => {
+                const before = codeButton.current;
+                setCovered(over !== null && before !== null && layoutBox(over.getBoundingClientRect()).left < layoutBox(before.getBoundingClientRect()).right + gap.line);
+              }}
+            />
+          </span>
+        </div>
+        {invite.ended !== null && (
+          <p ref={endedRef} role="status" tabIndex={-1} style={{ gridArea: "1 / 1", justifySelf: "end", margin: 0, outline: "none", fontWeight: weight.strong, lineHeight: leading.body, color: color.textMuted }}>
+            {invite.ended === "revoked" ? INVITE_WORDS.revoked : INVITE_WORDS.gone}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }

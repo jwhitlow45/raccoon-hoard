@@ -5,6 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
+import { askedOf } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { buttonsPast, checkCrumbs, checkSideways, checkTargets, checkTitle, doubleLetters, type LowerRows } from "./layout.ts";
 import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
@@ -814,13 +815,14 @@ describe("the controls at every interface size", () => {
       const { context, page } = await openContext(PHONE);
       try {
         await opened(page, "members", scale);
+        const revoke = page.getByRole("button", { name: /^Revoke/ }).first();
+        await revoke.scrollIntoViewIfNeeded();
         await sleep(600);
         await hurried(page);
-        const remove = page.getByRole("button", { name: /^Remove/ }).first();
-        await page.evaluate(() => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, 40));
-        const at = await box(remove);
+        await page.evaluate(() => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, -40));
+        const at = await box(revoke);
         await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
-        await page.getByRole("group", { name: /^Remove / }).waitFor({ timeout: 3_000 });
+        await askedOf(page).waitFor({ timeout: 3_000 });
       } finally {
         await context.close();
       }

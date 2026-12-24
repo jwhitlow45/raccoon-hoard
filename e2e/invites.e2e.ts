@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, askedOf, invitePanel, longCampaignName, newCampaign, newInvite, REVOKE } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, stopClock, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -14,7 +14,7 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * invite link with **Copy link** and the QR sheet, a player joining from
  * the link signed in and another from the code after signing in, the
  * fragment gone before the first render, and Members with its list, the
- * invite panel, **New code** and **Revoke**. Every screen and state is
+ * invite panel, **New code**, **Copy code** and **Revoke**. Every screen and state is
  * checked at 320, 360, 390 and 768 px with an 80-character campaign name
  * and 40-character display names, failing on anything that overflows
  * sideways, with 44 px targets on phones.
@@ -207,12 +207,8 @@ describe("inviting and joining, end to end", () => {
       await page.waitForURL(`${server.origin}/c/${campaign.id}/members`);
       const list = page.getByRole("region", { name: "Members" });
       await list.getByText("Dana").waitFor();
-      // A DM sees each member's role in the row's role picker.
-      assert.deepEqual(await list.getByRole("combobox").evaluateAll((els) => els.map((el) => [el.getAttribute("aria-label"), (el as unknown as { value: string }).value])), [
-        ["Role of Bree", "dm"],
-        ["Role of Corin", "player"],
-        ["Role of Dana", "player"],
-      ]);
+      // A DM sees each member's role as the word that opens the list of roles.
+      assert.deepEqual(await list.getByRole("button").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label"))), ["Role of Bree: DM", "Role of Corin: Player", "Role of Dana: Player"]);
       await list.getByText("(you)").waitFor();
       // The invite this tab made shows here too, once, and the list holds it with its count.
       const panel = page.getByRole("region", { name: "Invite people" });
@@ -222,11 +218,20 @@ describe("inviting and joining, end to end", () => {
       await live.getByText(/^Until .+ · made by Bree$/).waitFor();
       await live.getByText(/^Code works until /).waitFor();
 
+      await live.getByRole("button", { name: "New code" }).scrollIntoViewIfNeeded();
+      const [codeWas, rowWas] = [await live.getByRole("button", { name: "New code" }).boundingBox(), await live.getByRole("listitem").boundingBox()];
       await live.getByRole("button", { name: "New code" }).tap();
-      const fresh = /^New code: ([0-9A-Z]{4} [0-9A-Z]{4} [0-9A-Z]{2})\./.exec((await live.getByText(/^New code: /).textContent()) ?? "")?.[1];
+      const fresh = /^([0-9A-Z]{4} [0-9A-Z]{4} [0-9A-Z]{2}), shown only once$/.exec((await live.getByText(/, shown only once$/).textContent()) ?? "")?.[1];
       assert.ok(fresh && fresh !== code);
       assert.equal(await checkStatus({ code }), 410, "the old code no longer works");
       assert.equal(await checkStatus({ code: fresh }), 200);
+      // The button copies it now, in the same place and as wide, and the line says so.
+      const copyCode = live.getByRole("button", { name: "Copy code", exact: true });
+      assert.deepEqual([await copyCode.boundingBox(), await live.getByRole("listitem").boundingBox()], [codeWas, rowWas]);
+      await copyCode.tap();
+      await live.getByText(`${fresh}, copied`).waitFor();
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText()), fresh);
+      assert.equal(await live.getByRole("button", { name: "New code" }).count(), 0);
       // The invite on show takes the new code too, in the panel, its QR sheet and Day one, since the old one no longer works.
       await panel.getByText(`Or type this code at ${new URL(server.origin).host}/join within 24 hours: ${fresh}`).waitFor();
       await panel.getByRole("button", { name: "Show QR code" }).tap();
@@ -254,14 +259,18 @@ describe("inviting and joining, end to end", () => {
       page.on("request", (req) => {
         if (req.method() === "DELETE") ends.push(req.url());
       });
-      const revoke = live.getByRole("button", { name: /^Revoke\??$/ });
-      const [asked, resting] = [live.getByRole("button", { name: "Revoke?", exact: true }), live.getByRole("button", { name: "Revoke", exact: true })];
-      const said = live.getByRole("status").filter({ hasText: "Revoke? Tap again to revoke." });
+      const revoke = live.getByRole("button", { name: /^Revoke/ });
+      const [asked, resting] = [askedOf(live), live.getByRole("button", { name: REVOKE }).filter({ hasNotText: "Revoke?" })];
+      const said = live.getByRole("status").filter({ hasText: "Revoke? Tap again to revoke this invite." });
       // The members come in over the invites and push them down, after which a tap on one counts for nothing for a moment.
-      await page.getByRole("region", { name: "Members", exact: true }).getByRole("combobox").first().waitFor();
+      await page.getByRole("region", { name: "Members", exact: true }).getByRole("button").first().waitFor();
       // Playwright scrolls what it taps into view, so the button stands there before it is measured.
       await revoke.scrollIntoViewIfNeeded();
-      const before = await revoke.boundingBox();
+      const edges = async () => {
+        const { y, height } = (await revoke.boundingBox())!;
+        return { top: y, bottom: y + height };
+      };
+      const [rowBefore, before] = [await live.getByRole("listitem").boundingBox(), await edges()];
       // The page's time stands still, so a slow machine makes no double tap of two and lets no question run out.
       await stopClock(page);
       await revoke.tap();
@@ -269,7 +278,8 @@ describe("inviting and joining, end to end", () => {
       await revoke.tap();
       await asked.waitFor();
       await said.waitFor({ state: "attached" });
-      assert.deepEqual(await revoke.boundingBox(), before, "the question stands where Revoke stood, as wide");
+      assert.deepEqual(await live.getByRole("listitem").boundingBox(), rowBefore);
+      assert.deepEqual(await edges(), before, "the question opens over the bin, as tall");
       await layoutOk(page, PHONE, "revoke-asks");
       await page.clock.runFor(600);
       await page.keyboard.press("Escape");
@@ -302,9 +312,11 @@ describe("inviting and joining, end to end", () => {
       await page.clock.runFor(600);
       await revoke.tap();
       await page.clock.resume();
-      await live.getByText("Invite revoked.").waitFor();
-      assert.equal(await focusedText(page), "Invite revoked.");
-      await live.getByText("No invites are waiting.").waitFor();
+      // The row keeps its size, and says so where its buttons were.
+      await live.getByText("Revoked", { exact: true }).waitFor();
+      assert.equal(await focusedText(page), "Revoked");
+      assert.equal((await live.getByRole("listitem").boundingBox())!.height, rowBefore!.height);
+      assert.equal(await live.getByRole("button").count(), 0);
       assert.equal(await checkStatus({ invite: new URL(link).hash.slice("#invite=".length) }), 410);
       assert.equal(await panel.getByLabel("Invite link").count(), 0, "a revoked invite's link is no longer shown");
 
@@ -362,7 +374,7 @@ describe("inviting and joining, end to end", () => {
     }
   });
 
-  test("Members drops an invite deleted or revoked elsewhere, with its link: at New code's 404, and at the next list", async () => {
+  test("Members says of an invite deleted elsewhere that it no longer works, at New code's 404, leaves out a revoked one when it is opened again, and shows neither one's link", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "The Salt Roads");
     const { context, page } = await open(PHONE, `/c/${campaign.id}/members`, { account: dm });
@@ -377,13 +389,14 @@ describe("inviting and joining, end to end", () => {
       await panel.getByLabel("Invite link").waitFor();
       await db.query("delete from campaign_invites where campaign_id = $1", [campaign.id]);
       await live.getByRole("button", { name: "New code" }).tap();
-      await live.getByText("That invite no longer works.").waitFor();
-      await live.getByText("No invites are waiting.").waitFor();
+      await live.getByText("No longer works", { exact: true }).waitFor();
+      assert.equal(await focusedText(page), "No longer works");
       assert.equal(await panel.getByLabel("Invite link").count(), 0, "the deleted invite's link is no longer shown");
 
-      // Revoked by another DM: the next list leaves it out, and Members and Day one stop showing its link.
+      // Revoked by another DM: the page opened again leaves it out, and Members and Day one stop showing its link.
       await panel.getByRole("button", { name: "Make invite" }).tap();
-      await live.getByText("Player · 0 of 6 joined").waitFor();
+      await live.getByRole("listitem").nth(1).waitFor();
+      await panel.getByLabel("Invite link").waitFor();
       await db.query("update campaign_invites set revoked_at = now() where campaign_id = $1", [campaign.id]);
       await page.getByRole("button", { name: "Menu" }).tap();
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "Home", exact: true }).tap();
@@ -528,7 +541,7 @@ describe("narrow screens", () => {
         const live = page.getByRole("region", { name: "Invites that still work" });
         await live.getByText("Player · 0 of 6 joined").waitFor();
         await layoutOk(page, size, "c5-members-dm");
-        const panel = page.getByRole("region", { name: "Invite people" });
+        const panel = await invitePanel(page, (button) => press(size, button));
         // A number of people out of bounds is refused under its field, and its outline comes back once the next invite is made.
         await panel.getByLabel("How many people").fill("0");
         await press(size, panel.getByRole("button", { name: "Make invite" }));
@@ -555,14 +568,14 @@ describe("narrow screens", () => {
         await panel.getByText(/^Anyone with this link can join as a DM until .+, up to 1 person\. Copy it now: this is the only time it shows\.$/).waitFor();
         await live.getByText("DM · 0 of 1 joined").waitFor();
         await press(size, live.getByRole("listitem").filter({ hasText: "Player · 0 of 6 joined" }).first().getByRole("button", { name: "New code" }));
-        await live.getByText(/^New code: /).waitFor();
+        await live.getByText(/, shown only once$/).waitFor();
         await layoutOk(page, size, "c5-members-dm-made");
 
         // Members as a Player: the list alone.
         const asPlayer = await open(size, `/c/${campaign.id}/members`, { account: player });
         contexts.push(asPlayer.context);
         await asPlayer.page.getByRole("region", { name: "Members" }).getByText("Player", { exact: true }).waitFor();
-        assert.equal(await asPlayer.page.getByRole("region", { name: "Invite people" }).count(), 0);
+        assert.equal(await asPlayer.page.getByRole("button", { name: "Invite people" }).count(), 0);
         await layoutOk(asPlayer.page, size, "c5-members-player");
 
         // Join, signed out: the code form, a code that does not work, and a link's preview.

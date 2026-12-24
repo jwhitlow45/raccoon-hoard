@@ -8,7 +8,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import type { OidcProvider, Person } from "../server/fixtures/oidcProvider.ts";
 import { newAddress, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, invitePanel, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
 import { homeStep, openLine, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -181,7 +181,7 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
     { name: "people", as: "dm", path: `${at}/people` },
     { name: "sessions-empty", as: "dm", path: `${at}/sessions` },
     { name: "new-page", as: "dm", path: `${at}/pages/new` },
-    { name: "members", as: "dm", path: `${at}/members` },
+    { name: "members", as: "dm", path: `${at}/members`, open: async (page) => void (await invitePanel(page)) },
     { name: "who-knows-what", as: "dm", path: `${at}/who-knows-what` },
     { name: "settings", as: "dm", path: `${at}/settings` },
     { name: "trash", as: "dm", path: `${at}/trash` },
@@ -315,7 +315,8 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
     name: "remove-member",
     screen: "members",
     async open(page) {
-      await press(page, /^Remove/);
+      await press(page, /^Role of .+: Player$/);
+      await press(page, "Remove from campaign");
       await page.getByRole("button", { name: "Cancel" }).waitFor();
     },
   },

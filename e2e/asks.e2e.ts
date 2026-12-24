@@ -8,7 +8,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, askedOf, newCampaign, newInvite, pickInRow, REVOKE, roleButton } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, hurried, launchChrome, openLine, ROOT, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -304,9 +304,9 @@ describe("a double tap on what asks", () => {
         await account.getByRole("button", { name: "Delete account", exact: true }).waitFor();
         await nothingDone(account, size, "Account", ["Delete account"]);
         const members = await goTo(context, `/c/${w.id}/members`);
-        await members.getByRole("button", { name: "Revoke", exact: true }).waitFor();
+        await members.getByRole("button", { name: REVOKE }).waitFor();
         await members.getByRole("button", { name: "Free this seat now", exact: true }).waitFor();
-        await nothingDone(members, size, "Members", ["Remove", "Free this seat now", "Revoke"]);
+        await nothingDone(members, size, "Members", ["Free this seat now", REVOKE]);
         const trash = await goTo(context, `/c/${w.id}/trash`);
         await trash.getByRole("button", { name: "Delete now", exact: true }).waitFor();
         await nothingDone(trash, size, "Trash", ["Delete now"]);
@@ -628,14 +628,15 @@ describe("an answer given while another is on its way", () => {
     const { context, page } = await open(LAPTOP, dm, `/c/${id}/members`);
     try {
       const invites = page.getByRole("region", { name: "Invites that still work" });
-      const revokes = invites.getByRole("button", { name: "Revoke", exact: true });
+      // One whose answer is out keeps its question, "Revoke?".
+      const revokes = invites.getByRole("button", { name: /^Revoke/ });
       await revokes.nth(2).waitFor();
       const revoked = await holds(page, "DELETE", /\/invites\/[^/]+$/);
       for (const n of [1, 2]) {
-        // The one asked before says Revoke again, and waits.
-        await revokes.nth(n - 1).click();
+        const question = revokes.nth(n - 1);
+        await question.click();
         await page.waitForTimeout(600);
-        const question = invites.getByRole("button", { name: "Revoke?", exact: true });
+        assert.equal(await question.innerText(), "Revoke?");
         const armed = await redOf(question);
         await question.click();
         await waitFor(`${n} sent`, () => revoked.held.length === n || null);
@@ -670,26 +671,26 @@ describe("an answer given while another is on its way", () => {
     try {
       const list = page.getByRole("region", { name: "Members", exact: true });
       // Not the seat held for a member once they are removed.
-      const row = (name: string) => list.getByRole("listitem").filter({ hasText: name }).filter({ has: page.getByRole("combobox") });
+      const row = (name: string) => list.getByRole("listitem").filter({ hasText: name }).filter({ hasNotText: "held until" });
       const step = (name: string) => row(name).getByRole("group");
-      await row("Corin").getByRole("button", { name: "Remove", exact: true }).waitFor();
+      await roleButton(list, "Corin").waitFor();
       const removed = await holds(page, "DELETE", /\/members\/[^/]+$/);
-      await row("Bree").getByRole("button", { name: "Remove", exact: true }).click();
+      await pickInRow(list, "Bree", "Remove from campaign");
       await step("Bree").getByRole("button", { name: "Remove", exact: true }).click();
       await waitFor("the first sent", () => removed.held.length === 1 || null);
-      await row("Corin").getByRole("button", { name: "Remove", exact: true }).click();
+      await pickInRow(list, "Corin", "Remove from campaign");
       const second = step("Corin").getByRole("button", { name: "Remove", exact: true });
       await second.waitFor();
       assert.equal(await second.getAttribute("aria-busy"), null, "nothing of its own is out");
       await removed.held[0]!.continue();
-      await row("Bree").waitFor({ state: "detached" });
+      await row("Bree").getByText("Removed", { exact: true }).waitFor();
       assert.equal(await step("Corin").count(), 1, "its question still stands");
       assert.equal(await step("Corin").locator(":focus").count(), 1, "and keeps the focus");
       await page.waitForTimeout(600);
       await second.click();
       await waitFor("the second sent", () => removed.held.length === 2 || null);
       await removed.held[1]!.continue();
-      await row("Corin").waitFor({ state: "detached" });
+      await row("Corin").getByText("Removed", { exact: true }).waitFor();
     } finally {
       await context.close();
     }
@@ -704,7 +705,7 @@ describe("an answer given while another is on its way", () => {
     const { context, page } = await open(LAPTOP, dm, `/c/${id}/members`);
     try {
       const invites = page.getByRole("region", { name: "Invites that still work" });
-      const revoke = invites.getByRole("button", { name: "Revoke", exact: true });
+      const revoke = invites.getByRole("button", { name: /^Revoke/ });
       await revoke.waitFor();
       const codes = await holds(page, "POST", /\/invites\/[^/]+\/code$/);
       const revokes: string[] = [];
@@ -715,7 +716,7 @@ describe("an answer given while another is on its way", () => {
       await waitFor("the new code asked for", () => codes.held.length === 1 || null);
       await revoke.click();
       await page.waitForTimeout(600);
-      await invites.getByRole("button", { name: "Revoke?", exact: true }).click();
+      await askedOf(invites).click();
       await waitFor("its wait", async () => (await revoke.getAttribute("aria-busy")) === "true" || null);
 
       await page.getByRole("button", { name: "Account: Wren", exact: true }).click();

@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, askedOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -146,7 +146,6 @@ async function table(): Promise<{ dm: TestAccount; id: string }> {
 }
 
 /** What an invite's **Revoke** turns into on its own spot, once a press on it counts. */
-const askedOf = (page: Page) => page.getByRole("region", { name: "Invites that still work" }).getByRole("button", { name: "Revoke?", exact: true });
 
 describe("the trash", () => {
   /** Four pages in the trash, the last one deleted first in the list. */
@@ -235,6 +234,57 @@ describe("Members", () => {
   });
 });
 
+describe("a member's list of roles", () => {
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`a double tap on a role picks none, and one on Remove from campaign removes nobody, at ${size.width} px`, async () => {
+      const w = await table();
+      for (const displayName of ["Bree", "Corin", "Dana"]) await addMember(w.id, (await signedUpAccount(server, { displayName })).email, "player");
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        const list = page.getByRole("region", { name: "Members", exact: true });
+        const roles = list.getByRole("group", { name: "Role of Bree", exact: true });
+        const step = list.getByRole("group").filter({ hasText: "Remove Bree?" });
+        const spot = await spotOf(roleButton(list, "Bree"));
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        await roles.waitFor();
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.equal(await list.getByRole("button", { name: "Make DM", exact: true }).count(), 0);
+        await pastDoubleTap(page);
+        if (await roles.count() === 0) await pressSpot(page, size, spot);
+        await roles.waitFor();
+        await pastDoubleTap(page);
+        // The role somebody has already changes nothing and moves nothing, so the next member's own list lies right behind it.
+        const [has, behind] = [(await roles.getByRole("button", { name: /^Player/ }).boundingBox())!, (await roleButton(list, "Corin").boundingBox())!];
+        const [top, bottom] = [Math.max(has.y, behind.y), Math.min(has.y + has.height, behind.y + behind.height)];
+        assert.ok(bottom - top > 4, "the next member's button lies behind the line");
+        const both = { x: behind.x + behind.width / 2, y: (top + bottom) / 2 };
+        await pressSpot(page, size, both);
+        await roles.waitFor({ state: "detached" });
+        await pressSpot(page, size, both);
+        await sleep(300);
+        assert.equal(await list.getByRole("group", { name: /^Role of / }).count(), 0, "the second tap opens nobody's list");
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(roleButton(list, "Bree")));
+        await roles.waitFor();
+        await pastDoubleTap(page);
+        const remove = await spotOf(roles.getByRole("button", { name: "Remove from campaign", exact: true }));
+        // Scrolled into view, the list has moved, and takes no tap for that moment either.
+        await pastDoubleTap(page);
+        await pressSpot(page, size, remove);
+        await step.waitFor();
+        await pressSpot(page, size, remove);
+        await sleep(300);
+        assert.equal(await step.count(), 1, "what lay behind the list takes no tap yet");
+        assert.deepEqual(asked, []);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
 describe("invites", () => {
   const live = (page: Page) => page.getByRole("region", { name: "Invites that still work" });
 
@@ -244,47 +294,39 @@ describe("invites", () => {
       const { invite } = await newInvite(server, w.dm, w.id);
       const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
       try {
-        const button = live(page).getByRole("button", { name: "New code", exact: true });
-        const line = live(page).getByText(/^New code: /);
-        const requests = `POST /api/campaigns/${w.id}/invites/${invite.id}/code`;
-        await button.waitFor();
+        const spot = await spotOf(live(page).getByRole("button", { name: "New code", exact: true }));
+        const line = live(page).getByText(/, shown only once$/);
         await holdClock(page);
-        // The first brings the line with the code in over the button, and the next leaves the button where it is.
-        for (const made of [1, 2]) {
-          await pastDoubleTap(page);
-          const was = made === 1 ? null : await line.textContent();
-          const spot = await spotOf(button);
-          await pressSpot(page, size, spot);
-          await waitFor("a new code", async () => ((await line.count()) === 1 && (await line.textContent()) !== was) || null);
-          const shown = await line.textContent();
-          await pressSpot(page, size, spot);
-          await sleep(300);
-          assert.deepEqual(asked, Array.from({ length: made }, () => requests));
-          assert.equal(await line.textContent(), shown);
-        }
+        await pressSpot(page, size, spot);
+        // The button copies the code now, where it made one.
+        await live(page).getByRole("button", { name: "Copy code", exact: true }).waitFor();
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.equal(await line.count(), 1, "the second tap copies nothing");
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await live(page).getByText(/, (copied|not copied, so write it down)$/).waitFor();
+        assert.deepEqual(asked, [`POST /api/campaigns/${w.id}/invites/${invite.id}/code`]);
       } finally {
         await context.close();
       }
     });
 
-    test(`a later code in one invite's row holds back no press in another's, at ${size.width} px`, async () => {
+    test(`a new code in one invite's row holds back no press in another's, at ${size.width} px`, async () => {
       const w = await table();
       for (let i = 0; i < 2; i++) await newInvite(server, w.dm, w.id);
       const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
       try {
         const buttons = live(page).getByRole("button", { name: "New code", exact: true });
-        const lines = live(page).getByText(/^New code: /);
-        for (const made of [1, 2]) {
-          await press(size, buttons.nth(made - 1));
-          await waitFor(`${made} new codes`, async () => (await lines.count()) === made || null);
-        }
+        const lines = live(page).getByText(/, shown only once$/);
+        await buttons.nth(1).waitFor();
         await holdClock(page);
-        const was = await lines.first().textContent();
         await pressSpot(page, size, await spotOf(buttons.nth(0)));
-        await waitFor("another code", async () => (await lines.first().textContent()) !== was || null);
+        await lines.first().waitFor();
         // At once by the clock held, however long the phone takes to scroll to it.
-        await pressSpot(page, size, await spotOf(buttons.nth(1)));
-        await waitFor("the other invite's code", async () => asked.length === 4 || null);
+        await pressSpot(page, size, await spotOf(buttons.nth(0)));
+        await waitFor("the other invite's code", async () => (await lines.count()) === 2 || null);
+        assert.equal(asked.length, 2, asked.join());
       } finally {
         await context.close();
       }
@@ -296,26 +338,64 @@ describe("invites", () => {
       for (let i = 0; i < 8; i++) await newInvite(server, w.dm, w.id);
       const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
       try {
-        const revokes = live(page).getByRole("button", { name: /^Revoke\??$/ });
+        const revokes = live(page).getByRole("button", { name: /^Revoke/ });
+        const spot = await spotOf(revokes.first());
+        const tall = (await live(page).boundingBox())!.height;
+        await holdClock(page);
         // It asks on its own spot, and the tap that answers is the one a second tap follows.
-        const question = askedOf(page);
-        // The first one brings the line over the list, so the next goes with no line to make up for its row.
-        await press(size, revokes.first());
-        await question.waitFor();
-        await sleep(PRESS_AGAIN_MS + 100);
-        await press(size, question);
-        await waitFor("seven invites", async () => (await revokes.count()) === 7 || null);
+        await pressSpot(page, size, spot);
+        await askedOf(page).waitFor();
+        // Its words are wider than the bin. Beside the invite's own words they lie over New code, which goes from sight, and on a phone clear of it.
+        assert.equal(await live(page).getByRole("button", { name: "New code", exact: true }).count(), size.phone ? 8 : 7);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await live(page).getByText("Revoked", { exact: true }).waitFor();
+        // The row stays, so nothing comes under the finger, however late the next tap.
+        for (const _ of [1, 2]) {
+          await pressSpot(page, size, spot);
+          await sleep(300);
+          await pastDoubleTap(page);
+        }
+        assert.equal(asked.length, 1, asked.join());
+        assert.equal(await askedOf(page).count(), 0);
+        assert.equal(await revokes.count(), 7);
+        assert.equal((await live(page).boundingBox())!.height, tall);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`revoking the invite that the panel shows, whose link goes with it, holds back a press on the rows that come up, at ${size.width} px`, async () => {
+      const w = await table();
+      for (let i = 0; i < 8; i++) await newInvite(server, w.dm, w.id);
+      const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
+      try {
+        const panel = await invitePanel(page);
+        await press(size, panel.getByRole("button", { name: "Make invite", exact: true }));
+        await panel.getByLabel("Invite link", { exact: true }).waitFor();
+        const revokes = live(page).getByRole("button", { name: /^Revoke/ });
+        await waitFor("nine invites", async () => (await revokes.count()) === 9 || null);
+        // Chrome scrolls to keep the rows where they are, and then holds back nothing. Safari lets them come up.
+        await page.evaluate(() => {
+          for (const el of (globalThis as unknown as { document: { querySelectorAll(all: string): Iterable<{ style: { overflowAnchor: string } }> } }).document.querySelectorAll("*")) el.style.overflowAnchor = "none";
+        });
+        // At the window's foot, so its row is still in the window once it came up. The browser would bring its word, which
+        // takes the focus, back from past the top, and every row with it.
+        await revokes.first().evaluate((bin) => (bin as unknown as { scrollIntoView(to: { block: string }): void }).scrollIntoView({ block: "end" }));
         const spot = await spotOf(revokes.first());
         await holdClock(page);
         await pressSpot(page, size, spot);
-        await question.waitFor();
+        await askedOf(page).waitFor();
         await pastDoubleTap(page);
         await pressSpot(page, size, spot);
-        await waitFor("six invites", async () => (await revokes.count()) === 6 || null);
-        await pressSpot(page, size, spot);
+        await panel.getByLabel("Invite link", { exact: true }).waitFor({ state: "detached" });
+        await pressSpot(page, size, await spotOf(revokes.nth(3)));
         await sleep(300);
+        assert.equal(await askedOf(page).count(), 0, "the press asks nothing");
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(revokes.nth(3)));
+        await askedOf(page).waitFor();
         assert.equal(asked.length, 2, asked.join());
-        assert.equal(await revokes.count(), 6);
       } finally {
         await context.close();
       }
@@ -328,8 +408,8 @@ describe("invites", () => {
       const { context, page, asked } = await open({ ...size, height: 1000 }, `/c/${w.id}/members`, w.dm);
       try {
         const list = live(page).getByRole("list");
-        const revoke = live(page).getByRole("button", { name: "Revoke", exact: true }).first();
-        await page.getByLabel("How many people", { exact: true }).fill("0");
+        const revoke = live(page).getByRole("button", { name: REVOKE }).first();
+        await (await invitePanel(page)).getByLabel("How many people", { exact: true }).fill("0");
         await spotOf(revoke);
         const before = (await list.boundingBox())!;
         await holdClock(page);
@@ -353,7 +433,7 @@ describe("invites", () => {
       const w = await table();
       const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
       try {
-        const spot = await spotOf(page.getByRole("button", { name: "Make invite", exact: true }));
+        const spot = await spotOf((await invitePanel(page)).getByRole("button", { name: "Make invite", exact: true }));
         await holdClock(page);
         await pressSpot(page, size, spot);
         await page.getByRole("button", { name: "Copy link", exact: true }).waitFor();
@@ -378,7 +458,7 @@ describe("invites", () => {
       const { context, page, asked } = await open({ ...size, height: 480 }, `/c/${w.id}/members`, w.dm);
       try {
         const list = live(page).getByRole("list");
-        const revoke = live(page).getByRole("button", { name: "Revoke", exact: true }).nth(2);
+        const revoke = live(page).getByRole("button", { name: REVOKE }).nth(2);
         await revoke.waitFor();
         type Box = { style: { height: string; overflowAnchor: string }; prepend(box: Box): void };
         type Win = { document: { querySelectorAll(name: string): Iterable<Box>; querySelector(name: string): Box; createElement(name: string): Box }; above: Box; scrollBy(x: number, y: number): void; addEventListener(type: string, run: () => void, options: { once: boolean }): void };
@@ -1419,7 +1499,7 @@ describe("a sheet", () => {
         await press(size, done);
         await sheet.waitFor({ state: "hidden" });
         // The page scrolled so that a Revoke stands where Done comes up.
-        const revokes = page.getByRole("region", { name: "Invites that still work" }).getByRole("button", { name: "Revoke", exact: true });
+        const revokes = page.getByRole("region", { name: "Invites that still work" }).getByRole("button", { name: REVOKE });
         await waitFor("six invites", async () => (await revokes.count()) === 6 || null);
         const away = (await revokes.nth(2).boundingBox())!;
         await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), away.y - over.y);

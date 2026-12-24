@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, invitePanel, longCampaignName, newCampaign, newInvite, pickInRow } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -589,19 +589,19 @@ describe("a tab left open", () => {
         ],
         ["reopen", `/c/${archived.id}/settings`, () => tap("Archive", "Reopen campaign")],
         ["reopen from the banner", `/c/${archived.id}`, () => tap("Archived", "Reopen")],
-        ["change a role", members, async () => (await card("Members").getByLabel("Role of Dana").selectOption("viewer"), await tap("Members", "Change role"))],
+        ["change a role", members, async () => (await pickInRow(card("Members"), "Dana", "Viewer", (button) => button.tap()), await tap("Members", "Change role"))],
         [
           "remove a member",
           members,
           async () => {
-            await card("Members").getByRole("listitem").filter({ hasText: "Dana" }).getByRole("button", { name: "Remove" }).tap();
-            await card("Members").getByRole("button", { name: "Remove" }).last().tap();
+            await pickInRow(card("Members"), "Dana", "Remove from campaign", (button) => button.tap());
+            await tap("Members", "Remove");
           },
         ],
         ["free a held seat", members, async () => (await tap("Members", "Free this seat now"), await tap("Members", "Free seat"))],
-        ["make an invite", members, () => tap("Invite people", "Make invite")],
+        ["make an invite", members, async () => (await invitePanel(page, (button) => button.tap()), await tap("Invite people", "Make invite"))],
         ["make a new code", members, () => tap("Invites that still work", "New code")],
-        ["revoke an invite", members, () => tapTwice(card("Invites that still work").getByRole("button", { name: /^Revoke\??$/ }), (button) => button.tap())],
+        ["revoke an invite", members, () => tapTwice(card("Invites that still work").getByRole("button", { name: /^Revoke/ }), (button) => button.tap())],
         ["make Day one's invite", `/c/${open1.id}`, async () => (await homeStep(page, 1).line.tap(), await page.getByRole("button", { name: "Make invite link" }).tap())],
         ["make a campaign", "/campaigns/new", async () => (await page.getByLabel("Name", { exact: true }).fill("Taken Over"), await page.getByRole("button", { name: "Create campaign" }).tap())],
         ["join a campaign", new URL(toJoin.link).pathname + new URL(toJoin.link).hash, () => page.getByRole("button", { name: "Join campaign" }).tap()],

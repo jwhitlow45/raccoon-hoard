@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, devMails, emailedAccount, linkInMail, newAddress, pageHeaders, PASSWORD, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
-import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { invitePanel, longCampaignName, newCampaign, newInvite, REVOKE } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, ROOT, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -169,7 +169,7 @@ async function someoneWaitsOnAdvisory(): Promise<void> {
 
 /** Sends from Members' Send by email with the role picked in the invite panel, and waits for the page's words. */
 async function sendFromMembers(page: Page, size: Size, email: string, role: "Player" | "Viewer" | "DM" = "Player"): Promise<void> {
-  const panel = page.getByRole("region", { name: "Invite people" });
+  const panel = await invitePanel(page, (button) => press(size, button));
   await press(size, panel.getByRole("radio", { name: role, exact: true }));
   await panel.getByText(`Sends an invite for one person, as ${role === "DM" ? "a DM" : `a ${role}`}, good for 7 days.`).waitFor();
   await panel.getByLabel("Email", { exact: true }).fill(email);
@@ -357,7 +357,7 @@ describe("on a server with email", () => {
       assert.equal(await live.getByText("Sent by email").count(), 0, "the invite is not made while its email waits");
       await held.release();
       await live.getByText("Sent by email").waitFor({ timeout: 15_000 });
-      await live.getByRole("button", { name: "Revoke" }).waitFor();
+      await live.getByRole("button", { name: REVOKE }).waitFor();
     } finally {
       await held.release();
       await context.close();
@@ -385,7 +385,7 @@ describe("on a server with email", () => {
       assert.equal(await live.getByText("Sent by email").count(), 1, "the second invite is not made while its email waits");
       await theirs.release();
       await waitFor("the second invite in the list", async () => (await live.getByText("Sent by email").count()) === 2 || null);
-      assert.equal(await live.getByRole("button", { name: "Revoke" }).count(), 2);
+      assert.equal(await live.getByRole("button", { name: REVOKE }).count(), 2);
     } finally {
       await ours.release();
       await theirs.release();

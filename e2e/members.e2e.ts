@@ -3,7 +3,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, longCampaignName, newCampaign, newInvite, pickInRow, roleButton } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -96,15 +96,6 @@ async function shownAgain(page: Page): Promise<void> {
   await page.evaluate(() => (globalThis as unknown as { document: { dispatchEvent(event: Event): boolean } }).document.dispatchEvent(new Event("visibilitychange")));
 }
 
-/** The words of what describes the element that has focus, through its `aria-describedby`. */
-async function focusedDescription(page: Page): Promise<string | undefined> {
-  return page.evaluate(() => {
-    const doc = (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null; getElementById(id: string): { textContent: string | null } | null } }).document;
-    const ids = doc.activeElement?.getAttribute("aria-describedby");
-    return ids ? ids.split(" ").map((id) => doc.getElementById(id)?.textContent?.trim() ?? "").join(" ") : undefined;
-  });
-}
-
 /** What this device keeps as the campaign `/` opens. */
 function lastOpened(page: Page): Promise<string | null> {
   return page.evaluate(() => (globalThis as unknown as { localStorage: { getItem(k: string): string | null } }).localStorage.getItem("hoard.lastCampaign"));
@@ -145,51 +136,55 @@ describe("a DM's Members, end to end", () => {
     try {
       await corinDevice.page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
       const list = page.getByRole("region", { name: "Members" });
-      await list.getByLabel("Role of Dana").waitFor();
-      assert.equal(await list.getByRole("button", { name: "Remove" }).count(), 2, "Remove on each other member, none on the DM's own row");
+      await roleButton(list, "Dana").waitFor();
+      // The DM's own list has the three roles and no Remove.
+      await roleButton(list, "Bree").tap();
+      const own = list.getByRole("group", { name: "Role of Bree", exact: true });
+      assert.deepEqual(await own.getByRole("button").allTextContents(), ["PlayerReads what you share, writes their own notes.", "ViewerReads what the party reads.", "DMReads and changes everything, secrets too."]);
+      assert.equal(await own.getByRole("button", { pressed: true }).textContent(), "DMReads and changes everything, secrets too.");
+      await page.keyboard.press("Escape");
+      await own.waitFor({ state: "detached" });
+      assert.equal(await focusedLabel(page), "Role of Bree: DM");
 
-      // Make DM, after its confirm step, whose question describes the picker, which keeps focus.
-      await list.getByLabel("Role of Corin").focus();
-      await list.getByLabel("Role of Corin").selectOption("dm");
+      // Make DM, after its confirm step, whose question takes the focus.
+      await pickInRow(list, "Corin", "DM");
       const makeDm = "Make Corin a DM? A DM reads and changes everything in this campaign, your secrets included, and can remove anyone.";
       await list.getByText(makeDm).waitFor();
-      assert.equal(await focusedLabel(page), "Role of Corin");
-      assert.equal(await focusedDescription(page), makeDm);
-      // A screen reader on the picker misses a description that changed under it, so the action carries the question too.
-      await list.getByRole("button", { name: "Make DM" }).focus();
-      assert.equal(await focusedDescription(page), makeDm);
+      assert.equal(await focusedText(page), makeDm);
       await list.getByRole("button", { name: "Make DM" }).tap();
-      await list.getByText("Corin is now a DM.").waitFor();
-      assert.equal(await focusedText(page), "Corin is now a DM.");
+      // The row says it, where it stood, and a screen reader hears it.
+      await list.getByRole("status").filter({ hasText: "Corin is now a DM." }).waitFor();
+      assert.equal(await focusedLabel(page), "Role of Corin: DM");
       assert.equal((await roles(campaign.id)).Corin, "dm");
       // Corin's next tap redraws the shell for a DM: Day one is a DM's Home.
       await tapIndex(corinDevice.page, PHONE, "Members");
-      await corinDevice.page.getByRole("region", { name: "Members" }).getByLabel("Role of Bree").waitFor();
+      await corinDevice.page.getByRole("region", { name: "Members" }).getByRole("button", { name: "Role of Bree: " }).waitFor();
       await tapIndex(corinDevice.page, PHONE, "Home");
       await homeStep(corinDevice.page, 1).line.waitFor();
 
-      // From DM, with Cancel first, which puts the picker back and focus on it.
-      await list.getByLabel("Role of Corin").selectOption("viewer");
+      // From DM, with Cancel first, which leaves the role as it is and the focus on it.
+      await pickInRow(list, "Corin", "Viewer");
       await list.getByText("Corin stops being a DM at once, and the invites Corin made stop working.").waitFor();
       await list.getByRole("button", { name: "Cancel" }).tap();
       await list.getByText("Corin stops being a DM at once").waitFor({ state: "detached" });
-      assert.equal(await list.getByLabel("Role of Corin").inputValue(), "dm");
-      assert.equal(await focusedLabel(page), "Role of Corin");
-      await list.getByLabel("Role of Corin").selectOption("viewer");
+      assert.equal(await roleButton(list, "Corin").textContent(), "DM");
+      assert.equal(await focusedLabel(page), "Role of Corin: DM");
+      await pickInRow(list, "Corin", "Viewer");
       await list.getByRole("button", { name: "Change role" }).tap();
       await list.getByText("Corin is now a Viewer.").waitFor();
       assert.equal((await roles(campaign.id)).Corin, "viewer");
       await tapIndex(corinDevice.page, PHONE, "Members");
       const corinList = corinDevice.page.getByRole("region", { name: "Members" });
       await corinList.getByRole("listitem").filter({ hasText: "Corin" }).getByText("Viewer", { exact: true }).waitFor();
-      assert.equal(await corinList.getByRole("combobox").count(), 0, "a Viewer sees no role picker");
+      assert.equal(await corinList.getByRole("button", { name: /^Role of / }).count(), 0, "a Viewer picks no role");
       await tapIndex(corinDevice.page, PHONE, "Home");
       await corinDevice.page.getByText("You're a Viewer, so you read what the party reads.").waitFor();
 
       // Remove, with its box: ticked to start, its words when unticked, and the words for an invite for one person.
-      await list.getByRole("listitem").filter({ hasText: "Dana" }).getByRole("button", { name: "Remove" }).tap();
+      // What a removed member left is listed under the members, by name too.
+      const danaRow = list.getByRole("listitem").filter({ hasText: "Dana", hasNotText: "held until" });
+      await pickInRow(list, "Dana", "Remove from campaign");
       await list.getByText("Remove Dana? Dana loses access to this campaign at once.").waitFor();
-      // Remove's button moves focus to the question, which says what it does.
       assert.equal(await focusedText(page), "Remove Dana? Dana loses access to this campaign at once.");
       const box = list.getByLabel("Also end the shared invite, so the group link stops working. People who haven't joined yet will need a new one.");
       assert.equal(await box.isChecked(), true);
@@ -198,16 +193,22 @@ describe("a DM's Members, end to end", () => {
       await list.getByText("Dana can come back through a shared invite that still works.").waitFor();
       await box.tap();
       await list.getByText("Dana can come back through a shared invite that still works.").waitFor({ state: "detached" });
-      await list.getByRole("button", { name: "Remove" }).last().tap();
-      await list.getByText("Dana is removed.").waitFor();
-      assert.equal(await focusedText(page), "Dana is removed.");
+      const after = list.getByRole("listitem").filter({ hasText: "Bree" });
+      const place = async () => Math.round((await danaRow.boundingBox())!.y - (await after.boundingBox())!.y);
+      const stood = await place();
+      await danaRow.getByRole("button", { name: "Remove", exact: true }).tap();
+      // The row keeps its place until the page is opened again, and says so where the role was.
+      await danaRow.getByText("Removed", { exact: true }).waitFor();
+      assert.equal(await focusedText(page), "RemovedDana is removed.");
+      assert.equal(await place(), stood);
+      assert.equal(await danaRow.getByRole("button").count(), 0);
       assert.deepEqual(await roles(campaign.id), { Bree: "dm", Corin: "viewer" });
       assert.equal(await revoked(shared.invite.id), true, "the shared invite ended");
       assert.equal(await revoked(forOne.invite.id), false, "the invite for one person stayed");
-      // The invite list drops the shared invite, and the shell counts one member fewer.
+      // The shared invite's row says that it ended, and the shell counts one member fewer.
       const live = page.getByRole("region", { name: "Invites that still work" });
-      await live.getByText("Player · 0 of 6 joined").waitFor({ state: "detached" });
-      await live.getByText("Player · 0 of 1 joined").waitFor();
+      await live.getByRole("listitem").filter({ hasText: "Player · 0 of 6 joined" }).getByText("No longer works", { exact: true }).waitFor();
+      await live.getByRole("listitem").filter({ hasText: "Player · 0 of 1 joined" }).getByRole("button", { name: /^Revoke / }).waitFor();
       await page.getByRole("button", { name: "Menu" }).tap();
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: "Lanterns of Vel, 2 members. Your campaigns" }).waitFor();
       await page.keyboard.press("Escape");
@@ -219,11 +220,11 @@ describe("a DM's Members, end to end", () => {
       assert.equal(await lastOpened(danaDevice.page), null);
 
       // The last DM cannot step down: the step says why and offers only Cancel.
-      await list.getByLabel("Role of Bree").selectOption("player");
+      await pickInRow(list, "Bree", "Player");
       await list.getByText("A campaign needs a DM. Make someone else a DM first.").waitFor();
       assert.equal(await list.getByRole("button", { name: "Change role" }).count(), 0);
       await list.getByRole("button", { name: "Cancel" }).tap();
-      assert.equal(await list.getByLabel("Role of Bree").inputValue(), "dm");
+      assert.equal(await roleButton(list, "Bree").textContent(), "DM");
       assert.equal((await roles(campaign.id)).Bree, "dm");
     } finally {
       await Promise.all([context.close(), corinDevice.context.close(), danaDevice.context.close()]);
@@ -239,13 +240,14 @@ describe("a DM's Members, end to end", () => {
     const { context, page } = await open(PHONE, `/c/${campaign.id}/members`, bree);
     try {
       const list = page.getByRole("region", { name: "Members" });
-      await list.getByLabel("Role of Bree").selectOption("player");
+      await pickInRow(list, "Bree", "Player");
       await list.getByText("You stop being a DM at once, and the invites you made stop working.").waitFor();
       await list.getByRole("button", { name: "Change role" }).tap();
       await list.getByText("You're now a Player.").waitFor();
       // A Player's Members: the list alone, with each role as words.
-      await page.getByRole("region", { name: "Invite people" }).waitFor({ state: "detached" });
-      assert.equal(await list.getByRole("combobox").count(), 0);
+      await page.getByRole("button", { name: "Invite people" }).waitFor({ state: "detached" });
+      // The page turns into a Player's once the campaign is read again.
+      await list.getByRole("button", { name: /^Role of / }).first().waitFor({ state: "detached" });
       await list.getByText("Player", { exact: true }).waitFor();
       assert.deepEqual(await roles(campaign.id), { Bree: "player", Corin: "dm" });
       assert.equal((await db.query("select 1 from campaign_invites where campaign_id = $1", [campaign.id])).rowCount, 0, "Bree's invites went first");
@@ -264,17 +266,17 @@ describe("a DM's Members, end to end", () => {
     const { context, page } = await open(PHONE, `/c/${campaign.id}/members`, bree);
     try {
       const list = page.getByRole("region", { name: "Members" });
-      await list.getByLabel("Role of Dana").waitFor();
-      // Corin makes Bree a Player after the page drew Bree's pickers.
+      await roleButton(list, "Dana").waitFor();
+      // Corin makes Bree a Player after the page drew the roles as a DM has them.
       await db.query("update campaign_members set role = 'player' from users where users.id = campaign_members.account_id and users.email = $1 and campaign_id = $2", [bree.email, campaign.id]);
-      await list.getByLabel("Role of Dana").selectOption("viewer");
+      await pickInRow(list, "Dana", "Viewer");
       const refused = page.waitForResponse((r) => r.url().endsWith("/role"));
       await list.getByRole("button", { name: "Change role" }).tap();
       assert.equal((await refused).status(), 403);
       await list.getByText("You're no longer a DM.").waitFor();
       assert.equal(await focusedText(page), "You're no longer a DM.");
-      await page.getByRole("region", { name: "Invite people" }).waitFor({ state: "detached" });
-      assert.equal(await list.getByRole("combobox").count(), 0);
+      await page.getByRole("button", { name: "Invite people" }).waitFor({ state: "detached" });
+      assert.equal(await list.getByRole("button", { name: /^Role of / }).count(), 0);
       await list.getByText("You're no longer a DM.").waitFor();
       assert.equal((await roles(campaign.id)).Dana, "player");
     } finally {
@@ -526,7 +528,7 @@ describe("Leave campaign, end to end", () => {
 
 describe("narrow screens", () => {
   for (const size of WIDTHS) {
-    test(`Members' role picker, its confirm steps and Remove, and Settings' Leave campaign at ${size.width} px, with long names`, async () => {
+    test(`Members' roles, their confirm steps and Remove, and Settings' Leave campaign at ${size.width} px, with long names`, async () => {
       const name = longCampaignName();
       const dm = await signedUpAccount(server, { displayName: "Bree Ashgrove of the Long Name Guild Xyz" });
       const corin = await signedUpAccount(server, { email: newAddress("corin"), displayName: LONG_NAME });
@@ -538,16 +540,20 @@ describe("narrow screens", () => {
       const asPlayer = await open(size, `/c/${campaign.id}/settings`, corin);
       try {
         const list = page.getByRole("region", { name: "Members" });
-        await list.getByLabel(`Role of ${LONG_NAME}`).waitFor();
+        await roleButton(list, LONG_NAME).waitFor();
         await page.getByRole("region", { name: "Invites that still work" }).getByText("Viewer · 0 of 1 joined").waitFor();
-        await layoutOk(page, size, "members-dm-pickers");
+        await layoutOk(page, size, "members-dm");
 
-        await list.getByLabel(`Role of ${LONG_NAME}`).selectOption("dm");
+        await pickInRow(list, LONG_NAME, "DM", (button) => press(size, button));
         await list.getByRole("button", { name: "Make DM" }).waitFor();
         await layoutOk(page, size, "members-make-dm");
         await press(size, list.getByRole("button", { name: "Cancel" }));
 
-        await press(size, list.getByRole("button", { name: "Remove" }));
+        await press(size, roleButton(list, LONG_NAME));
+        await list.getByRole("group", { name: `Role of ${LONG_NAME}`, exact: true }).waitFor();
+        await layoutOk(page, size, "members-roles");
+        await page.keyboard.press("Escape");
+        await pickInRow(list, LONG_NAME, "Remove from campaign", (button) => press(size, button));
         const box = list.getByRole("checkbox");
         await box.waitFor();
         await layoutOk(page, size, "members-remove-ticked");
@@ -556,14 +562,14 @@ describe("narrow screens", () => {
         await layoutOk(page, size, "members-remove-unticked");
         await press(size, list.getByRole("button", { name: "Cancel" }));
 
-        await list.getByLabel(`Role of ${dm.displayName}`).selectOption("viewer");
+        await pickInRow(list, dm.displayName, "Viewer", (button) => press(size, button));
         await list.getByText("A campaign needs a DM. Make someone else a DM first.").waitFor();
         await layoutOk(page, size, "members-last-dm");
         await press(size, list.getByRole("button", { name: "Cancel" }));
 
-        await list.getByLabel(`Role of ${LONG_NAME}`).selectOption("viewer");
+        await pickInRow(list, LONG_NAME, "Viewer", (button) => press(size, button));
         await press(size, list.getByRole("button", { name: "Change role" }));
-        await list.getByText(`${LONG_NAME} is now a Viewer.`).waitFor();
+        await list.getByRole("status").filter({ hasText: `${LONG_NAME} is now a Viewer.` }).waitFor();
         await layoutOk(page, size, "members-role-done");
 
         // Settings as a Viewer, asked for again as the tab shows, with Leave's step open.

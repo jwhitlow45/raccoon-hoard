@@ -7,7 +7,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
 import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
-import { newCampaign, newInvite } from "./campaigns.ts";
+import { invitePanel, newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -370,7 +370,7 @@ describe("flows end to end", () => {
       // The other way round: new tabs hold the accounts as confirmed, and the server says they are not.
       const members = await open(PHONE, `/c/${campaign.id}/members`, { account: dm });
       contexts.push(members.context);
-      const panel = members.page.getByRole("region", { name: "Invite people" });
+      const panel = await invitePanel(members.page, (button) => button.tap());
       await panel.getByRole("button", { name: "Make invite" }).waitFor();
       assert.equal(await members.page.getByRole("button", { name: "Send link" }).count(), 0);
       const lateJoin = await open(PHONE, invitePath, { account: late });

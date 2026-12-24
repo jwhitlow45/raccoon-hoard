@@ -131,7 +131,7 @@ describe("a request that waited while another account signed in in a second tab 
     const tab = await deafTab(wren, `/c/${id}/members`);
     try {
       const invites = tab.page.getByRole("region", { name: "Invites that still work" });
-      const revoke = invites.getByRole("button", { name: /^Revoke\??$/ });
+      const revoke = invites.getByRole("button", { name: /^Revoke/ });
       await revoke.waitFor();
       const out = await holdFirstAnswer(tab.page, (request) => request.method() !== "GET" && /\/invites\/[^/]+(\/code)?$/.test(request.url()));
       await invites.getByRole("button", { name: "New code", exact: true }).click();

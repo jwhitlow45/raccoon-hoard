@@ -414,7 +414,7 @@ describe("the index while things load", () => {
       const watch = new ConsoleWatch();
       watch.attach(page);
       consoles.push(watch);
-      // Members, whose form is longer than the window whatever the campaign holds.
+      // Members, whose invite form comes open for a DM alone and is longer than the window.
       await page.goto(`${server.origin}${home}/members`);
       await page.getByRole("button", { name: "Make invite", exact: true }).waitFor();
       const tall = await page.evaluate(() => (globalThis as unknown as { document: { documentElement: { scrollHeight: number } } }).document.documentElement.scrollHeight);

@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { addMember, longCampaignName, newCampaign, pickInRow, roleButton } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -184,13 +184,12 @@ describe("departures, end to end", () => {
     const { context, page } = await open(PHONE, `/c/${campaign.id}/members`, bree);
     try {
       const list = page.getByRole("region", { name: "Members" });
-      await list.getByLabel("Role of Corin").waitFor();
+      await roleButton(list, "Corin").waitFor();
       const corinRow = list.getByRole("listitem").filter({ hasText: "Corin" });
-      await corinRow.getByRole("button", { name: "Remove" }).tap();
+      await pickInRow(list, "Corin", "Remove from campaign");
       await list.getByText("Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Corin's seat stays taken until then, unless you free it from Members.").waitFor();
-      // The step's own Remove, after the row's.
-      await corinRow.getByRole("button", { name: "Remove" }).last().tap();
-      await list.getByText("Corin is removed.").waitFor();
+      await corinRow.getByRole("button", { name: "Remove", exact: true }).tap();
+      await corinRow.getByText("Removed", { exact: true }).waitFor();
       await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
       assert.match(((await list.getByText(/· held until/).textContent()) ?? "").trim(), HELD("Corin"));
 
@@ -201,11 +200,11 @@ describe("departures, end to end", () => {
       assert.equal(await focusedText(page), warning);
       // One step shows at a time: a member's Remove closes the seat's step, and the seat's closes Remove's again.
       const eliRow = list.getByRole("listitem").filter({ hasText: "Eli" });
-      await eliRow.getByRole("button", { name: "Remove" }).tap();
+      await pickInRow(list, "Eli", "Remove from campaign");
       await list.getByText(warning).waitFor({ state: "detached" });
       await list.getByRole("button", { name: "Free this seat now" }).tap();
       await list.getByText(warning).waitFor();
-      assert.equal(await eliRow.getByRole("button", { name: "Remove" }).count(), 1, "the seat's step closed Remove's");
+      assert.equal(await eliRow.getByRole("button", { name: "Remove", exact: true }).count(), 0, "the seat's step closed Remove's");
       await list.getByRole("button", { name: "Cancel" }).tap();
       await list.getByText(warning).waitFor({ state: "detached" });
       assert.deepEqual(await departure(campaign.id, corin.email), { freed: false });
@@ -262,11 +261,10 @@ describe("narrow screens", () => {
         await layoutOk(page, size, "members-held-seat");
 
         const corinRow = list.getByRole("listitem").filter({ hasText: LONG_NAME });
-        await press(size, corinRow.getByRole("button", { name: "Remove" }));
+        await pickInRow(list, LONG_NAME, "Remove from campaign", (button) => press(size, button));
         await list.getByText(`Any pages only ${LONG_NAME} can read here are deleted 30 days after the removal`, { exact: false }).waitFor();
         await layoutOk(page, size, "members-remove-pages");
-        // The step's own Remove, after the row's.
-        await press(size, corinRow.getByRole("button", { name: "Remove" }).last());
+        await press(size, corinRow.getByRole("button", { name: "Remove", exact: true }));
         await list.getByText("2 seats are held for members who left in the last 30 days.").waitFor();
         await layoutOk(page, size, "members-held-seats");
 

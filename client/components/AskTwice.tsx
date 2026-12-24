@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { ICON_ALONE, kinds } from "../lib/kinds.ts";
 import { askWords, SecondTap, type TapClock } from "../lib/secondTap.ts";
 import { color, space, touch } from "../lib/theme.ts";
@@ -86,18 +86,25 @@ export function AskTwiceButton({ word, of, onAct, lost, sign = "trash-2", ...res
  * The same as a bin alone, at the end of a line in a list. Its question is
  * in words, "Remove?", which open over the line's end, so the line keeps
  * its height and the second tap finds the button under the same finger. A
- * line with something else to tap right before the bin has no room for it.
+ * line with something else to tap before the bin hears by `onAsk` which
+ * button lies over it, or null once it is a bin again, and hides what would
+ * show through. `busy` keeps the question while its answer is on its way.
  */
-export function AskTwiceIcon({ label, word = "Remove", of, onAct, disabled }: { label: string; word?: string; of: string; onAct: () => void; disabled?: boolean }) {
-  const { armed, button, on } = useSecondTap(onAct);
+export function AskTwiceIcon({ label, word = "Remove", of, onAct, onAsk, busy = false, disabled }: { label: string; word?: string; of: string; onAct: () => void; onAsk?: (over: HTMLElement | null) => void; busy?: boolean; disabled?: boolean }) {
+  const second = useSecondTap(onAct);
+  const { button, on } = second;
+  const armed = second.armed || busy;
+  const latest = useRef(onAsk);
+  latest.current = onAsk;
+  useLayoutEffect(() => latest.current?.(armed ? button.current : null), [armed, button]);
   const past = kinds.removeIcon.hang + ((EMPTY["trash-2"] ?? 0) / 24) * ICON_ALONE;
   return (
     <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", minWidth: touch, height: touch, marginRight: -past }}>
-      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
+      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} aria-busy={busy || undefined} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
         {/* The words end on the column's edge, and the finger that found the bin may be past it. */}
         {armed && <span data-hangs="" style={{ position: "absolute", top: 0, bottom: 0, left: "100%", width: past }} />}
       </IconButton>
-      <Said words={armed ? askWords(word, of) : ""} />
+      <Said words={second.armed ? askWords(word, of) : ""} />
     </span>
   );
 }

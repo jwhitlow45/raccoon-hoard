@@ -9,7 +9,7 @@ import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import { SECRET_WORDS } from "../client/lib/secretWords.ts";
 import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign } from "./campaigns.ts";
+import { addMember, invitePanel, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 import { setLook } from "./lookScreens.ts";
@@ -993,7 +993,7 @@ describe("Reload's question and the reload itself", () => {
     const { context, page } = await open(LAPTOP, dm, stand.route);
     try {
       await go(page, `/c/${campaign.id}/members`);
-      await page.getByRole("button", { name: "Make invite" }).click();
+      await (await invitePanel(page)).getByRole("button", { name: "Make invite" }).click();
       await page.getByLabel("Invite link", { exact: true }).waitFor();
       await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: "Home", exact: true }).click();
       const step = page.getByRole("region", { name: "Step 1: Invite your players" });

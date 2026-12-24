@@ -20,7 +20,8 @@ export const INVITE_WORDS = {
   daysLabel: "Works for",
   tooMany: "This campaign has 50 invites that still work. Revoke some first.",
   madeTooMany: "You've made a lot of invites today. Try again tomorrow.",
-  revoked: "Invite revoked.",
+  revoked: "Revoked",
+  gone: "No longer works",
   noInvites: "No invites are waiting.",
   noCode: "No code",
   byEmail: "Sent by email",
@@ -44,8 +45,6 @@ export const INVITE_WORDS = {
   moreChoices: "More invite choices",
   loadingMembers: "Loading the members…",
   loadingInvites: "Loading the invites…",
-  newCodeGone: "That invite no longer works, so it gets no new code.",
-  inviteMissing: "That invite no longer works.",
   anotherCode: "Enter another code",
   copyFailed: "Couldn't copy. Select the link and copy it yourself.",
   // Send by email (Appendix F), on a server with email.
@@ -171,9 +170,14 @@ export function inviteCodeWords(invite: Pick<CampaignInvite, "codeExpiresAt" | "
   return invite.codeExpiresAt === null ? INVITE_WORDS.noCode : `Code works until ${timeWords(invite.codeExpiresAt)}`;
 }
 
-/** A new code under its invite, shown once, which Appendix F leaves out: "New code: K7QH 2MXA 4F. Copy it now: this is the only time it shows." */
-export function newCodeWords(code: string): string {
-  return `New code: ${formatInviteCode(code)}. Copy it now: this is the only time it shows.`;
+/** What follows a new code, "K7QH 2MXA 4F", in the line where the old one's words stood, which Appendix F leaves out: "shown only once", then what came of **Copy code**. */
+export function newCodeSays(copied: "copied" | "failed" | null): string {
+  return copied === null ? "shown only once" : copied === "copied" ? "copied" : "not copied, so write it down";
+}
+
+/** The name of an invite's bin, for whoever can't see whose line it ends: "Revoke Player invite, works until Dec 8". */
+export function revokeLabel(invite: Pick<CampaignInvite, "role" | "expiresAt">): string {
+  return `Revoke ${roleWord(invite.role)} invite, works until ${dayWords(invite.expiresAt)}`;
 }
 
 /** The preview: "Bree invited you to join as a Player." */

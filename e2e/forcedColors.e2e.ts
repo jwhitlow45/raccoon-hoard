@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign } from "./campaigns.ts";
+import { addMember, invitePanel, newCampaign } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 
 /**
@@ -103,13 +103,13 @@ describe("forced colors", () => {
   test("the main button is the solid one, the picked choice and the section shown have an edge, and a select's arrow stands out from its ground", async () => {
     const { context, page } = await open(`/c/${campaign}/members`);
     try {
-      const join = page.getByRole("radiogroup", { name: "Join as" });
-      await join.waitFor();
+      const panel = await invitePanel(page);
+      const join = panel.getByRole("radiogroup", { name: "Join as" });
       // The members come in over the invites and push them down.
-      await page.getByRole("button", { name: "Remove", exact: true }).nth(1).waitFor();
+      await page.getByRole("region", { name: "Members", exact: true }).getByRole("button", { name: /^Role of / }).nth(2).waitFor();
       await forced(page, "members", async () => {
         const main = await look(page.getByRole("button", { name: "Make invite", exact: true }));
-        const act = await look(page.getByRole("button", { name: "Remove", exact: true }).first());
+        const act = await look(page.getByRole("button", { name: "Invite people", exact: true }));
         assert.deepEqual([main.backgroundColor, main.color], [act.color, act.backgroundColor], "the main button is an act's colors the other way around");
         assert.notEqual((await look(join.getByRole("radio", { checked: true }))).boxShadow, "none");
         assert.equal((await look(join.getByRole("radio", { checked: false }).first())).boxShadow, "none");

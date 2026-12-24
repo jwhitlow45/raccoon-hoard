@@ -14,6 +14,9 @@ export const MEMBER_WORDS = {
   makeDm: "Make DM",
   changeRole: "Change role",
   remove: "Remove",
+  // The last line of a member's list of roles, and what stands in their row's place for the role once they are out.
+  removeFrom: "Remove from campaign",
+  removed: "Removed",
   lastDm: "A campaign needs a DM. Make someone else a DM first.",
   leaveHint: "You lose access at once. To come back you need an invite that still works.",
   lastDmLeave: "You're the only DM. Pick who runs it next.",
@@ -39,9 +42,14 @@ export function leaveWords(name: string, lastDm: boolean): string {
   return `Leave ${name}? ${lastDm ? MEMBER_WORDS.lastDmLeave : "You lose access at once."}`;
 }
 
-/** The role picker's name for a member's row: "Role of Corin". Appendix F leaves it out. */
+/** The name of a member's list of roles: "Role of Corin". Appendix F leaves it out. */
 export function roleLabel(name: string): string {
   return `Role of ${name}`;
+}
+
+/** What a role may do, in one short line under its word in that list. */
+export function roleSays(role: Role): string {
+  return { player: "Reads what you share, writes their own notes.", viewer: "Reads what the party reads.", dm: "Reads and changes everything, secrets too." }[role];
 }
 
 /**

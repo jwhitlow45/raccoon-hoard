@@ -55,7 +55,12 @@ export const MENU_SIGN = 18;
  */
 const inMenu = kindLooks({ ...KIND_COLORS, fill: color.patch }, { side: space(2.5) - 1 });
 const strong = (look: KindLook): KindLook => ({ ...look, box: { ...look.box, fontWeight: weight.strong } });
-export const menuLines = { actLine: strong(inMenu.actLine), removeLine: strong(inMenu.removeLine) } as const;
+export const menuLines = {
+  actLine: strong(inMenu.actLine),
+  removeLine: strong(inMenu.removeLine),
+  /** One of a few in a menu, with the ring of a pick on the one that stands. */
+  chooseLine: strong({ ...inMenu.actLine, chosen: looks.choose.chosen }),
+} as const;
 
 const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines), ...Object.values(audienceKinds).map((look) => ["open", look] as const)].map(([name, look]) => [look, name]));
 

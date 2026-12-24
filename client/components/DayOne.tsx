@@ -11,7 +11,7 @@ import { makePage } from "../lib/newPage.ts";
 import { screenSession, useBoundScreen, type ScreenSession } from "../lib/pageSession.ts";
 import { dayOneHint, PAGE_WORDS, pageCountWords, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
-import { MEMBERS, sectionPath } from "../lib/sections.ts";
+import { INVITE_LINE, MEMBERS, sectionPath } from "../lib/sections.ts";
 import { useLayoutFrom } from "../lib/scale.ts";
 import { sessionGeneration } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, weight } from "../lib/theme.ts";
@@ -172,7 +172,7 @@ function InviteStep({ campaign, session, current, retry }: { campaign: Pick<Camp
           </Button>
         </Foot>
       )}
-      <Link href={sectionPath(campaign.id, MEMBERS)} style={linkAlone}>
+      <Link href={sectionPath(campaign.id, MEMBERS)} line={INVITE_LINE} style={linkAlone}>
         {INVITE_WORDS.moreChoices}
       </Link>
       <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />

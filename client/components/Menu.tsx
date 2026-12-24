@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref, type RefObject, type SelectHTMLAttributes } from "react";
 import { clicks, drawn, MENU_SIGN, menuLines, stateOf } from "../lib/kinds.ts";
 import { screenWidth } from "../lib/scale.ts";
-import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Sign } from "./Button.tsx";
 import { selectOff, selectStyle } from "./Field.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -158,6 +158,16 @@ export function MenuLine({ kind = "act", sign, end, wraps = false, disabled = fa
       <Parts sign={sign} quiet={kind === "act" && !off} wraps={wraps} end={end} busy={busy} doing={doing}>
         {children}
       </Parts>
+    </button>
+  );
+}
+
+/** One of a few to pick in a menu, with what it means under its word. The one that stands wears the ring of a pick. */
+export function MenuChoice({ chosen, says, onClick, children }: { chosen: boolean; says: string; onClick: () => void; children: string }) {
+  return (
+    <button type="button" aria-pressed={chosen} onClick={onClick} {...drawn(menuLines.chooseLine, stateOf({ chosen }), { ...across, flexDirection: "column", alignItems: "flex-start", gap: 0, paddingBlock: space(2) })}>
+      <Words>{children}</Words>
+      <span style={{ fontSize: font.small, fontWeight: weight.regular, lineHeight: leading.body, color: color.textMuted, whiteSpace: "normal" }}>{says}</span>
     </button>
   );
 }
