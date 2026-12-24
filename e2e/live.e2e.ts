@@ -883,8 +883,8 @@ describe("Reload's question and the reload itself", () => {
     try {
       await go(members.page, `/c/${campaign.id}/members`);
       await waitFor("the Members page's socket", () => stand.hellos() >= 2);
-      // The role alone, chosen by a button no field check reads.
-      await members.page.getByRole("group", { name: "Join as" }).getByRole("button", { name: "DM", exact: true }).click();
+      // The role alone, chosen by a radio that is a button, not an input, so no field check reads it.
+      await members.page.getByRole("radiogroup", { name: "Join as" }).getByRole("radio", { name: "DM", exact: true }).click();
       stand.latest()!.close({ code: CLOSE.version });
       await banner(members.page).getByRole("button", { name: "Reload" }).click();
       const changed = members.page.getByRole("dialog", { name: LIVE_WORDS.unsaved, exact: true });
