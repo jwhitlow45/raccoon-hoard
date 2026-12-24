@@ -2214,7 +2214,7 @@ describe("a checklist somebody only reads", () => {
         await region.getByText("Pick a song", { exact: true }).waitFor();
         assert.match(await region.ariaSnapshot(), /listitem:\n\s+- text: "Done:"\n\s+- paragraph: Draw the board\n\s+- listitem:\n\s+- text: "Not done:"\n\s+- paragraph: Pick a song/);
         assert.equal(await reader.getByRole("checkbox").count(), 0);
-        for (const i of [0, 1]) assert.deepEqual(await look(reader, i, "::after"), { content: '""', backgroundColor: "rgba(0, 0, 0, 0)", borderTopWidth: "1px", borderTopColor: "rgb(86, 84, 95)", width: "14px" });
+        for (const i of [0, 1]) assert.deepEqual(await look(reader, i, "::after"), { content: '""', backgroundColor: "rgba(0, 0, 0, 0)", borderTopWidth: "1px", borderTopColor: "rgb(104, 102, 112)", width: "14px" });
         assert.equal((await look(reader, 0, "::before")).backgroundColor, "rgb(167, 165, 173)");
         assert.equal((await look(reader, 1, "::before")).content, "none");
       };
