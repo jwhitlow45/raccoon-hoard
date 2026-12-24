@@ -91,11 +91,6 @@ export const FLOOR_PROPERTY = "--hoard-field-floor";
  */
 export const fieldLetters = `max(${font.input}px, calc(var(${FLOOR_PROPERTY}, 0px) / var(${SCALE_PROPERTY}, 1)))`;
 
-/** `px` across, grown as much as `fieldLetters` are where a finger may tap, for a field as narrow as its words. */
-export function besideLetters(px: number): string {
-  return `max(${px}px, calc(var(${FLOOR_PROPERTY}, 0px) * ${px / font.input} / var(${SCALE_PROPERTY}, 1)))`;
-}
-
 export const weight = tokens.weight;
 
 export const leading = { tight: 1.2, body: 1.5 } as const;

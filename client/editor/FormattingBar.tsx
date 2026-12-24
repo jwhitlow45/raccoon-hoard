@@ -23,7 +23,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useScale } from "../lib/scale.ts";
-import { besideLetters, color, font, gap, leading, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { DOING } from "../lib/working.ts";
@@ -331,10 +331,10 @@ function iconRow(narrow: boolean): CSSProperties {
 /**
  * The text style's select, as narrow as "Heading 3" allows, so the whole
  * row fits. A finger's keeps the 16 px letters under which iOS zooms the
- * page, in a little less room, which grows with them at 85%. Its width is
- * set, so the bar wraps the same before the page's font arrives, and in
- * `em` but for its padding and border, so a reader who enlarges the
- * letters alone still reads the whole word and the bar wraps.
+ * page, in a little less room. Its width is set, so the bar wraps the same
+ * before the page's font arrives, and in `em` but for its padding and
+ * border, so it grows with the letters where they keep that size at 85%,
+ * and a reader who enlarges the letters alone still reads the whole word.
  */
 function textStyle(finger: boolean): CSSProperties {
   const own: CSSProperties = finger
