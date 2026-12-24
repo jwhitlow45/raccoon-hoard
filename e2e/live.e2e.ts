@@ -10,6 +10,7 @@ import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type Test
 import { addMember, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
+import { setLook } from "./lookScreens.ts";
 
 /**
  * The live connection in the browser (docs/design/m5-coediting.md,
@@ -282,6 +283,14 @@ function reloadWatch(page: Page): { reloadedAt: () => number | null; storedBefor
 }
 
 const reloadQuestion = (page: Page) => page.getByRole("dialog", { name: LIVE_WORDS.unsaved });
+
+/** The zoom the page draws its app at, which the account's interface size sets. */
+function rootZoom(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const w = globalThis as unknown as { document: { getElementById(id: string): unknown }; getComputedStyle(el: unknown): { zoom: string } };
+    return w.getComputedStyle(w.document.getElementById("root")).zoom;
+  });
+}
 
 /** Holds every body save until `answer()`, which answers those held and every later one with its status and body. */
 async function savesHeld(page: Page): Promise<{ held: () => number; answer: (status: number, body: object) => Promise<void> }> {
@@ -614,6 +623,31 @@ describe("Reload after a new version's 4005", () => {
       await page.clock.resume();
       await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
       await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the banner and its question lay out on a phone at 85 and 130 percent, in both fonts", async () => {
+    const { context, page, stand, campaign, dm } = await updatingPage(PHONE);
+    try {
+      for (const scale of [85, 130] as const) {
+        for (const easyFont of [false, true]) {
+          const look = `${scale}${easyFont ? "-easy" : ""}`;
+          await setLook(server, dm, { scale, easyFont });
+          const before = stand.hellos();
+          await go(page, `/c/${campaign}/pages/new`);
+          await waitFor(`the page's socket at ${look}`, () => stand.hellos() > before);
+          await waitFor(`the look ${look}`, async () => (await rootZoom(page)) === String(scale / 100));
+          stand.latest()!.close({ code: CLOSE.version });
+          await banner(page).getByRole("button", { name: "Reload" }).waitFor();
+          await layoutOk(page, PHONE, `banner-updated-${look}`);
+          await page.getByLabel("Name").fill("Mira Vell");
+          await banner(page).getByRole("button", { name: "Reload" }).click();
+          await reloadQuestion(page).waitFor({ timeout: 10_000 });
+          await layoutOk(page, PHONE, `reload-question-${look}`);
+        }
+      }
     } finally {
       await context.close();
     }
