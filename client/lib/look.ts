@@ -70,7 +70,7 @@ export function lookFrom(text: string | null): Look {
   return lookKept(text).look;
 }
 
-function sameLook(a: Look, b: Look): boolean {
+export function sameLook(a: Look, b: Look): boolean {
   return a.scale === b.scale && a.easyFont === b.easyFont;
 }
 

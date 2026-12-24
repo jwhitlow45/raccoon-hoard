@@ -291,6 +291,33 @@ test("a save that lands before this tab heard of a newer choice sends that one, 
   assert.deepEqual([lookNow(), looks().length], [SMALL, 3], "one of another sign-in is not this account's to save");
 });
 
+test("a late event that tells of the choice on its way sends it no second time, whose failure would say it was not saved", async () => {
+  const { hears, keeps, kept } = device();
+  const { page, looks, answer } = await heldSaves();
+  const said: LookSaving[] = [];
+  const leave = watchLookSaving(() => said.push(lookSaving(page)));
+  void chooseLook(SMALL, page);
+  await settled();
+  const chosenAt = (kept().times.chosenAt ?? 0) + 1;
+  keeps(LARGE, { chosenAt, knownAt: chosenAt + 1 });
+  await answer(json({ look: SMALL }));
+  hears(LARGE, { chosenAt });
+  hears(LARGE, { chosenAt, knownAt: chosenAt + 1 });
+  await answer(json({ look: LARGE }));
+  assert.deepEqual(looks(), [SMALL, LARGE]);
+
+  void chooseLook(SMALL, page);
+  await settled();
+  await answer(new TypeError("no network"));
+  void saveLookAgain(page);
+  await settled();
+  hears(SMALL, { chosenAt: kept().times.chosenAt });
+  await answer(json({ look: SMALL }));
+  assert.deepEqual(looks(), [SMALL, LARGE, SMALL, SMALL]);
+  assert.deepEqual(said, ["failed", "saving", "saved"], "and Try again still says what became of it");
+  leave();
+});
+
 test("a tab whose choice was saved before it heard of a newer one draws the newer one", async () => {
   const { hears, kept } = device();
   const { page, looks, answer } = await heldSaves();

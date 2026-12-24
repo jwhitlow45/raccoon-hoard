@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { Look } from "#shared/accounts.ts";
 import { ApiError, changeLook } from "./api.ts";
-import { applyLook, chosenSince, drawLook, drawNewer, LOOK_KEY, lookKept, lookMoment, lookNow, lookSaved, ofThisSignIn, onLook } from "./look.ts";
+import { applyLook, chosenSince, drawLook, drawNewer, LOOK_KEY, lookKept, lookMoment, lookNow, lookSaved, ofThisSignIn, onLook, sameLook } from "./look.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { accountId, onNewSignIn, signedOut } from "./session.ts";
 
@@ -101,6 +101,8 @@ export function lookHeard(event: { readonly key: string | null; readonly newValu
   if (!ofThisSignIn(next)) return;
   if (next.times.chosenAt === undefined && (wanted !== null || saving === "failed")) return;
   if (!drawNewer(next.look, next.times)) return;
+  // Told late of the look this tab is already sending, which needs no second request.
+  if (wanted !== null && sameLook(wanted.look, next.look)) return;
   // Sent once more after an older choice of this tab's that is on its way, which could reach the server after it.
   if (wanted !== null) wanted = { look: next.look, session: wanted.session, again: false };
   say("idle");
