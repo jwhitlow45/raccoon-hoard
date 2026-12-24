@@ -717,7 +717,8 @@ function PageActions({
         label="Change type"
         disabled={copying}
         value={to ?? page.type}
-        onChange={(e) => setPicked(e.target.value as PageType)}
+        // Its own type is no choice, also once the page has another one.
+        onChange={(e) => setPicked(e.target.value === page.type ? null : (e.target.value as PageType))}
         options={PAGE_TYPE_KEYS.map((t) => (
           <option key={t} value={t}>
             {PAGE_TYPES[t].label}

@@ -279,6 +279,17 @@ describe("the page's menu", () => {
       await changed("Lore");
       assert.equal(await menu.isVisible(), true);
       assert.equal(await menu.getByRole("button", { name: "Change type", exact: true }).count(), 0, "nothing to confirm");
+
+      await page.keyboard.press("Escape");
+      await change("quest");
+      await actions.click();
+      // The page's own type, picked again to take a choice back, stays no choice once the page has another type.
+      const own = menu.getByLabel("Change type", { exact: true });
+      await own.selectOption("map");
+      await own.selectOption("lore");
+      await changed("Quests");
+      assert.equal(await own.inputValue(), "quest");
+      assert.equal(await menu.getByRole("button", { name: "Change type", exact: true }).count(), 0, "no step that nobody asked for");
     } finally {
       await context.close();
     }
