@@ -209,6 +209,8 @@ async function seedPages(w: Awaited<ReturnType<typeof campaignWithCast>>, width:
 async function fromIndex(page: Page, size: Size): Promise<void> {
   if (size.phone) await press(size, page.getByRole("button", { name: "Menu" }));
   const index = page.getByRole("navigation", { name: "Campaign" }).last();
+  // The index stands before its campaign is read, and its links only after.
+  await index.getByRole("link", { name: "Members", exact: true }).waitFor();
   const rows = await index.getByRole("link").allTextContents();
   const members = rows.indexOf("Members");
   assert.ok(members >= 0, "the index lists Members");
