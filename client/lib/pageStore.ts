@@ -11,7 +11,7 @@ import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
-import { screenSession, type ScreenSession } from "./pageSession.ts";
+import { onTakenOver, screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
 import { accountId, onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
@@ -1076,9 +1076,11 @@ const heldNames = new Map<string, { value: string; fence: Fence }>();
 // They go as this device's copies go: with a new sign-in, and as this tab's epoch is retired or lost, a sign-out
 // the server then refused included, which adopts a new mark under the same sign-in (M3D-ASTRA-36, M3D-SEC-23).
 // A tab that holds no epoch loses the stored one it last read, so another tab's sign-out clears them there too
-// (M4-HELD-CROSS-TAB).
+// (M4-HELD-CROSS-TAB). They also go as another sign-in takes this tab's over, even one heard only from a refusal,
+// as the tab's kept text does, so **Reload** no longer counts them.
 onNewSignIn(() => heldNames.clear());
 device().epochs.onLost(() => heldNames.clear());
+onTakenOver(() => heldNames.clear());
 
 /** The name kept for `key`'s next screen in this tab, if any, left in place. */
 export function heldNameWaiting(key: string): string | null {
