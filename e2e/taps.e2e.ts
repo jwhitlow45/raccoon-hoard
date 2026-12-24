@@ -380,7 +380,7 @@ describe("invites", () => {
         const revoke = live(page).getByRole("button", { name: "Revoke", exact: true }).nth(2);
         await revoke.waitFor();
         type Box = { style: { height: string; overflowAnchor: string }; prepend(box: Box): void };
-        type Win = { document: { documentElement: Box; querySelector(name: string): Box; createElement(name: string): Box }; above: Box; scrollBy(x: number, y: number): void; addEventListener(type: string, run: () => void, options: { once: boolean }): void };
+        type Win = { document: { querySelectorAll(name: string): Iterable<Box>; querySelector(name: string): Box; createElement(name: string): Box }; above: Box; scrollBy(x: number, y: number): void; addEventListener(type: string, run: () => void, options: { once: boolean }): void };
         // A box at the page's top, out of sight once the page has scrolled. Its height is what an answer above would change.
         await page.evaluate(() => {
           const win = globalThis as unknown as Win;
@@ -401,7 +401,9 @@ describe("invites", () => {
         const grow = (to: number, browserHides: boolean) =>
           page.evaluate(([to, browserHides]) => {
             const win = globalThis as unknown as Win;
-            win.document.documentElement.style.overflowAnchor = browserHides ? "auto" : "none";
+            // On every element: the page alone leaves the browser what hangs out of the flow to hold on to, such as the words
+            // that a Revoke says to a screen reader.
+            for (const el of win.document.querySelectorAll("*")) el.style.overflowAnchor = browserHides ? "auto" : "none";
             win.above.style.height = `${to}px`;
           }, [to, browserHides] as const);
         await holdClock(page);
