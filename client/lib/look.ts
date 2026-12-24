@@ -10,7 +10,12 @@ import { SCALE_PROPERTY } from "./theme.ts";
  * it too. The scale's own arithmetic is scale.ts's.
  */
 
-/** Where this device keeps the look it last drew. Absent for the look every account starts with. */
+/**
+ * Where this device keeps the look it last drew. One somebody just chose
+ * is marked `chosen` until the account has it, so another tab tells it from
+ * a look that a tab read from the account (lookSave.ts). Absent for the
+ * look every account starts with, unless it was chosen.
+ */
 export const LOOK_KEY = "hoard.look";
 
 /** On the document's element while the easy-read font draws the app, for the rule in client/globals.css. */
@@ -42,6 +47,17 @@ export function lookFrom(text: string | null): Look {
   }
 }
 
+/** What another tab of this device kept: the look, and whether somebody chose it there or that tab read it from the account. */
+export function lookKept(text: string | null): { look: Look; chosen: boolean } {
+  let chosen = false;
+  try {
+    chosen = text !== null && (JSON.parse(text) as { chosen?: unknown }).chosen === true;
+  } catch {
+    // Not a look this app kept, which `lookFrom()` takes for the usual one.
+  }
+  return { look: lookFrom(text), chosen };
+}
+
 function sameLook(a: Look, b: Look): boolean {
   return a.scale === b.scale && a.easyFont === b.easyFont;
 }
@@ -62,6 +78,11 @@ function draw(next: Look): void {
     page.toggleAttribute(EASY_FONT_ATTRIBUTE, look.easyFont);
   }
   for (const listener of [...listeners]) listener();
+}
+
+/** Draws `next` on every screen of this tab, and keeps nothing. */
+export function drawLook(next: Look): void {
+  if (!sameLook(next, look)) draw(next);
 }
 
 /** This page as the look draws on it, with the app in `root`. */
@@ -87,10 +108,10 @@ export function startLook(on: LookScreen): void {
   draw(lookFrom(kept));
 }
 
-/** Draws `next` at once, on every screen of this tab, and keeps it for this device's other tabs and its next visit. */
-export function applyLook(next: Look): void {
-  if (!sameLook(next, look)) draw(next);
-  keepLook();
+/** Draws `next` at once, on every screen of this tab, and keeps it for this device's other tabs and its next visit. `chosen` says that somebody chose it just now. */
+export function applyLook(next: Look, chosen = false): void {
+  drawLook(next);
+  keepLook(chosen);
 }
 
 /**
@@ -99,21 +120,14 @@ export function applyLook(next: Look): void {
  * everything else, so the screens after them stay as large as they were
  * (D-261222-223). It names no one.
  */
-export function keepLook(): void {
+export function keepLook(chosen = false): void {
   if (screen === null) return;
   try {
-    if (sameLook(look, DEFAULT_LOOK)) screen.storage?.removeItem(LOOK_KEY);
-    else screen.storage?.setItem(LOOK_KEY, JSON.stringify(look));
+    if (!chosen && sameLook(look, DEFAULT_LOOK)) screen.storage?.removeItem(LOOK_KEY);
+    else screen.storage?.setItem(LOOK_KEY, JSON.stringify(chosen ? { ...look, chosen } : look));
   } catch {
     // Storage that is full or refused costs the next visit its first paint alone.
   }
-}
-
-/** Another tab kept a look, which this one draws too. A `clear()` names no key and changes nothing here. */
-export function lookKept(event: { readonly key: string | null; readonly newValue: string | null }): void {
-  if (event.key !== LOOK_KEY) return;
-  const next = lookFrom(event.newValue);
-  if (!sameLook(next, look)) draw(next);
 }
 
 /** The look as chosen, whatever this browser can draw of it. */

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { DEFAULT_LOOK, type Account, type Look } from "#shared/accounts.ts";
 import { applyLook, canScale, EASY_FONT_ATTRIBUTE, keepLook, LOOK_KEY, lookFrom, lookKept, lookNow, onLook, scaleNow, startLook, zoomsTruly } from "./look.ts";
+import { lookHeard } from "./lookSave.ts";
 import { loadSession, signedIn, signedOut } from "./session.ts";
 import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
 import { SCALE_PROPERTY } from "./theme.ts";
@@ -85,13 +86,28 @@ test("a device that refuses to keep a look, or has nowhere to, draws it all the 
 
 test("another tab's look draws here too, and nothing else it keeps, or a clear, changes this one", () => {
   const screen = fakeScreen();
-  lookKept({ key: LOOK_KEY, newValue: JSON.stringify(LARGE) });
+  lookHeard({ key: LOOK_KEY, newValue: JSON.stringify(LARGE) });
   assert.deepEqual(drawn(screen), { zoom: "1.3", scale: "1.3", easyFont: true });
-  lookKept({ key: null, newValue: null });
-  lookKept({ key: "hoard.epoch", newValue: null });
+  lookHeard({ key: null, newValue: null });
+  lookHeard({ key: "hoard.epoch", newValue: null });
   assert.deepEqual(lookNow(), LARGE);
-  lookKept({ key: LOOK_KEY, newValue: null });
+  lookHeard({ key: LOOK_KEY, newValue: null });
   assert.deepEqual(drawn(screen), PLAIN);
+});
+
+test("a look kept by a choice says so, the usual one too, and one read from the account doesn't", () => {
+  const screen = fakeScreen();
+  const kept = () => lookKept(screen.stored.get(LOOK_KEY) ?? null);
+  applyLook(LARGE, true);
+  assert.deepEqual(kept(), { look: LARGE, chosen: true });
+  applyLook(DEFAULT_LOOK, true);
+  assert.deepEqual(kept(), { look: DEFAULT_LOOK, chosen: true });
+  applyLook(DEFAULT_LOOK);
+  assert.equal(screen.stored.has(LOOK_KEY), false);
+  applyLook(LARGE);
+  assert.deepEqual(kept(), { look: LARGE, chosen: false });
+  for (const text of [null, "", "null", "{", '{"chosen":"true"}', '{"chosen":1}']) assert.deepEqual(lookKept(text), { look: DEFAULT_LOOK, chosen: false }, String(text));
+  assert.deepEqual(drawn(fakeScreen({ kept: '{"scale":130,"easyFont":true,"chosen":true}' })), { zoom: "1.3", scale: "1.3", easyFont: true }, "it draws all the same");
 });
 
 test("a browser that cannot scale truly draws at 100% with the chosen font, and keeps the size that was chosen", () => {

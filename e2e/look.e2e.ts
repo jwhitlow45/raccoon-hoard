@@ -274,6 +274,42 @@ describe("the account's look", () => {
     }
   });
 
+  test("a choice that cannot be saved outlasts another tab that opens, which draws it once it is saved, and gives way to a choice made there", async () => {
+    const account = await signedUpAccount(server);
+    const { context, page } = await openContext(LAPTOP);
+    try {
+      const refuse = () => page.route("**/api/account/look", (route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' }));
+      const notSaved = look(page).getByText("Not saved to your account.", { exact: true });
+      await accountPage(page, account);
+      await refuse();
+      await sizeOf(page, 130).click();
+      await notSaved.waitFor();
+      const other = await context.newPage();
+      await other.goto(`${server.origin}/campaigns`);
+      await other.getByRole("heading", { level: 1 }).waitFor();
+      assert.deepEqual(await drawnLook(other), drawnAt(100, INTER), "the other tab draws what the account has");
+      assert.deepEqual(await drawnLook(page), drawnAt(130, INTER));
+      assert.equal(await notSaved.count(), 1);
+
+      await page.unroute("**/api/account/look");
+      await look(page).getByRole("button", { name: "Try again", exact: true }).click();
+      await waitFor("the other tab's look", async () => (await drawnLook(other)).zoom === "1.3");
+      assert.deepEqual(await storedLook(account), LARGE);
+
+      await refuse();
+      await sizeOf(page, 115).click();
+      await notSaved.waitFor();
+      await other.goto(`${server.origin}/account`);
+      await look(other).waitFor();
+      await sizeOf(other, 85).click();
+      await waitFor("the choice made there", async () => (await storedLook(account)).scale === 85);
+      assert.deepEqual(await drawnLook(page), drawnAt(85, INTER));
+      assert.equal(await notSaved.count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a tab left open on the Account page changes neither the look nor the name of the account that signed in since, and stops", async () => {
     const before = await signedUpAccount(server);
     const { context, page } = await openContext(PHONE);
@@ -465,8 +501,8 @@ describe("the caret, a selection and the menus at the cursor", () => {
 });
 
 test("no page logged an error of its own, a refusal by its policy included", () => {
-  // Signed out, the account's route answers 401, and one test takes the network away, which each browser says in its own words.
-  const asked = /Failed to load resource: (the server responded with a status of 401|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
+  // Signed out, the account's route answers 401, another account's sign-in 409, and one test 503. One takes the network away, which each browser says in its own words.
+  const asked = /Failed to load resource: (the server responded with a status of (401|409|503)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
   assert.deepEqual(
     consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line)),
     [],

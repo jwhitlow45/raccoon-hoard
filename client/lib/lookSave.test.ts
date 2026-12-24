@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { DEFAULT_LOOK, type Account, type Look } from "#shared/accounts.ts";
-import { applyLook, lookNow } from "./look.ts";
-import { chooseLook, lookSaving, saveLookAgain } from "./lookSave.ts";
+import { applyLook, LOOK_KEY, lookKept, lookNow, startLook } from "./look.ts";
+import { chooseLook, lookHeard, lookSaving, saveLookAgain } from "./lookSave.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
@@ -137,6 +137,61 @@ test("another look drawn, from here or another tab, takes the words with it", as
   void chooseLook(SMALL, page);
   await settled();
   assert.equal(lookSaving(), "idle", "a new choice is a new try");
+  await answer(json({ look: SMALL }));
+  assert.equal(lookSaving(), "idle");
+});
+
+/** What this tab kept on the device last, and what it hears from another tab. */
+function device(): { kept(): ReturnType<typeof lookKept>; hears(look: Look, chosen: boolean): void } {
+  const stored = new Map<string, string>();
+  startLook({
+    root: { style: { setProperty: () => undefined, removeProperty: () => "" } },
+    page: { toggleAttribute: (_name: string, on?: boolean) => on === true },
+    storage: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => void stored.set(key, value), removeItem: (key) => void stored.delete(key) },
+    scales: true,
+  });
+  return {
+    kept: () => lookKept(stored.get(LOOK_KEY) ?? null),
+    hears: (look, chosen) => lookHeard({ key: LOOK_KEY, newValue: JSON.stringify(chosen ? { ...look, chosen } : look) }),
+  };
+}
+
+test("another tab's read of the account takes back no choice that is on its way or failed, and the save that lands tells that tab", async () => {
+  const { hears, kept } = device();
+  const { page, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  assert.deepEqual(kept(), { look: LARGE, chosen: true });
+  await settled();
+  hears(DEFAULT_LOOK, false);
+  lookHeard({ key: LOOK_KEY, newValue: null });
+  assert.deepEqual(lookNow(), LARGE, "on its way");
+  await answer(new TypeError("no network"));
+  hears(DEFAULT_LOOK, false);
+  assert.deepEqual(lookNow(), LARGE, "failed");
+  assert.equal(lookSaving(), "failed", "and it still says so");
+  assert.deepEqual(kept(), { look: LARGE, chosen: true });
+  void saveLookAgain(page);
+  await settled();
+  await answer(json({ look: LARGE }));
+  assert.deepEqual(kept(), { look: LARGE, chosen: false }, "kept once more, as the account's");
+  hears(SMALL, false);
+  assert.deepEqual(lookNow(), SMALL, "nothing is held any more");
+});
+
+test("another tab's choice is the newer one: it takes a failed choice's words, and goes out after one on its way", async () => {
+  const { hears } = device();
+  const { page, looks, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
+  await answer(new TypeError("no network"));
+  hears(LARGE, true);
+  assert.equal(lookSaving(), "idle", "even the same look, which that tab now saves");
+  void chooseLook(LARGE, page);
+  await settled();
+  hears(SMALL, true);
+  assert.deepEqual(lookNow(), SMALL);
+  await answer(json({ look: LARGE }));
+  assert.deepEqual(looks(), [LARGE, LARGE, SMALL], "so the account ends at the newest whichever arrived first");
   await answer(json({ look: SMALL }));
   assert.equal(lookSaving(), "idle");
 });

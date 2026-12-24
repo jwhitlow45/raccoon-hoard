@@ -4,7 +4,8 @@ import { App } from "./App.tsx";
 import { copyStored, dragStored } from "./components/bodyElements.ts";
 import { pressEnterOnce } from "./lib/heldKey.ts";
 import { captureLinkFragment } from "./lib/linkFragment.ts";
-import { lookKept, pageScreen, startLook } from "./lib/look.ts";
+import { pageScreen, startLook } from "./lib/look.ts";
+import { lookHeard } from "./lib/lookSave.ts";
 import { leftForProvider, openTrip, takeReturn } from "./lib/ssoTrip.ts";
 import "./globals.css";
 
@@ -36,7 +37,7 @@ document.addEventListener("dragstart", (event) => dragStored(event, document));
 // Before the first render, so nothing draws at one size and then at another (docs/design/m6-players.md, section 5.12).
 const root = document.getElementById("root")!;
 startLook(pageScreen(root));
-window.addEventListener("storage", lookKept);
+window.addEventListener("storage", lookHeard);
 
 createRoot(root).render(
   <StrictMode>
