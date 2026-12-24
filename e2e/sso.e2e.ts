@@ -611,11 +611,13 @@ served("with passwords on", {}, () => {
         // What another tab's sign-out leaves in storage. A tab hears nothing of its own writes, as one asleep hears nothing of others'.
         await page.evaluate(() => (globalThis as unknown as Tab).localStorage.setItem("hoard.ended", "another tab's"));
         await said(page, `No account here is linked to ${who.label}.`);
+        await page.getByLabel("Display name").focus();
         await page.evaluate((type) => {
           const tab = globalThis as unknown as Tab;
           (type === "pageshow" ? tab : tab.document).dispatchEvent(new tab.Event(type));
         }, wakes);
         await said(page, EXPIRED);
+        assert.equal(await focused(page), EXPIRED, "the words take the focus of the field that went");
         assert.equal(await page.getByText(who.label).count(), 0);
         await page.getByRole("link", { name: "Back to Sign in" }).tap();
         await page.getByText("You may still be signed in to Example ID.").waitFor();

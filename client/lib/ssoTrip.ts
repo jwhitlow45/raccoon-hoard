@@ -311,6 +311,8 @@ function tripOver(): void {
 }
 onNewSignIn(tripOver);
 onSignedOutElsewhere(() => {
+  // The words that follow take the place of a page whose field or button may have had the focus.
+  if ((view.status === "asking" || view.status === "leaving") && isHere(location)) outcomeReplacesControl();
   tripOver();
   dropTripInvite();
 });
