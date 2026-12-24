@@ -63,7 +63,14 @@ function keyboardInset(): number {
   return Math.max(0, Math.round(innerHeight - (vv.height + vv.offsetTop)));
 }
 
-function useKeyboardInset(): number {
+/** The keyboard's own height. As a finger pans the page beneath it the inset changes and this doesn't, since the bar then stays where it looks to be. */
+function keyboardHeight(): number {
+  const vv = typeof visualViewport === "undefined" ? null : visualViewport;
+  return vv ? Math.max(0, Math.round(innerHeight - vv.height)) : 0;
+}
+
+/** What `read` makes of the part of the page in view, read again whenever the keyboard or a finger changes that. */
+function useVisualViewport(read: () => number): number {
   return useSyncExternalStore(
     (onChange) => {
       const vv = visualViewport;
@@ -74,7 +81,7 @@ function useKeyboardInset(): number {
         vv?.removeEventListener("scroll", onChange);
       };
     },
-    keyboardInset,
+    read,
   );
 }
 
@@ -96,7 +103,8 @@ export type BarCover = { top: number; bottom: number };
 export type BarSecret = { make: () => void };
 
 export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
-  const inset = useKeyboardInset();
+  const inset = useVisualViewport(keyboardInset);
+  const keyboard = useVisualViewport(keyboardHeight);
   const bar = useRef<HTMLDivElement>(null);
   // The bar's height where it stood in the page, which it leaves behind as room when it rides above a phone's keyboard,
   // so the text under the finger stays where it was tapped rather than jumping up by the bar's height.
@@ -134,8 +142,9 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
   const linkGuard = usePressGuard([linkOpen ? "field" : ""]);
   const imageGuard = usePressGuard([imageRow]);
   const tableGuard = usePressGuard([String(tablesMade)]);
-  // As the text takes the cursor on a phone, the whole bar comes over its last lines, maybe under the finger.
-  const barGuard = usePressGuard([floating ? "floating" : "in the page"]);
+  // As the text takes the cursor on a phone, the whole bar comes over its last lines, maybe under the finger, and goes up
+  // with the keyboard once that has come.
+  const barGuard = usePressGuard([floating ? `above ${keyboard} px` : "in the page"]);
   const line: CSSProperties = { [floating ? "borderBottom" : "borderTop"]: `1px solid ${color.border}` };
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
   const coverRef = useRef(cover);

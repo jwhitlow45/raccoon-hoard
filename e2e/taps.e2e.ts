@@ -720,6 +720,40 @@ describe("the text bar", () => {
         await context.close();
       }
     });
+
+    test(`a tap that lands on the bar as the keyboard lifts it under the finger adds nothing to the text, and one after the page was panned beneath it counts, at ${size.width} px`, async () => {
+      const { context, page, bar, text } = await writing(size, [words("Kept by Mira.")]);
+      try {
+        /** What a phone tells the page of the part in view, since an emulated one has no keyboard. */
+        const view = (height: number, offsetTop: number) =>
+          page.evaluate(([height, offsetTop]) => {
+            const { visualViewport } = globalThis as unknown as { visualViewport: { dispatchEvent(e: Event): void } };
+            Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+            Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: offsetTop });
+            visualViewport.dispatchEvent(new Event("resize"));
+          }, [height, offsetTop] as const);
+        const foot = async () => {
+          const box = (await bar.boundingBox())!;
+          return box.y + box.height;
+        };
+        const divider = bar.getByRole("button", { name: "Divider", exact: true });
+        const rules = text.locator("hr");
+        await holdClock(page);
+        await pastDoubleTap(page);
+        await view(size.height - 300, 0);
+        await waitFor("the bar above the keyboard", async () => (await foot()) === size.height - 300 || null);
+        await pressSpot(page, size, await spotOf(divider));
+        await sleep(200);
+        assert.equal(await rules.count(), 0);
+        await pastDoubleTap(page);
+        await view(size.height - 300, 40);
+        await waitFor("the page panned", async () => (await foot()) === size.height - 260 || null);
+        await pressSpot(page, size, await spotOf(divider));
+        await waitFor("a divider", async () => (await rules.count()) === 1 || null);
+      } finally {
+        await context.close();
+      }
+    });
   }
 });
 
