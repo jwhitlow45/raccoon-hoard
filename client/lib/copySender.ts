@@ -13,7 +13,7 @@ import { keptLabel, keptNames, keptTitle, stuckBy, titleRefusal, withKept } from
 import { PAGE_WORDS } from "./pageWords.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { keysOf, withoutKeys } from "./typedEdits.ts";
+import { keysOf, TITLE, withoutKeys } from "./typedEdits.ts";
 
 /*
  * Sending the copies kept on this device (docs/design/m3-pages.md, section
@@ -412,7 +412,7 @@ export class CopySender {
         (why: string | null) =>
         (props: CopyProps | null, titles: Titles): Edits => {
           const bounded = why !== null && props?.title !== undefined ? withKept(current.kept, current.lines, [keptTitle(props.title, why)]) : { kept: current.kept, lines: current.lines };
-          return (written.edits = withTitles({ ...current, props: props === null ? null : withoutTitle(props), ...bounded }, titles));
+          return (written.edits = withTitles({ ...current, props: props === null ? null : withoutKeys(props, [TITLE]), ...bounded }, titles));
         };
       // A copy written before copies kept what their title was typed over cannot be checked by the server, so its title
       // goes nowhere: it is the page's already, or waits for the person (D-261223-47).
@@ -498,7 +498,7 @@ export class CopySender {
           const text = value === undefined || value === null ? null : keptValue(value, titles?.[key]);
           const bounded = text === null ? { kept: current.kept, lines: current.lines } : withKept(current.kept, current.lines, [{ key, label: keptLabel(key), value: text }]);
           const { [key]: _gone, ...left } = titles ?? {};
-          return (written.edits = { ...current, props: props === null ? null : withoutField(props, key), ...bounded, titles: left });
+          return (written.edits = { ...current, props: props === null ? null : withoutKeys(props, [key]), ...bounded, titles: left });
         };
         if (!(await this.#write(guard, refused))) return { next: "next", edits: written.edits };
         current = written.edits;
@@ -563,24 +563,6 @@ export function namesOnto(props: CopyProps, sentBase: readonly string[], now: re
   if (props.otherNames === undefined) return { props, over: [] };
   const merged = mergeNames(now, ownEdits(props.otherNamesBase ?? sentBase, props.otherNamesSent ?? [], props.otherNames));
   return { props: namesOn({ ...props, otherNames: merged.slice(0, NAMES_MAX) }, now), over: merged.slice(NAMES_MAX) };
-}
-
-/** `props` without the title and what goes with it, or null once nothing is left. */
-function withoutTitle(props: CopyProps): CopyProps | null {
-  const { title: _title, sawAlias: _saw, base: _base, ...left } = props;
-  return Object.keys(left).length === 0 ? null : left;
-}
-
-/** `props` without the field `key`, or null once nothing is left. */
-function withoutField(props: CopyProps, key: string): CopyProps | null {
-  const left: CopyProps = { ...props };
-  if (left.fields !== undefined) {
-    const fields = { ...left.fields };
-    delete fields[key];
-    if (Object.keys(fields).length === 0) delete left.fields;
-    else left.fields = fields;
-  }
-  return Object.keys(left).length === 0 ? null : left;
 }
 
 /** What `props` holds that `sent` did not carry, the title and each field by its edit, or null once nothing is left. */

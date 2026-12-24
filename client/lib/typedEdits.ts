@@ -69,10 +69,14 @@ export function keysOf(input: Pick<CopyProps, "title" | "fields"> | null): strin
   return [...(input?.title === undefined ? [] : [TITLE]), ...Object.keys(input?.fields ?? {})];
 }
 
-/** `input` without the properties `keys` name (the title, Other names or a field's key), or null once nothing is left. */
+/**
+ * `input` without the properties `keys` name (the title, Other names or a
+ * field's key), or null once nothing is left. An edit whose value is gone
+ * goes too: alone it would count as something to send (TWS-06).
+ */
 export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProps | null {
   const { typed, ...kept } = input;
-  const left: CopyProps = { ...kept, ...typedOnly(typed, (key) => !keys.includes(key)) };
+  const left: CopyProps = { ...kept, ...typedOnly(typed, (key) => keysOf(input).includes(key) && !keys.includes(key)) };
   if (keys.includes(TITLE)) {
     delete left.title;
     delete left.sawAlias;

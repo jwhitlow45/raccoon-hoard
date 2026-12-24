@@ -315,6 +315,34 @@ test("a field value the page's type no longer has is kept apart, and the rest of
   );
 });
 
+for (const what of ["title", "status"] as const) {
+  test(`a refused ${what} kept apart leaves the copy with its edit, so one request goes and the copy waits for no other run (TWS-06)`, async () => {
+    const { store, epochs, server, sender } = setUp();
+    await epochs.adopt(epochs.ticket(), BREE, S1);
+    server.add(P1);
+    const typed = { [what]: { id: "tab.1", at: 1 } };
+    server.beforeProps = () => (server.pages.get(P1)!.title = "Renamed elsewhere");
+    await keep(store, epochs, P1, edits({ props: what === "title" ? { title: "Birch", base: OVER_SALTMERE, typed } : { fields: { status: "destroyed" }, typed } }));
+    const asked = () => server.sent.filter((s) => s.startsWith("props ")).length;
+    await sender.run();
+    assert.equal(asked(), 1);
+    assert.equal(store.record(BREE, P1)?.edits?.props, null);
+    assert.deepEqual(store.record(BREE, P1)?.edits?.kept.map((k) => k.key), [what]);
+    await sender.run();
+    assert.equal(asked(), 1);
+  });
+}
+
+test("properties that hold nothing but the edit of a value gone count as none: no request goes for them, and no copy is listed (TWS-06)", async () => {
+  const { store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  await keep(store, epochs, P1, edits({ props: { typed: { title: { id: "tab.1", at: 1 } } } }));
+  assert.deepEqual(store.copies(BREE), []);
+  await sender.run();
+  assert.deepEqual(server.sent, []);
+});
+
 test("a page another tab holds is its own to send, and a run whose epoch moved sends and writes nothing", async () => {
   const { store, epochs, server, sender, held, storage } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);

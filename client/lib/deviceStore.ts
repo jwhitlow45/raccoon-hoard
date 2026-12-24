@@ -3,7 +3,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
 import { matchKey, TITLE_BASE_MAX, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { editsIn, takenFrom, withoutOlder, type Typed } from "./typedEdits.ts";
+import { editsIn, takenFrom, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
 
 /*
  * What this device keeps in `localStorage` for its sign-in
@@ -453,7 +453,11 @@ export function parseRecord(raw: string | null): CopyRecord | null {
   if (raw === null) return null;
   try {
     const parsed = RecordShape.safeParse(JSON.parse(raw));
-    return parsed.success ? (parsed.data as CopyRecord) : null;
+    if (!parsed.success) return null;
+    const record = parsed.data as CopyRecord;
+    // Properties that hold nothing but the edit of a value gone since are none, so no empty request goes for them (TWS-06).
+    const props = record.edits?.props;
+    return record.edits && props?.typed !== undefined ? { ...record, edits: { ...record.edits, props: withoutKeys(props, []) } } : record;
   } catch {
     return null;
   }
