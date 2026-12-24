@@ -58,10 +58,11 @@ second page.
     - Tab rows, the session lane and chip rows scroll sideways instead of
       wrapping onto a second line.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
-      word from the glossary, never a second line. There are two exceptions.
-      A button that names the sign-in provider may take one, since the owner
-      chose that name and it can be 40 characters long. So may any button in
-      a layout under 320 px, which a larger interface size makes of a phone
+      word from the glossary, never a second line, but for two kinds of
+      button. One that names the sign-in provider may take a second line,
+      since the owner chose that name and it can be 40 characters long. And
+      any button may in a layout under 320 px, the width a larger interface
+      size leaves of a small phone
       ([D-261223-605](m6-players.md#15-decisions)).
     - Headings balance their lines (`text-wrap: balance`), and paragraphs
       avoid a lone last word (`text-wrap: pretty`).
