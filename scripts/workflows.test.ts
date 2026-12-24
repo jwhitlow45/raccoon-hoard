@@ -82,6 +82,21 @@ describe("the workflows", () => {
     assert.ok(ci.includes(`  WEBKIT_REVISION: ${browsers.find((b) => b.name === "webkit")!.revision}`), "WEBKIT_REVISION and its checksum follow playwright-core");
   });
 
+  test("every job that runs integration or browser tests names their database, and the browser tests' port", () => {
+    // The tests stop at import without them (server/testing.ts).
+    const all = jobs(workflows.find((w) => w.name === "ci.yml")!.lines);
+    const runs = (body: string[], files: RegExp) => body.some((l) => !/^\s*#/.test(l) && files.test(l));
+    let seen = 0;
+    for (const [id, body] of all) {
+      const browser = runs(body, /\.e2e\.ts\b|e2eShards\.ts/);
+      if (!browser && !runs(body, /\.itest\.ts\b/)) continue;
+      seen++;
+      assert.ok(body.some((l) => /^ {6}DATABASE_URL: postgres:\/\/\S+\/\w+$/.test(l)), `${id} names a database in DATABASE_URL`);
+      if (browser) assert.ok(body.some((l) => /^ {6}E2E_PORT: \d+$/.test(l)), `${id} names E2E_PORT`);
+    }
+    assert.ok(seen >= 3, `${seen} jobs run such tests`);
+  });
+
   test("CI's unit job runs exactly the files `pnpm test` runs", () => {
     const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> };
     const patterns = (text: string) => [...text.matchAll(/"([^"]+\*\.test\.ts)"/g)].map((m) => m[1]);

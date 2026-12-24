@@ -12,16 +12,16 @@ import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
 import { appPoolConfig, guardPoolWaits, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
 import type { OutgoingMail } from "./mail/transport.ts";
-import { TEST_APP_ROLE } from "./testing.ts";
+import { fromEnvironment, TEST_APP_ROLE, TEST_DATABASE_HINT } from "./testing.ts";
 
 export { TEST_APP_ROLE };
 
 /**
- * What the integration tests share: the development database of
- * docker-compose.yml (`pnpm db:up`), or DATABASE_URL, and throwaway
- * databases beside it for tests that need a fresh one.
+ * What the integration tests share: the database DATABASE_URL names, one
+ * only tests use, and throwaway databases beside it for tests that need a
+ * fresh one.
  */
-export const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://hoard:hoard@localhost:5436/hoard";
+export const DATABASE_URL = fromEnvironment("DATABASE_URL", TEST_DATABASE_HINT);
 
 /**
  * Runs `write` behind another write of the page (M4C4-SOL-03): a

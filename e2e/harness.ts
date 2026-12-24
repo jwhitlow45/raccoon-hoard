@@ -6,7 +6,7 @@ import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
-import { TEST_APP_ROLE } from "../server/testing.ts";
+import { fromEnvironment, TEST_APP_ROLE, TEST_DATABASE_HINT } from "../server/testing.ts";
 
 /**
  * Plumbing for the browser tests: the real server as a child process, the
@@ -20,9 +20,15 @@ import { TEST_APP_ROLE } from "../server/testing.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-export const DATABASE_URL = process.env.DATABASE_URL ?? "postgres://hoard:hoard@localhost:5436/hoard";
-/** 3200 rather than RaccoonVTT's 3100, so the two suites can run at once. */
-export const E2E_PORT = Number(process.env.E2E_PORT ?? 3200);
+export const DATABASE_URL = fromEnvironment("DATABASE_URL", TEST_DATABASE_HINT);
+/** CI's is 3200 rather than RaccoonVTT's 3100, so the two suites can run at once. */
+export const E2E_PORT = port(fromEnvironment("E2E_PORT", "a free port for the browser tests' server, such as 3200"));
+
+function port(text: string): number {
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 1 || n > 65_535) throw new Error("E2E_PORT is not a port: name a free one, such as 3200.");
+  return n;
+}
 export const SHOT_DIR = process.env.E2E_SCREENSHOT_DIR ?? "test-results/e2e-screenshots";
 
 export type Server = {

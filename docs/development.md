@@ -47,8 +47,8 @@ it.
 | `pnpm dev` | API server and Vite, with reload |
 | `pnpm typecheck` | `tsc --noEmit` for the server and the client |
 | `pnpm test` | unit tests (`*.test.ts`), core's included |
-| `pnpm test:int` | integration tests against the dev postgres (`*.itest.ts`). Run `pnpm db:up` first |
-| `pnpm test:e2e` | builds the client, then runs the browser tests (`e2e/*.e2e.ts`) one file at a time against a server on port 3200 (`E2E_PORT`) and the dev postgres. Needs Google Chrome installed, or a Chrome for Testing build named in `E2E_CHROME_PATH`. `E2E_WEBKIT_PATH`, the `pw_run.sh` of a build of Playwright's WebKit, runs `e2e/look.e2e.ts` in that engine instead, as CI's webkit job does. Screenshots go to `test-results/e2e-screenshots` (gitignored), or to the folder in `E2E_SCREENSHOT_DIR`, and `E2E_SCREENSHOT_DIR=0` takes none. `E2E_CPU_THROTTLE=20` runs every page's CPU 20 times slower, to look for the races a slow runner meets. A test that fails prints, under its result, the lines its servers logged at error while it ran, `request failed` among them |
+| `pnpm test:int` | integration tests against the database in `DATABASE_URL` (`*.itest.ts`). Run `pnpm db:up` first |
+| `pnpm test:e2e` | builds the client, then runs the browser tests (`e2e/*.e2e.ts`) one file at a time against a server on the port in `E2E_PORT` and the database in `DATABASE_URL`. Needs Google Chrome installed, or a Chrome for Testing build named in `E2E_CHROME_PATH`. `E2E_WEBKIT_PATH`, the `pw_run.sh` of a build of Playwright's WebKit, runs `e2e/look.e2e.ts` in that engine instead, as CI's webkit job does. Screenshots go to `test-results/e2e-screenshots` (gitignored), or to the folder in `E2E_SCREENSHOT_DIR`, and `E2E_SCREENSHOT_DIR=0` takes none. `E2E_CPU_THROTTLE=20` runs every page's CPU 20 times slower, to look for the races a slow runner meets. A test that fails prints, under its result, the lines its servers logged at error while it ran, `request failed` among them |
 | `pnpm build` | the client into `dist/` |
 | `pnpm start` | the server alone, serving `dist/`, as the image runs it |
 | `pnpm db:up` | start the dev postgres and wait until it answers |
@@ -56,6 +56,8 @@ it.
 | `pnpm db:down` | stop the dev postgres, keeping its data |
 | `pnpm db:reset` | drop the dev database volume and start fresh |
 | `pnpm core:sync <clone> <tag>` | replace `core/` with raccoon-core's `core/` folder at a release tag, from a local clone of raccoon-core. See [Shared code](#shared-code) |
+
+The integration and browser tests take their database only from `DATABASE_URL`, and the browser tests their port only from `E2E_PORT`, and stop when either is not set: give them a database only tests use, such as `hoard_test` (`docker compose exec postgres createdb -U hoard hoard_test`), never `hoard`, and a free port, such as 3200.
 
 `docker compose up --build hoard` builds the production image from this
 checkout and runs it against the dev postgres, on http://127.0.0.1:9190.

@@ -202,6 +202,7 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://hoard:hoard@localhost:5436/hoard
+      E2E_PORT: 3200
       E2E_SCREENSHOT_DIR: test-results/e2e-screenshots
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,6 +265,7 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://hoard:hoard@localhost:5436/hoard
+      E2E_PORT: 3200
       E2E_SCREENSHOT_DIR: test-results/e2e-screenshots
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

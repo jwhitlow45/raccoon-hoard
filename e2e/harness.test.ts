@@ -7,7 +7,12 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { DEVELOPMENT_IMAGE_DIR } from "../server/config.ts";
 import type { Page } from "playwright-core";
-import { newImageDir, ROOT, serverErrorLines, serverEnv, TALLEST_WINDOW, wholePage } from "./harness.ts";
+
+// The harness stops at import without a database and a port. These tests
+// reach neither, so any will do, and the import waits until they are set.
+process.env.DATABASE_URL ||= "postgres://hoard@127.0.0.1:1/unused";
+process.env.E2E_PORT ||= "1";
+const { newImageDir, ROOT, serverErrorLines, serverEnv, TALLEST_WINDOW, wholePage } = await import("./harness.ts");
 
 /*
  * The browser tests' servers each run on a database of the test's own, and

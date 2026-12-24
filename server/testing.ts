@@ -18,6 +18,21 @@ export const DEAD_DATABASE_PASSWORD = "canary-db-password-5d1f";
  */
 export const TEST_APP_ROLE = "hoard_test_app";
 
+/** How the integration and browser tests' stop names the database they want. */
+export const TEST_DATABASE_HINT = "a database only tests use, such as postgres://hoard:hoard@localhost:5436/hoard_test, never the development database";
+
+/**
+ * A setting the integration and browser tests take from the environment
+ * alone. A fallback once pointed them at the development database, which
+ * holds accounts in use, so with none they stop at import, before their
+ * first connection, with one sentence that says what to name.
+ */
+export function fromEnvironment(name: string, hint: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set: name ${hint}.`);
+  return value;
+}
+
 export function testConfig(env: NodeJS.ProcessEnv = {}): Config {
   return loadConfig({ NODE_ENV: "development", DATABASE_URL: `postgres://hoard:${DEAD_DATABASE_PASSWORD}@127.0.0.1:1/hoard`, ...env });
 }
