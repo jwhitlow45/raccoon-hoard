@@ -37,11 +37,15 @@ export function fromEnvironment(name: string, hint: string): string {
  * The integration and browser tests' database, from DATABASE_URL alone. A
  * URL whose path names no database stops them too, since `pg` then takes
  * the user's name, and the development user's is the development
- * database's.
+ * database's. So does any URL but a `postgres:` or `postgresql:` one, such
+ * as `socket:`, which pg reads in ways of its own, a missing name among
+ * them.
  */
 export function testDatabaseUrl(): string {
   const url = fromEnvironment("DATABASE_URL", TEST_DATABASE_HINT);
-  if (!/^\/[^/]+$/.test(URL.parse(url)?.pathname ?? "")) throw new Error(`DATABASE_URL names no database: name ${TEST_DATABASE_HINT}.`);
+  const parsed = URL.parse(url);
+  const named = (parsed?.protocol === "postgres:" || parsed?.protocol === "postgresql:") && /^\/[^/]+$/.test(parsed.pathname);
+  if (!named) throw new Error(`DATABASE_URL names no database in a postgres:// URL: name ${TEST_DATABASE_HINT}.`);
   return url;
 }
 

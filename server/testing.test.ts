@@ -45,9 +45,21 @@ async function listener(): Promise<{ url: string; port: number; connections: () 
 }
 
 const NO_DATABASE = "DATABASE_URL is not set: name a database only tests use, such as postgres://hoard:hoard@localhost:5436/hoard_test, never the development database.";
-const NO_NAME = "DATABASE_URL names no database: name a database only tests use, such as postgres://hoard:hoard@localhost:5436/hoard_test, never the development database.";
-/** URLs `pg` would take to the user's own database, which for the development user is the development database. */
-const NAMELESS = ["postgres://hoard:hoard@localhost:5436", "postgres://hoard:hoard@localhost:5436/", "postgres://hoard:hoard@localhost:5436/?sslmode=disable", "hoard:hoard@localhost:5436"];
+const NO_NAME = "DATABASE_URL names no database in a postgres:// URL: name a database only tests use, such as postgres://hoard:hoard@localhost:5436/hoard_test, never the development database.";
+/**
+ * URLs `pg` would take to the user's own database, which for the
+ * development user is the development database, and any URL of another
+ * form, such as a socket's folder, which pg reads in its own way.
+ */
+const NAMELESS = [
+  "postgres://hoard:hoard@localhost:5436",
+  "postgres://hoard:hoard@localhost:5436/",
+  "postgres://hoard:hoard@localhost:5436/?sslmode=disable",
+  "hoard:hoard@localhost:5436",
+  "socket:/tmp?user=hoard",
+  "socket:/tmp?user=hoard&db=hoard_test",
+  "http://localhost:5436/hoard_test",
+];
 
 describe("the tests' database and port come from the environment alone", () => {
   test("the integration tests' helpers stop at import, with one sentence, when no database is named, or an empty one", async () => {
@@ -94,11 +106,13 @@ describe("the tests' database and port come from the environment alone", () => {
     }
   });
 
-  test("with both named the harness loads and connects to nothing", async () => {
+  test("with both named the harness loads and connects to nothing, in either scheme pg reads", async () => {
     const db = await listener();
     try {
-      const run = await importAlone(HARNESS, { DATABASE_URL: db.url, E2E_PORT: "3200" });
-      assert.equal(run.code, 0, run.stderr);
+      for (const url of [db.url, db.url.replace(/^postgres:/, "postgresql:")]) {
+        const run = await importAlone(HARNESS, { DATABASE_URL: url, E2E_PORT: "3200" });
+        assert.equal(run.code, 0, `${url}: ${run.stderr}`);
+      }
       assert.equal(db.connections(), 0);
     } finally {
       await db.close();
