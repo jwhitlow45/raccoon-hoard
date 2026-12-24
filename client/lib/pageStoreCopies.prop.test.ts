@@ -2300,6 +2300,22 @@ test("a property write made while the copy is kept asks the copy just before it 
   assert.equal(m.store.snapshot().namesError, null);
 });
 
+for (const [how, ended] of [
+  ["let go as the write asks for it", false],
+  ["found ended as the write asks for it, and let go after", true],
+] as const) {
+  test(`a field whose write never went, its copy ${how}, shows the page's value again (TYP-OPUS-10)`, async () => {
+    const m = await opened();
+    if (ended) m.copyCurrent = false;
+    m.submit("class", "F2");
+    if (ended) for (let i = 0; i < 4; i++) await flush();
+    m.keep(false);
+    for (let i = 0; i < 4; i++) await flush();
+    assert.equal(m.writes.length, 0);
+    assert.equal(m.store.snapshot().drafts.class, undefined);
+  });
+}
+
 test("drafts a copy restored are not submitted once the tab let the copy go before its properties settled (M3D-R3-OPUS-2)", async () => {
   const m = await opened();
   const copy = new FakeCopy();

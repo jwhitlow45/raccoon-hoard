@@ -1418,6 +1418,36 @@ for (const by of ["that very value", "a later one"] as const) {
   });
 }
 
+for (const key of ["title", "class"] as const) {
+  test(`a ${key} of the copy whose write was given up on its way, as a second tab took the page, leaves this tab's field, which follows the page again (TYP-OPUS-10)`, async () => {
+    const w = await opened([key]);
+    try {
+      const [first] = w.tabs;
+      const old = textOf(w.store!.snapshot(), key);
+      assert.equal(w.store!.snapshot().drafts[key]?.state, "submitted");
+      assert.equal(w.requests.filter((r) => r.kind === "write").length, 1);
+      w.switchTab();
+      w.open();
+      await w.answer("ok");
+      await w.render();
+      await w.editHere();
+      await w.render();
+      for (let i = 0; i < 2; i++) await w.answer("ok");
+      assert.equal(w.stored[key], old);
+      const later = w.type(key, true);
+      for (let i = 0; i < 2; i++) await w.answer("ok");
+      assert.equal(w.stored[key], later);
+      w.switchTab();
+      w.store!.dispatch({ type: "read" });
+      for (let i = 0; i < 2; i++) await w.answer("ok", first);
+      assert.equal(w.store!.snapshot().drafts[key], undefined);
+      assert.equal(textOf(w.store!.snapshot(), key), later);
+    } finally {
+      w.end();
+    }
+  });
+}
+
 test("a field waiting behind a save, gone over by a second tab before the next value is typed here, never goes: only that next one does", async () => {
   const w = await opened();
   try {

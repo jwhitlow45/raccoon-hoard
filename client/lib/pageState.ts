@@ -1171,6 +1171,11 @@ function withoutSubmitted(state: PageState, op: Op): PageState {
   return submittedAs(state, op).reduce((next, key) => setDraft(next, key, null), state);
 }
 
+/** `state` once `op`, a write of the copy, was given up: nothing here sends it again after this tab let the copy go, so no field waits on it. */
+function followed(state: PageState, op: Op): PageState {
+  return state.keeps ? state : withoutSubmitted(state, op);
+}
+
 /** The names a write of this screen's stored are owed no more, and ones intended since it go over the list it stored. */
 function namesStored(owed: CopyProps | null, sent: readonly string[], stored: readonly string[]): CopyProps | null {
   if (owed?.otherNames === undefined) return owed;
@@ -1192,10 +1197,10 @@ function copyBacked(op: Op): boolean {
  * epoch may have ended (M3D-SEC-03, M3D-ASTRA-22).
  */
 function letGo(state: PageState): PageState {
-  const gone = [...state.held, ...state.queue.filter(copyBacked)];
   let next: PageState = { ...state, held: [], owed: null, owedDrafts: null, queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
   // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out still lands.
-  for (const op of gone) next = withoutSubmitted(next, op);
+  const waiting = [...next.sent, ...next.queue].flatMap((op) => Object.values(typedOf(op)).map(({ id }) => id));
+  for (const [key, draft] of Object.entries(next.drafts)) if (draft.state === "submitted" && !waiting.includes(draft.edit.id)) next = setDraft(next, key, null);
   return next;
 }
 
@@ -1621,7 +1626,8 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   if (error instanceof ApiError && error.code === "session_changed") return sessionEnded(state);
   state = { ...state, titlesSent: titleFailed(state.titlesSent, op, error) };
   // The copy ended or another tab holds it: its write goes with it, and says nothing (M3D-ASTRA-22).
-  if (error instanceof CopyEnded) return { ...state, namesOut: null, namesOutBase: null };
+  // Once this tab keeps no copy, its fields that waited on the write follow the page again (TYP-OPUS-10).
+  if (error instanceof CopyEnded) return followed({ ...state, namesOut: null, namesOutBase: null }, op);
   if (error instanceof ApiError && error.code === "names_changed" && (op.kind === "names" || (op.kind === "props" && op.names === true))) return namesChanged(state, op, error);
   // With the copy kept on the device, a property write that met no answer waits for the connection, its draft as it
   // was, and so do the intended Other names and a copy's properties refused for now, on the store's clock.
@@ -1669,7 +1675,7 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   let next = movedOn(error) ? reducePage(state, { type: "read" }) : state;
   // The editor says why its own save was refused, a copy's sender its properties', and the alias's, the values' and an
   // item's reveal controls their own.
-  if (op.kind === "body" || op.kind === "props" || op.kind === "values" || op.kind === "reveal") return next;
+  if (op.kind === "body" || op.kind === "props" || op.kind === "values" || op.kind === "reveal") return followed(next, op);
   if (op.kind === "type") return { ...next, typeError: error instanceof ApiError && error.code === "storage_full" ? PAGE_WORDS.typeShortOfSpace : words };
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };
