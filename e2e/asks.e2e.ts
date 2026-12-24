@@ -598,6 +598,37 @@ describe("an answer given while another is on its way", () => {
     }
   });
 
+  test("is sent as well for a second member, whose question and focus the first one's answer leaves alone", async () => {
+    const w = await world();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/members`);
+    try {
+      const list = page.getByRole("region", { name: "Members", exact: true });
+      // Not the seat held for a member once they are removed.
+      const row = (name: string) => list.getByRole("listitem").filter({ hasText: name }).filter({ has: page.getByRole("combobox") });
+      const step = (name: string) => row(name).getByRole("group");
+      await row("Corin").getByRole("button", { name: "Remove", exact: true }).waitFor();
+      const removed = await holds(page, "DELETE", /\/members\/[^/]+$/);
+      await row("Bree").getByRole("button", { name: "Remove", exact: true }).click();
+      await step("Bree").getByRole("button", { name: "Remove", exact: true }).click();
+      await waitFor("the first sent", () => removed.held.length === 1 || null);
+      await row("Corin").getByRole("button", { name: "Remove", exact: true }).click();
+      const second = step("Corin").getByRole("button", { name: "Remove", exact: true });
+      await second.waitFor();
+      assert.equal(await second.getAttribute("aria-busy"), null, "nothing of its own is out");
+      await removed.held[0]!.continue();
+      await row("Bree").waitFor({ state: "detached" });
+      assert.equal(await step("Corin").count(), 1, "its question still stands");
+      assert.equal(await step("Corin").locator(":focus").count(), 1, "and keeps the focus");
+      await page.waitForTimeout(600);
+      await second.click();
+      await waitFor("the second sent", () => removed.held.length === 2 || null);
+      await removed.held[1]!.continue();
+      await row("Corin").waitFor({ state: "detached" });
+    } finally {
+      await context.close();
+    }
+  });
+
   test("never goes out under the account that signed in while it waited", async () => {
     await clearLoopbackLimits();
     const [dm, other] = [await signedUpAccount(server, { displayName: "Wren" }), await signedUpAccount(server, { email: newAddress("odo"), displayName: "Odo" })];

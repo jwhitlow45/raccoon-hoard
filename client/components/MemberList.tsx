@@ -22,6 +22,8 @@ import {
   roleLabel,
   seatFreedWords,
 } from "../lib/memberWords.ts";
+import { focusWaits } from "../lib/outcomeFocus.ts";
+import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, space, touch, weight } from "../lib/theme.ts";
 import { shortDayWords } from "../lib/trashWords.ts";
@@ -63,7 +65,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
   const [step, setStep] = useState<Step | null>(null);
   // The held seat whose **Free this seat now** step is open, by its departure's ID. One step shows at a time, a member's or this.
   const [freeing, setFreeing] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { busy, during } = useRowsBusy();
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   // The control that opened the step, which focus goes back to when it closes with Cancel.
@@ -115,21 +117,34 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
     setFreeing(null);
   }
 
-  function say(text: string, tone: "info" | "error") {
-    setMessage({ text, tone });
-    // The step and its buttons go, so focus waits on the words.
-    statusRef.current?.focus();
+  /** Closes the row's own step, never one another row opened while its request was out. */
+  function closeStep(row: string) {
+    setStep((open) => (open?.accountId === row ? null : open));
+    setFreeing((open) => (open === row ? null : open));
+  }
+
+  /** One request for each row at a time, while the other rows still answer. */
+  function send(row: string, work: () => Promise<void>) {
+    if (!busy.has(row)) void during(row, work);
+  }
+
+  /** Taken as a request goes, what says its answer. The step and its buttons go, so the words take the focus, unless it went on to another row meanwhile. */
+  function answers() {
+    const waits = focusWaits();
+    return (text: string, tone: "info" | "error") => {
+      setMessage({ text, tone });
+      if (waits()) statusRef.current?.focus();
+    };
   }
 
   /** **Free seat**: the seat frees at once, and the answer is the same whatever happened, so the list is read again. */
   async function free(seat: HeldSeat) {
-    if (busy) return;
-    setBusy(true);
+    const say = answers();
     const since = sessionGeneration();
     try {
       await freeHeldSeat(campaign.id, seat.id);
       if (since !== sessionGeneration()) return;
-      setFreeing(null);
+      closeStep(seat.id);
       say(seatFreedWords(seat.displayName), "info");
       load();
     } catch (err) {
@@ -137,29 +152,26 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
       if (err instanceof ApiError && err.code === "no_session") {
         signedOut(since);
       } else if (err instanceof ApiError && err.code === "not_found") {
-        setFreeing(null);
+        closeStep(seat.id);
         retry();
       } else if (err instanceof ApiError && err.code === "dm_only") {
-        setFreeing(null);
+        closeStep(seat.id);
         say(MEMBER_WORDS.noLongerDm, "error");
         retry();
       } else {
         say(commonWords(err), "error");
       }
-    } finally {
-      setBusy(false);
     }
   }
 
   async function act(member: CampaignMember, chosen: Step) {
-    if (busy) return;
-    setBusy(true);
+    const say = answers();
     const since = sessionGeneration();
     try {
       if (chosen.kind === "role") {
         const changed = await changeMemberRole(campaign.id, member.accountId, chosen.to);
         if (since !== sessionGeneration()) return;
-        setStep(null);
+        closeStep(member.accountId);
         say(roleDoneWords(member.displayName, changed.role, member.you), "info");
         // A DM who stepped down sees the campaign as their new role, and a DM made something else has no invites left to list.
         if (member.you) retry();
@@ -167,7 +179,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
       } else {
         await removeMember(campaign.id, member.accountId, chosen.endShared);
         if (since !== sessionGeneration()) return;
-        setStep(null);
+        closeStep(member.accountId);
         say(removedWords(member.displayName), "info");
         // The shared invites it ended, and the member count in the shell.
         reloadInvites();
@@ -180,24 +192,22 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
         signedOut(since);
       } else if (err instanceof ApiError && err.code === "not_found") {
         // The member left or was removed meanwhile, or this account or the campaign is gone, which the shell shows when it asks again.
-        setStep(null);
+        closeStep(member.accountId);
         say(goneMemberWords(member.displayName), "error");
         load();
         retry();
       } else if (err instanceof ApiError && err.code === "dm_only") {
         // No longer a DM: the shell asks again and the page redraws for the role it finds, with the words that say why.
-        setStep(null);
+        closeStep(member.accountId);
         say(MEMBER_WORDS.noLongerDm, "error");
         retry();
       } else if (err instanceof ApiError && err.code === "last_dm") {
-        setStep(null);
+        closeStep(member.accountId);
         say(MEMBER_WORDS.lastDm, "error");
         load();
       } else {
         say(commonWords(err), "error");
       }
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -269,10 +279,10 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                     step={mine}
                     lastDm={mine.kind === "role" && m.role === "dm" && mine.to !== "dm" && !otherDm(m)}
                     invites={invites}
-                    busy={busy}
+                    busy={busy.has(m.accountId)}
                     opener={opener}
                     onEndShared={(endShared) => setStep({ accountId: m.accountId, kind: "remove", endShared })}
-                    onAct={() => void act(m, mine)}
+                    onAct={() => send(m.accountId, () => act(m, mine))}
                     onCancel={close}
                   />
                 )}
@@ -301,7 +311,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                       opener={opener}
                       onLeave={close}
                       act={
-                        <Button kind="remove" armed sign="log-out" aria-busy={busy || undefined} onClick={() => void free(seat)}>
+                        <Button kind="remove" armed sign="log-out" aria-busy={busy.has(seat.id) || undefined} onClick={() => send(seat.id, () => free(seat))}>
                           {MEMBER_WORDS.freeSeat}
                         </Button>
                       }
