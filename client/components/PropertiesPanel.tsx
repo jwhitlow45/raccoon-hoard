@@ -46,7 +46,7 @@ import { SAVES_ITSELF } from "../live/reload.ts";
  * history (docs/design/m4-audiences.md, section 5.5), and since milestone
  * 4c a DM who writes the page its alias, and each field the value only
  * the DMs see (section 5.10, client/components/TrueValues.tsx). A reader
- * has no **Who sees this**, which the chip under the title says already.
+ * has no **Who sees this**, which the words under the title say already.
  * Where the panel stands below the text (`below`), a reader's facts stand
  * above it (PageFacts.tsx), so the panel leaves them out.
  */

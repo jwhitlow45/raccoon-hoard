@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { SecretLabel } from "../lib/secretWords.ts";
 import { color, font, leading, space, touch } from "../lib/theme.ts";
-import { AudienceChip } from "./AudienceChip.tsx";
+import { AudienceWord } from "./Audience.tsx";
 
 /*
  * A secret's frame (docs/design/m4-audiences.md, sections 5.9 and 8,
@@ -27,7 +27,9 @@ import { AudienceChip } from "./AudienceChip.tsx";
 export function SecretHead({ label, children }: { label: SecretLabel; children?: ReactNode }) {
   return (
     <div contentEditable={false} suppressContentEditableWarning style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch, userSelect: "none" }}>
-      <AudienceChip kind={label.look}>{label.words}</AudienceChip>
+      <AudienceWord kind={label.look} cuts>
+        {label.words}
+      </AudienceWord>
       {children}
     </div>
   );

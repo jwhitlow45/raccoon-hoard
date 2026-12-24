@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { CampaignMember } from "#shared/campaigns.ts";
-import type { Audience, AudienceIds, Page, PageAudience, RevealItem } from "#shared/pages.ts";
+import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceChipWords, audienceLook, changeKind, changeLine, changesBoth, chipButtonName, choiceRoom, historyLine, onlyYouLine, pickerHeading, shareWithWords } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
@@ -10,19 +10,19 @@ import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeigh
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords } from "../lib/revealWords.ts";
 import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
-import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
+import { color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
+import { AudienceBox, AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
 import { drawnWidth } from "./drawnWidth.ts";
 import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
-import { ShowMore } from "./OpenButton.tsx";
-import { useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
+import { OpenButton, ShowMore } from "./OpenButton.tsx";
+import { guardPage, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
 
 /*
- * The audience chip under a page's title, the audience picker it opens for
- * a DM, the line a change leaves with **Undo**, and the page's history
+ * The box under a page's title that says who sees it, the audience picker it
+ * opens for a DM, the line a change leaves with **Undo**, and the page's history
  * (docs/design/m4-audiences.md, sections 5.2, 5.5 and 8, Appendix C).
  * client/lib/sharing.ts holds what they do, and client/lib/audienceWords.ts
  * what they say.
@@ -31,7 +31,7 @@ import { useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
 /**
  * One page screen's sharing: made for a DM on any page but an only-me
  * one, with its history read at once and again when the tab is shown, and
- * null for anyone else, who reads the chip as words and no history. Only a
+ * null for anyone else, who reads who sees it as words and no history. Only a
  * DM who writes the page gets the picker (`sharesPage`).
  */
 export function useSharing({
@@ -103,58 +103,46 @@ function noState(): null {
 }
 
 /**
- * The chip under the title: for a DM who writes the page a button that
- * opens the audience picker, and for anyone else the audience in words,
- * never naming the other readers (D-261206-14).
+ * The box under the title of a page its DM may share: who sees it, which
+ * opens the audience picker. It stands from the start, before the page's
+ * controller is made, so nothing under it moves once that is there, and a
+ * tap that comes before it opens the picker then. Whoever reads the page
+ * without the box reads the audience in words, never naming the other
+ * readers (D-261206-14).
  */
 export function AudienceControl({ page, sharing, state, dmCount, wide }: { page: Page; sharing: Sharing | null; state: SharingState | null; dmCount: number; wide: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  // The chip takes the focus back once the picker closes, a change stored or not, as a reveal's opener does (B4-FABLE-12).
+  // The box takes the focus back once the picker closes, a change stored or not, as a reveal's opener does (B4-FABLE-12).
   const wasOpen = useRef(false);
   useEffect(() => {
     if (wasOpen.current && !open) button.current?.focus();
     wasOpen.current = open;
   }, [open]);
-  const chip = <AudienceChip kind={audienceLook(page.audience.kind)}>{audienceChipWords(page.audience)}</AudienceChip>;
-  if (sharing === null || state === null || !sharesPage(page)) return chip;
+  useEffect(() => {
+    if (!open || sharing === null) return;
+    sharing.dismiss();
+    void sharing.readPlayers();
+  }, [open, sharing]);
   return (
     <>
-      <button
+      <AudienceBox
         ref={button}
-        type="button"
-        aria-label={chipButtonName(page.audience)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => {
-          sharing.dismiss();
-          void sharing.readPlayers();
-          setOpen(true);
-        }}
-        style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", marginBlock: chipTargetPull, minHeight: touch, minWidth: touch, maxWidth: "100%", padding: 0, border: 0, borderRadius: radius.pill, background: "transparent", color: "inherit", font: "inherit" }}
+        kind={audienceLook(page.audience.kind)}
+        open={open}
+        aria-label={audienceBoxName(page.audience)}
+        onClick={() => setOpen(true)}
       >
-        {chip}
-      </button>
-      {open && (
-        <AudiencePicker
-          shown={page.audience}
-          heading={pickerHeading(page.title)}
-          subject={page.title}
-          page={null}
-          primary={AUDIENCE_WORDS.share}
-          sharing={sharing}
-          state={state}
-          dmCount={dmCount}
-          wide={wide}
-          anchor={button.current}
-          onClose={() => setOpen(false)}
-        />
+        {audienceInWords(page.audience)}
+      </AudienceBox>
+      {open && sharing !== null && state !== null && (
+        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} sharing={sharing} state={state} dmCount={dmCount} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
       )}
     </>
   );
 }
 
-/** The line a change left by the chip, with **Undo** while it can still be undone, or why a change was refused. */
+/** The line a change left under the box, with **Undo** while it can still be undone, or why a change was refused. */
 export function SharingNotice({ sharing, state }: { sharing: Sharing | null; state: SharingState | null }) {
   if (sharing === null || state === null) return null;
   if (state.error !== null) {
@@ -169,7 +157,7 @@ export function SharingNotice({ sharing, state }: { sharing: Sharing | null; sta
     <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 200px", minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{state.notice.words}</p>
       {state.notice.undo !== null && (
-        <Button aria-busy={state.busy || undefined} onClick={() => void sharing.undo()}>
+        <Button aria-busy={state.busy || undefined} onClick={() => void sharing.undo().then(guardPage)}>
           Undo
         </Button>
       )}
@@ -180,20 +168,18 @@ export function SharingNotice({ sharing, state }: { sharing: Sharing | null; sta
 /** How many changes the history shows before **Show more**. */
 const HISTORY_SHOWN = 5;
 
-/**
- * A page's history, newest first, for a DM: in the panel's **Who sees
- * this** and below the picker, the page's own changes, and below an
- * item's picker that item's (`historyOf()`), from the page's whole history
- * its controller reads. `audience` is the page's or the item's now, for
- * the line when none of its changes is kept.
- */
-export function HistoryList({ state, item = { kind: "page" }, audience }: { state: SharingState; item?: RevealItem; audience: Audience }) {
-  const [all, setAll] = useState(false);
+/** A page's own changes for a DM, in the panel's **Who sees this**, from the whole history its controller reads. `audience` is the page's now, for the line when none of them is kept. */
+export function HistoryList({ state, audience }: { state: SharingState; audience: Audience }) {
   if (state.history === null) {
     return state.historyError === null ? null : <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>;
   }
-  const { changes, none } = historyOf(state.history, item, audience, state.historyTrimmed);
-  if (none !== null) return <p style={muted}>{none}</p>;
+  const { changes, none } = historyOf(state.history, { kind: "page" }, audience, state.historyTrimmed);
+  return none === null ? <History changes={changes} /> : <p style={muted}>{none}</p>;
+}
+
+/** Changes of who sees a page or an item, the newest first, with **Show more** past the first few. */
+function History({ changes }: { changes: readonly HistoryChange[] }) {
+  const [all, setAll] = useState(false);
   const shown = all ? changes : changes.slice(0, HISTORY_SHOWN);
   return (
     <>
@@ -211,36 +197,35 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
 
 /**
  * The audience picker (section 8): a sheet from the bottom on a phone and
- * a popover under the chip from 1,024 px, a modal dialog either way, so it
- * takes the browser's own focus trap and Escape. **Only you**, **The
- * party** and **Chosen players** with a box for each Player, the line for
- * the audience picked, **Share** for a widening, **Hide again** for a
- * narrowing or **Share and hide** for both, **Cancel**, and the page's
- * history below. It is the **Reveal…** panel of every item too (section
- * 5.12, D-261206-33): `shown` is the item's audience, `subject` names it in
- * the lines, `page` is the page's audience, for the line that says who
- * cannot read the page yet, and `item` picks its history. **Share again**
- * opens it with its choice made (`start`) and a button that names who gets
- * it (`naming`, D-261223-41).
+ * a popover under the box from 1,024 px, a modal dialog either way, so it
+ * takes the browser's own focus trap and Escape. Its heading is the same
+ * however it was opened, the line under it (`named`) says which page or
+ * item it is of, and the next who sees it now and since when. Then **Only
+ * you**, **The party** and **Chosen players** with a box for each Player,
+ * the line for the audience picked, **Cancel**, and the button that says
+ * what it does and to whom. **Earlier changes** opens the history over
+ * them. It is the picker of every item too (section 5.12, D-261206-33):
+ * `shown` is the item's audience, `subject` names it in the lines, `page`
+ * is the page's audience, for the line that says who cannot read the page
+ * yet, and `item` picks its history. **Share again** opens it with its
+ * choice made (`start`, D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
  * that aimed at another's would share with the wrong person: every Player
  * shows whatever is picked, a tap on one picks **Chosen players** too, the
  * lines hold the room of the longest a choice can bring, and the button
- * fills what **Cancel** leaves of its line whatever it says. After what does move them, the picker opening, a refusal, a
- * Player who comes or leaves, a longer history, no press counts for a
- * moment, on the backdrop either, nor on the page behind once it has closed
- * (`useSheetGuard()`).
+ * fills what **Cancel** leaves of its line whatever it says. After what does
+ * move them, the picker opening, a refusal, a Player who comes or leaves,
+ * the earlier changes, no press counts for a moment, on the backdrop
+ * either, nor on the page behind once it has closed (`useSheetGuard()`).
  */
 export function AudiencePicker({
   shown,
-  heading,
+  named,
   subject,
   page,
   item = { kind: "page" },
   start,
-  primary,
-  naming = false,
   sharing,
   state,
   dmCount,
@@ -249,15 +234,13 @@ export function AudiencePicker({
   onClose,
 }: {
   shown: PageAudience;
-  heading: string;
+  /** Which page or item it is of, as the reader knows it, or null for what has no words of its own. */
+  named: string | null;
   subject: string;
   page: PageAudience | null;
   item?: RevealItem;
   /** The choice it opens with, the audience shown unless another. */
   start?: AudienceIds;
-  primary: string;
-  /** Whether the button names who gets it, "Share with Tamsin", in place of `primary`. */
-  naming?: boolean;
   sharing: Sharing;
   state: SharingState;
   dmCount: number;
@@ -267,6 +250,7 @@ export function AudiencePicker({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const namedId = useId();
   const whyId = useId();
   const from = idsOf(shown);
   const [kind, setKind] = useState<AudienceIds["kind"]>((start ?? from).kind);
@@ -304,8 +288,8 @@ export function AudiencePicker({
     setPicked(next.readers);
   }
 
-  // From 1,024 px the picker hangs under the chip, kept inside the window, moving up over the chip as far as its
-  // content needs, and follows the chip when the window moves or its content grows.
+  // From 1,024 px the picker hangs under the box, kept inside the window, moving up over the box as far as its
+  // content needs, and follows the box when the window moves or its content grows.
   const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!wide || anchor === null) {
@@ -329,6 +313,11 @@ export function AudiencePicker({
     };
   }, [wide, anchor]);
 
+  // What the history keeps of it: the newest change stands in the line of who sees it now, and what came before under its own button.
+  const { changes, none } = state.history === null ? { changes: [], none: null } : historyOf(state.history, item, shown.kind, state.historyTrimmed);
+  const [past, setPast] = useState(false);
+  const earlier = ledTo(shown, changes[0] ?? null) ? changes.slice(1) : changes;
+
   const players = state.players ?? [];
   const names = namesFrom(shown, state.players);
   const noPlayers = state.players !== null && players.length === 0;
@@ -348,7 +337,6 @@ export function AudiencePicker({
   const widths = new Map(listed.map((p) => [p.accountId, drawnWidth(p.displayName)]));
   const widestFirst = [...ids].sort((a, b) => (widths.get(b) ?? 0) - (widths.get(a) ?? 0));
   const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
-  const labelFor = (choice: AudienceIds) => (naming ? shareWithWords(from, choice, names) : changesBoth(from, choice) ? AUDIENCE_WORDS.shareAndHide : changeKind(from, choice) === "hide" ? AUDIENCE_WORDS.hideAgain : primary);
   const line = what === null ? null : lineFor(to);
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
@@ -400,6 +388,7 @@ export function AudiencePicker({
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      aria-describedby={namedId}
       data-hoard-sheet=""
       {...guard}
       onClose={onClose}
@@ -410,9 +399,16 @@ export function AudiencePicker({
       style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", scrollPaddingBottom: footStays ? footHeight : 0, ...sheet }}
     >
       <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + ${safeArea("bottom")})` }}>
-        <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere" }}>
-          {heading}
-        </h2>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
+          <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>
+            {pickerHeading(item.kind)}
+          </h2>
+          <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
+            {named !== null && <p style={{ margin: 0, fontWeight: weight.strong, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{named}</p>}
+            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords(shown, changes[0] ?? null, none)}</p>
+          </div>
+          {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
+        </div>
         {ready && (
           <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
             <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
@@ -425,7 +421,7 @@ export function AudiencePicker({
               {AUDIENCE_WORDS.chosenPlayers}
             </Choice>
             {listed.length > 0 && (
-              <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, paddingLeft: space(6), minWidth: 0 }}>
+              <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, marginTop: gap.line - gap.within, paddingLeft: touch + space(2) - 2 * RADIO_INSET, minWidth: 0 }}>
                 {listed.map((p) => (
                   <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={kind === "chosen" && stillPicked.includes(p.accountId)} onChange={(on) => tick(p.accountId, on)}>
                     {p.displayName}
@@ -437,6 +433,18 @@ export function AudiencePicker({
         )}
         {noPlayers && <p style={muted}>{AUDIENCE_WORDS.noPlayers}</p>}
         {state.playersError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.playersError}</p>}
+        {earlier.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.line, minWidth: 0 }}>
+            <OpenButton open={past} words controls={`${titleId}-earlier`} onClick={() => setPast(!past)}>
+              {AUDIENCE_WORDS.earlier}
+            </OpenButton>
+            {past && (
+              <div id={`${titleId}-earlier`} style={{ width: "100%", minWidth: 0 }}>
+                <History changes={earlier} />
+              </div>
+            )}
+          </div>
+        )}
         <div
           ref={foot}
           style={{
@@ -446,7 +454,7 @@ export function AudiencePicker({
             display: "flex",
             flexDirection: "column",
             gap: gap.between,
-            // Its ground reaches the sheet's edges, and the room under the buttons lies behind the history until the list scrolls under them.
+            // Its ground reaches the sheet's edges.
             margin: `0 -${space(5)}px ${under(-1)}`,
             padding: `${gap.between}px ${space(5)}px ${under(1)}`,
             borderTop: `1px solid ${color.border}`,
@@ -478,16 +486,11 @@ export function AudiencePicker({
               </Button>
             }
           >
-            <Button kind="main" disabled={what === null || !ready} aria-describedby={ready && what === null ? whyId : undefined} aria-busy={state.busy || undefined} onClick={() => void share()} cuts>
-              {what === null ? primary : labelFor(to)}
+            <Button kind="main" sign={what === "hide" ? "lock" : "eye"} disabled={what === null || !ready} aria-describedby={ready && what === null ? whyId : undefined} aria-busy={state.busy || undefined} onClick={() => void share()} cuts>
+              {what === null ? AUDIENCE_WORDS.share : changeLabel(from, to, names)}
             </Button>
           </Foot>
         </div>
-        {told && (
-          <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, borderTop: `1px solid ${color.border}`, paddingTop: gap.between, minWidth: 0 }}>
-            <HistoryList state={state} item={item} audience={shown.kind} />
-          </div>
-        )}
       </div>
     </dialog>
   );
@@ -496,25 +499,30 @@ export function AudiencePicker({
 /** The picker's width from 1,024 px. */
 const PICKER_WIDTH = 400;
 
-/** The room under the picker's buttons while its list scrolls below them, a phone's own strip at the bottom included, or the pull that takes it back. */
-const under = (sign: 1 | -1) => `calc(${sign} * (${gap.between}px + ${safeArea("bottom")}))`;
+/** The sheet's own room at its bottom, a phone's strip there included, which the picker's buttons bring with them, or the pull that takes it back, so they stand in one place with the list scrolled to its end or not. */
+const under = (sign: 1 | -1) => `calc(${sign} * (${space(5)}px + ${safeArea("bottom")}))`;
 
 /** Whether two audiences name the same readers, `idsOf()`'s own order of them. */
 function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
   return a.kind === b.kind && a.readers.join() === b.readers.join();
 }
 
+/** The circle's size, and how far inside its square it is drawn. */
+const RADIO = 22;
+const RADIO_INSET = (touch - RADIO) / 2;
+
 /**
- * One audience in the picker: a radio whose whole 44 px square takes the
- * tap, as `Checkbox` draws its box, the audience as its chip with its
- * color and icon, and the line under it.
+ * One audience in the picker, whose whole line takes the tap: a radio as
+ * `Checkbox` draws its box, the audience in words with its color and icon,
+ * and the line under it. The circle stands on the column's edge, and what
+ * takes the tap reaches past it.
  */
 function Choice({ name, kind, checked, disabled = false, onPick, line, children }: { name: string; kind: AudienceIds["kind"]; checked: boolean; disabled?: boolean; onPick: () => void; line?: string; children: string }) {
   const id = `${name}-${kind}`;
   return (
-    <label htmlFor={id} style={{ display: "flex", alignItems: "flex-start", gap: space(2), cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, minWidth: 0 }}>
+    <label htmlFor={id} data-hangs="" style={{ display: "flex", alignItems: "flex-start", gap: space(2), marginLeft: -RADIO_INSET, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, minWidth: 0 }}>
       <span style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, display: "grid", placeItems: "center" }}>
-        <span aria-hidden="true" style={{ boxSizing: "border-box", width: 22, height: 22, borderRadius: "50%", border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: color.bg, display: "grid", placeItems: "center" }}>
+        <span aria-hidden="true" style={{ boxSizing: "border-box", width: RADIO, height: RADIO, borderRadius: "50%", border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: color.bg, display: "grid", placeItems: "center" }}>
           {checked && <span style={{ width: 10, height: 10, borderRadius: "50%", background: color.crest }} />}
         </span>
         <input
@@ -527,9 +535,12 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
           style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "inherit", fontSize: font.input }}
         />
       </span>
-      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.line, minWidth: 0, paddingTop: (touch - 28) / 2 }}>
-        <AudienceChip kind={kind === "dms" ? "only" : kind === "party" ? "party" : "chosen"}>{children}</AudienceChip>
-        {line !== undefined && <span style={{ ...muted, fontSize: font.small }}>{line}</span>}
+      <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0, paddingTop: (touch - lineHeight) / 2 }}>
+        <AudienceWord kind={audienceLook(kind)} body>
+          {children}
+        </AudienceWord>
+        {/* Its words start under the audience's, past its icon. */}
+        {line !== undefined && <span style={{ ...muted, paddingLeft: 14 + space(1.5), fontSize: font.small }}>{line}</span>}
       </span>
     </label>
   );
@@ -537,11 +548,13 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 
-/** Who sees this, in the properties panel: the chip, its line, and for a DM the page's history. */
+/** Who sees this, in the properties panel: the audience, its line, and for a DM the page's history. */
 export function WhoSeesThis({ page, words, state }: { page: Page; words: string; state: SharingState | null }): ReactNode {
   return (
     <>
-      <AudienceChip kind={audienceLook(page.audience.kind)}>{audienceChipWords(page.audience)}</AudienceChip>
+      <AudienceWord kind={audienceLook(page.audience.kind)} body>
+        {audienceInWords(page.audience)}
+      </AudienceWord>
       <p style={{ ...muted, overflowWrap: "anywhere" }}>{words}</p>
       {state !== null && <HistoryList state={state} audience={page.audience.kind} />}
     </>

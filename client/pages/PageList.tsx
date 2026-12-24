@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { PageListRow, PageSort } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
-import { AudienceWord } from "../components/AudienceChip.tsx";
+import { AudienceWord } from "../components/Audience.tsx";
 import { Button, ButtonLink } from "../components/Button.tsx";
 import { CoverAvatar } from "../components/coverAvatar.ts";
 import { Choose, type Choice } from "../components/Choose.tsx";
@@ -16,7 +16,7 @@ import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
-import { audienceChipWords, audienceLook } from "../lib/audienceWords.ts";
+import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
@@ -312,7 +312,11 @@ function Row({ campaignId, row, covers, narrow }: { campaignId: string; row: Pag
       <span style={{ flex: "1 1 0", display: "flex", flexDirection: "column", justifyContent: "center", gap: 2, minWidth: 0, ...(covers ? { minHeight: size } : {}) }}>
         <MarkedName title={row.title} mark={markOf(row.type, row.status)} whole={narrow} style={{ fontWeight: weight.strong, lineHeight: `${TITLE_LINE}px` }} />
         <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, lineHeight: 18 / 13, color: color.textMuted, minWidth: 0 }}>
-          {row.audience !== undefined && <AudienceWord kind={audienceLook(row.audience.kind)}>{audienceChipWords(row.audience)}</AudienceWord>}
+          {row.audience !== undefined && (
+            <AudienceWord kind={audienceLook(row.audience.kind)} quiet>
+              {audienceInWords(row.audience)}
+            </AudienceWord>
+          )}
           {(status !== null || also !== null) && (
             <span style={{ minWidth: 0, ...(narrow ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>
               {status !== null && (row.statusOnlyDms ? <OnlyYourStatus words={status} /> : status)}

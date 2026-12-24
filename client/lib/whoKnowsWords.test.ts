@@ -68,6 +68,6 @@ test("an item's row says what it is under its page's title, and its Share again 
   assert.equal(itemWords(entry({ item: "field", key: "status" })), "Status");
   assert.equal(shareAgainName("Mira Vell", "Real name"), "Share again: Mira Vell, real name");
   assert.equal(shareAgainName("Mira Vell"), "Share again: Mira Vell");
-  assert.equal(entryName(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Mira Vell, secret: The ledger is forged", "its picker's heading names the page too");
+  assert.equal(entryName(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Mira Vell, secret: The ledger is forged", "the line under its picker's heading names the page too");
   assert.equal(entryName(entry({})), "Mira Vell");
 });

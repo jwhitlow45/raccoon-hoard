@@ -229,7 +229,7 @@ describe("a DM's pages, end to end", () => {
       const { step, line } = homeStep(page, 2);
       assert.equal(await line.getAttribute("aria-expanded"), "false", "only the next step is open");
       await line.tap();
-      await page.getByText("Only you see a new page. Share it from the chip under its title when the party should read it.").waitFor();
+      await page.getByText("Only you see a new page. Share it from the box under its title when the party should read it.").waitFor();
       await page.getByRole("button", { name: "Add page" }).tap();
       await page.locator("#day-one-name-error").getByText("Give the page a name.").waitFor();
       // Opened anew, without the refusal, whose line goes with the next try.

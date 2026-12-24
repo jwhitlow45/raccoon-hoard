@@ -27,7 +27,7 @@ import type { SecretFacts } from "./secretFacts.ts";
  * page screen runs, or null where the page reveals nothing, as a secret
  * the server does not store yet.
  */
-export type SecretViewDeps = { facts: SecretFacts; remove: (id: string) => void; reveal: () => ((id: string) => void) | null };
+export type SecretViewDeps = { facts: SecretFacts; remove: (id: string) => void; reveal: () => ((id: string, text: string) => void) | null };
 
 /** Events from the secret's own controls are theirs, not the editor's. */
 function fromControl(event: Event): boolean {
@@ -80,9 +80,10 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
           {/* Only a secret the page's answer carries is stored, so only it has an audience to change. */}
           {reveal !== null && secret !== undefined && (
             <Button
+              sign="eye"
               onClick={() => {
                 setMenu("closed");
-                reveal(id);
+                reveal(id, node.textBetween(0, node.content.size, " ", (leaf) => String(leaf.attrs.text ?? "")));
               }}
             >
               {SECRET_WORDS.reveal}

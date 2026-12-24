@@ -93,12 +93,12 @@ export function textProblemWords(problem: TextFieldProblem): string {
 }
 
 /**
- * The chip of a page made here, as the menu's create row shows it: **Only
+ * Who sees a page made here, as the menu's create row says it: **Only
  * you** for a DM page, **Only me** for an only-me page (section 5.1,
- * D-261202-22), the two audiences a page starts with. A page's own chip,
+ * D-261202-22), the two audiences a page starts with. A page's own box,
  * shared or not, comes from client/lib/audienceWords.ts.
  */
-export function chipWords(audience: Audience): string {
+export function onlyWords(audience: Audience): string {
   return audience === "dms" ? "Only you" : "Only me";
 }
 
@@ -111,7 +111,7 @@ export function newPageAudienceWords(role: "dm" | "player", dmCount: number): st
 /** Day one's hint under step 2, which says where a new page is shared from (docs/design/m4-audiences.md, Appendix C). */
 export function dayOneHint(dmCount: number): string {
   const who = dmCount > 1 ? "Only you and the other DMs see a new page." : "Only you see a new page.";
-  return `${who} Share it from the chip under its title when the party should read it.`;
+  return `${who} Share it from the box under its title when the party should read it.`;
 }
 
 /** A type's own word in lower case after "New", as a list's primary action: "New person". */

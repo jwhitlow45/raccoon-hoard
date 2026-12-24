@@ -55,8 +55,13 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
     assert.ok(contrast(color.ink, color.crest) >= 4.5);
   });
 
-  test("each audience's words read on its own fill", () => {
-    for (const [name, look] of Object.entries(audience)) assert.ok(contrast(look.text, look.fill) >= 4.5, `${name}: ${contrast(look.text, look.fill).toFixed(2)}`);
+  test("each audience's words read on every ground they stand on, and its box shows its edge there at 3:1", () => {
+    for (const [name, look] of Object.entries(audience)) {
+      for (const [ground, fill] of Object.entries(GROUNDS)) {
+        assert.ok(contrast(look.text, fill) >= 4.5, `${name}'s words on ${ground}: ${contrast(look.text, fill).toFixed(2)}`);
+        assert.ok(contrast(look.edge, fill) >= 3, `${name}'s edge on ${ground}: ${contrast(look.edge, fill).toFixed(2)}`);
+      }
+    }
   });
 
   test("each type's mark stands out from the index's ground at 3:1, and no two types share one", () => {

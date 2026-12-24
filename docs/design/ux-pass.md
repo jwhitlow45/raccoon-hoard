@@ -13,9 +13,9 @@ second page.
 | Problem | Where | Change |
 | --- | --- | --- |
 | Nothing said whether an edit was saved, who else was on the page, or that the DM was previewing | NPC page | A **Saved** status beside the breadcrumb, the other people on the page by name ("Corin is reading"), and a blue banner while previewing: "Previewing as Bree. This is exactly what Bree sees. Editing is off while you preview", with **Back to DM view** |
-| A page's audience sat in the far right panel | NPC page | A row of chips under the title: "The party sees this page" (a button that changes it), "1 secret only you see", "1 shared with Bree" |
+| A page's audience sat in the far right panel | NPC page | A line under the title: a box that says "The party sees this page" and changes it, and beside it, in words, "1 secret only you see", "1 shared with Bree" |
 | Five crest-yellow buttons on one screen, so none stood out | NPC page, session page | One crest-yellow action per area. **New page**, **Place in RaccoonVTT** in the side panel and **Send to RaccoonVTT** became secondary |
-| Revealing was one tap with no choice of who learns it | Secret block | **Reveal…** opens a small panel: the whole party or chosen players, a line on what happens ("They see it right away, with a notice. You can hide it again, but anyone who read it will remember"), then **Reveal now**, **Save for Session 12** or **Cancel** |
+| Revealing was one tap with no choice of who learns it | Secret block | **Reveal…** opens a small panel: the whole party or chosen players, a line on what happens ("They see it right away, with a notice. You can hide it again, but anyone who read it will remember"), then **Share with Bree**, **Save for Session 12** or **Cancel** |
 | Words a new DM would not know: Queue, Strong start, Backlinks, Unlinked mentions, View as, Names ready, a bare End | Everywhere | Save for Session 12, Opening scene, Linked from, Mentioned without a link, Preview as, Spare names for improvised characters, End session |
 | No sign of how to edit or what can be added | NPC page | A dashed row at the end of the page: "Click any text to edit it. Type / for blocks, @ to link a page", with **Add text** and **Add a secret** |
 | The DM-only chip under the phone's log field did not say what it applied to | DM phone | An audience switch fixed to the field itself, reading **Party** or **DM only**. When DM only, the field's border turns amber, the placeholder says "Log a note only you will see", and a line below says "Stays with you. Never goes in the recap" |
@@ -54,13 +54,13 @@ second page.
    does, or on its own spot for what takes a moment to make again, as
    **Revoke** of an invite does (D-261223-27).
 9. **The same pattern everywhere.** Tabs under a title, a properties panel
-   on the right, chips for audiences, the same controls on phone and
+   on the right, a box under the title for who sees it, the same controls on phone and
    laptop.
 10. **Thumbs and keys.** 44 px targets and 16 px inputs on phones, `⌘K`,
     `/` and `@` on a keyboard, and every action reachable both ways.
 11. **Text stays tidy on narrow screens.** J: "we should just be cognizant
     of text wrapping in narrow screens and becoming ugly".
-    - Tab rows, the session lane and chip rows scroll sideways instead of
+    - Tab rows and the session lane scroll sideways instead of
       wrapping onto a second line.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
       word from the glossary, never a second line. Three kinds of button take
@@ -91,7 +91,7 @@ second page.
 | Only you / only me | Private, GM only, admin |
 | The party | Everyone, public, all players |
 | Shared with Bree | Revealed to member 4 |
-| Reveal… / Reveal now | Publish, unhide |
+| Reveal… / Share with Bree | Publish, unhide |
 | Save for Session 12 | Queue, schedule |
 | Opening scene | Strong start |
 | Linked from | Backlinks |
@@ -132,7 +132,7 @@ release.
   column's left edge.
 - A page is up to 680 px wide, a list and a campaign's Home up to 760 px,
   and Settings, Members, Account and every form up to 560 px.
-- A page's title, chips, formatting bar and pictures end where its text
+- A page's title, the lines under it, formatting bar and pictures end where its text
   ends, so the page has one right edge.
 - A page's details stand beside its text from 1,024 px. With less room a
   writer has them below the text, and somebody who only reads has them
@@ -290,7 +290,7 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **The sign, the words and what turns stand on one middle line,** the
   middle of the capitals, at most half a pixel off, with the same room over
   the words as under them. A line of text alone lands beside it at some
-  sizes, so the words of a control and of a chip go into `Words`, and one
+  sizes, so the words of a control and of an audience go into `Words`, and one
   rule in `client/globals.css` trims them to their capitals. A row of several
   lines puts each sign on the line it belongs to. `e2e/middleLine.e2e.ts`
   reads it from the painted pixels, in every kind and on the app's screens.
@@ -385,10 +385,12 @@ one somebody came for.
   laptop's side panel and the card of a page before sign-in are. In such a
   column Main fills what Cancel leaves. Where Main's words change with what
   is chosen, as in the sharing sheet, Cancel stands at the line's left end at
-  every width, so no words of Main move it. Only a form of a page with more
-  room ends at the left, Main and then Cancel, under its fields. `Foot` knows
-  all of it. Any other button is as wide as its words, a red one always,
-  since a wide red one looks like the thing to press.
+  every width, so no words of Main move it. In a layout under 320 px that Main
+  holds the room of two lines, since one is too short to say whom it shares
+  with. Only a form of a page with more room ends at the left, Main and then
+  Cancel, under its fields. `Foot` knows all of it. Any other button is as
+  wide as its words, a red one always, since a wide red one looks like the
+  thing to press.
 - **What takes a whole thing away stands at the right end** of the last
   section of its page, with what is lost at its left (`LostLine.tsx`). Where
   those words need the width it stands under them, at the right end still.

@@ -166,7 +166,7 @@ describe("forced colors", () => {
     }
   });
 
-  test("who sees a page reads without a color: the picked audience has its dot, each chosen player a tick, and the chip its words and sign", async () => {
+  test("who sees a page reads without a color: the picked audience has its dot, each chosen player a tick, and each audience its words and sign", async () => {
     const { context, page } = await open(`/c/${campaign}/pages/${shared.id}`);
     try {
       await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
@@ -180,8 +180,7 @@ describe("forced colors", () => {
         const tick = picker.getByRole("checkbox", { name: "Bree" }).locator("xpath=preceding-sibling::span").locator("svg path");
         assert.equal((await look(tick)).stroke, words, "the tick");
         assert.equal(await picker.getByRole("checkbox", { name: "Corin" }).locator("xpath=preceding-sibling::span").locator("svg path").count(), 0);
-        const chip = picker.getByText("Chosen players", { exact: true });
-        assert.equal((await look(chip)).color, words, "the chip's words");
+        assert.equal((await look(picker.getByText("Chosen players", { exact: true }))).color, words, "the audience's words");
         const share = picker.getByRole("button", { name: "Share", exact: true });
         assert.equal(await share.getAttribute("aria-disabled"), "true");
         assert.notEqual((await look(share)).color, words, "a main button that is off is dim, not solid");

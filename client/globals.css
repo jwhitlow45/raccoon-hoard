@@ -195,6 +195,25 @@ a:hover {
   white-space: normal !important;
 }
 
+/* One that cuts a long name (components/Button.tsx) cuts it after the second
+   line there, since one line is too short even for "Share with the party". It
+   holds the room of both whatever it says, so its words move nothing when
+   they change. A box that ends in "…" is trimmed to its capitals only at its
+   top, so here it isn't trimmed at all. !important, since both looks are
+   inline. */
+[data-hoard-small] button[data-cuts] {
+  min-height: 58px !important;
+}
+
+[data-hoard-small] button[data-cuts] > [data-words] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  padding-block: 0;
+  white-space: normal !important;
+  text-box: normal;
+}
+
 /* In a narrow column the main step is as wide as the way out leaves
    (components/Foot.tsx). A red button never is: a wide one looks like the
    thing to press. !important, since the button's own width is inline. */

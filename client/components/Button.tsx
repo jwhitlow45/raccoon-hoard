@@ -33,7 +33,8 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  * calls says whether that begins anew. No state changes a button's
  * size. One whose words change says the `widest` of them, whose room it
  * then holds. One whose words hold a name of any length `cuts` them with "…"
- * where its place is too narrow, so the name also stands in full beside it.
+ * where its place is too narrow, on its second line in a layout under 320 px
+ * (`[data-cuts]` in globals.css), so the name also stands in full beside it.
  */
 export function Button({
   kind = "act",
@@ -57,6 +58,7 @@ export function Button({
       type={type}
       {...rest}
       aria-disabled={off || undefined}
+      data-cuts={cuts ? "" : undefined}
       onClick={clicks(disabled || (busy && !mayStop), onClick)}
       {...drawn(kinds[kind], stateOf({ off, busy, armed }), cuts ? { minWidth: 0, ...style } : style)}
     >

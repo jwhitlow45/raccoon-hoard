@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
-import { KIND_SIZES, type KindColors, type KindLook, type KindName, type KindState, kindLooks } from "./kindLooks.ts";
-import { color, space, weight } from "./theme.ts";
+import { type AudienceColors, audienceLooks, KIND_SIZES, type KindColors, type KindLook, type KindName, type KindState, kindLooks } from "./kindLooks.ts";
+import { type Audience, audience, color, space, weight } from "./theme.ts";
 
 /*
  * The app's own kinds of control (docs/design/ux-pass.md, section 6): the
@@ -9,8 +9,10 @@ import { color, space, weight } from "./theme.ts";
  * the whole look, so no page has colors of its own for a control.
  */
 
+const audienceColors = ({ edge, text, line }: (typeof audience)[Audience]): AudienceColors => ({ edge, words: text, line });
+
 /** The theme's colors by the part they play in a control's look. */
-export const KIND_COLORS: KindColors = {
+export const KIND_COLORS = {
   ground: color.bg,
   fill: color.surfaceRaised,
   patch: color.patch,
@@ -21,7 +23,8 @@ export const KIND_COLORS: KindColors = {
   off: { words: color.textDisabled, edge: color.border },
   accent: { fill: color.crest, words: color.ink, tint: color.crestTint },
   danger: { words: color.dangerText, edge: color.danger, tint: color.dangerTint },
-};
+  audiences: { private: audienceColors(audience.only), party: audienceColors(audience.party), chosen: audienceColors(audience.chosen) },
+} satisfies KindColors;
 
 /** The 12 px that words without a box reach past their letters. The first of them in a line stands that far past the column's edge, so its letters stand on it. */
 export const HANG = KIND_SIZES.hang;
@@ -38,6 +41,10 @@ const { open } = kindLooks(KIND_COLORS, { side: space(3) });
 
 export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open };
 
+const boxes = audienceLooks(KIND_COLORS, { side: space(3) });
+/** The box that names who sees something and changes it: an Open in that audience's own color and line. */
+export const audienceKinds: Readonly<Record<Audience, KindLook>> = { only: boxes.private, party: boxes.party, chosen: boxes.chosen };
+
 /** A menu's signs are drawn this large. */
 export const MENU_SIGN = 18;
 
@@ -50,7 +57,7 @@ const inMenu = kindLooks({ ...KIND_COLORS, fill: color.patch }, { side: space(2.
 const strong = (look: KindLook): KindLook => ({ ...look, box: { ...look.box, fontWeight: weight.strong } });
 export const menuLines = { actLine: strong(inMenu.actLine), removeLine: strong(inMenu.removeLine) } as const;
 
-const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines)].map(([name, look]) => [look, name]));
+const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines), ...Object.values(audienceKinds).map((look) => ["open", look] as const)].map(([name, look]) => [look, name]));
 
 /** A state of kindLooks.ts, or armed or chosen while a tap is on its way. */
 export type DrawnState = KindState | "busyArmed" | "busyChosen";

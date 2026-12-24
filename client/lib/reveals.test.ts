@@ -5,7 +5,7 @@ import type { AudienceInput, HistoryChange, Page, PageAudience, PropertiesInput,
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { PageStore } from "./pageStore.ts";
-import { itemAudience, itemChips, revealHeading } from "./revealWords.ts";
+import { itemAudience, itemCounts, itemName } from "./revealWords.ts";
 import { ItemReveals, itemKey, settleWrites, storeReveals, type RevealsDeps } from "./reveals.ts";
 import { historyOf } from "./sharing.ts";
 import { TITLE } from "./pageState.ts";
@@ -251,7 +251,7 @@ test("a reveal in the page's queue settles with its own refusal, the queue goes 
   assert.equal(trashed.out.length, 0);
 });
 
-test("a secret the DM just saved has its audience at once, only you, for Reveal… and the chips, one the save deleted goes, and one the document left out stays (B4-FABLE-1)", async () => {
+test("a secret the DM just saved has its audience at once, only you, for Reveal… and the counts, one the save deleted goes, and one the document left out stays (B4-FABLE-1)", async () => {
   const [x, y] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
   const block = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
   const secretNode = (id: string, text: string) => ({ type: "secret", attrs: { id }, content: [block(text)] });
@@ -306,15 +306,15 @@ test("a secret the DM just saved has its audience at once, only you, for Reveal�
   await save([block("Docks."), secretNode(x, "Old."), secretNode(y, "New.")]);
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: x }), { kind: "party", readers: [] }, "a secret the page held keeps what the last read said");
-  assert.deepEqual(itemChips(server()).map((c) => c.words), ["1 secret only you see", "1 secret the party sees"]);
+  assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see", "1 secret the party sees"]);
   // A save of text alone leaves the secrets as they were, the same array.
   const before = server().secrets;
   await save([block("Docks at dawn."), secretNode(x, "Old."), secretNode(y, "New.")]);
   assert.equal(server().secrets, before);
-  // Delete secret: the save names it, and it goes from the chips and from Reveal….
+  // Delete secret: the save names it, and it goes from the counts and from Reveal….
   await save([block("Docks at dawn."), secretNode(y, "New.")], [x]);
   assert.equal(itemAudience(server(), { kind: "secret", id: x }), null);
-  assert.deepEqual(itemChips(server()).map((c) => c.words), ["1 secret only you see"]);
+  assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see"]);
   // A stored secret the document leaves out without deleting it stays, as the server keeps it.
   await save([block("Docks at dawn.")]);
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
@@ -457,9 +457,9 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
     { audience: "chosen", readers: ["b"], item: names, from: { kind: "dms", readers: [] } },
   ]);
   const page = { type: "person" as const, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [] }], linkedFrom: 0 } };
-  assert.equal(revealHeading(names, page), "Reveal Other names");
+  assert.equal(itemName(names, page), "Other names");
   assert.deepEqual(itemAudience(page, names), { kind: "dms", readers: [] });
-  assert.deepEqual(itemChips(page).map((c) => c.words), ["1 value only you see"]);
+  assert.deepEqual(itemCounts(page).map((c) => c.words), ["1 value only you see"]);
 });
 
 test("an item or a page with none of its changes kept says what is true: shared before the history kept while shared now, and while only the DMs read it not shared yet until the campaign's history is trimmed, and not shared in the history kept after, whatever the count kept (B4-FABLE-12, M4C4-ASTRA-12, B4-FABLE-20)", () => {

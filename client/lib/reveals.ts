@@ -21,7 +21,7 @@ type Change = (body: AudienceInput) => Promise<PageAudience>;
  * store's queue, as the alias and the values go (`storeWrites()`), and the
  * read after it in the same queue. So no read sent before a reveal or a
  * hide answers after it, and nothing that shows an item's audience from
- * the page, the chips, a value's row or the audience the picker sends as
+ * the page, the counts, a value's row or the audience the picker sends as
  * `from`, shows the one it had once the change is stored (M4C3-ASTRA-12's
  * rule).
  */

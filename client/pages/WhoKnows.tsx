@@ -9,10 +9,9 @@ import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { MARK, PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudiencePicker, SharingNotice } from "../components/Sharing.tsx";
-import { ShowMore } from "../components/OpenButton.tsx";
+import { OpenButton, ShowMore } from "../components/OpenButton.tsx";
 import { Words } from "../components/Words.tsx";
 import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
-import { AUDIENCE_WORDS, pickerHeading } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { HANG, SIGN_INSET } from "../lib/kinds.ts";
@@ -41,7 +40,7 @@ type Picking = { entry: KnowsEntry; item: RevealItem; page: PageAudience | null 
  * member picked beside those who read it now, and the picker's button says
  * who gets it (D-261223-41). It goes through the audience route with
  * sharing's own controller and its words (client/lib/sharing.ts), as the
- * chip's picker does, so its line offers **Undo** and its refusals read
+ * page's picker does, so its line offers **Undo** and its refusals read
  * the same. The screen takes its session as
  * it mounts, as every page screen does, reads again when the tab is shown
  * again, and a `409 session_changed` stops it for good (D-261202-34). The
@@ -323,19 +322,17 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
         }} more={(after) => loadEntries(after)} again={() => {
           setEntries({ status: "loading" });
           loadEntries();
-        }} shareAgain={shareAgain} />
+        }} shareAgain={shareAgain} opened={picking?.entry.entry ?? null} />
       )}
       {picking !== null && who !== null && sharing !== null && shared !== null && picked !== null && (
         <AudiencePicker
           key={picked.entry}
           shown={picked.audience}
           start={shareAgainTo(picked, who) ?? undefined}
-          heading={pickerHeading(entryName(picked))}
+          named={entryName(picked)}
           subject={picking.item.kind === "page" ? picked.title : itemName(picking.item, picked)}
           page={picking.page}
           item={picking.item}
-          primary={AUDIENCE_WORDS.share}
-          naming
           sharing={sharing}
           state={shared}
           dmCount={dmCount}
@@ -417,6 +414,7 @@ function MemberEntries({
   more,
   again,
   shareAgain,
+  opened,
 }: {
   who: KnowsWho;
   entries: Entries;
@@ -429,6 +427,8 @@ function MemberEntries({
   more: (after: string) => void;
   again: () => void;
   shareAgain: (entry: KnowsEntry, button: HTMLElement) => void;
+  /** The entry whose picker is open. */
+  opened: string | null;
 }) {
   const busy = shared?.busy === true;
   return (
@@ -454,13 +454,13 @@ function MemberEntries({
           </Button>
         </>
       ) : (
-        <EntryLists who={who} entries={entries.entries} archived={archived} campaignId={campaignId} busy={busy} shareAgain={shareAgain} after={entries.after} asking={entries.more === "asking"} more={more} />
+        <EntryLists who={who} entries={entries.entries} archived={archived} campaignId={campaignId} busy={busy} shareAgain={shareAgain} opened={opened} after={entries.after} asking={entries.more === "asking"} more={more} />
       )}
     </>
   );
 }
 
-function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, after, asking, more }: { who: KnowsWho; entries: readonly KnowsEntry[]; archived: boolean; campaignId: string; busy: boolean; shareAgain: (entry: KnowsEntry, button: HTMLElement) => void; after: string | null; asking: boolean; more: (after: string) => void }) {
+function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, opened, after, asking, more }: { who: KnowsWho; entries: readonly KnowsEntry[]; archived: boolean; campaignId: string; busy: boolean; shareAgain: (entry: KnowsEntry, button: HTMLElement) => void; opened: string | null; after: string | null; asking: boolean; more: (after: string) => void }) {
   const now = entries.filter((e) => e.reads);
   const before = entries.filter((e) => !e.reads);
   const covers = entries.some((e) => e.cover !== null);
@@ -486,7 +486,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
           <h3 style={sub}>{KNOWS_WORDS.noLonger}</h3>
           <ul {...guard} style={list}>
             {before.map((e) => (
-              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} covers={covers} share={sharesAgain(e, who, archived) ? (button) => shareAgain(e, button) : null} busy={busy} />
+              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} covers={covers} share={sharesAgain(e, who, archived) ? (button) => shareAgain(e, button) : null} opened={opened === e.entry} busy={busy} />
             ))}
           </ul>
         </section>
@@ -501,7 +501,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
 }
 
 /** An entry: its title and its line, which go to the page, and **Share again** under them where it applies. */
-function EntryRow({ entry, who, campaignId, covers, share, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; covers: boolean; share: ((button: HTMLElement) => void) | null; busy: boolean }) {
+function EntryRow({ entry, who, campaignId, covers, share, opened = false, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; covers: boolean; share: ((button: HTMLElement) => void) | null; opened?: boolean; busy: boolean }) {
   // A secret, a real name or a value says what it is under its page's title (docs/design/m4-audiences.md, section 5.12).
   const item = itemWords(entry);
   return (
@@ -523,9 +523,9 @@ function EntryRow({ entry, who, campaignId, covers, share, busy }: { entry: Know
         }
       />
       {share !== null && (
-        <Button aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={busy || undefined} onClick={(e) => share(e.currentTarget)} style={{ alignSelf: "flex-start", marginLeft: wordsStart(covers) - EDGE }}>
+        <OpenButton open={opened} sign="eye" aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={busy || undefined} onClick={(e) => share(e.currentTarget)} style={{ alignSelf: "flex-start", marginLeft: wordsStart(covers) - EDGE }}>
           {KNOWS_WORDS.shareAgain}
-        </Button>
+        </OpenButton>
       )}
     </li>
   );

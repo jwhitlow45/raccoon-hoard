@@ -161,7 +161,7 @@ export type PageEditorProps = {
   keep: (entry: Kept | null, signIn: number) => void;
   /** The page screen's calls for links: the match route, a page made from the menu, previews (section 5.7, 5.8). */
   calls: LinkCalls;
-  /** Whether the reader may make a page from the menu, and the audience it gets, for the create row's chip. */
+  /** Whether the reader may make a page from the menu, and the audience it gets, which the create row says. */
   canCreate: boolean;
   audience: Audience;
   /**
@@ -182,7 +182,7 @@ export type PageEditorProps = {
    */
   formerDm?: () => void;
   /** **Reveal…** on a secret, which opens the page screen's picker for it, or null where the reader changes no audience (section 5.12). */
-  revealSecret?: ((id: string) => void) | null;
+  revealSecret?: ((id: string, text: string) => void) | null;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -1180,7 +1180,7 @@ type Deleted = { id: string; secret: RemovedSecret; targets: Map<string, LinkBac
  * section 5.9): their facts, the deletions every save names, and whether
  * the page holds secrets at all, a DM page, one with no owner.
  */
-type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean; reveal: ((id: string) => void) | null };
+type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean; reveal: ((id: string, text: string) => void) | null };
 
 /** The editor itself, made again with a new history whenever the page's body is loaded again. */
 function EditorSurface({

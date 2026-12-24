@@ -20,16 +20,18 @@ import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PageFacts } from "../components/PageFacts.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
-import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
+import { ItemCounts, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
+import { guardPage } from "../components/rowsInPlace.ts";
 import { useTrueValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
-import { AudienceChip } from "../components/AudienceChip.tsx";
+import { AudienceWord } from "../components/Audience.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Words } from "../components/Words.tsx";
 import { useLook } from "../lib/look.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
+import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
@@ -44,8 +46,8 @@ import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { editable, readsAlone, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
-import { everShared } from "../lib/revealWords.ts";
-import { removalHistory } from "../lib/sharing.ts";
+import { everShared, itemCounts } from "../lib/revealWords.ts";
+import { removalHistory, sharesPage } from "../lib/sharing.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { duplicate, useAdded, useCopying } from "../lib/duplicating.ts";
@@ -102,7 +104,7 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
 
 /**
  * A page (sections 5.1, 5.3 and 8, Appendix G): the title, the type's mark
- * and label with the Status, the audience chip, the body, and the
+ * and label with the Status, who sees it, the body, and the
  * properties panel at the right from 1,024 px, else after the body. A
  * writer edits the title and the properties, and **Change type** in the
  * page's menu. `shown` tells the shell the page's type and title, for the
@@ -158,7 +160,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const { values, state: valuesState } = useTrueValues({ campaignId, page, store, session, moved: retry });
   // A widening of the page or of one of its items publishes what the page stores, so it waits for the screen's writes first (B4-FABLE-2).
   const settle = () => (store === null ? Promise.resolve(false) : settleWrites(store, values));
-  // A DM reads the page's history, and one who writes it shares it from the chip (docs/design/m4-audiences.md, sections 5.2 and 5.5).
+  // A DM reads the page's history, and one who writes it shares it from the box under its title (docs/design/m4-audiences.md, sections 5.2 and 5.5).
   const { sharing, state: shared } = useSharing({ campaignId, page, store, session, moved: retry, settle });
   // A DM who writes the page reveals its secrets, its real name and its values and hides them again, each through the
   // page's own picker (docs/design/m4-audiences.md, section 5.12).
@@ -170,8 +172,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // to the page's top. A secret's **Reveal…** went with its menu as the picker opened, so the secret's menu button
   // stands in for it (B4-FABLE-12).
   const pickedFrom = useRef<{ item: RevealItem; from: HTMLElement | null } | null>(null);
-  const openReveal = (item: RevealItem) => {
+  // A secret's text as the editor holds it, whose first words name it in the picker.
+  const [secretText, setSecretText] = useState<string | null>(null);
+  const openReveal = (item: RevealItem, text: string | null = null) => {
     if (revealing === null) return;
+    setSecretText(text);
     pickedFrom.current = { item, from: document.activeElement instanceof HTMLElement ? document.activeElement : null };
     revealing.open(item);
     setPicking(true);
@@ -299,6 +304,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       if (!stands(fence)) return;
       // The page reads again, out of the trash, so it opens for editing, and the index counts it again.
       await store.readNow();
+      guardPage();
       retry();
     } catch (err) {
       if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: page.id }, fence);
@@ -343,6 +349,10 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} below={!wide} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} reveals={revealing} openReveal={openReveal} />;
+  // Whether its DM may change who sees it here, known before the controller that does it is made.
+  const shares = sharesPage(page) && !archived;
+  // While the party reads the real name too, the alias is no one's name, so nothing says that players see it.
+  const alias = page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" ? page.values.alias : null;
   // A DM's menu holds **Preview as** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
   const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
@@ -431,9 +441,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         )}
       </div>
       {page.cover !== null && coverFrame === "whole" && headerCover}
-      {/* Its lines are as tall as a chip, and a target in it reaches 8 px past its line on each side, so lines that hold
-          targets stand far enough apart that no two overlap. What only tells stands as its own group, in closer lines. */}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.between}px ${gap.within}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
+      {/* What the page is and how it stands, in words alone. The box that changes who sees it has the next line, and what
+          it can't say, who sees the name and the parts of the page, stands beside it, or under it where that is too narrow. */}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
         {/* A word, since the path above already goes to the type's list. */}
         <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
@@ -446,24 +456,38 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
           </span>
         )}
-        <AudienceControl page={page} sharing={archived ? null : sharing} state={shared} dmCount={dmCount} wide={wide} />
-        <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within }}>
-          {/* While the party reads the real name too, the alias is no one's name, so the chip goes. */}
-          {page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" && <AudienceChip kind="party">{valueWords.playersSee(page.values.alias)}</AudienceChip>}
-          <ItemChips page={page} />
-          {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
-          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
-            {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
-                move under the row's other words first, so short words keep to one line. */}
-            {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
-            {saveStatus?.detail && <span>{saveStatus.detail}</span>}
-          </span>
-        </div>
+        {!shares && (
+          <AudienceWord kind={audienceLook(page.audience.kind)} quiet>
+            {audienceInWords(page.audience)}
+          </AudienceWord>
+        )}
+        {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
+        <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
+          {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
+              move under the row's other words first, so short words keep to one line. */}
+          {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
+          {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+        </span>
       </div>
+      {(shares || alias !== null || itemCounts(page).length > 0) && (
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.within}px ${gap.between}px`, marginTop: gap.within - gap.between }}>
+          {shares && <AudienceControl page={page} sharing={sharing} state={shared} dmCount={dmCount} wide={wide} />}
+          {(alias !== null || itemCounts(page).length > 0) && (
+            <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
+              {alias !== null && (
+                <AudienceWord kind="party" quiet>
+                  {valueWords.playersSee(alias)}
+                </AudienceWord>
+              )}
+              <ItemCounts page={page} />
+            </div>
+          )}
+        </div>
+      )}
       {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
       <SharingNotice sharing={archived ? null : sharing} state={shared} />
       <ItemNotice reveals={revealing} />
-      {picking && revealing !== null && <RevealPicker reveals={revealing} page={page} dmCount={dmCount} wide={wide} onClose={() => setPicking(false)} />}
+      {picking && revealing !== null && <RevealPicker reveals={revealing} page={page} secret={secretText} dmCount={dmCount} wide={wide} onClose={() => setPicking(false)} />}
       {formerDm && (
         <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
           {SECRET_WORDS.formerDm}
@@ -509,7 +533,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             trashLine={setEditorTrashLine}
             images={uploads}
             formerDm={() => setFormerDm(true)}
-            revealSecret={revealing === null ? null : (id) => openReveal({ kind: "secret", id })}
+            revealSecret={revealing === null ? null : (id, text) => openReveal({ kind: "secret", id }, text)}
             keep={(entry, signIn) => {
               if (preview) return;
               // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.

@@ -11,7 +11,7 @@ import { valueWords } from "./valueWords.ts";
  * sees what from then on, and the value under a field, each through the
  * properties route, which decides again under its lock. Only a DM who writes the page uses it. Each write goes in the page's
  * queue, whose answer the page shows, and the page reads itself again after
- * each change in that queue, so the title, the chip and the panel show what
+ * each change in that queue, so the title, the words under it and the panel show what
  * the server stored, never an older read's value after it.
  */
 

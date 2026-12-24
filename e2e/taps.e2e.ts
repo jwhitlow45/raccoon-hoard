@@ -10,6 +10,7 @@ import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
  * Nothing moves under a finger (docs/design/ux-pass.md, section 5): a
@@ -792,6 +793,78 @@ describe("a page", () => {
   });
 });
 
+describe("a line whose button goes as it is answered", () => {
+  /** The size a small phone's page has with its letters at 130%. */
+  const phone: Size = { width: 320, height: 568, phone: true };
+  type World = { dm: TestAccount; id: string; page: string };
+  const changes = (w: World, body: object) => api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.page}/audience`, body);
+
+  for (const { what, prepare, opens, button, gone } of [
+    {
+      what: "Undo under a page's title",
+      prepare: async () => undefined,
+      opens: async (page: Page) => {
+        await press(phone, page.getByRole("button", { name: /^Who sees this page/ }));
+        const picker = page.getByRole("dialog");
+        await press(phone, picker.getByRole("radio", { name: /^The party/ }));
+        await press(phone, picker.getByRole("button", { name: "Share with the party", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+      },
+      button: (page: Page) => page.getByRole("status").filter({ hasText: "Shared with the party." }).getByRole("button", { name: "Undo", exact: true }),
+      gone: (page: Page) => page.getByText("Mira Vell is back as it was.", { exact: true }),
+    },
+    {
+      what: "Hide from the party under a value",
+      prepare: async (w: World) => {
+        await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.page}/properties`, { trueValues: { status: "dead" } });
+        await changes(w, { audience: "party", item: { kind: "field", key: "status" } });
+      },
+      opens: (page: Page) => press(phone, page.getByRole("button", { name: "Hide again: Status", exact: true })),
+      button: (page: Page) => page.getByRole("button", { name: "Hide from the party", exact: true }),
+      gone: (page: Page) => page.getByText("Hidden from the party.", { exact: true }),
+    },
+    {
+      what: "Reopen in an archived campaign",
+      prepare: (w: World) => api(w.dm, "POST", `/api/campaigns/${w.id}/archive`),
+      opens: async () => undefined,
+      button: (page: Page) => page.getByRole("button", { name: "Reopen", exact: true }),
+      gone: (page: Page) => page.getByText("Campaign reopened.", { exact: true }),
+    },
+    {
+      what: "Restore over a page in the trash",
+      prepare: (w: World) => api(w.dm, "DELETE", `/api/campaigns/${w.id}/pages/${w.page}`),
+      opens: async () => undefined,
+      button: (page: Page) => page.getByRole("button", { name: "Restore", exact: true }),
+      gone: (page: Page) => page.getByRole("button", { name: "Page actions", exact: true }),
+    },
+  ]) {
+    test(`a second tap where ${what} stood reaches nothing that came up there, at 320 px and 130%`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      await prepare({ ...w, page: made.id });
+      const { context, page } = await open(phone, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        await lookFromAnotherTab(page, { scale: 130, easyFont: false });
+        await opens(page);
+        const reached = await countBehind(page);
+        const spot = await spotOf(button(page));
+        await holdClock(page);
+        await pressSpot(page, phone, spot);
+        await gone(page).waitFor();
+        await button(page).waitFor({ state: "detached" });
+        await pressSpot(page, phone, spot);
+        await sleep(200);
+        assert.equal(await reached(), 1, "the first tap alone");
+        await pastDoubleTap(page);
+        await pressSpot(page, phone, spot);
+        await waitFor("a tap that counts", async () => (await reached()) === 2 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
 describe("a button that means the next thing once its press is answered", () => {
   for (const size of [SMALL, PHONE, LAPTOP]) {
     test(`a double tap on Add page, the first step still to do, adds one page and opens nothing, and the button stays under the finger, at ${size.width} px`, async () => {
@@ -1425,9 +1498,8 @@ describe("a sheet", () => {
     };
     try {
       await holdClock(page);
-      const picker = page.getByRole("dialog", { name: "Who sees Ledger" });
-      const chip = page.getByRole("button", { name: "Who sees this page: Only you", exact: true });
-      await chip.click();
+      const picker = page.getByRole("dialog", { name: "Who sees this page" });
+      await page.getByRole("button", { name: "Who sees this page: Only you", exact: true }).click();
       const cancel = picker.getByRole("button", { name: "Cancel", exact: true });
       await page.clock.runFor(300);
       await cancel.waitFor();

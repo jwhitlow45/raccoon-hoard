@@ -1,10 +1,10 @@
-import { narrows, widens, type Audience, type AudienceIds, type HistoryAudience, type HistoryChange, type PageAudience } from "#shared/pages.ts";
+import { narrows, widens, type Audience, type AudienceIds, type HistoryAudience, type HistoryChange, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import type { Audience as Look } from "./theme.ts";
 
 /**
  * The words of sharing a page and hiding it again
  * (docs/design/m4-audiences.md, sections 5.2, 5.3 and 5.5, Appendix C):
- * the chip under the title, **Who sees this**, the audience picker, its
+ * the box under the title, **Who sees this**, the audience picker, its
  * done notices with **Undo**, and a page's history, in one place so each
  * screen says a state the same way. Every audience shows in words, with
  * its color and its icon (ux-pass.md, rule 1).
@@ -21,9 +21,11 @@ export const AUDIENCE_WORDS = {
   nothingChanged: "Nothing changed yet.",
   /** The same under **Chosen players** with no box ticked. */
   pickOne: "Pick at least one player.",
+  /** Opens the history behind the picker's line of who sees it now. */
+  earlier: "Earlier changes",
+  /** The picker's button while nothing is picked that it could do. */
   share: "Share",
-  hideAgain: "Hide again",
-  /** The action of a change that shares with some Players and hides from others: a button that named one half would keep quiet about the other. */
+  /** A change that shares with some Players and hides from others: a button that named one half would keep quiet about the other. */
   shareAndHide: "Share and hide",
   readOnly: "You can read this page but not change it.",
   /** Only the DMs read it now and none of its changes is kept, while the campaign's history never lost one to its trim (B4-FABLE-20). */
@@ -44,12 +46,14 @@ export function audienceLook(kind: Audience): Look {
   return kind === "party" ? "party" : kind === "chosen" ? "chosen" : "only";
 }
 
-/** Players by name: "Bree", "Bree and Corin", then "3 players", so a chip or a line never grows past a phone's width with names. */
+/** Players by name: "Bree", "Bree and Corin", then "3 players", so a box or a line never grows past a phone's width with names. */
 export function playersWords(names: readonly string[]): string {
   if (names.length === 1) return names[0]!;
   if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  return `${names.length.toLocaleString("en-US")} players`;
+  return playersCount(names.length);
 }
+
+const playersCount = (n: number) => `${n.toLocaleString("en-US")} players`;
 
 /** Every name, "Bree", "Bree and Corin", "Bree, Corin and Ash", for a line that names them all. */
 function allNames(names: readonly string[]): string {
@@ -58,13 +62,13 @@ function allNames(names: readonly string[]): string {
 }
 
 /**
- * The chip's words (Appendix C): for a DM **Only you**, **The party sees
+ * The words of the box and of whoever only reads (Appendix C): for a DM **Only you**, **The party sees
  * this page** or **Shared with Bree**, and for a reader **The party sees
  * this page** or **Shared with you**, never the other readers
  * (D-261206-14). An only-me page is **Only me**, a promoted DM's own
  * included.
  */
-export function audienceChipWords(audience: PageAudience): string {
+export function audienceInWords(audience: PageAudience): string {
   switch (audience.kind) {
     case "author":
       return "Only me";
@@ -97,14 +101,36 @@ export function whoSeesWords(audience: PageAudience, dmCount: number): string {
   }
 }
 
-/** The chip as a button's name, which a screen reader reads before the words it shows. */
-export function chipButtonName(audience: PageAudience): string {
-  return `Who sees this page: ${audienceChipWords(audience)}`;
+/** The box as a button's name, which a screen reader reads before the words it shows. */
+export function audienceBoxName(audience: PageAudience): string {
+  return `Who sees this page: ${audienceInWords(audience)}`;
 }
 
-/** The picker's heading: "Who sees Mira Vell". */
-export function pickerHeading(title: string): string {
-  return `Who sees ${title}`;
+/** The picker's heading, the same however it was opened. The line under it names which (`named`). */
+export function pickerHeading(item: RevealItem["kind"]): string {
+  return `Who sees this ${item === "title" ? "name" : item === "field" ? "value" : item}`;
+}
+
+/** The most readers the picker's line of who sees it now names. */
+const NAMED_NOW = 3;
+
+/** Whether a change led to the audience a page or an item has, so that it tells since when. */
+export function ledTo(audience: PageAudience, change: HistoryChange | null): change is HistoryChange {
+  const ids = (readers: ReadonlyArray<{ id: string }>) => readers.map((r) => r.id).sort().join();
+  return change !== null && change.to.kind === audience.kind && ids(change.to.readers) === ids(audience.readers ?? []);
+}
+
+/**
+ * Who sees it as the picker opens, and since when: "Now: Bree and Corin,
+ * since Dec 6, 9:41 pm · Ash", and who may remember it when that change hid
+ * it from somebody. `last` is the newest change the history keeps of it, and
+ * `none` says what a history without one can't.
+ */
+export function nowWords(audience: PageAudience, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
+  const readers = audience.readers ?? [];
+  const who = audience.kind === "party" ? "the party" : audience.kind !== "chosen" ? "only you" : readers.length === 0 ? "chosen players" : readers.length > NAMED_NOW ? playersWords(readers.map((r) => r.displayName)) : allNames(readers.map((r) => r.displayName));
+  if (ledTo(audience, last)) return `Now: ${who}, since ${[historyWhen(last.at, now), ...changedBy(last)].join(" · ")}`;
+  return none === null ? `Now: ${who}` : `Now: ${who}. ${none}`;
 }
 
 /** **Only you**'s line in the picker. */
@@ -142,7 +168,7 @@ export function changesBoth(from: AudienceIds, to: AudienceIds): boolean {
   return widens(from, to) && narrows(from, to);
 }
 
-/** What a change does, for the picker's primary action: **Share** for a widening, a change that also hides from someone included, **Hide again** for a narrowing, or nothing for the audience the page has. */
+/** What a change does, for the picker's button: it shares, a change that also hides from someone included, or it only hides, or nothing for the audience the page has. */
 export function changeKind(from: AudienceIds, to: AudienceIds): "share" | "hide" | null {
   if (widens(from, to)) return "share";
   if (narrows(from, to)) return "hide";
@@ -219,15 +245,25 @@ export function fewChosen(listed: readonly string[]): AudienceIds[] {
   return eachFew(listed).map((readers) => ({ kind: "chosen", readers }));
 }
 
-/** The primary action where the button itself names who gets it (D-261223-41): "Share with the party", "Share with Tamsin". **Share and hide** for a change that does both, **Hide again** for a narrowing, and **Share** while nothing changes. */
-export function shareWithWords(from: AudienceIds, to: AudienceIds, names: Names): string {
+/** The same as `playersWords()`, but for a button, which has no room for two names: "Bree", then "2 players". */
+const onButton = (ids: readonly string[], names: Names) => (ids.length === 1 ? nameOf(names, ids[0]!) : playersCount(ids.length));
+
+/**
+ * What the picker's button does and to whom: "Share with Tamsin", "Share
+ * with 2 players", "Hide from the party", or "Hide from the others" where
+ * some Players of the party keep it. It counts who changes and not who will
+ * have it, since the picker shows that. **Share and hide** for a change that
+ * does both, and **Share** while nothing changes.
+ */
+export function changeLabel(from: AudienceIds, to: AudienceIds, names: Names): string {
   if (changesBoth(from, to)) return AUDIENCE_WORDS.shareAndHide;
-  const gain = gainers(from, to, names);
-  if (gain === null) return changeKind(from, to) === "hide" ? AUDIENCE_WORDS.hideAgain : AUDIENCE_WORDS.share;
-  return `${AUDIENCE_WORDS.share} with ${"party" in gain ? "the party" : playersWords(gain.players)}`;
+  if (widens(from, to)) return `${AUDIENCE_WORDS.share} with ${to.kind === "party" ? "the party" : onButton(to.readers.filter((id) => from.kind !== "chosen" || !from.readers.includes(id)), names)}`;
+  if (!narrows(from, to)) return AUDIENCE_WORDS.share;
+  if (from.kind === "party") return to.kind === "chosen" ? "Hide from the others" : "Hide from the party";
+  return `Hide from ${onButton(from.readers.filter((id) => to.kind !== "chosen" || !to.readers.includes(id)), names)}`;
 }
 
-/** The line a change leaves by the chip, with **Undo**: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.", "Shared with Bree and hidden from Corin.". */
+/** The line a change leaves under the box, with **Undo**: "Shared with the party.", "Shared with Bree.", "Hidden from Corin.", "Shared with Bree and hidden from Corin.". */
 export function doneWords(from: AudienceIds, to: AudienceIds, names: Names): string {
   const gain = gainers(from, to, names);
   const lose = losersWords(from, to, names);
@@ -286,14 +322,21 @@ export function historyWhen(at: string, now: Date = new Date()): string {
  * says both.
  */
 export function historyLine(change: HistoryChange, now: Date = new Date()): string {
+  const { gain, lose } = wentTo(change);
+  const what = [gain === null ? null : "party" in gain ? "Shared with the party" : `Shared with ${playersWords(gain.players)}`, lose === null ? null : gain === null ? `Hidden from ${lose}` : `hidden from ${lose}`].filter((w) => w !== null).join(" and ");
+  return [what, historyWhen(change.at, now), ...changedBy(change)].join(" · ");
+}
+
+/** Who made a change, and who may remember what it hid from them. */
+function changedBy(change: HistoryChange): string[] {
+  const { lose } = wentTo(change);
+  return [change.by ?? `by ${AUDIENCE_WORDS.formerMember}`, ...(lose === null ? [] : [`${lose} may remember`])];
+}
+
+/** Who a change showed it to and who it hid it from. One from some chosen Players to others does both. */
+function wentTo(change: HistoryChange): { gain: ReturnType<typeof gainers>; lose: string | null } {
   const names = new Map<string, string>();
   for (const r of [...change.from.readers, ...change.to.readers]) names.set(r.id, r.displayName ?? AUDIENCE_WORDS.formerMember);
   const [from, to] = [idsOf(change.from), idsOf(change.to)];
-  const gain = gainers(from, to, names);
-  // A change from some chosen Players to others widens, and hides from those it drops too, so the history says who may remember.
-  const lose = losersWords(from, to, names);
-  const what = [gain === null ? null : "party" in gain ? "Shared with the party" : `Shared with ${playersWords(gain.players)}`, lose === null ? null : gain === null ? `Hidden from ${lose}` : `hidden from ${lose}`].filter((w) => w !== null).join(" and ");
-  const parts = [what, historyWhen(change.at, now), change.by ?? `by ${AUDIENCE_WORDS.formerMember}`];
-  if (lose !== null) parts.push(`${lose} may remember`);
-  return parts.join(" · ");
+  return { gain: gainers(from, to, names), lose: losersWords(from, to, names) };
 }

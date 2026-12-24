@@ -244,7 +244,7 @@ function useHeightMoves(open: boolean, content: RefObject<HTMLElement | null> | 
 const WINDOW = "window";
 const behind = new PressGuard();
 
-/** Hears each press at the window, before any guard: judges it for all of them, and refuses it where a sheet has just closed. */
+/** Hears each press at the window, before any guard: judges it for all of them, and refuses it where a sheet or a button has just gone. */
 function hearPress(e: globalThis.MouseEvent): void {
   if (!e.isTrusted) return;
   steered = e.type === "click" && presses.press(e.detail);
@@ -272,8 +272,17 @@ export function useGuardBehind(open: boolean): void {
   // As the sheet leaves the page and not once the page is drawn, so no press comes between.
   useLayoutEffect(() => {
     if (!open) return;
-    return () => behind.moved(WINDOW, performance.now());
+    return guardPage;
   }, [open]);
+}
+
+/**
+ * The same for a line on the page whose button goes once its press is
+ * answered, such as **Undo**: what stood under it comes up to where the
+ * second tap lands. Called as the answer comes, before the page is drawn.
+ */
+export function guardPage(): void {
+  behind.moved(WINDOW, performance.now());
 }
 
 /** A row pressed here: what draws it once the room no longer lists it, and the height it had. */

@@ -7,7 +7,7 @@ import { pageReadWords, pageRefusal } from "./pageWords.ts";
 /*
  * Sharing a page and hiding it again, as one page screen does it
  * (docs/design/m4-audiences.md, sections 5.2 and 5.5): the DM's change of
- * audience through the audience route, the line it leaves by the chip with
+ * audience through the audience route, the line it leaves under the box with
  * **Undo**, which sends the audience before as a change of its own, the
  * page's history, read again after each change, and the campaign's
  * Players for the picker. Only a DM uses it: one who writes the page to
@@ -253,7 +253,7 @@ export class Sharing {
     }
   }
 
-  /** Clears the line by the chip, as when the picker opens again. */
+  /** Clears the line under the box, as when the picker opens again. */
   dismiss(): void {
     this.#set({ notice: null, error: null });
   }
@@ -346,14 +346,14 @@ export type PickerPlace = { top: number; left: number; maxHeight: number };
 
 /**
  * The picker as a popover (docs/design/m4-audiences.md, section 8): under
- * the chip, its left edge at the chip's, and kept `margin` inside the
- * window. Content taller than the room under the chip moves it up, over
- * the chip if it must, so the whole picker shows without scrolling when
+ * the box, its left edge at the box's, and kept `margin` inside the
+ * window. Content taller than the room under the box moves it up, over
+ * the box if it must, so the whole picker shows without scrolling when
  * the window holds it, and scrolls inside the window when it does not.
  */
-export function pickerPlace(chip: { bottom: number; left: number }, contentHeight: number, view: { width: number; height: number }, width: number, margin: number): PickerPlace {
+export function pickerPlace(opener: { bottom: number; left: number }, contentHeight: number, view: { width: number; height: number }, width: number, margin: number): PickerPlace {
   const shown = Math.min(width, view.width - 2 * margin);
-  const left = Math.max(margin, Math.min(chip.left, view.width - shown - margin));
-  const top = Math.max(margin, Math.min(chip.bottom + margin / 2, view.height - margin - contentHeight));
+  const left = Math.max(margin, Math.min(opener.left, view.width - shown - margin));
+  const top = Math.max(margin, Math.min(opener.bottom + margin / 2, view.height - margin - contentHeight));
   return { top, left, maxHeight: view.height - margin - top };
 }

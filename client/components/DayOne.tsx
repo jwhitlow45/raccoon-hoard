@@ -17,7 +17,7 @@ import { sessionGeneration } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, weight } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 import { ARCHIVED_ID } from "./ArchivedBanner.tsx";
-import { AudienceChip } from "./AudienceChip.tsx";
+import { AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
 import { Field, selectStyle } from "./Field.tsx";
 import { Foot } from "./Foot.tsx";
@@ -80,11 +80,11 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
             <h2 id="who-sees-what" style={{ margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.input, fontWeight: weight.bold }}>
               Who sees what
             </h2>
-            {/* One grid for the three, so their words start in one column whatever each chip's width. Under each chip where a larger interface size leaves too little beside them. */}
+            {/* One grid for the three, so their words start in one column however long each audience's name is. Under each where a larger interface size leaves too little beside them. */}
             <div style={{ display: "grid", gridTemplateColumns: roomy ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)", justifyItems: "start", gap: `${roomy ? gap.between : gap.line}px ${gap.within}px`, alignItems: "start" }}>
-              <Audience beside={roomy} chip={<AudienceChip kind="only">Only you</AudienceChip>}>New pages, and secrets inside shared pages.</Audience>
-              <Audience beside={roomy} chip={<AudienceChip kind="party">The party</AudienceChip>}>What you share with everyone.</Audience>
-              <Audience beside={roomy} chip={<AudienceChip kind="chosen">One player</AudienceChip>}>What you reveal to someone alone.</Audience>
+              <Audience beside={roomy} who={<AudienceWord kind="only">Only you</AudienceWord>}>New pages, and secrets inside shared pages.</Audience>
+              <Audience beside={roomy} who={<AudienceWord kind="party">The party</AudienceWord>}>What you share with everyone.</Audience>
+              <Audience beside={roomy} who={<AudienceWord kind="chosen">One player</AudienceWord>}>What you reveal to someone alone.</Audience>
             </div>
             <p style={{ margin: 0, lineHeight: leading.body }}>{inlineMarkdown("Before you share, use **Preview as** on any page to see exactly what a player sees.")}</p>
           </section>
@@ -330,12 +330,12 @@ function Hint({ children }: { children: ReactNode }) {
   return <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{children}</p>;
 }
 
-/** One row of the audience grid: the chip, then what it covers. */
-function Audience({ chip, beside, children }: { chip: ReactNode; beside: boolean; children: ReactNode }) {
+/** One row of the audience grid: who it is, then what it covers. */
+function Audience({ who, beside, children }: { who: ReactNode; beside: boolean; children: ReactNode }) {
   return (
     <>
-      {chip}
-      <p style={{ margin: 0, lineHeight: leading.body, color: color.textMuted, minWidth: 0, ...(beside ? { paddingTop: 2 } : { paddingBottom: gap.within }) }}>{children}</p>
+      {who}
+      <p style={{ margin: 0, lineHeight: leading.body, color: color.textMuted, minWidth: 0, ...(beside ? {} : { paddingBottom: gap.within }) }}>{children}</p>
     </>
   );
 }

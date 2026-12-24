@@ -49,7 +49,7 @@ export const valueWords = {
   linksStep: (title: string, alias: string, pages: number) => `Links to ${title} on ${pages.toLocaleString("en-US")} ${pages === 1 ? "page" : "pages"} will show ${alias} too.`,
   /** The step before an alias is removed. */
   removeStep: (title: string) => `Remove this alias? Players who read this page see ${title} from now on.`,
-  /** The chip under a DM's title while an alias stands. */
+  /** The words under a DM's title while an alias stands. */
   playersSee: (alias: string) => `Players see ${alias}`,
   /** A field's two values for a DM: "Status: Alive · Only you: Dead". */
   bothValues: (label: string, pageWide: string | null, only: string) => (pageWide === null ? `${label}: Only you: ${only}` : `${label}: ${pageWide} · Only you: ${only}`),

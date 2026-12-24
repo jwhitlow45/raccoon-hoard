@@ -100,7 +100,7 @@ export function shareAgainName(title: string, item: string | null = null): strin
   return `${KNOWS_WORDS.shareAgain}: ${withItem(title, item)}`;
 }
 
-/** An entry named with its page, for the heading of its picker: "Ledger", or "Ledger, secret: The ledger is forged". */
+/** An entry named with its page, for the line under its picker's heading: "Ledger", or "Ledger, secret: The ledger is forged". */
 export function entryName(entry: Pick<KnowsEntry, "title" | "item" | "excerpt" | "key" | "type">): string {
   return withItem(entry.title, itemWords(entry));
 }

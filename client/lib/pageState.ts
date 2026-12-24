@@ -1354,7 +1354,7 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
 /**
  * The page's secrets once a body save of `req` is stored
  * (docs/design/m4-audiences.md, section 5.9), as the next read would give
- * them, so **Reveal…** and the chips under the title count a secret the DM
+ * them, so **Reveal…** and the words under the title count a secret the DM
  * just made or deleted without waiting for a read (B4-FABLE-1). A secret
  * the document holds that the page did not is new, which only the DMs read
  * until it is revealed, and one the save deleted goes. Every other keeps

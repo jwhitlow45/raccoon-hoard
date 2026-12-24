@@ -222,8 +222,9 @@ async function fromIndex(page: Page, size: Size): Promise<void> {
 /** **Share again** opens the audience picker for the entry, which this answers. */
 async function openAgain(page: Page, size: Size, entry: string): Promise<Locator> {
   await press(size, page.getByRole("button", { name: `Share again: ${entry}`, exact: true }));
-  const picker = page.getByRole("dialog", { name: `Who sees ${entry}`, exact: true });
-  await picker.waitFor();
+  // The heading says what kind of thing it is, and the line under it which one, with its page.
+  const picker = page.getByRole("dialog", { name: `Who sees this ${!entry.includes(", ") ? "page" : entry.includes(", secret: ") ? "secret" : "value"}`, exact: true });
+  await picker.getByText(entry, { exact: true }).waitFor();
   return picker;
 }
 
@@ -419,7 +420,7 @@ describe("Share again asks first (D-261223-41)", () => {
         await press(LAPTOP, picker.getByRole("checkbox", { name, exact: true }));
         assert.deepEqual(await boxes(), before, `after ${name}`);
       }
-      await picker.getByRole("button", { name: /^Share with (MWMW and WMWM|WMWM and MWMW)$/ }).waitFor();
+      await picker.getByRole("button", { name: "Share with 2 players", exact: true }).waitFor();
     } finally {
       await done(context);
     }
@@ -704,11 +705,10 @@ describe("Who knows what, refused and gated", () => {
     const made = await newPage(w.dm, w.id, "lore", "Ledger");
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${made.id}`, w.dm);
     try {
-      const chip = page.getByRole("button", { name: "Who sees this page: Only you", exact: true });
-      await chip.click();
-      const picker = page.getByRole("dialog", { name: "Who sees Ledger" });
+      await page.getByRole("button", { name: "Who sees this page: Only you", exact: true }).click();
+      const picker = page.getByRole("dialog", { name: "Who sees this page" });
       await picker.getByRole("radio", { name: /^The party/ }).click();
-      await picker.getByRole("button", { name: "Share", exact: true }).click();
+      await picker.getByRole("button", { name: "Share with the party", exact: true }).click();
       await picker.waitFor({ state: "hidden" });
       const line = page.getByRole("status").filter({ hasText: "Shared with the party." });
       await line.getByRole("button", { name: "Undo" }).waitFor();

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Add } from "./Add.tsx";
-import { AudienceChip, AudienceWord } from "./AudienceChip.tsx";
+import { AudienceBox, AudienceWord } from "./Audience.tsx";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Choose } from "./Choose.tsx";
 import { Checkbox, TextField } from "./Form.tsx";
@@ -59,9 +59,12 @@ const SAMPLES: ReactNode[] = [
   <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} title="Marrow, who keeps the ferry" lines={null} covers={false} />,
   <MarkedName title="Old Marrow" mark="missing" />,
   <Choose label="Choose" value="one" choices={[{ value: "one", label: "Picked" }, { value: "two", label: "Not picked" }]} onPick={nothing} />,
-  <AudienceChip kind="only">Only you</AudienceChip>,
-  <AudienceChip kind="chosen">Bree</AudienceChip>,
-  <AudienceWord kind="party">The party</AudienceWord>,
+  ...(["only", "party", "chosen"] as const).flatMap((kind) => [
+    <AudienceWord kind={kind}>{`${kind}, told`}</AudienceWord>,
+    <AudienceWord kind={kind} body>{`${kind}, told by itself`}</AudienceWord>,
+    <AudienceBox kind={kind} open={false}>{`${kind}, changed here`}</AudienceBox>,
+    <AudienceBox kind={kind} open>{`${kind}, open`}</AudienceBox>,
+  ]),
   <TextField id="typed" label="Type" error={null} defaultValue="Typed" />,
   <Checkbox id="ticked" checked onChange={nothing}>
     Ticked

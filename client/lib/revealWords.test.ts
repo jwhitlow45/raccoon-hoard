@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryChange, Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
-import { everShared, itemAudience, itemChips, itemName, notYetRoom, notYetWords, partLead, partWords, revealHeading } from "./revealWords.ts";
+import { everShared, itemAudience, itemCounts, itemName, notYetRoom, notYetWords, partLead, partWords } from "./revealWords.ts";
 
 /**
  * The words of revealing a page's items (docs/design/m4-audiences.md,
- * section 5.12, Appendix C): the chips that count them by audience, the
+ * section 5.12, Appendix C): the words that count them by audience, the
  * picker's heading, the line for a Player who cannot read the page yet,
  * and a value's row.
  */
@@ -19,9 +19,9 @@ function page(secrets: PageSecret[], parts: TrueValuePart[] | null): Pick<Page, 
   return { type: "person", secrets, ...(parts === null ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) };
 }
 
-test("the chips count each kind by audience, only you first, as Appendix C writes them", () => {
+test("the counts name each kind by audience, only you first, as Appendix C writes them", () => {
   assert.deepEqual(
-    itemChips(page([secret("a", "dms"), secret("b", "dms"), secret("c", "chosen", [bree]), secret("d", "party")], [part("title", "dms"), part("status", "dms")])).map((c) => [c.look, c.words]),
+    itemCounts(page([secret("a", "dms"), secret("b", "dms"), secret("c", "chosen", [bree]), secret("d", "party")], [part("title", "dms"), part("status", "dms")])).map((c) => [c.look, c.words]),
     [
       ["only", "2 secrets only you see"],
       ["only", "Real name only you see"],
@@ -31,17 +31,16 @@ test("the chips count each kind by audience, only you first, as Appendix C write
     ],
   );
   assert.deepEqual(
-    itemChips(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])).map((c) => c.words),
+    itemCounts(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])).map((c) => c.words),
     ["Real name shared with Bree", "2 shared with Bree and Corin", "2 values the party sees"],
   );
-  // A reader's answer names no item's audience, so a reader's page shows no chip.
-  assert.deepEqual(itemChips(page([secret("a", undefined)], null)), []);
+  // A reader's answer names no item's audience, so a reader's page counts none.
+  assert.deepEqual(itemCounts(page([secret("a", undefined)], null)), []);
 });
 
-test("the picker names each item, and says who cannot read the page yet", () => {
-  assert.equal(revealHeading({ kind: "secret", id: "a" }, { type: "person" }), "Reveal this secret");
-  assert.equal(revealHeading({ kind: "title" }, { type: "person" }), "Reveal the real name");
-  assert.equal(revealHeading({ kind: "field", key: "status" }, { type: "person" }), "Reveal Status");
+test("the picker's lines name each item, and say who cannot read the page yet", () => {
+  assert.equal(itemName({ kind: "secret", id: "a" }, { type: "person" }), "this secret");
+  assert.equal(itemName({ kind: "title" }, { type: "person" }), "the real name");
   assert.equal(itemName({ kind: "field", key: "location" }, { type: "person" }), "Location");
   const names = new Map([
     ["b", "Bree"],
@@ -101,16 +100,16 @@ test("a value's reveal history goes with it when it was ever shared: shared now,
   assert.equal(everShared(part("status", "dms"), [change({ key: "location" }), change({ item: "title", key: undefined }), change({ item: "secret", key: undefined, secretId: "status" })]), false, "another item's changes");
 });
 
-test("chips that read alike, two lists of three players or two Players of one name, keep keys of their own (B4-FABLE-9)", () => {
+test("counts that read alike, two lists of three players or two Players of one name, keep keys of their own (B4-FABLE-9)", () => {
   const other = { id: "b2", displayName: "Bree" };
   const [dana, eve] = [{ id: "d", displayName: "Dana" }, { id: "e", displayName: "Eve" }];
-  const chips = itemChips(page([secret("a", "chosen", [bree]), secret("b", "chosen", [other]), secret("c", "chosen", [bree, corin, dana]), secret("d", "chosen", [corin, dana, eve])], [part("status", "chosen", [bree]), part("location", "chosen", [other])]));
+  const counts = itemCounts(page([secret("a", "chosen", [bree]), secret("b", "chosen", [other]), secret("c", "chosen", [bree, corin, dana]), secret("d", "chosen", [corin, dana, eve])], [part("status", "chosen", [bree]), part("location", "chosen", [other])]));
   assert.deepEqual(
-    chips.map((c) => c.words),
+    counts.map((c) => c.words),
     ["1 shared with Bree", "1 value shared with Bree", "1 shared with Bree", "1 value shared with Bree", "1 shared with 3 players", "1 shared with 3 players"],
   );
-  assert.equal(new Set(chips.map((c) => c.key)).size, chips.length, "each chip's key is its own");
-  // A group's key is its audience and Players' IDs, whatever order the answer lists them in, so a chip keeps its key.
-  const again = itemChips(page([secret("x", "chosen", [dana, corin, bree])], null));
-  assert.equal(again[0]?.key, chips[4]?.key);
+  assert.equal(new Set(counts.map((c) => c.key)).size, counts.length, "each has a key of its own");
+  // A group's key is its audience and Players' IDs, whatever order the answer lists them in, so a count keeps its key.
+  const again = itemCounts(page([secret("x", "chosen", [dana, corin, bree])], null));
+  assert.equal(again[0]?.key, counts[4]?.key);
 });

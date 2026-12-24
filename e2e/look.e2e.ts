@@ -592,7 +592,7 @@ function selected(page: Page): Promise<{ text: string; at: number }> {
 describe("the caret, a selection and the menus at the cursor", () => {
   for (const scale of [85, 130] as const) {
     test(`a link's preview and the picker of who sees the page stand by what opened them, at ${scale}%`, async () => {
-      // At 130% wide enough for the picker to hang from its chip, which takes a layout of 1,024 px, and tall enough to leave it there.
+      // At 130% wide enough for the picker to hang from its box, which takes a layout of 1,024 px, and tall enough to leave it there.
       const window = { width: 1440, height: 1300, phone: false };
       const { context, page } = await openContext(window);
       const by = async (what: string, opener: Locator, opened: Locator, gap: number) => {
@@ -617,9 +617,9 @@ describe("the caret, a selection and the menus at the cursor", () => {
         await by("the preview", link, page.getByRole("tooltip").filter({ hasText: "The Docks of Saltmere" }), 8);
         await page.mouse.move(0, 0);
         await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 0));
-        const chip = page.getByRole("button", { name: /^Who sees this page: / }).first();
-        await chip.click();
-        await by("the picker", chip, page.getByRole("dialog", { name: /^Who sees / }), 8);
+        const box = page.getByRole("button", { name: /^Who sees this page: / }).first();
+        await box.click();
+        await by("the picker", box, page.getByRole("dialog", { name: /^Who sees / }), 8);
       } finally {
         await context.close();
       }

@@ -52,15 +52,18 @@ export const color = {
 
 /**
  * The three audiences (docs/design/ux-pass.md, rule 1). Each is shown in
- * words, with its color and its icon, and never by color alone.
+ * words, with its color and its icon, and never by color alone. `frame` is
+ * the line around what an audience reads, a secret's, and `edge` the
+ * stronger one of the box that changes the audience, at least 3:1 on every
+ * ground, since it shows where a control is.
  */
 export const audience = {
   /** Only you (the DM), or only me (a player): amber, dashed, with a lock. */
-  only: { text: dark.warning, fill: "#24211a", border: "#6b5a2e", line: "dashed", icon: "lock" },
-  /** The party: no tint, with an eye. */
-  party: { text: color.text, fill: color.bg, border: color.border, line: "solid", icon: "eye" },
+  only: { text: dark.warning, frame: "#6b5a2e", edge: "#96782f", line: "dashed", icon: "lock" },
+  /** The party: no color of its own, with an eye. */
+  party: { text: color.text, frame: color.controlBorder, edge: color.controlBorder, line: "solid", icon: "eye" },
   /** Shared with chosen players, named: blue, dashed, with an eye. */
-  chosen: { text: "#6fabff", fill: "#1a2230", border: "#2f5f9e", line: "dashed", icon: "eye" },
+  chosen: { text: "#6fabff", frame: "#2f5f9e", edge: "#4a7fc4", line: "dashed", icon: "eye" },
 } as const;
 
 export type Audience = keyof typeof audience;

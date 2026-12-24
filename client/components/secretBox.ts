@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import type { SecretLabel } from "../lib/secretWords.ts";
-import { audience, color, radius, space } from "../lib/theme.ts";
+import { audience, radius, space } from "../lib/theme.ts";
 
 /*
  * A secret's frame's box (docs/design/m4-audiences.md, section 8): apart
@@ -21,7 +21,7 @@ export function secretBox(label: SecretLabel): CSSProperties {
   return {
     boxSizing: "border-box",
     padding: `${space(1)}px ${space(3)}px ${space(3)}px`,
-    border: `2px ${look.line} ${label.look === "party" ? color.controlBorder : look.border}`,
+    border: `2px ${look.line} ${look.frame}`,
     borderRadius: radius.md,
     minWidth: 0,
     // TipTap's wrapper of the editor's frame sets this, and the read-only body's frame matches it (client/body.css).

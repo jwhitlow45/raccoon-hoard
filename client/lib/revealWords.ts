@@ -6,15 +6,14 @@ import type { Audience as Look } from "./theme.ts";
 /*
  * The words of revealing a secret, a real name or a field's value and
  * hiding it again (docs/design/m4-audiences.md, sections 5.12 and 8,
- * Appendix C): the picker's heading and primary action, the line for a
- * Player who cannot read the page yet, a true value's row, and the chips
- * under a DM's title that count each kind by audience. Every audience
- * shows in words, with its color and its icon (ux-pass.md, rule 1).
+ * Appendix C): the line for a Player who cannot read the page yet, a true
+ * value's row, and the words under a DM's title that count each kind by
+ * audience. Every audience shows in words, with its color and its icon
+ * (ux-pass.md, rule 1).
  */
 
 export const REVEAL_WORDS = {
   reveal: "Reveal…",
-  revealNow: "Reveal now",
   hideAgain: "Hide again",
   cancel: "Cancel",
   /** A change refused because the item changed since the screen read it (`409 audience_changed`). */
@@ -22,11 +21,6 @@ export const REVEAL_WORDS = {
   /** A reveal while the page's last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
   unsaved: "Your last changes to this page aren't saved, so it isn't revealed yet.",
 } as const;
-
-/** The picker's heading for an item (Appendix C): "Reveal this secret", "Reveal the real name", "Reveal Status". */
-export function revealHeading(item: RevealItem, page: Pick<Page, "type">): string {
-  return `Reveal ${itemName(item, page)}`;
-}
 
 /** An item as the picker's and the row's lines name it: "this secret", "the real name", or the field's label. */
 export function itemName(item: RevealItem, page: Pick<Page, "type">): string {
@@ -124,25 +118,25 @@ export function everShared(part: Pick<TrueValuePart, "part" | "audience">, histo
 }
 
 /**
- * A chip under a DM's title: its look, its words, and its key, by its
- * audience, its Players' IDs and the kind it counts, since two chips can
+ * A count under a DM's title: its look, its words, and its key, by its
+ * audience, its Players' IDs and the kind it counts, since two of them can
  * read alike, as two lists of three players or two Players of one name
  * (B4-FABLE-9).
  */
-export type ItemChip = { look: Look; words: string; key: string };
+export type ItemCount = { look: Look; words: string; key: string };
 
 const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" : audience === "party" ? "party" : "chosen");
 
 /**
- * The chips under a DM's title that count a page's items by audience
+ * The words under a DM's title that count a page's items by audience
  * (section 5.12, Appendix C): "1 secret only you see", "2 secrets only you
  * see", "1 shared with Bree", "Real name only you see", "1 value only you
  * see", and their party's and chosen Players' forms, each audience its
- * own chip, in the order only you, chosen Players, the party. Empty for a
+ * own words, in the order only you, chosen Players, the party. Empty for a
  * reader, whose answer names no audience of an item, and for a page with
  * none.
  */
-export function itemChips(page: Pick<Page, "secrets" | "values">): ItemChip[] {
+export function itemCounts(page: Pick<Page, "secrets" | "values">): ItemCount[] {
   const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; secrets: number; title: boolean; values: number }>();
   const group = (audience: SharedAudience, readers: ReadonlyArray<{ id: string; displayName: string }>) => {
     const key = `${audience} ${readers.map((r) => r.id).sort().join()}`;
@@ -160,15 +154,15 @@ export function itemChips(page: Pick<Page, "secrets" | "values">): ItemChip[] {
     else g.values++;
   }
   const order = (a: SharedAudience) => (a === "dms" ? 0 : a === "chosen" ? 1 : 2);
-  const chips: ItemChip[] = [];
+  const counts: ItemCount[] = [];
   for (const g of [...groups.values()].sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))) {
     const look = lookOf(g.audience);
     const whom = g.audience === "dms" ? "only you see" : g.audience === "party" ? "the party sees" : `shared with ${playersWords(g.names)}`;
-    if (g.secrets > 0) chips.push({ look, key: `${g.key} secrets`, words: g.audience === "chosen" ? `${count(g.secrets)} ${whom}` : `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
-    if (g.title) chips.push({ look, key: `${g.key} title`, words: `Real name ${whom}` });
-    if (g.values > 0) chips.push({ look, key: `${g.key} values`, words: `${count(g.values)} ${g.values === 1 ? "value" : "values"} ${whom}` });
+    if (g.secrets > 0) counts.push({ look, key: `${g.key} secrets`, words: g.audience === "chosen" ? `${count(g.secrets)} ${whom}` : `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
+    if (g.title) counts.push({ look, key: `${g.key} title`, words: `Real name ${whom}` });
+    if (g.values > 0) counts.push({ look, key: `${g.key} values`, words: `${count(g.values)} ${g.values === 1 ? "value" : "values"} ${whom}` });
   }
-  return chips;
+  return counts;
 }
 
 const count = (n: number) => n.toLocaleString("en-US");

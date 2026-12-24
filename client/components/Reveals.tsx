@@ -1,26 +1,28 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Page, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { changeLine } from "../lib/audienceWords.ts";
+import { changeLabel, changeLine } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
+import { itemNamed } from "../lib/itemNamed.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { ItemReveals, itemKey, storeReveals } from "../lib/reveals.ts";
-import { itemAudience, itemChips, itemName, itemSubject, REVEAL_WORDS, revealHeading } from "../lib/revealWords.ts";
+import { itemAudience, itemCounts, itemName, itemSubject, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { idsOf, namesFrom, sharesPage, type Sharing, type SharingState } from "../lib/sharing.ts";
 import { color, gap, leading } from "../lib/theme.ts";
 import { AskStep } from "./AskStep.tsx";
-import { AudienceChip } from "./AudienceChip.tsx";
+import { AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
+import { guardPage } from "./rowsInPlace.ts";
 import { AudiencePicker, SharingNotice } from "./Sharing.tsx";
 
 /*
  * Revealing a secret, a real name or a field's value and hiding it again
  * (docs/design/m4-audiences.md, sections 5.12 and 8, Appendix C): the
- * chips under a DM's title that count the page's items by audience, the
+ * words under a DM's title that count the page's items by audience, the
  * **Reveal…** panel, which is the page's audience picker for the item, the
  * line a change leaves with **Undo**, and **Hide again** on a real name's
  * or a value's row with its own words. client/lib/reveals.ts holds what
@@ -104,17 +106,17 @@ const noCurrent = () => null;
 const noState = (): SharingState | null => null;
 
 /**
- * The chips under a DM's title that count the page's items by audience
- * (section 8, Appendix C), each in words with its color and its icon. A
- * reader's answer names no item's audience, so they show nothing.
+ * The words under a DM's title that count the page's items by audience
+ * (section 8, Appendix C), each with its color and its icon. A reader's
+ * answer names no item's audience, so they show nothing.
  */
-export function ItemChips({ page }: { page: Page }) {
+export function ItemCounts({ page }: { page: Page }) {
   return (
     <>
-      {itemChips(page).map((chip) => (
-        <AudienceChip key={chip.key} kind={chip.look}>
-          {chip.words}
-        </AudienceChip>
+      {itemCounts(page).map((count) => (
+        <AudienceWord key={count.key} kind={count.look} quiet>
+          {count.words}
+        </AudienceWord>
       ))}
     </>
   );
@@ -127,12 +129,12 @@ export function ItemNotice({ reveals }: { reveals: ItemReveals | null }) {
 }
 
 /**
- * The **Reveal…** panel of the item last opened (section 5.12, D-261206-33),
- * the page's audience picker with the item's audience, heading and words,
- * the line for a reader who cannot read the page yet, **Reveal now** for a
- * widening and **Hide again** for a narrowing, and the item's history.
+ * The picker of the item last opened (section 5.12, D-261206-33): the
+ * page's own with the item's audience, words and history, and the line for a
+ * reader who cannot read the page yet. `secret` is the text of a secret as
+ * the editor holds it, whose first words name it.
  */
-export function RevealPicker({ reveals, page, dmCount, wide, onClose }: { reveals: ItemReveals; page: Page; dmCount: number; wide: boolean; onClose: () => void }) {
+export function RevealPicker({ reveals, page, secret, dmCount, wide, onClose }: { reveals: ItemReveals; page: Page; secret: string | null; dmCount: number; wide: boolean; onClose: () => void }) {
   const current = useCurrent(reveals);
   if (current === null) return null;
   const shown = itemAudience(page, current.item);
@@ -142,11 +144,10 @@ export function RevealPicker({ reveals, page, dmCount, wide, onClose }: { reveal
     <AudiencePicker
       key={itemKey(current.item)}
       shown={shown}
-      heading={revealHeading(current.item, page)}
+      named={current.item.kind === "page" ? page.title : itemNamed(current.item, page, secret)}
       subject={itemName(current.item, page)}
       page={page.audience}
       item={current.item}
-      primary={REVEAL_WORDS.revealNow}
       sharing={current.sharing}
       state={current.state}
       dmCount={dmCount}
@@ -177,15 +178,16 @@ export function ValueReveal({ item, page, reveals, open, far }: { item: Exclude<
   const busy = current !== null && itemKey(current.item) === itemKey(item) && current.state.busy;
   const name = itemName(item, page);
   const only = { kind: "dms" as const, readers: [] };
-  const step = changeLine(idsOf(shown), only, namesFrom(shown, null), name);
+  const [from, names] = [idsOf(shown), namesFrom(shown, null)];
+  const step = changeLine(from, only, names, name);
   return (
     <div style={{ ...column, alignSelf: "stretch" }}>
       <Foot far={far}>
-        <Button ref={revealer} aria-label={`${REVEAL_WORDS.reveal} ${name}`} onClick={() => open(item)}>
+        <Button ref={revealer} sign="eye" aria-label={`${REVEAL_WORDS.reveal} ${name}`} onClick={() => open(item)}>
           {REVEAL_WORDS.reveal}
         </Button>
         {shown.kind !== "dms" && (
-          <Button ref={opener} aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} aria-expanded={asking} onClick={() => setAsking(!asking)}>
+          <Button ref={opener} sign="lock" aria-label={`${REVEAL_WORDS.hideAgain}: ${name}`} aria-expanded={asking} onClick={() => setAsking(!asking)}>
             {REVEAL_WORDS.hideAgain}
           </Button>
         )}
@@ -199,16 +201,18 @@ export function ValueReveal({ item, page, reveals, open, far }: { item: Exclude<
           act={
             <Button
               kind="main"
+              sign="lock"
               aria-busy={busy || undefined}
               onClick={() => {
                 const sharing = reveals.open(item);
                 void sharing.share(only, shown).then(() => {
                   outcomeReplacesControl();
+                  guardPage();
                   setAsking(false);
                 });
               }}
             >
-              {REVEAL_WORDS.hideAgain}
+              {changeLabel(from, only, names)}
             </Button>
           }
         />

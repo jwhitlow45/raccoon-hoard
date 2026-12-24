@@ -3,21 +3,22 @@ import { test } from "node:test";
 import type { AudienceIds, HistoryChange, PageAudience } from "#shared/pages.ts";
 import {
   AUDIENCE_WORDS,
-  audienceChipWords,
+  audienceInWords,
   audienceLook,
+  audienceBoxName,
   changeKind,
+  changeLabel,
   changeLine,
   changesBoth,
-  chipButtonName,
   choiceRoom,
   doneWords,
   historyLine,
   historyWhen,
+  nowWords,
   onlyYouLine,
   pickedGoneWords,
   pickerHeading,
   playersWords,
-  shareWithWords,
   undoneWords,
   whoSeesWords,
 } from "./audienceWords.ts";
@@ -36,18 +37,18 @@ const dms: AudienceIds = { kind: "dms", readers: [] };
 const party: AudienceIds = { kind: "party", readers: [] };
 const chosen = (...readers: string[]): AudienceIds => ({ kind: "chosen", readers });
 
-test("the chip: a DM reads who it is shared with, a chosen Player only that it is shared with them, and anyone else the kind", () => {
+test("the box: a DM reads who it is shared with, a chosen Player only that it is shared with them, and anyone else the kind", () => {
   const forDm = (readers: Array<{ id: string; displayName: string }>): PageAudience => ({ kind: "chosen", readers });
-  assert.equal(audienceChipWords({ kind: "dms", readers: [] }), "Only you");
-  assert.equal(audienceChipWords({ kind: "author" }), "Only me");
-  assert.equal(audienceChipWords({ kind: "author", readers: [] }), "Only me", "a promoted DM's own only-me page");
-  assert.equal(audienceChipWords({ kind: "party", readers: [] }), "The party sees this page");
-  assert.equal(audienceChipWords({ kind: "party" }), "The party sees this page");
-  assert.equal(audienceChipWords(forDm([bree])), "Shared with Bree");
-  assert.equal(audienceChipWords(forDm([bree, corin])), "Shared with Bree and Corin");
-  assert.equal(audienceChipWords(forDm([ash, bree, corin])), "Shared with 3 players");
-  assert.equal(audienceChipWords({ kind: "chosen", you: true }), "Shared with you");
-  assert.equal(chipButtonName(forDm([bree])), "Who sees this page: Shared with Bree");
+  assert.equal(audienceInWords({ kind: "dms", readers: [] }), "Only you");
+  assert.equal(audienceInWords({ kind: "author" }), "Only me");
+  assert.equal(audienceInWords({ kind: "author", readers: [] }), "Only me", "a promoted DM's own only-me page");
+  assert.equal(audienceInWords({ kind: "party", readers: [] }), "The party sees this page");
+  assert.equal(audienceInWords({ kind: "party" }), "The party sees this page");
+  assert.equal(audienceInWords(forDm([bree])), "Shared with Bree");
+  assert.equal(audienceInWords(forDm([bree, corin])), "Shared with Bree and Corin");
+  assert.equal(audienceInWords(forDm([ash, bree, corin])), "Shared with 3 players");
+  assert.equal(audienceInWords({ kind: "chosen", you: true }), "Shared with you");
+  assert.equal(audienceBoxName(forDm([bree])), "Who sees this page: Shared with Bree");
 });
 
 test("each audience's look: amber with a lock for only you and only me, plain for the party, blue for chosen Players", () => {
@@ -69,7 +70,7 @@ test("Players by name: one, two, then a count", () => {
 });
 
 test("the picker's heading and lines", () => {
-  assert.equal(pickerHeading("Mira Vell"), "Who sees Mira Vell");
+  assert.deepEqual((["page", "secret", "title", "field"] as const).map(pickerHeading), ["Who sees this page", "Who sees this secret", "Who sees this name", "Who sees this value"]);
   assert.equal(onlyYouLine(1), "Only you see it.");
   assert.equal(onlyYouLine(2), "Only you and the other DMs see it.");
   assert.equal(AUDIENCE_WORDS.partySees, "Every player and Viewer sees it.");
@@ -105,7 +106,7 @@ test("a change that shares with some and hides from others names both, in its li
   assert.equal(changeLine(chosen("b"), chosen("c"), names, "Mira Vell"), `${sees} Bree no longer sees it. Anyone who read it will remember.`);
   assert.equal(changeLine(chosen("a", "b"), chosen("c"), names, "Mira Vell"), `${sees} Ash and Bree no longer see it. Anyone who read it will remember.`);
   assert.equal(changeLine(chosen("z"), chosen("c"), names, "Mira Vell"), `${sees} A former member no longer sees it. Anyone who read it will remember.`);
-  assert.equal(shareWithWords(chosen("b"), chosen("c"), names), "Share and hide");
+  assert.equal(changeLabel(chosen("b"), chosen("c"), names), "Share and hide");
   assert.equal(doneWords(chosen("b"), chosen("c"), names), "Shared with Corin and hidden from Bree.");
   for (const [from, to] of [[dms, chosen("b")], [chosen("b"), party], [chosen("b"), chosen("b", "c")], [party, chosen("b")], [chosen("b", "c"), chosen("b")], [chosen("b"), dms], [party, party]] as const) assert.equal(changesBoth(from, to), false);
 });
@@ -129,7 +130,7 @@ test("the picker's room holds the line and the button of every choice from every
   // Two counts of three or more read alike but for the number, and the room holds one of them.
   const uncounted = (words: string) => words.replace(/\d+ players/, "N players");
   for (const from of audiences) {
-    for (const say of [(to: AudienceIds) => changeLine(from, to, five, "Ledger"), (to: AudienceIds) => shareWithWords(from, to, five)]) {
+    for (const say of [(to: AudienceIds) => changeLine(from, to, five, "Ledger"), (to: AudienceIds) => changeLabel(from, to, five)]) {
       // The picker holds the button's words while nothing changes beside these.
       const held = new Set([...choiceRoom(from, ids, say), "Share"].map(uncounted));
       for (const to of audiences) {
@@ -142,14 +143,34 @@ test("the picker's room holds the line and the button of every choice from every
   assert.ok(choiceRoom(dms, [...many.keys()], (to) => changeLine(dms, to, many, "Ledger")).length < 50, "a large campaign holds the room of its longest names alone");
 });
 
-test("a button that names who gets it: the party, the Players a change adds, and Hide again for a narrowing", () => {
-  assert.equal(shareWithWords(dms, party, names), "Share with the party");
-  assert.equal(shareWithWords(dms, chosen("b"), names), "Share with Bree");
-  assert.equal(shareWithWords(chosen("c"), chosen("b", "c"), names), "Share with Bree", "Corin reads it already");
-  assert.equal(shareWithWords(dms, chosen("a", "b"), names), "Share with Ash and Bree");
-  assert.equal(shareWithWords(dms, chosen("a", "b", "c"), names), "Share with 3 players");
-  assert.equal(shareWithWords(party, chosen("b"), names), "Hide again");
-  assert.equal(shareWithWords(chosen("b"), chosen("b"), names), "Share");
+test("the picker's button says what it does and to whom, and counts those it changes rather than those who will have it", () => {
+  assert.equal(changeLabel(dms, party, names), "Share with the party");
+  assert.equal(changeLabel(dms, chosen("b"), names), "Share with Bree");
+  assert.equal(changeLabel(chosen("c"), chosen("b", "c"), names), "Share with Bree", "Corin reads it already");
+  assert.equal(changeLabel(dms, chosen("a", "b"), names), "Share with 2 players");
+  assert.equal(changeLabel(chosen("b"), party, names), "Share with the party");
+  assert.equal(changeLabel(chosen("b", "c"), chosen("b"), names), "Hide from Corin");
+  assert.equal(changeLabel(chosen("a", "b", "c"), chosen("b"), names), "Hide from 2 players");
+  assert.equal(changeLabel(chosen("b"), dms, names), "Hide from Bree");
+  assert.equal(changeLabel(chosen("z"), dms, names), "Hide from a former member");
+  assert.equal(changeLabel(party, dms, names), "Hide from the party");
+  assert.equal(changeLabel(party, chosen("b"), names), "Hide from the others", "Bree keeps it");
+  assert.equal(changeLabel(chosen("b"), chosen("b"), names), "Share");
+});
+
+test("who sees it now and since when, by the change that led there, and what a history without one can't say", () => {
+  const now = new Date(2026, 11, 24, 12, 0);
+  const at = new Date(2026, 11, 23, 2, 15).toISOString();
+  const none = { kind: "dms" as const, readers: [] };
+  const change = (to: HistoryChange["to"], by: string | null = "Ash"): HistoryChange => ({ id: "h", item: "page", at, by, from: none, to });
+  const readers = [bree, corin];
+  assert.equal(nowWords({ kind: "chosen", readers }, change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree and Corin, since Dec 23, 2:15 am · Ash");
+  assert.equal(nowWords({ kind: "chosen", readers: [ash, bree, corin] }, null, null, now), "Now: Ash, Bree and Corin");
+  assert.equal(nowWords({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }, null, null, now), "Now: 4 players");
+  assert.equal(nowWords({ kind: "party", readers: [] }, change({ kind: "party", readers: [] }, null), null, now), "Now: the party, since Dec 23, 2:15 am · by a former member");
+  assert.equal(nowWords(none, { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · Ash · Bree may remember", "hidden again");
+  assert.equal(nowWords(none, null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
+  assert.equal(nowWords({ kind: "chosen", readers }, change({ kind: "party", readers: [] }), null, now), "Now: Bree and Corin", "a change that led elsewhere tells nothing of now");
 });
 
 test("the line a change leaves, and Undo's", () => {

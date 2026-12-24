@@ -314,7 +314,7 @@ test("a DM reads the history of any page but an only-me one, and shares it only 
   }
 });
 
-test("the picker from 1,024 px: under the chip while it fits, moved up as far as its content needs, inside the window", () => {
+test("the picker from 1,024 px: under the box while it fits, moved up as far as its content needs, inside the window", () => {
   const view = { width: 1280, height: 800 };
   assert.deepEqual(pickerPlace({ bottom: 300, left: 600 }, 400, view, 400, 16), { top: 308, left: 600, maxHeight: 476 });
   assert.deepEqual(pickerPlace({ bottom: 300, left: 600 }, 700, view, 400, 16), { top: 84, left: 600, maxHeight: 700 }, "taller content moves up");

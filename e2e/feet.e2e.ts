@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, launchChrome, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { doubleLetters } from "./layout.ts";
+import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
  * Where a form, a step and a sheet end (docs/design/ux-pass.md, section 6):
@@ -29,7 +30,6 @@ let browser: Browser;
 
 before(async () => {
   server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
-  await clearLoopbackLimits();
   browser = await launchChrome();
 });
 
@@ -115,6 +115,9 @@ function watchMain(): void {
   look();
 }
 
+// Each test signs up the people of a campaign of its own.
+beforeEach(clearLoopbackLimits);
+
 describe("where a form ends", () => {
   test("on a tablet the sharing sheet's main step stands at the right end, as wide as its words, and Cancel keeps the left end whatever is chosen", async () => {
     const dm = await signedUpAccount(server, { displayName: "Wren" });
@@ -125,7 +128,7 @@ describe("where a form ends", () => {
       const sheet = page.getByRole("dialog");
       const main = sheet.locator('[data-kind="main"]');
       await sheet.getByRole("checkbox").first().waitFor();
-      const line = await ends(sheet.locator("h2 ~ div").first());
+      const line = await ends(sheet.locator("fieldset ~ div").last());
       const cancel = await ends(button(sheet, "Cancel"));
       const wide = new Set<number>();
       // From one player to the party, which shares, and to the DMs alone, which hides.
@@ -136,6 +139,8 @@ describe("where a form ends", () => {
         assert.deepEqual(await ends(button(sheet, "Cancel")), cancel);
         assert.ok(near(step.top, cancel.top) && near(step.right, line.right - 20) && step.left > cancel.right + 40, `${await main.innerText()}: ${JSON.stringify([line, cancel, step])}`);
         wide.add(step.right - step.left);
+        // The eye shares and the lock hides, as the choice itself says it.
+        assert.equal(await main.locator("svg").first().innerHTML(), await sheet.locator("label", { has: page.getByRole("radio") }).nth(choice).locator("svg").first().innerHTML(), await main.innerText());
       }
       assert.equal(wide.size, 2, "each as wide as its own words");
     } finally {
@@ -256,6 +261,38 @@ describe("where a form ends", () => {
     }
   });
 
+  test("the sharing sheet's main step says whole on two lines whom it shares with or hides from, and nothing moves as it does, at 320 px and 130%", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Wren" });
+    const { at } = await pageToShare(dm, { shared: true });
+    const { context, page } = await open(SMALL, at, dm);
+    try {
+      await button(page, /^Who sees this page/).waitFor();
+      await lookFromAnotherTab(page, { scale: 130, easyFont: true });
+      await button(page, /^Who sees this page/).click();
+      const sheet = page.getByRole("dialog");
+      const main = sheet.locator('[data-kind="main"]');
+      await sheet.getByRole("checkbox").first().waitFor();
+      const read = async () => [await ends(button(sheet, "Cancel")), await ends(main)];
+      const first = await read();
+      for (const [choice, says] of [["The party", "Share with the party"], ["Only you", `Hide from ${LONG}`]] as const) {
+        await sheet.getByRole("radio", { name: choice }).click();
+        await waitFor(says, async () => (await main.innerText()) === says || null);
+        assert.deepEqual(await read(), first, `nothing moves with "${says}"`);
+        const cut = await main.locator("[data-words]").evaluate((el) => {
+          const words = el as unknown as { scrollWidth: number; clientWidth: number; scrollHeight: number; clientHeight: number };
+          return words.scrollWidth > words.clientWidth + 1 || words.scrollHeight > words.clientHeight + 4;
+        });
+        assert.equal(cut, says.includes(LONG), `${says}, whole unless a name is too long for two lines`);
+      }
+      for (const to of [0, 9999]) {
+        await sheet.evaluate((el, top) => void ((el as unknown as { scrollTop: number }).scrollTop = top), to);
+        assert.deepEqual(await read(), first, `nor with the list scrolled to ${to}`);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [SMALL, PHONE, LAPTOP]) {
     test(`Sign in, New campaign and Settings at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Wren" });
@@ -310,7 +347,7 @@ describe("where a form ends", () => {
         const seen = await page.evaluate(() => (globalThis as unknown as Watched).places);
         assert.equal(new Set(seen).size, 1, `Cancel stands where it does from the sheet's first frame: ${seen}`);
         assert.ok(near(cancel.left + 12, heading.left), `Cancel's letters stand on the sheet's left edge: ${JSON.stringify([heading, cancel])}`);
-        const line = await ends(sheet.locator("h2 ~ div").first());
+        const line = await ends(sheet.locator("fieldset ~ div").last());
         assert.ok(near(step.right, line.right - 20) && step.left - cancel.right <= 8, `the main step fills the rest: ${JSON.stringify([line, first])}`);
         for (const choose of [() => sheet.getByRole("radio").nth(1).click(), () => sheet.getByRole("checkbox").first().click()]) {
           await choose();
@@ -334,8 +371,8 @@ describe("where a form ends", () => {
         await sheet.waitFor({ state: "detached" });
       };
       try {
-        await share("party", "Share");
-        await share("dms", "Hide again");
+        await share("party", "Share with the party");
+        await share("dms", "Hide from the party");
         await page.goto(`${server.origin}${campaign}/who-knows-what`);
         await button(page, new RegExp(LONG)).click();
         await button(page, /^Share again/).click();
