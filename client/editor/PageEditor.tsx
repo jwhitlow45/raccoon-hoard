@@ -798,6 +798,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       keptBase.current = sessionRef.current?.revision() ?? null;
       setStopped(halt);
       tellKept(copyKept, (copyRef.current?.older() ?? !copyLetGo.current) ? knownRecord.current : null);
+      // Nothing can save the tab's deletions of a page that is gone, so **Reload** asks for none (M5A1-FABLE-35).
+      if (halt.code === "not_found") deletes.discard();
       if (halt.code === "not_found" && copyRef.current !== null) {
         // The page screen shows the page gone next, and says the unsaved changes went with it.
         if (copyHeld(latest.id)) copyForgotten(latest.id);
