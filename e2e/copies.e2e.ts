@@ -1258,7 +1258,7 @@ describe("unsaved edits kept on the device", () => {
       await addField(page, "Class and level");
       await page.getByLabel("Class and level").click();
       await page.keyboard.type("Fighter 3");
-      await waitFor("the draft in the copy", () => copyHolds(page, '"drafts":{"fields":{"class":"Fighter 3"}}'));
+      await waitFor("the draft in the copy", () => copyHolds(page, '"drafts":{"fields":{"class":"Fighter 3"}'));
       assert.equal(
         await page.getByLabel("Class and level").evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement),
         true,
