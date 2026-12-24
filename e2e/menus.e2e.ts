@@ -6,6 +6,7 @@ import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type Test
 import { addMember, newCampaign } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
+import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
  * The page's menu in the browser (docs/design/ux-pass.md, section 6): a
@@ -17,7 +18,7 @@ import { checkSideways, checkTargets } from "./layout.ts";
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
 const LAPTOP = { width: 1280, height: 800, phone: false } as const;
-type Size = typeof PHONE | typeof LAPTOP;
+type Size = { readonly width: number; readonly height: number; readonly phone: boolean };
 
 const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
@@ -164,6 +165,31 @@ describe("the page's menu", () => {
       await change.tap();
       await menu.waitFor({ state: "detached" });
       assert.equal(await focused(page), "Page actions");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Change type's list stands at the end of its line, or fills a line of its own from the words' edge where a small phone's large letters leave no room", async () => {
+    const { context, page, menu, actions } = await openPage({ ...PHONE, width: 320 }, "Quill Finch");
+    try {
+      const boxes = async () => {
+        await actions.tap();
+        const list = menu.getByLabel("Change type", { exact: true });
+        await list.selectOption("place");
+        const [words, own, question] = await Promise.all([menu.locator("label").getByText("Change type", { exact: true }).boundingBox(), list.boundingBox(), menu.getByText(/^Make Quill Finch a Place/).filter({ visible: true }).boundingBox()]);
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "detached" });
+        return { words: words!, list: own!, question: question! };
+      };
+      const beside = await boxes();
+      assert.ok(Math.abs(beside.list.width - 132) <= 0.5, `${beside.list.width} px wide`);
+      assert.ok(beside.list.x > beside.words.x + beside.words.width && beside.list.y < beside.words.y);
+      await lookFromAnotherTab(page, { scale: 130, easyFont: true });
+      const under = await boxes();
+      assert.ok(under.list.y > under.words.y, "on its own line");
+      assert.ok(Math.abs(under.list.x - under.words.x) <= 1 && Math.abs(under.question.x - under.words.x) <= 1, JSON.stringify(under));
+      assert.ok(under.list.width >= under.question.width, "it fills the line");
     } finally {
       await context.close();
     }

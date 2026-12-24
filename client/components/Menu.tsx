@@ -167,20 +167,23 @@ export function MenuLink({ sign, end, style, children, ...rest }: AnchorHTMLAttr
   );
 }
 
-/** A line with a list to pick from at its end, or under its words where they don't fit beside it, whose `options` it holds. */
-export function MenuPick({ sign, id, label, options, ...select }: SelectHTMLAttributes<HTMLSelectElement> & { sign: IconName; id: string; label: string; options: ReactNode }) {
-  const { paddingInline, fontSize, fontWeight } = menuLines.actLine.box;
+/** A line with a list to pick from at its end, whose `options` it holds. Where its words don't fit beside the list, it fills the line under them. */
+export function MenuPick({ sign, id, label, options, disabled = false, ...select }: SelectHTMLAttributes<HTMLSelectElement> & { sign: IconName; id: string; label: string; options: ReactNode }) {
+  const { box, off } = menuLines.actLine;
   return (
-    <div style={{ ...across, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `0 ${across.gap}px`, boxSizing: "border-box", paddingInlineStart: paddingInline + 1, fontSize, fontWeight }}>
-      <label htmlFor={id} style={{ flex: "1 1 auto", display: "flex", alignItems: "center", gap: across.gap, minHeight: touch }}>
-        <span aria-hidden="true" style={{ flex: `0 0 ${MENU_SIGN}px`, display: "inline-flex", color: color.textMuted }}>
-          <Icon name={sign} size={MENU_SIGN} />
-        </span>
-        <Words>{label}</Words>
-      </label>
-      <select {...select} id={id} style={{ ...selectStyle, flex: "0 0 auto", width: 132, marginInlineStart: "auto" }}>
-        {options}
-      </select>
+    <div style={{ ...across, display: "flex", boxSizing: "border-box", paddingInlineStart: box.paddingInline + 1, fontSize: box.fontSize, fontWeight: box.fontWeight, color: disabled ? off.color : undefined }}>
+      <span aria-hidden="true" style={{ flex: `0 0 ${MENU_SIGN}px`, display: "inline-flex", alignItems: "center", height: touch, color: disabled ? "inherit" : color.textMuted }}>
+        <Icon name={sign} size={MENU_SIGN} />
+      </span>
+      <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", columnGap: across.gap }}>
+        <label htmlFor={id} style={{ flex: "1000 1 auto", display: "flex", alignItems: "center", minHeight: touch }}>
+          <Words>{label}</Words>
+        </label>
+        {/* Beside the words, which take a thousand times as much of the room that is left, it stays as wide as it is, and on a line of its own it fills that. */}
+        <select {...select} disabled={disabled} id={id} style={{ ...selectStyle, flex: "1 0 132px", minWidth: 0, ...(disabled ? { color: off.color, borderColor: color.border, opacity: 1 } : {}) }}>
+          {options}
+        </select>
+      </span>
     </div>
   );
 }

@@ -281,6 +281,7 @@ describe("Duplicate, end to end", () => {
       await page.locator("[data-hoard-working]").filter({ hasText: "Duplicating" }).waitFor({ state: "attached" });
       assert.equal(await group.getByRole("button", { name: "Delete page", exact: true }).isDisabled(), true);
       assert.equal(await group.getByRole("button", { name: "Preview as", exact: true }).isDisabled(), true, "no preview starts under a copy");
+      assert.equal(await group.getByLabel("Change type", { exact: true }).isDisabled(), true, "nor another type");
       // The menu closed and opened again still shows the copy busy, and a second tap asks for no second copy.
       await page.getByRole("button", { name: "Page actions" }).click();
       await group.waitFor({ state: "detached" });

@@ -717,6 +717,7 @@ function PageActions({
         sign="shapes"
         id="change-type"
         label="Change type"
+        disabled={copying}
         value={to ?? page.type}
         onChange={(e) => {
           const next = e.target.value as PageType;
@@ -731,7 +732,7 @@ function PageActions({
       {to !== null && (
         // Only once another type is picked: the step that changes it, under what the page would lose. The words hold the
         // room of the longest step any type has, so another choice moves nothing.
-        <div style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${gap.within}px ${space(2.5)}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${gap.within}px ${space(2.5)}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
           <HeldRoom id="type-step" room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
             {stepWords(to)}
           </HeldRoom>
