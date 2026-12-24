@@ -18,6 +18,7 @@ import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteC
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
+import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
 import { color, font, gap, leading, weight } from "../lib/theme.ts";
@@ -34,6 +35,7 @@ import { color, font, gap, leading, weight } from "../lib/theme.ts";
  */
 export function Members({ campaign, role, narrow, retry }: { campaign: Campaign; role: Role; narrow: boolean; retry: () => void }) {
   const dm = role === "dm";
+  const [screen] = useState(screenSession);
   const [invites, setInvites] = useState<InvitesState>({ status: "loading" });
   const loadRef = useRef<() => void>(() => undefined);
   const [refresh] = useState(() => new InviteRefresh(() => loadRef.current()));
@@ -72,14 +74,14 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
   return (
     <PageColumn narrow={narrow} width="form">
       <PageTitle>{INVITE_WORDS.membersTitle}</PageTitle>
-      <MemberList campaign={campaign} dm={dm} invites={dm ? invites : null} reloadInvites={loadInvites} retry={retry} />
+      <MemberList campaign={campaign} dm={dm} invites={dm ? invites : null} reloadInvites={loadInvites} session={screen} retry={retry} />
       {dm && (
         <>
           <Card id="invite-panel" title={INVITE_WORDS.panelTitle}>
-            {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
+            {campaign.archived ? <p style={muted}>{CAMPAIGN_WORDS.inviteArchived}</p> : <InvitePanel campaign={campaign} screen={screen} retry={retry} made={loadInvites} sent={() => refresh.sent()} />}
           </Card>
           <Card id="live-invites" title={INVITE_WORDS.liveTitle}>
-            <LiveInvites campaign={campaign} state={invites} reload={loadInvites} retry={retry} />
+            <LiveInvites campaign={campaign} screen={screen} state={invites} reload={loadInvites} retry={retry} />
           </Card>
         </>
       )}
@@ -109,7 +111,7 @@ const DAY_CHOICES = Array.from({ length: INVITE_DAYS.max - INVITE_DAYS.min + 1 }
  * number is fixed at 1. The new invite's link and code show here once.
  * **Send by email** below takes the role the panel shows.
  */
-function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retry: () => void; made: () => void; sent: () => void }) {
+function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campaign; screen: ScreenSession; retry: () => void; made: () => void; sent: () => void }) {
   const session = useSession();
   const email = session.status === "ready" && session.config.email;
   const { made: held, code } = useMadeInvites(campaign.id);
@@ -137,7 +139,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
     setError(null);
     const since = sessionGeneration();
     try {
-      const fresh = await makeInvite(campaign.id, { role, uses: people, days });
+      const fresh = await screen.run((id) => makeInvite(id, campaign.id, { role, uses: people, days }));
       if (since !== sessionGeneration()) return;
       rememberMadeInvite(campaign.id, fresh, since);
       made();
@@ -218,7 +220,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
           />
         </div>
       )}
-      {email && <EmailInvite campaign={campaign} role={role} retry={retry} sent={sent} />}
+      {email && <EmailInvite campaign={campaign} screen={screen} role={role} retry={retry} sent={sent} />}
     </>
   );
 }
@@ -233,7 +235,7 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
  * whether or not it has an account, and keeps no address, so the list says
  * "Sent by email" alone.
  */
-function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role: Role; retry: () => void; sent: () => void }) {
+function EmailInvite({ campaign, screen, role, retry, sent }: { campaign: Campaign; screen: ScreenSession; role: Role; retry: () => void; sent: () => void }) {
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -257,7 +259,7 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
     setError(null);
     const since = sessionGeneration();
     try {
-      await sendInviteByEmail(campaign.id, { email: to, role });
+      await screen.run((id) => sendInviteByEmail(id, campaign.id, { email: to, role }));
       if (since !== sessionGeneration()) return;
       setAddress("");
       setDone(emailSent(to));
@@ -306,7 +308,7 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
  * itself, and a **Revoke** answered while the row's new code is out goes
  * after it.
  */
-function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; state: InvitesState; reload: () => void; retry: () => void }) {
+function LiveInvites({ campaign, screen, state, reload, retry }: { campaign: Campaign; screen: ScreenSession; state: InvitesState; reload: () => void; retry: () => void }) {
   const { codes } = useMadeInvites(campaign.id);
   const { busy, during } = useRowsBusy();
   const [turns] = useState(() => new RowTurns());
@@ -333,14 +335,14 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
     setMessage(null);
     try {
       if (what === "revoke") {
-        await revokeInvite(campaign.id, invite.id);
+        await screen.run((id) => revokeInvite(id, campaign.id, invite.id));
         if (since !== sessionGeneration()) return;
         forgetInvite(campaign.id, invite.id, since);
         setMessage({ text: INVITE_WORDS.revoked, tone: "info" });
         // The row and its buttons go, so focus waits on the words.
         if (waits()) statusRef.current?.focus();
       } else {
-        const fresh = await replaceInviteCode(campaign.id, invite.id);
+        const fresh = await screen.run((id) => replaceInviteCode(id, campaign.id, invite.id));
         if (since !== sessionGeneration()) return;
         rememberNewCode(campaign.id, fresh.invite, fresh.code, since);
       }

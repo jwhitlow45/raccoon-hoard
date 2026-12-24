@@ -15,7 +15,7 @@ import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { startOidcProvider } from "../fixtures/oidcProvider.ts";
 import { finishTrip, linkIdentity, ssoConfig, tripTo } from "../fixtures/ssoTrips.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -107,7 +107,7 @@ async function devices(): Promise<{ cookie: string; other: string }> {
 async function dmOfCampaign(opts: { archived?: boolean } = {}): Promise<{ cookie: string; campaignId: string; name: string }> {
   const { cookie } = await devices();
   const name = `Cross Site ${randomUUID().slice(0, 8)}`;
-  const res = await app.inject({ method: "POST", url: "/api/campaigns", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${cookie}` }, payload: JSON.stringify({ name }) });
+  const res = await app.inject({ method: "POST", url: "/api/campaigns", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ name }) });
   const campaignId = res.json<{ campaign: { id: string } }>().campaign.id;
   if (opts.archived) await owner.query("update campaigns set archived_at = now() where id = $1", [campaignId]);
   return { cookie, campaignId, name };
@@ -269,13 +269,13 @@ const ROUTES: Route[] = [
     },
   },
   { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie, bound: true }) },
-  { method: "POST", url: "/api/campaigns", body: async () => ({ body: { name: "Cross Site" }, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/campaigns", body: async () => ({ body: { name: "Cross Site" }, cookie: (await devices()).cookie, bound: true }) },
   {
     method: "POST",
     url: "/api/campaigns/:id/name",
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
-      return { body: { name: "Renamed Cross Site" }, cookie, url: `/api/campaigns/${campaignId}/name` };
+      return { body: { name: "Renamed Cross Site" }, cookie, bound: true, url: `/api/campaigns/${campaignId}/name` };
     },
   },
   {
@@ -283,7 +283,7 @@ const ROUTES: Route[] = [
     url: "/api/campaigns/:id/archive",
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
-      return { body: {}, cookie, url: `/api/campaigns/${campaignId}/archive` };
+      return { body: {}, cookie, bound: true, url: `/api/campaigns/${campaignId}/archive` };
     },
   },
   {
@@ -291,7 +291,7 @@ const ROUTES: Route[] = [
     url: "/api/campaigns/:id/reopen",
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign({ archived: true });
-      return { body: {}, cookie, url: `/api/campaigns/${campaignId}/reopen` };
+      return { body: {}, cookie, bound: true, url: `/api/campaigns/${campaignId}/reopen` };
     },
   },
   {
@@ -299,7 +299,7 @@ const ROUTES: Route[] = [
     url: "/api/campaigns/:id",
     body: async () => {
       const { cookie, campaignId, name } = await dmOfCampaign();
-      return { body: { name }, cookie, url: `/api/campaigns/${campaignId}` };
+      return { body: { name }, cookie, bound: true, url: `/api/campaigns/${campaignId}` };
     },
   },
   {
@@ -307,7 +307,7 @@ const ROUTES: Route[] = [
     url: "/api/campaigns/:id/invites",
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
-      return { body: { role: "player", uses: 6, days: 7 }, cookie, url: `/api/campaigns/${campaignId}/invites` };
+      return { body: { role: "player", uses: 6, days: 7 }, cookie, bound: true, url: `/api/campaigns/${campaignId}/invites` };
     },
   },
   {
@@ -316,7 +316,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
       const { id } = await seedInvite(owner, campaignId, await accountOf(cookie));
-      return { body: {}, cookie, url: `/api/campaigns/${campaignId}/invites/${id}/code` };
+      return { body: {}, cookie, bound: true, url: `/api/campaigns/${campaignId}/invites/${id}/code` };
     },
   },
   {
@@ -327,7 +327,7 @@ const ROUTES: Route[] = [
       const { cookie, campaignId } = await dmOfCampaign();
       // The server with email asks for a confirmed address before an invite.
       await owner.query("update users set email_confirmed_at = now() where id = $1", [await accountOf(cookie)]);
-      return { body: { email: newAddress(), role: "player" }, cookie, url: `/api/campaigns/${campaignId}/invites/email` };
+      return { body: { email: newAddress(), role: "player" }, cookie, bound: true, url: `/api/campaigns/${campaignId}/invites/email` };
     },
   },
   {
@@ -336,7 +336,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
       const { id } = await seedInvite(owner, campaignId, await accountOf(cookie));
-      return { body: undefined, cookie, url: `/api/campaigns/${campaignId}/invites/${id}` };
+      return { body: undefined, cookie, bound: true, url: `/api/campaigns/${campaignId}/invites/${id}` };
     },
   },
   {
@@ -345,7 +345,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
       const target = await memberOf(campaignId, "player");
-      return { body: { role: "viewer" }, cookie, url: `/api/campaigns/${campaignId}/members/${target}/role` };
+      return { body: { role: "viewer" }, cookie, bound: true, url: `/api/campaigns/${campaignId}/members/${target}/role` };
     },
   },
   {
@@ -354,7 +354,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
       const target = await memberOf(campaignId, "player");
-      return { body: { endSharedInvites: true }, cookie, url: `/api/campaigns/${campaignId}/members/${target}` };
+      return { body: { endSharedInvites: true }, cookie, bound: true, url: `/api/campaigns/${campaignId}/members/${target}` };
     },
   },
   {
@@ -364,7 +364,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const { cookie, campaignId } = await dmOfCampaign();
       const heir = await memberOf(campaignId, "viewer");
-      return { body: { handTo: heir }, cookie, url: `/api/campaigns/${campaignId}/leave` };
+      return { body: { handTo: heir }, cookie, bound: true, url: `/api/campaigns/${campaignId}/leave` };
     },
   },
   {
@@ -412,7 +412,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const dm = await dmOfCampaign();
       const { token } = await seedInvite(owner, dm.campaignId, await accountOf(dm.cookie));
-      return { body: { invite: token, campaignId: dm.campaignId }, cookie: (await devices()).cookie };
+      return { body: { invite: token, campaignId: dm.campaignId }, cookie: (await devices()).cookie, bound: true };
     },
   },
 ];

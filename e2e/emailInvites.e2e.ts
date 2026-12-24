@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { clearLoopbackLimits, devMails, emailedAccount, linkInMail, newAddress, PASSWORD, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, devMails, emailedAccount, linkInMail, newAddress, pageHeaders, PASSWORD, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, ROOT, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -117,7 +117,7 @@ async function idOf(email: string): Promise<string> {
 async function sendByRoute(dm: TestAccount, campaignId: string, email: string): Promise<void> {
   const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/invites/email`, {
     method: "POST",
-    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${dm.cookie}`, "cf-connecting-ip": visitorIp() },
+    headers: { ...(await pageHeaders(server, dm)), "cf-connecting-ip": visitorIp() },
     body: JSON.stringify({ email, role: "player" }),
   });
   assert.equal(res.status, 202, await res.text());

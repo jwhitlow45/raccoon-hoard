@@ -13,7 +13,7 @@ import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedCampaign, seedInvite, type SeededInvite } from "../campaigns/fixtures.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { emailConfig, freshIp, insertAccount, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -127,8 +127,8 @@ test("sign-up finishes, joins, revokes, archives and reopens sent at once throug
         requests.map(async (r, i): Promise<LightMyRequestResponse> => {
           await delay(r.wait);
           const on = apps[r.app]!;
-          const inject = (method: "POST" | "DELETE", url: string, body: unknown, who?: { cookie: string }) =>
-            on.inject({ method, url, remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", ...(who ? { cookie: `hoard=${who.cookie}` } : {}) }, payload: JSON.stringify(body) });
+          const inject = async (method: "POST" | "DELETE", url: string, body: unknown, who?: { cookie: string }) =>
+            on.inject({ method, url, remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", ...(who ? { cookie: `hoard=${who.cookie}` } : {}), ...(await pageSession(owner, who?.cookie)) }, payload: JSON.stringify(body) });
           const o = r.op;
           switch (o.kind) {
             case "finish":

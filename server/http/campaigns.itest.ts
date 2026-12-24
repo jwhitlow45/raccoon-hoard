@@ -13,7 +13,7 @@ import { requireMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { emailConfig, freshIp, insertAccount, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -129,7 +129,7 @@ async function seeded(name: string, members: Array<[string, "dm" | "player" | "v
 }
 
 async function call(on: FastifyInstance, method: InjectOptions["method"], url: string, who: Who | null, body?: unknown): Promise<LightMyRequestResponse> {
-  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(who ? { cookie: `hoard=${who.cookie}` } : {}) };
+  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(who ? { cookie: `hoard=${who.cookie}` } : {}), ...(await pageSession(owner, who?.cookie)) };
   const res = await on.inject({ method, url, remoteAddress: freshIp(), headers, ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
   answers.push(res.body);
   return res;

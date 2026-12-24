@@ -10,7 +10,7 @@ import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedInvite } from "../campaigns/fixtures.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, insertAccount, insertPage, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { freshIp, insertAccount, insertPage, ownerPool, pageSession, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { purgePages } from "../pages/purge.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -84,7 +84,7 @@ async function seeded(members: Array<[Who, Role]>, opts: { archived?: boolean } 
 }
 
 async function call(method: InjectOptions["method"], url: string, who: Who | null, body?: unknown, on: FastifyInstance = app, headers: Record<string, string> = {}): Promise<LightMyRequestResponse> {
-  const all = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(who ? { cookie: `hoard=${who.cookie}` } : {}), ...headers };
+  const all = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(who ? { cookie: `hoard=${who.cookie}` } : {}), ...(await pageSession(owner, who?.cookie)), ...headers };
   const res = await on.inject({ method, url, remoteAddress: freshIp(), headers: all, ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
   answers.push(res.body);
   return res;

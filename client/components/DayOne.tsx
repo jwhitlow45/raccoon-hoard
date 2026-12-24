@@ -8,7 +8,7 @@ import { rememberMadeInvite, useMadeInvites } from "../lib/madeInvites.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { makePage } from "../lib/newPage.ts";
-import { useBoundScreen } from "../lib/pageSession.ts";
+import { screenSession, useBoundScreen } from "../lib/pageSession.ts";
 import { dayOneHint, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { MEMBERS, sectionPath } from "../lib/sections.ts";
@@ -116,6 +116,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
   const held = useMadeInvites(campaign.id);
   // Day one shows the tab's last invite only when it is the kind Day one makes.
   const shown = held.made?.invite.role === "player" ? held.made : null;
+  const [session] = useState(screenSession);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -126,7 +127,7 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
     setError(null);
     const since = sessionGeneration();
     try {
-      const fresh = await makeInvite(campaign.id, { role: "player", uses: 6, days: 7 });
+      const fresh = await session.run((id) => makeInvite(id, campaign.id, { role: "player", uses: 6, days: 7 }));
       if (since !== sessionGeneration()) return;
       outcomeReplacesControl();
       rememberMadeInvite(campaign.id, fresh, since);

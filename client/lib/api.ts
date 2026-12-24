@@ -86,7 +86,7 @@ async function request<T>(method: string, path: string, json?: unknown, extra: R
  * screen began under (pageSession.ts). The server refuses one that is not
  * the cookie's with `409 session_changed`, so a tab left open never acts
  * for the account signed in since (docs/design/m3-pages.md, D-261202-34,
- * and docs/design/m6-players.md, D-261223-615).
+ * and docs/design/m6-players.md, D-261223-615 and D-261223-619).
  */
 function bound(session: string): Record<string, string> {
   return { [PAGE_SESSION_HEADER]: session };
@@ -251,8 +251,8 @@ export async function listCampaigns(): Promise<CampaignListing[]> {
 }
 
 /** A new campaign with this account as its only DM. */
-export async function createCampaign(name: string): Promise<Campaign> {
-  return (await request<{ campaign: Campaign }>("POST", "/api/campaigns", { name })).campaign;
+export async function createCampaign(session: string, name: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", "/api/campaigns", { name }, bound(session))).campaign;
 }
 
 /**
@@ -272,22 +272,22 @@ export function getCampaign(id: string, as: string | null = null): Promise<{ cam
 }
 
 /** A DM's new name for an open campaign. An archived one answers `409 campaign_archived`. */
-export async function renameCampaign(id: string, name: string): Promise<Campaign> {
-  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/name`, { name })).campaign;
+export async function renameCampaign(session: string, id: string, name: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/name`, { name }, bound(session))).campaign;
 }
 
 /** Makes the campaign read only for everyone until a DM reopens it. */
-export async function archiveCampaign(id: string): Promise<Campaign> {
-  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/archive`, {})).campaign;
+export async function archiveCampaign(session: string, id: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/archive`, {}, bound(session))).campaign;
 }
 
-export async function reopenCampaign(id: string): Promise<Campaign> {
-  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/reopen`, {})).campaign;
+export async function reopenCampaign(session: string, id: string): Promise<Campaign> {
+  return (await request<{ campaign: Campaign }>("POST", `/api/campaigns/${encodeURIComponent(id)}/reopen`, {}, bound(session))).campaign;
 }
 
 /** Deletes the campaign for everyone once `name` is its name as typed, else `400 name_mismatch`. */
-export function deleteCampaign(id: string, name: string): Promise<void> {
-  return request("DELETE", `/api/campaigns/${encodeURIComponent(id)}`, { name });
+export function deleteCampaign(session: string, id: string, name: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(id)}`, { name }, bound(session));
 }
 
 /** The campaign's members, DMs first, then by name. Every member reads them. */
@@ -310,18 +310,18 @@ export async function getMembers(campaignId: string): Promise<MembersAnswer> {
  * purge deletes that account's only-me pages here (D-261202-30). It
  * answers the same whatever happened, a seat already freed included.
  */
-export function freeHeldSeat(campaignId: string, departureId: string): Promise<void> {
-  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/held-seats/${encodeURIComponent(departureId)}`);
+export function freeHeldSeat(session: string, campaignId: string, departureId: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/held-seats/${encodeURIComponent(departureId)}`, undefined, bound(session));
 }
 
 /** A DM changes a member's role, their own included. The member as they now are. */
-export async function changeMemberRole(campaignId: string, accountId: string, role: Role): Promise<CampaignMember> {
-  return (await request<{ member: CampaignMember }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}/role`, { role })).member;
+export async function changeMemberRole(session: string, campaignId: string, accountId: string, role: Role): Promise<CampaignMember> {
+  return (await request<{ member: CampaignMember }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}/role`, { role }, bound(session))).member;
 }
 
 /** A DM removes another member, and with `endSharedInvites` ends every shared invite that still works. */
-export function removeMember(campaignId: string, accountId: string, endSharedInvites: boolean): Promise<void> {
-  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}`, { endSharedInvites });
+export function removeMember(session: string, campaignId: string, accountId: string, endSharedInvites: boolean): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/members/${encodeURIComponent(accountId)}`, { endSharedInvites }, bound(session));
 }
 
 /**
@@ -329,8 +329,8 @@ export function removeMember(campaignId: string, accountId: string, endSharedInv
  * `deletePrivatePages`, Leave's box, frees the seat at once, so the next
  * purge deletes the leaver's only-me pages here (section 5.11).
  */
-export function leaveCampaign(campaignId: string, handTo?: string, deletePrivatePages = false): Promise<void> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/leave`, { ...(handTo === undefined ? {} : { handTo }), ...(deletePrivatePages ? { deletePrivatePages: true } : {}) });
+export function leaveCampaign(session: string, campaignId: string, handTo?: string, deletePrivatePages = false): Promise<void> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/leave`, { ...(handTo === undefined ? {} : { handTo }), ...(deletePrivatePages ? { deletePrivatePages: true } : {}) }, bound(session));
 }
 
 /** A DM's list of the campaign's invites that still work, with no link or code. */
@@ -339,22 +339,22 @@ export async function listInvites(campaignId: string): Promise<CampaignInvite[]>
 }
 
 /** A new invite, with its link and code, which this answer alone carries. */
-export function makeInvite(campaignId: string, body: NewInviteInput): Promise<MadeInvite> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites`, body);
+export function makeInvite(session: string, campaignId: string, body: NewInviteInput): Promise<MadeInvite> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites`, body, bound(session));
 }
 
 /** A fresh code for a Player or Viewer invite, which voids its old one. */
-export function replaceInviteCode(campaignId: string, inviteId: string): Promise<{ invite: CampaignInvite; code: string }> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}/code`, {});
+export function replaceInviteCode(session: string, campaignId: string, inviteId: string): Promise<{ invite: CampaignInvite; code: string }> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}/code`, {}, bound(session));
 }
 
 /** Sends an invite for one person by email, made when the server sends it. The answer is the same whether or not the address has an account. */
-export function sendInviteByEmail(campaignId: string, body: InviteByEmailInput): Promise<void> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/email`, body);
+export function sendInviteByEmail(session: string, campaignId: string, body: InviteByEmailInput): Promise<void> {
+  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/email`, body, bound(session));
 }
 
-export function revokeInvite(campaignId: string, inviteId: string): Promise<void> {
-  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}`);
+export function revokeInvite(session: string, campaignId: string, inviteId: string): Promise<void> {
+  return request("DELETE", `/api/campaigns/${encodeURIComponent(campaignId)}/invites/${encodeURIComponent(inviteId)}`, undefined, bound(session));
 }
 
 /** What an invite is, before joining with it. One that does not work answers `410 invite_gone`, whatever the reason. */
@@ -363,8 +363,8 @@ export function checkInvite(body: InvitePreviewInput): Promise<InvitePreview> {
 }
 
 /** Joins the campaign the invite's preview showed, with the invite's own role. */
-export function joinCampaign(body: JoinCampaignInput): Promise<{ campaignId: string; role: Role }> {
-  return request("POST", "/api/campaign-invites/join", body);
+export function joinCampaign(session: string, body: JoinCampaignInput): Promise<{ campaignId: string; role: Role }> {
+  return request("POST", "/api/campaign-invites/join", body, bound(session));
 }
 
 /**

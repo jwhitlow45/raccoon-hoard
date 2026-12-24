@@ -116,29 +116,29 @@ Column privileges make the listed columns the only ones the app can change, so n
 
 ## 4. Routes
 
-Every route is under `/api/`, answers `Cache-Control: no-store`, passes the CSRF check and the everyday limiter, and takes only `application/json`, as in milestone 1. Bodies are zod schemas from `shared/campaigns.ts`. A body that names an invite carries exactly one of `invite` (a link token) or `code`, and `/api/campaign-invites/join` also the `campaignId` its preview showed. "Confirmed" means a server with email needs `email_confirmed_at`, else `403 email_unconfirmed`. The email invite route is registered only on a server with email.
+Every route is under `/api/`, answers `Cache-Control: no-store`, passes the CSRF check and the everyday limiter, and takes only `application/json`, as in milestone 1. Bodies are zod schemas from `shared/campaigns.ts`. A body that names an invite carries exactly one of `invite` (a link token) or `code`, and `/api/campaign-invites/join` also the `campaignId` its preview showed. "Confirmed" means a server with email needs `email_confirmed_at`, else `403 email_unconfirmed`. The email invite route is registered only on a server with email. A bound request names the session its page was opened under, as in [m1-accounts.md](m1-accounts.md#3-routes), so a tab left open never changes a campaign as the account signed in since (D-261223-619 of [m6-players.md](m6-players.md#15-decisions)).
 
 | Route | Who | Body, then answer | Slow limits |
 | --- | --- | --- | --- |
 | `GET /api/campaigns` | session | `{campaigns: [{id, name, role, archived}]}`, by name, archived last | |
-| `POST /api/campaigns` | session, confirmed | `{name}`, then `201 {campaign}` | `campaigns:new` |
+| `POST /api/campaigns` | session, bound, confirmed | `{name}`, then `201 {campaign}` | `campaigns:new` |
 | `GET /api/campaigns/:id` | member | `{campaign: {id, name, createdAt, archived, memberCount}, role}` | |
-| `POST /api/campaigns/:id/name` | DM | `{name}`, then `200 {campaign}` | |
-| `POST /api/campaigns/:id/archive`, `.../reopen` | DM | `200 {campaign}` | |
-| `DELETE /api/campaigns/:id` | DM | `{name}`, then `204`, or `400 name_mismatch` | |
+| `POST /api/campaigns/:id/name` | DM, bound | `{name}`, then `200 {campaign}` | |
+| `POST /api/campaigns/:id/archive`, `.../reopen` | DM, bound | `200 {campaign}` | |
+| `DELETE /api/campaigns/:id` | DM, bound | `{name}`, then `204`, or `400 name_mismatch` | |
 | `GET /api/campaigns/:id/members` | member | `{members: [{accountId, displayName, role, you}]}`, DMs first, then by name | |
-| `POST /api/campaigns/:id/members/:accountId/role` | DM | `{role}`, then `200 {member}` | |
-| `DELETE /api/campaigns/:id/members/:accountId` | DM | `{endSharedInvites}`, then `204`, or `400 cannot_remove_self` | |
-| `POST /api/campaigns/:id/leave` | member | `{handTo?}`, then `204`, or `400 invalid_hand_to` for a `handTo` that is no other member or comes from anyone but the last DM | |
+| `POST /api/campaigns/:id/members/:accountId/role` | DM, bound | `{role}`, then `200 {member}` | |
+| `DELETE /api/campaigns/:id/members/:accountId` | DM, bound | `{endSharedInvites}`, then `204`, or `400 cannot_remove_self` | |
+| `POST /api/campaigns/:id/leave` | member, bound | `{handTo?}`, then `204`, or `400 invalid_hand_to` for a `handTo` that is no other member or comes from anyone but the last DM | |
 | `GET /api/campaigns/:id/invites` | DM | `{invites: [{id, role, uses, maxUses, expiresAt, codeExpiresAt, byEmail, madeBy}]}`, live ones only | |
-| `POST /api/campaigns/:id/invites` | DM, confirmed | `{role, uses, days}`, then `201 {invite, link, code}`, `code` null for a DM invite | `invites:new` |
-| `POST /api/campaigns/:id/invites/:inviteId/code` | DM, confirmed | `200 {invite, code}`, `400 no_code` for a DM or email invite, `410 invite_gone` for one that ended | `invites:new` |
-| `DELETE /api/campaigns/:id/invites/:inviteId` | DM | `204` | |
-| `POST /api/campaigns/:id/invites/email` | DM, confirmed, email | `{email, role}`, then `202 {}` | `mail:inviter`, `mail:invitee`, `mail:campaign-invites` |
+| `POST /api/campaigns/:id/invites` | DM, bound, confirmed | `{role, uses, days}`, then `201 {invite, link, code}`, `code` null for a DM invite | `invites:new` |
+| `POST /api/campaigns/:id/invites/:inviteId/code` | DM, bound, confirmed | `200 {invite, code}`, `400 no_code` for a DM or email invite, `410 invite_gone` for one that ended | `invites:new` |
+| `DELETE /api/campaigns/:id/invites/:inviteId` | DM, bound | `204` | |
+| `POST /api/campaigns/:id/invites/email` | DM, bound, confirmed, email | `{email, role}`, then `202 {}` | `mail:inviter`, `mail:invitee`, `mail:campaign-invites` |
 | `POST /api/campaign-invites/check` | anyone | `{invite}` or `{code}`, `turnstileToken?`, then `200 {campaign: {id, name}, role, invitedBy, expiresAt, member}` or `410 invite_gone` | `invite:ip`, and `invite:site` for a code |
-| `POST /api/campaign-invites/join` | session, confirmed | `{invite}` or `{code}`, `campaignId`, `turnstileToken?`, then `200 {campaignId, role}` | `invite:ip`, `invite:site`, `join:ip`, `join:campaign` |
+| `POST /api/campaign-invites/join` | session, bound, confirmed | `{invite}` or `{code}`, `campaignId`, `turnstileToken?`, then `200 {campaignId, role}` | `invite:ip`, `invite:site`, `join:ip`, `join:campaign` |
 | `POST /api/sign-up`, `/api/sign-up/finish`, `/api/sign-up/invite` | as milestone 1 | gain `campaignInvite` or `campaignCode`, and the finish answers `campaignId` too (section 5.3) | milestone 1's, and as the check and join |
-| `DELETE /api/account` | session | as milestone 1, or `409 only_dm {campaigns: [{id, name}]}` | as milestone 1 |
+| `DELETE /api/account` | session, bound | as milestone 1, or `409 only_dm {campaigns: [{id, name}]}` | as milestone 1 |
 
 `member` in the check's answer is the signed-in account's role in that campaign, or null. `shared/apiErrors.ts` gains 12 codes, in [Appendix H](#appendix-h-error-codes).
 

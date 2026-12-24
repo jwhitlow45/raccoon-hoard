@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import pg from "pg";
 import type { BrowserContext } from "playwright-core";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { DATABASE_URL, ROOT, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -88,6 +89,18 @@ export async function signInCookie(server: Server, account: Pick<TestAccount, "e
   const cookie = /(?:^|;\s*)hoard=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")?.[1];
   if (!cookie) throw new Error("sign-in set no session cookie");
   return cookie;
+}
+
+/**
+ * The headers a page of the account sends with a request that acts: its
+ * cookie, and the session it was read under, which the server holds such a
+ * request to (docs/design/m3-pages.md, D-261202-34).
+ */
+export async function pageHeaders(server: Server, account: Pick<TestAccount, "cookie">): Promise<Record<string, string>> {
+  const cookie = `hoard=${account.cookie}`;
+  const res = await fetch(`${server.origin}/api/account`, { headers: { cookie } });
+  const { sessionId } = (await res.json()) as { sessionId: string };
+  return { "content-type": "application/json", origin: server.origin, cookie, [PAGE_SESSION_HEADER]: sessionId };
 }
 
 /** Whether a cookie still names a live session, as the server answers it. */

@@ -17,6 +17,7 @@ import { forgetCampaign } from "../lib/lastCampaign.ts";
 import { leavePagesWords, leaveWords, MEMBER_WORDS } from "../lib/memberWords.ts";
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { parseRoute } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, leading } from "../lib/theme.ts";
@@ -41,11 +42,12 @@ type Change = (send: () => Promise<Campaign>) => Promise<Campaign>;
  */
 export function CampaignSettings({ campaign, role, onlyMePages, narrow, change, retry }: { campaign: Campaign; role: Role; onlyMePages: number; narrow: boolean; change: Change; retry: () => void }) {
   const dm = role === "dm";
+  const [session] = useState(screenSession);
   return (
     <PageColumn narrow={narrow} width="form">
       <PageTitle>Settings</PageTitle>
       {dm && !campaign.archived ? (
-        <NameCard campaign={campaign} change={change} />
+        <NameCard campaign={campaign} session={session} change={change} />
       ) : (
         <Card id="settings-name" title="Name">
           <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{campaign.name}</p>
@@ -54,14 +56,14 @@ export function CampaignSettings({ campaign, role, onlyMePages, narrow, change, 
       )}
       {dm ? (
         <>
-          <ArchiveCard campaign={campaign} change={change} />
-          <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
-          <DeleteCard campaign={campaign} retry={retry} />
+          <ArchiveCard campaign={campaign} session={session} change={change} />
+          <LeaveCard campaign={campaign} session={session} dm={dm} onlyMePages={onlyMePages} retry={retry} />
+          <DeleteCard campaign={campaign} session={session} retry={retry} />
         </>
       ) : (
         <>
           <p style={muted}>{CAMPAIGN_WORDS.settingsNotDm}</p>
-          <LeaveCard campaign={campaign} dm={dm} onlyMePages={onlyMePages} retry={retry} />
+          <LeaveCard campaign={campaign} session={session} dm={dm} onlyMePages={onlyMePages} retry={retry} />
         </>
       )}
     </PageColumn>
@@ -84,7 +86,7 @@ function shellShows(err: unknown): boolean {
   return err instanceof ApiError && (err.code === "no_session" || err.code === "not_found" || err.code === "dm_only");
 }
 
-function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) {
+function NameCard({ campaign, session, change }: { campaign: Campaign; session: ScreenSession; change: Change }) {
   const [name, setName] = useState(campaign.name);
   // The campaign's name the field last took, so a rename from elsewhere replaces a name the DM has not edited.
   const [given, setGiven] = useState(campaign.name);
@@ -114,7 +116,7 @@ function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) 
     setBusy(true);
     setError(null);
     try {
-      const renamed = await change(() => renameCampaign(campaign.id, name));
+      const renamed = await change(() => session.run((id) => renameCampaign(id, campaign.id, name)));
       setName(renamed.name);
       setSaved(renamed.name);
     } catch (err) {
@@ -142,7 +144,7 @@ function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) 
   );
 }
 
-function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change }) {
+function ArchiveCard({ campaign, session, change }: { campaign: Campaign; session: ScreenSession; change: Change }) {
   const [busy, setBusy] = useState(false);
   // The card's words, with whether the campaign was archived when they were
   // true. They go for good once the campaign leaves that state, as when the
@@ -179,7 +181,7 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
     setBusy(true);
     setMessage(null);
     try {
-      await change(() => (archive ? archiveCampaign(campaign.id) : reopenCampaign(campaign.id)));
+      await change(() => session.run((id) => (archive ? archiveCampaign(id, campaign.id) : reopenCampaign(id, campaign.id))));
       if (action.left) return;
       setMessage({ text: archive ? CAMPAIGN_WORDS.archiveDone : CAMPAIGN_WORDS.reopened, tone: "info", archived: archive });
       // The button that acted gives way to the other one, so focus waits on the words.
@@ -230,7 +232,7 @@ function stillOn(campaignId: string): boolean {
  * now", which frees their seat as they go, so the next purge deletes them
  * (docs/design/m3-pages.md, section 5.11, D-261202-30).
  */
-function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; dm: boolean; onlyMePages: number; retry: () => void }) {
+function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Campaign; session: ScreenSession; dm: boolean; onlyMePages: number; retry: () => void }) {
   const [members, setMembers] = useState<CampaignMember[] | null>(null);
   // The shell's member count when the members shown were asked for.
   const [readAt, setReadAt] = useState<number | null>(null);
@@ -318,7 +320,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
     const fence = fenceNow();
     try {
       // The box counts only while its words show, so a count that fell to 0 sends nothing a hidden box said.
-      await leaveCampaign(campaign.id, lastDm ? picked : undefined, deletePages && onlyMePages > 0);
+      await session.run((id) => leaveCampaign(id, campaign.id, lastDm ? picked : undefined, deletePages && onlyMePages > 0));
     } catch (err) {
       setBusy(false);
       if (err instanceof ApiError && err.code === "no_session") {
@@ -458,7 +460,7 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
  * it (D-261201-18). The page goes to Your campaigns, which says it is
  * deleted, and this device no longer opens it from `/`.
  */
-function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void }) {
+function DeleteCard({ campaign, session, retry }: { campaign: Campaign; session: ScreenSession; retry: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
@@ -486,7 +488,7 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
     const since = sessionGeneration();
     const fence = fenceNow();
     try {
-      await deleteCampaign(campaign.id, typed);
+      await session.run((id) => deleteCampaign(id, campaign.id, typed));
     } catch (err) {
       setBusy(false);
       if (err instanceof ApiError && err.code === "no_session") {

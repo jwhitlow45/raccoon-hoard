@@ -4,6 +4,7 @@ import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, reopenCampaign } from "../lib/api.ts";
 import { CAMPAIGN_WORDS } from "../lib/campaignWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { screenSession } from "../lib/pageSession.ts";
 import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -24,6 +25,7 @@ export const ARCHIVED_ID = "campaign-archived";
  * words as it appears, for the same reason.
  */
 export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; narrow: boolean; change: (send: () => Promise<Campaign>) => Promise<Campaign> }) {
+  const [session] = useState(screenSession);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [reopened, setReopened] = useState(false);
@@ -38,7 +40,7 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
     setBusy(true);
     setFailed(null);
     try {
-      await change(() => reopenCampaign(campaign.id));
+      await change(() => session.run((id) => reopenCampaign(id, campaign.id)));
       outcomeReplacesControl();
       setReopened(true);
     } catch (err) {

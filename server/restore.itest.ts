@@ -407,7 +407,7 @@ describe("finish-restore (Appendix J)", () => {
     assert.deepEqual(await pendingNow(), { row: false, file: false });
 
     const joiner = await signedIn();
-    const join = await app.inject({ method: "POST", url: "/api/campaign-invites/join", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${joiner.cookie}` }, payload: JSON.stringify({ invite: invite.token, campaignId: campaign }) });
+    const join = await app.inject({ method: "POST", url: "/api/campaign-invites/join", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${joiner.cookie}`, ...(await pageSession(pool, joiner.cookie)) }, payload: JSON.stringify({ invite: invite.token, campaignId: campaign }) });
     assert.equal(join.statusCode, 410, join.body);
     assert.equal(await count("select 1 from campaign_members where campaign_id = $1 and account_id = $2", [campaign, joiner.id]), 0);
   });

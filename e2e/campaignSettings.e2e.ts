@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
+import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -22,6 +22,9 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * targets on phones. Memberships other than a creator's, and another DM's
  * archive or rename, are made as the owner, since their routes arrive in
  * later commits.
+ *
+ * Every change a campaign's pages, New campaign and Join can send is also
+ * tried from a tab left open under another DM's sign-in (D-261223-619).
  */
 
 const WIDTHS = [
@@ -530,6 +533,92 @@ describe("a DM's Settings, end to end", () => {
       await page.goto(`${server.origin}/campaigns`);
       await page.getByText("You're not in a campaign yet. Start one, or open the invite link your DM sent you.").waitFor();
       assert.equal(await page.getByText("Lanterns of Vel is deleted.").count(), 0, "no words for a deletion the page never showed");
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("a tab left open", () => {
+  test("changes nothing as the DM who signed in since, whatever it sends, and stops (D-261223-619)", async () => {
+    // Both run the campaign, so every change the first one's tab sends is one the second may make.
+    const [bree, corin, dana, eli, fen] = [await signedUpAccount(server, { displayName: "Bree" }), await signedUpAccount(server, { displayName: "Corin" }), await signedUpAccount(server, { displayName: "Dana" }), await signedUpAccount(server, { displayName: "Eli" }), await signedUpAccount(server, { displayName: "Fen" })];
+    const [open1, archived, joined] = [await newCampaign(server, bree, "Lanterns of Vel"), await newCampaign(server, bree, "Long Ago"), await newCampaign(server, fen, "Fen's Own")];
+    await addMember(open1.id, corin.email, "dm");
+    await addMember(archived.id, corin.email, "dm");
+    for (const player of [dana, eli]) await addMember(open1.id, player.email, "player");
+    // Eli leaves an only-me page behind, whose seat is held for them.
+    for (const [path, body] of [["pages", { type: "person", title: "Eli's own" }], ["leave", {}]] as const) {
+      const res = await fetch(`${server.origin}/api/campaigns/${open1.id}/${path}`, { method: "POST", headers: await pageHeaders(server, eli), body: JSON.stringify(body) });
+      assert.ok(res.ok, `${path} answered ${res.status}`);
+    }
+    await newInvite(server, bree, open1.id);
+    const toJoin = await newInvite(server, fen, joined.id);
+    await db.query("update campaigns set archived_at = now() where id = $1", [archived.id]);
+    /** Everything the changes below would change. */
+    const stored = async () =>
+      (
+        await db.query(
+          `with mine as (select id from campaigns where id = any($1) or created_by in (select id from users where email = any($2)))
+           select (select json_agg(c order by c.id) from campaigns c join mine using (id)) as campaigns,
+             (select json_agg(m order by m.campaign_id, m.account_id) from campaign_members m join mine on mine.id = m.campaign_id) as members,
+             (select json_agg(i order by i.id) from campaign_invites i join mine on mine.id = i.campaign_id) as invites,
+             (select json_agg(d order by d.id) from page_owner_departures d join mine on mine.id = d.campaign_id) as departures`,
+          [[open1.id, archived.id, joined.id], [bree.email, corin.email]],
+        )
+      ).rows;
+    const { context, page } = await open(PHONE, "/campaigns", bree);
+    const card = (name: string) => page.getByRole("region", { name, exact: true });
+    const tap = (where: string, button: string) => card(where).getByRole("button", { name: button, exact: true }).tap();
+    const [settings, members] = [`/c/${open1.id}/settings`, `/c/${open1.id}/members`];
+    try {
+      const changes: Array<[string, string, () => Promise<void>]> = [
+        ["rename", settings, async () => (await card("Name").getByLabel("Name", { exact: true }).fill("Taken Over"), await tap("Name", "Save"))],
+        ["archive", settings, () => tap("Archive", "Archive campaign")],
+        ["leave", settings, async () => (await tap("Leave campaign", "Leave campaign"), await tap("Leave campaign", "Leave"))],
+        [
+          "delete",
+          settings,
+          async () => {
+            await tap("Delete campaign", "Delete campaign");
+            await card("Delete campaign").getByLabel("Type the campaign's name to confirm").fill("Lanterns of Vel");
+            await tap("Delete campaign", "Delete for everyone");
+          },
+        ],
+        ["reopen", `/c/${archived.id}/settings`, () => tap("Archive", "Reopen campaign")],
+        ["reopen from the banner", `/c/${archived.id}`, () => tap("Archived", "Reopen")],
+        ["change a role", members, async () => (await card("Members").getByLabel("Role of Dana").selectOption("viewer"), await tap("Members", "Change role"))],
+        [
+          "remove a member",
+          members,
+          async () => {
+            await card("Members").getByRole("listitem").filter({ hasText: "Dana" }).getByRole("button", { name: "Remove" }).tap();
+            await card("Members").getByRole("button", { name: "Remove" }).last().tap();
+          },
+        ],
+        ["free a held seat", members, async () => (await tap("Members", "Free this seat now"), await tap("Members", "Free seat"))],
+        ["make an invite", members, () => tap("Invite people", "Make invite")],
+        ["make a new code", members, () => tap("Invites that still work", "New code")],
+        ["revoke an invite", members, () => tapTwice(card("Invites that still work").getByRole("button", { name: /^Revoke\??$/ }), (button) => button.tap())],
+        ["make Day one's invite", `/c/${open1.id}`, () => page.getByRole("button", { name: "Make invite link" }).tap()],
+        ["make a campaign", "/campaigns/new", async () => (await page.getByLabel("Name", { exact: true }).fill("Taken Over"), await page.getByRole("button", { name: "Create campaign" }).tap())],
+        ["join a campaign", new URL(toJoin.link).pathname + new URL(toJoin.link).hash, () => page.getByRole("button", { name: "Join campaign" }).tap()],
+      ];
+      const kept = await stored();
+      for (const [what, path, change] of changes) {
+        await useSession(context, server, bree);
+        // A path that differs by its fragment alone would not load the page again.
+        await page.goto("about:blank");
+        await page.goto(server.origin + path);
+        await page.locator("main").first().waitFor();
+        await page.waitForLoadState("networkidle");
+        // The cookie changes under the tab, which hears nothing of it, as one that sleeps doesn't.
+        await useSession(context, server, corin);
+        await change();
+        await page.getByText("Another sign-in took over this device, so this page stopped. Reload to carry on.", { exact: true }).waitFor({ timeout: 10_000 }).catch((err: unknown) => assert.fail(`${what}: ${String(err)}`));
+        assert.deepEqual(await stored(), kept, what);
+        assert.equal(await page.getByRole("main").getByRole("button").count(), 1, `${what}: Reload alone is left`);
+      }
     } finally {
       await context.close();
     }

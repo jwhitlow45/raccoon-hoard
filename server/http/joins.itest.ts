@@ -14,7 +14,7 @@ import { seedCampaign, seedInvite, type SeededInvite } from "../campaigns/fixtur
 import { newInviteCode } from "../campaigns/invites.ts";
 import { loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { emailConfig, freshIp, insertAccount, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -127,7 +127,7 @@ async function invite(campaignId: string, maker: Who, opts: Parameters<typeof se
 }
 
 async function post(url: string, who: Who | null, body: unknown, opts: { on?: FastifyInstance; ip?: string } = {}): Promise<LightMyRequestResponse> {
-  const headers = { "sec-fetch-site": "same-origin", "content-type": "application/json", ...(who ? { cookie: `hoard=${who.cookie}` } : {}) };
+  const headers = { "sec-fetch-site": "same-origin", "content-type": "application/json", ...(who ? { cookie: `hoard=${who.cookie}` } : {}), ...(await pageSession(owner, who?.cookie)) };
   const res = await (opts.on ?? app).inject({ method: "POST", url, remoteAddress: opts.ip ?? freshIp(), headers, payload: JSON.stringify(body) });
   answers.push(res.body);
   return res;

@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
@@ -438,7 +438,7 @@ describe("the trash, end to end", () => {
       await player.page.getByRole("listitem").filter({ hasText: "Corin's contact" }).waitFor();
       assert.equal(await player.page.getByText("Saltmere").count(), 0, "a Player's trash holds only their own pages");
 
-      const res = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${bree.cookie}` }, body: "{}" });
+      const res = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: await pageHeaders(server, bree), body: "{}" });
       assert.equal(res.status, 200);
       const { context, page } = await open(TABLET, `/c/${campaign.id}/trash`, bree);
       try {

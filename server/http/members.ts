@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { ChangeRoleBody, LeaveCampaignBody, RemoveMemberBody, type CampaignMember, type MembersAnswer, type Role } from "#shared/campaigns.ts";
-import { HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { HttpError, parseBody, requireBoundSession, requireSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
 import { changeRole, freeSeat, heldSeats, leaveCampaign, listMembers, membershipChanged, removeMember, requireMember } from "../campaigns/membership.ts";
 import { waitingForCleanup } from "../campaigns/readerCleanups.ts";
@@ -51,7 +52,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
     // Free this seat now: 204 whatever happened, for a stale, freed or made-up departure too, so a DM learns nothing
     // of whether any page existed. The function takes the campaign's lock and checks the DM again under it.
     r.delete("/api/campaigns/:id/held-seats/:departureId", async (req, reply) => {
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const departureId = (req.params as { departureId: string }).departureId;
       await withScope(pool, actor, async (tx) => {
@@ -68,7 +69,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
     // The same role changes nothing and logs nothing.
     r.post("/api/campaigns/:id/members/:accountId/role", async (req): Promise<{ member: CampaignMember }> => {
       const { role } = parseBody(ChangeRoleBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       // A Player again while their last leave is still being taken out of the campaign's lists waits for it.
       const cleanups = deps.readerCleanups;
@@ -90,7 +91,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
 
     r.delete("/api/campaigns/:id/members/:accountId", async (req, reply) => {
       const { endSharedInvites } = parseBody(RemoveMemberBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       await withScope(pool, actor, async (tx) => {
         const removed = await removeMember(tx, actor, memberParam(req), endSharedInvites);
@@ -105,7 +106,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
 
     r.post("/api/campaigns/:id/leave", async (req, reply) => {
       const { handTo, deletePrivatePages } = parseBody(LeaveCampaignBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       await withScope(pool, actor, async (tx) => {
         const { handedTo, freed } = await leaveCampaign(tx, actor, handTo, deletePrivatePages === true);

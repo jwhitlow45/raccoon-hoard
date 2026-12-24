@@ -23,6 +23,7 @@ import {
   seatFreedWords,
 } from "../lib/memberWords.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
+import type { ScreenSession } from "../lib/pageSession.ts";
 import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, space, touch, weight } from "../lib/theme.ts";
@@ -60,7 +61,7 @@ type Step = { accountId: string; kind: "role"; to: Role } | { accountId: string;
  * that anything they kept private here is deleted for good
  * (docs/design/m3-pages.md, section 5.11, D-261202-30).
  */
-export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { campaign: Campaign; dm: boolean; invites: InvitesState | null; reloadInvites: () => void; retry: () => void }) {
+export function MemberList({ campaign, dm, invites, reloadInvites, session, retry }: { campaign: Campaign; dm: boolean; invites: InvitesState | null; reloadInvites: () => void; session: ScreenSession; retry: () => void }) {
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; members: CampaignMember[]; heldSeats: HeldSeat[] } | { status: "failed"; error: unknown }>({ status: "loading" });
   const [step, setStep] = useState<Step | null>(null);
   // The held seat whose **Free this seat now** step is open, by its departure's ID. One step shows at a time, a member's or this.
@@ -142,7 +143,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
     const say = answers();
     const since = sessionGeneration();
     try {
-      await freeHeldSeat(campaign.id, seat.id);
+      await session.run((id) => freeHeldSeat(id, campaign.id, seat.id));
       if (since !== sessionGeneration()) return;
       closeStep(seat.id);
       say(seatFreedWords(seat.displayName), "info");
@@ -169,7 +170,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
     const since = sessionGeneration();
     try {
       if (chosen.kind === "role") {
-        const changed = await changeMemberRole(campaign.id, member.accountId, chosen.to);
+        const changed = await session.run((id) => changeMemberRole(id, campaign.id, member.accountId, chosen.to));
         if (since !== sessionGeneration()) return;
         closeStep(member.accountId);
         say(roleDoneWords(member.displayName, changed.role, member.you), "info");
@@ -177,7 +178,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
         if (member.you) retry();
         else if (member.role === "dm") reloadInvites();
       } else {
-        await removeMember(campaign.id, member.accountId, chosen.endShared);
+        await session.run((id) => removeMember(id, campaign.id, member.accountId, chosen.endShared));
         if (since !== sessionGeneration()) return;
         closeStep(member.accountId);
         say(removedWords(member.displayName), "info");

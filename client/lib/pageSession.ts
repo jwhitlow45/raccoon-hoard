@@ -3,9 +3,10 @@ import { ApiError, getSessionBinding } from "./api.ts";
 import { loadedSessionId, onSignInMoved, sessionGeneration, sessionIdsFrom, sessionState, signedOut, useSession } from "./session.ts";
 
 /*
- * The ID of the session this tab signed in under, which every page request
- * carries so the server can refuse one sent under another sign-in
- * (docs/design/m3-pages.md, D-261202-34). It is the session this tab
+ * The ID of the session this tab signed in under, which every request that
+ * acts for the account carries so the server can refuse one sent under
+ * another sign-in (docs/design/m3-pages.md, D-261202-34, and
+ * docs/design/m6-players.md, D-261223-619). It is the session this tab
  * loaded under, as `GET /api/account` named it then, or, after a sign-in
  * in this tab, the cookie's at its first page screen. Each page screen
  * takes it once, as it starts (`screenSession()`), and names it on every
@@ -109,13 +110,13 @@ export type ScreenSession = {
 };
 
 /**
- * The session of a page screen that starts now: the page, a list, New page
- * or Day one's step (M3B-ASTRA-19). It asks at once, so a sign-in in
- * another tab before the screen's first request still stops it. A failure
- * that bound nothing, such as a lost connection, is asked again at the
- * next request, or at `bind()`, which New page and Day one wait on before
- * they take any typing. A `session_changed` stops the screen for good and
- * takes this tab's sign-in over (M3B-SEC-12).
+ * The session of a screen that starts now: a page, a list, New page, Day
+ * one's steps (M3B-ASTRA-19), or any other that sends a change. It asks at
+ * once, so a sign-in in another tab before the screen's first request still
+ * stops it. A failure that bound nothing, such as a lost connection, is
+ * asked again at the next request, or at `bind()`, which New page and Day
+ * one wait on before they take any typing. A `session_changed` stops the
+ * screen for good and takes this tab's sign-in over (M3B-SEC-12).
  */
 export function screenSession(): ScreenSession {
   const generation = sessionGeneration();

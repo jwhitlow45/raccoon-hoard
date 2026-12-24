@@ -210,8 +210,10 @@ function sameTargets(before: Field, after: Field): boolean {
 export const EMPTY_BODY = { type: "doc", content: [{ type: "paragraph" }] } as const;
 
 /**
- * The header every page request carries: the ID of the session the page's
- * screen began under, from `GET /api/account`. The server refuses a request
+ * The header that every request for a campaign's pages carries, and every
+ * other one that acts for the signed-in account (docs/design/m6-players.md,
+ * D-261223-615 and D-261223-619): the ID of the session its screen began
+ * under, from `GET /api/account`. The server refuses a request
  * whose session is not the one its cookie names with `409
  * session_changed`, so an edit queued under one sign-in never goes out
  * under another, a sign-in in another tab included (D-261202-34).

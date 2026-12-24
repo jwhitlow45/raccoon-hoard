@@ -8,6 +8,7 @@ import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, createCampaign } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, campaignLimitWords, nameProblemWords, newCampaignsSpentWords } from "../lib/campaignWords.ts";
 import { navigate } from "../lib/navigation.ts";
+import { screenSession } from "../lib/pageSession.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
 import { DOING } from "../lib/working.ts";
 
@@ -21,6 +22,7 @@ import { DOING } from "../lib/working.ts";
  * another tab.
  */
 export function NewCampaign({ narrow }: { narrow: boolean }) {
+  const [session] = useState(screenSession);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -48,7 +50,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
     setError(null);
     const since = sessionGeneration();
     try {
-      const campaign = await createCampaign(name);
+      const campaign = await session.run((id) => createCampaign(id, name));
       if (since === sessionGeneration() && shown.current) navigate(`/c/${campaign.id}`);
     } catch (err) {
       setBusy(false);

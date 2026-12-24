@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { DeleteCampaignBody, NewCampaignBody, RenameCampaignBody, typedNameMatches, type Campaign, type CampaignListing, type Role } from "#shared/campaigns.ts";
-import type { PageCounts } from "#shared/pages.ts";
-import { enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { PAGE_SESSION_HEADER, type PageCounts } from "#shared/pages.ts";
+import { enforceNamed, HttpError, parseBody, requireBoundSession, requireSession } from "../auth/http.ts";
 import type { SessionContext } from "../auth/sessions.ts";
 import { afterCommit, type Queryable } from "../auth/tx.ts";
 import { campaignState, createCampaign, dmCampaignCount, listCampaigns, newCampaignsKey, readCampaign, readMembership, renameCampaign, setArchived } from "../campaigns/campaigns.ts";
@@ -42,7 +42,10 @@ async function readBack(tx: Queryable, campaignId: string): Promise<Campaign> {
  * transaction in campaign scope, whose first step reads the membership,
  * with `readMembership()` or `lockAsMember()`, so the policies and the
  * route's own check both read it. The list and a new campaign run in
- * account scope, which reads only the account's own campaigns.
+ * account scope, which reads only the account's own campaigns. A request
+ * that changes anything names the session its page was opened under, so a
+ * tab left open never acts as the account signed in since, here and on the
+ * routes of members and invites (docs/design/m6-players.md, D-261223-619).
  */
 export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, limits } = deps;
@@ -58,7 +61,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
     // of the campaigns it is a DM of.
     r.post("/api/campaigns", async (req, reply) => {
       const { name } = parseBody(NewCampaignBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const accountId = session.accountId;
       await requireConfirmed(pool, accountId, deps.email);
       const campaign = await withScope(pool, { account: accountId }, async (tx) => {
@@ -107,7 +110,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
     // Only an open campaign's name changes (D-261201-17).
     r.post("/api/campaigns/:id/name", async (req): Promise<{ campaign: Campaign }> => {
       const { name } = parseBody(RenameCampaignBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session, req);
       const campaign = await withScope(pool, actor, async (tx) => {
         await lockAsMember(tx, actor, DM_ONLY);
@@ -127,7 +130,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
     ] as const) {
       // Archiving an archived campaign, or reopening an open one, answers the campaign as it is and logs nothing.
       r.post(`/api/campaigns/:id/${path}`, async (req): Promise<{ campaign: Campaign }> => {
-        const session = await requireSession(sessions, req);
+        const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
         const actor = actorOf(session, req);
         const campaign = await withScope(pool, actor, async (tx) => {
           await lockAsMember(tx, actor, DM_ONLY);
@@ -146,7 +149,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
     // included. The admin command deletes through the same function.
     r.delete("/api/campaigns/:id", async (req, reply) => {
       const { name } = parseBody(DeleteCampaignBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session, req);
       await withScope(pool, actor, async (tx) => {
         await lockAsMember(tx, actor, DM_ONLY);

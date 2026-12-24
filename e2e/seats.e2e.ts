@@ -3,7 +3,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
-import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -99,7 +99,7 @@ async function ownPage(account: TestAccount, campaignId: string, title: string):
 
 /** Leaves through the route, as another device of the member would. */
 async function leave(account: TestAccount, campaignId: string): Promise<void> {
-  const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/leave`, { method: "POST", headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}` }, body: "{}" });
+  const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/leave`, { method: "POST", headers: await pageHeaders(server, account), body: "{}" });
   if (res.status !== 204) throw new Error(`a leave answered ${res.status}: ${await res.text()}`);
 }
 
@@ -226,7 +226,7 @@ describe("departures, end to end", () => {
       } finally {
         await asEli.context.close();
       }
-      const archived = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${bree.cookie}` }, body: "{}" });
+      const archived = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: await pageHeaders(server, bree), body: "{}" });
       assert.equal(archived.status, 200);
       await page.reload();
       await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();

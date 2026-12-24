@@ -11,7 +11,7 @@ import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { freshIp, insertAccount, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -117,8 +117,8 @@ function explained(start: Model, ops: Op[], seen: Seen[], final: Model): boolean
   return search(start, ops.map((_, i) => i));
 }
 
-function send(o: Op, who: { cookie: string }, on: FastifyInstance, id: string): Promise<LightMyRequestResponse> {
-  const headers = { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${who.cookie}` };
+async function send(o: Op, who: { cookie: string }, on: FastifyInstance, id: string): Promise<LightMyRequestResponse> {
+  const headers = { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${who.cookie}`, ...(await pageSession(owner, who.cookie)) };
   const [method, url, body] =
     o.kind === "rename"
       ? (["POST", `/api/campaigns/${id}/name`, { name: NAMES[o.to] }] as const)

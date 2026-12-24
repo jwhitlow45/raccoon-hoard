@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { InviteByEmailBody, InvitePreviewBody, JoinCampaignBody, LIVE_INVITES_MAX, NewInviteBody, type CampaignInvite, type InvitePreview, type MadeInvite, type Role } from "#shared/campaigns.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { addressHmac } from "../auth/addressKey.ts";
 import { budgetSpent, limitIp } from "../auth/budgets.ts";
-import { enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { enforceNamed, HttpError, parseBody, requireBoundSession, requireSession } from "../auth/http.ts";
 import { requireSolvedCheck, turnstileEnabled, turnstileRemoteIp } from "../auth/turnstile.ts";
 import { afterCommit, withTx, type Queryable } from "../auth/tx.ts";
 import { campaignState } from "../campaigns/campaigns.ts";
@@ -152,7 +153,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
 
     r.post("/api/campaigns/:id/invites", async (req, reply): Promise<MadeInvite> => {
       const body = parseBody(NewInviteBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const made = await withScope(pool, actor, async (tx) => {
         await requireMember(tx, actor, DM_ONLY);
@@ -175,7 +176,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
     // A DM invite and an email invite never have a code, and an invite
     // that ended gets none, so a new code never brings one back.
     r.post("/api/campaigns/:id/invites/:inviteId/code", async (req): Promise<{ invite: CampaignInvite; code: string }> => {
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       return withScope(pool, actor, async (tx) => {
         await requireMember(tx, actor, DM_ONLY);
@@ -197,7 +198,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
 
     // Any DM revokes any invite of the campaign, archived or not (D-261201-17).
     r.delete("/api/campaigns/:id/invites/:inviteId", async (req, reply) => {
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       await withScope(pool, actor, async (tx) => {
         await requireMember(tx, actor, DM_ONLY);
@@ -223,7 +224,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
       const mail = deps.mail;
       r.post("/api/campaigns/:id/invites/email", async (req, reply) => {
         const body = parseBody(InviteByEmailBody, req.body);
-        const session = await requireSession(sessions, req);
+        const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
         const actor = actorOf(session.accountId, req);
         const dm = await withScope(pool, actor, async (tx): Promise<BoundAccount> => {
           await requireMember(tx, actor, DM_ONLY);
@@ -257,7 +258,7 @@ export async function registerInviteRoutes(app: FastifyInstance, deps: AuthDeps)
     r.post("/api/campaign-invites/join", async (req): Promise<{ campaignId: string; role: Role }> => {
       const body = parseBody(JoinCampaignBody, req.body);
       const secret = inviteSecret(body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const accountId = session.accountId;
       await requireConfirmed(pool, accountId, deps.email);
       await siteCheck(req, secret, body.turnstileToken);

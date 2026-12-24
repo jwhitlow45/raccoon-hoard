@@ -17,6 +17,7 @@ import { forgetLinkSecret, linkSecret, useLinkSecret } from "../lib/linkFragment
 import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
+import { screenSession } from "../lib/pageSession.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, leading, space } from "../lib/theme.ts";
 
@@ -157,7 +158,12 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
     const token = request.turnstileToken ? { turnstileToken: request.turnstileToken } : {};
     let got: JoinAnswer;
     try {
-      got = request.what === "check" ? { preview: await checkInvite({ ...secret, ...token }) } : { joined: (await joinCampaign({ ...secret, campaignId: request.campaignId ?? "", ...token })).campaignId };
+      if (request.what === "check") got = { preview: await checkInvite({ ...secret, ...token }) };
+      else {
+        const body = { ...secret, campaignId: request.campaignId ?? "", ...token };
+        // Taken here, since this page also opens for people who aren't signed in, who have no session to name.
+        got = { joined: (await screenSession().run((id) => joinCampaign(id, body))).campaignId };
+      }
     } catch (error) {
       got = { error };
     }

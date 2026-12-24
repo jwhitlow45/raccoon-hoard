@@ -156,9 +156,9 @@ Every route is under `/api/campaigns/:id/`, answers `Cache-Control: no-store`, p
 | `POST .../pages/:pageId/restore` | writer | `200 {page}`, also for a page already out of the trash | `page:writes` |
 | `GET .../trash` | member | `{pages: [{id, title, type, trashedAt, trashedBy, purgeAt}]}`, the trashed pages the actor can read, newest first | |
 | `DELETE .../trash/:pageId` | writer | `204`, or `409 not_in_trash` | `page:writes` |
-| `POST .../leave` (milestone 2's) | member | gains `deletePrivatePages?`, which frees the leaver's seat once they are out, so the next purge deletes their only-me pages here (section 5.11) | |
+| `POST .../leave` (milestone 2's) | member, bound | gains `deletePrivatePages?`, which frees the leaver's seat once they are out, so the next purge deletes their only-me pages here (section 5.11) | |
 | `GET .../members` (milestone 2's) | member | gains `heldSeats: [{id, displayName, until}]` for a DM, one for each departure not freed, empty for anyone else (section 5.11) | |
-| `DELETE .../held-seats/:departureId` | DM | `204` whatever happened, freeing that departure's seat at once, and the next purge deletes that account's only-me pages here (D-261202-30) | |
+| `DELETE .../held-seats/:departureId` | DM, bound | `204` whatever happened, freeing that departure's seat at once, and the next purge deletes that account's only-me pages here (D-261202-30) | |
 
 `links` in an answer is the link map: `{handle: {pageId, title, type, status, part}}` for each attached handle of the page whose target the reader can read outside the trash, `part` being `body` or the field's key, so the editor resolves the body's marks against `body` entries alone and a body mark naming a field's handle reads as dead text (OPUS-24). The match route takes its text in the body, never the URL, and the list's cursor is a page ID, so neither typed names nor titles reach proxy logs. `shared/apiErrors.ts` gains 10 codes, in [Appendix I](#appendix-i-error-codes).
 

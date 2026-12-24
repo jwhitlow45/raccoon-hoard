@@ -13,7 +13,7 @@ import { withTx } from "../auth/tx.ts";
 import { seedCampaign, seedInvite } from "../campaigns/fixtures.ts";
 import { newInviteCode } from "../campaigns/invites.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, insertAccount, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { freshIp, insertAccount, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -66,8 +66,8 @@ after(async () => {
   await db?.drop();
 });
 
-function send(route: "check" | "join", body: Record<string, unknown>, ip: string, signedIn: boolean): Promise<LightMyRequestResponse> {
-  const headers = { "sec-fetch-site": "same-origin", "content-type": "application/json", ...(signedIn ? { cookie: `hoard=${joiner.cookie}` } : {}) };
+async function send(route: "check" | "join", body: Record<string, unknown>, ip: string, signedIn: boolean): Promise<LightMyRequestResponse> {
+  const headers = { "sec-fetch-site": "same-origin", "content-type": "application/json", ...(signedIn ? { cookie: `hoard=${joiner.cookie}`, ...(await pageSession(owner, joiner.cookie)) } : {}) };
   return app.inject({ method: "POST", url: `/api/campaign-invites/${route}`, remoteAddress: ip, headers, payload: JSON.stringify(body) });
 }
 

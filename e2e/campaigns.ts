@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import type { Locator } from "playwright-core";
 import type { Campaign, MadeInvite, NewInviteInput, Role } from "#shared/campaigns.ts";
-import type { TestAccount } from "./accounts.ts";
+import { pageHeaders, type TestAccount } from "./accounts.ts";
 import { DATABASE_URL, type Server } from "./harness.ts";
 
 /**
@@ -15,7 +15,7 @@ import { DATABASE_URL, type Server } from "./harness.ts";
 export async function newCampaign(server: Server, account: Pick<TestAccount, "cookie">, name: string): Promise<Campaign> {
   const res = await fetch(`${server.origin}/api/campaigns`, {
     method: "POST",
-    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}` },
+    headers: await pageHeaders(server, account),
     body: JSON.stringify({ name }),
   });
   if (res.status !== 201) throw new Error(`a new campaign answered ${res.status}: ${await res.text()}`);
@@ -26,7 +26,7 @@ export async function newCampaign(server: Server, account: Pick<TestAccount, "co
 export async function newInvite(server: Server, account: Pick<TestAccount, "cookie">, campaignId: string, body: NewInviteInput = { role: "player", uses: 6, days: 7 }): Promise<MadeInvite> {
   const res = await fetch(`${server.origin}/api/campaigns/${campaignId}/invites`, {
     method: "POST",
-    headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${account.cookie}` },
+    headers: await pageHeaders(server, account),
     body: JSON.stringify(body),
   });
   if (res.status !== 201) throw new Error(`a new invite answered ${res.status}: ${await res.text()}`);
