@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, type RefObject } from "react";
 import { KEEPS_BAR } from "../editor/useBarFocus.ts";
 import type { PressView, Unsaved } from "../live/reload.ts";
 import { useReloadPress } from "../live/tabReload.ts";
@@ -25,15 +25,7 @@ import { useSheetGuard } from "./rowsInPlace.ts";
  */
 export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; writer: boolean; preview: boolean; narrow: boolean }) {
   const reload = useReloadPress();
-  const reloadButton = useRef<HTMLButtonElement>(null);
-  const lastView = useRef(reload.view);
-  useEffect(() => {
-    // `inert` took the focus as the page froze, so a reload that never came gives it back to **Reload** (M5A1-FABLE-32).
-    // So does the question's own **Reload** when Hoard can't be reached: the question goes while still open, which leaves
-    // the focus on the page's body (M5A1-OPUS-31).
-    if ((lastView.current === "reloading" || lastView.current === "rechecking") && reload.view === "unreachable") reloadButton.current?.focus();
-    lastView.current = reload.view;
-  }, [reload.view]);
+  const reloadButton = useReloadFocus(reload.view);
   const words = bannerWords(live, writer, preview, reload.view);
   if (words === null) return null;
   const offerReload = live.status === "stopped" || live.status === "updating";
@@ -64,14 +56,37 @@ export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; 
         )}
       </div>
       {/* Outside the banner, so its words are read as the dialog's and not as the banner's news. */}
-      {offerReload && asking && <ReloadQuestion question={reload.question} busy={reload.view === "rechecking"} answer={reload.answer} />}
+      {offerReload && asking && <ReloadQuestion question={reload.question} busy={reload.view === "rechecking"} answer={reload.answer} stay="Keep editing" />}
     </>
   );
 }
 
+/**
+ * The ref for a **Reload**, which takes the focus back when a reload never
+ * came: `inert` took it as the page froze (M5A1-FABLE-32). So does the
+ * question's own **Reload** when Hoard can't be reached, since the question
+ * goes while still open, which leaves the focus on the page's body
+ * (M5A1-OPUS-31).
+ */
+export function useReloadFocus(view: PressView): RefObject<HTMLButtonElement | null> {
+  const button = useRef<HTMLButtonElement>(null);
+  const lastView = useRef(view);
+  useEffect(() => {
+    if ((lastView.current === "reloading" || lastView.current === "rechecking") && view === "unreachable") button.current?.focus();
+    lastView.current = view;
+  }, [view]);
+  return button;
+}
+
 /** Whether a press of **Reload** runs: its saves land, the index is asked for, or the reload is under way. */
-function pressing(view: PressView): boolean {
+export function pressing(view: PressView): boolean {
   return view === "busy" || view === "rechecking" || view === "reloading";
+}
+
+/** A press's own words, which come after the screen's (M5A1-FABLE-29). */
+export function pressWords(view: PressView): string[] {
+  if (view === "unreachable") return [LIVE_WORDS.unreachable];
+  return pressing(view) ? [LIVE_WORDS.reloading] : [];
 }
 
 /** The banner's words. A press's own words come after the status's and the preview's, which stay (M5A1-FABLE-29). */
@@ -79,9 +94,7 @@ function bannerWords(live: LiveView, writer: boolean, preview: boolean, press: P
   if (live.status === "stopped" || live.status === "updating") {
     const words: string[] = [live.status === "stopped" ? LIVE_WORDS.stopped : LIVE_WORDS.updated];
     if (preview) words.push(LIVE_WORDS.previewEnds);
-    if (press === "unreachable") words.push(LIVE_WORDS.unreachable);
-    else if (pressing(press)) words.push(LIVE_WORDS.reloading);
-    return words.join(" ");
+    return [...words, ...pressWords(press)].join(" ");
   }
   if (!live.banner) return null;
   if (live.full === "tabs") return LIVE_WORDS.tooManyTabs;
@@ -97,9 +110,11 @@ function questionWords(question: Unsaved): string {
 /**
  * **Reload**'s question, while something on the page may not be saved
  * yet: a modal dialog, so it takes the browser's own focus trap and
- * Escape, and **Keep editing**, first, takes the focus. **Keep editing**,
+ * Escape, and its way out, `stay`, first, takes the focus. That is **Keep
+ * editing** under the banner, and **Wait** on a screen another sign-in
+ * stopped, where nothing is left to edit (`TakenOver`). The way out,
  * Escape and the backdrop close it and leave the page as it was, with the
- * focus back on the banner's **Reload**. After its **Reload** it stays
+ * focus back on the **Reload** pressed. After its **Reload** it stays
  * open while the index is asked for again, `busy`, so nothing is typed
  * under it, and closing it then still cancels the press. As every sheet
  * and dialog over the page, it holds back a press that comes with it or
@@ -107,7 +122,7 @@ function questionWords(question: Unsaved): string {
  * (`useSheetGuard()`), so the second tap of a double tap on **Reload** does
  * not reload over unsaved work.
  */
-function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: boolean; answer: (reload: boolean) => void }) {
+export function ReloadQuestion({ question, busy, answer, stay }: { question: Unsaved; busy: boolean; answer: (reload: boolean) => void; stay: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const words = useId();
@@ -151,7 +166,7 @@ function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: b
           over
           leave={
             <Button kind="leave" onClick={() => ref.current?.close()}>
-              Keep editing
+              {stay}
             </Button>
           }
         >

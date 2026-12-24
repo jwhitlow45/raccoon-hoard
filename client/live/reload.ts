@@ -2,31 +2,30 @@ import { useEffect, useRef } from "react";
 import { RELOAD_INDEX_MS, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/live/limits.ts";
 
 /*
- * **Reload** in the live banner, after `4005` or `4003`
- * (docs/design/m5-coediting.md, section 5.1). No tab ever reloads by
- * itself, hidden or not. A reload nobody pressed would have to know
- * everything the tab holds, or it would lose words, a deletion owed or a
- * preview without a word, and that list was never complete. So the person
- * presses **Reload**. The press gives the page's open saves a moment to
- * land, without freezing the page, then asks for the index, and reloads
- * only on an answer a reload could go on from, Hoard's `200` or a sign-in
- * in front of it (client/live/tabReload.ts). When something on the page
- * may still be unsaved it asks first, in words that name nothing and
- * promise nothing about the device, so they are true whatever the check
- * below misses. A part that holds what can't be had again after a
- * reload, as a new invite's link, says so in a sentence of its own. The
- * person
- * decides, even when the page became clean or more was typed while they
- * read the question.
+ * **Reload** in the live banner, after `4005` or `4003`, and on a screen
+ * another sign-in stopped (docs/design/m5-coediting.md, section 5.1). No
+ * tab ever reloads by itself, hidden or not. A reload nobody pressed
+ * would have to know everything the tab holds, or it would lose words, a
+ * deletion owed or a preview without a word, and that list was never
+ * complete. So the person presses **Reload**. The press gives the page's
+ * open saves a moment to land, without freezing the page, then asks for
+ * the index, and reloads only on an answer a reload could go on from,
+ * Hoard's `200` or a sign-in in front of it (client/live/tabReload.ts).
+ * When something on the page may still be unsaved it asks first, in words
+ * that name nothing and promise nothing about the device, so they are
+ * true whatever the check below misses. A part that holds what can't be
+ * had again after a reload, as a new invite's link, says so in a sentence
+ * of its own. The person decides, even when the page became clean or more
+ * was typed while they read the question.
  */
 
-/** Where a press of **Reload** stands, for the banner. */
+/** Where a press of **Reload** stands, for the screen that shows it. */
 export type PressView =
-  /** Not pressed, or **Keep editing** was chosen, or the press was cancelled. */
+  /** Not pressed, or the question's way out was chosen, or the press was cancelled. */
   | "idle"
   /** The page's open saves land, then the index is asked for. */
   | "busy"
-  /** Something may still be unsaved: **Keep editing** or **Reload**. */
+  /** Something may still be unsaved: the way out, **Keep editing** or **Wait**, or **Reload**. */
   | "asking"
   /** **Reload** in the question: the question stays, its buttons busy, while the index is asked for again. */
   | "rechecking"
@@ -66,8 +65,8 @@ export class ReloadPress {
   #question: Unsaved = NOTHING;
   /**
    * The press now, moved on by each press and each cancel. Every step
-   * that waited compares it after its wait, so a press cancelled by
-   * **Keep editing**, Escape, a preview or a change of screen does nothing
+   * that waited compares it after its wait, so a press cancelled by the
+   * question's way out, Escape, a preview or a change of screen does nothing
    * more, above all no reload (M5A1-OPUS-26).
    */
   #press = 0;
@@ -86,7 +85,7 @@ export class ReloadPress {
   /** What the question says, while it asks. */
   readonly question = (): Unsaved => this.#question;
 
-  /** **Reload** in the banner. A press while one runs, asks or reloads does nothing. */
+  /** A press of **Reload**. A press while one runs, asks or reloads does nothing. */
   async press(): Promise<void> {
     if (this.#view !== "idle" && this.#view !== "unreachable") return;
     const press = ++this.#press;
@@ -110,7 +109,7 @@ export class ReloadPress {
   }
 
   /**
-   * The question's answer: **Reload** (true), or **Keep editing**, Escape or
+   * The question's answer: **Reload** (true), or its way out, Escape or
    * the backdrop (false), which cancels the press at any moment before the
    * reload and leaves everything as it was.
    */
@@ -131,7 +130,7 @@ export class ReloadPress {
   /**
    * Ends a press that has not reloaded yet: its steps still waiting do
    * nothing more, and **Reload** is ready again. Called as the question
-   * closes, as the banner leaves the screen and as a preview starts or
+   * closes, as its **Reload** leaves the screen and as a preview starts or
    * ends. A reload under way goes on, and its own bound gives the page back.
    */
   cancel(): void {

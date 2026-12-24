@@ -79,7 +79,7 @@ export function tabUnsaved(): Unsaved {
 }
 
 /**
- * Whether a dialog is open, each of the app's a modal one. The banner is
+ * Whether a dialog is open, each of the app's a modal one. **Reload** is
  * inert under it, so one open at the check was opened after the press, and
  * may hold a choice not yet sent that no field shows, as a cover picked
  * and not yet uploaded (M5A1-FABLE-30).
@@ -135,10 +135,11 @@ const browser: PressDeps = {
 };
 
 /**
- * The banner's **Reload**: where a press stands, what its question says,
- * the press, and the question's answer. A press is cancelled as the banner
- * leaves the screen and as a preview starts or ends, so it never reloads
- * a screen it was not pressed on, nor ends a preview without its words.
+ * A **Reload**, the live banner's or a stopped screen's: where a press
+ * stands, what its question says, the press, and the question's answer. A
+ * press is cancelled as its **Reload** leaves the screen and as a preview
+ * starts or ends, so it never reloads a screen it was not pressed on, nor
+ * ends a preview without its words.
  */
 export function useReloadPress(): { view: PressView; question: Unsaved; press: () => void; answer: (reload: boolean) => void } {
   const [press] = useState(() => new ReloadPress(browser));

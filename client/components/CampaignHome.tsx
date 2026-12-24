@@ -4,8 +4,10 @@ import { commonWords } from "../lib/accountWords.ts";
 import { CAMPAIGN_WORDS, memberHomeWords } from "../lib/campaignWords.ts";
 import { PAGE_WORDS } from "../lib/pageWords.ts";
 import { color, font, leading } from "../lib/theme.ts";
+import { useReloadPress } from "../live/tabReload.ts";
 import { Button, ButtonLink } from "./Button.tsx";
 import { muted } from "./Form.tsx";
+import { pressing, pressWords, ReloadQuestion, useReloadFocus } from "./LiveBanner.tsx";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
 
@@ -54,13 +56,23 @@ export function CampaignLoading({ narrow, error, retry }: { narrow: boolean; err
   );
 }
 
-/** What stands in a page's place once another sign-in took this tab's over (docs/design/m3-pages.md, D-261202-34): what the page showed is the account's before. */
+/**
+ * What stands in a page's place once another sign-in took this tab's over (docs/design/m3-pages.md, D-261202-34): what
+ * the page showed is the account's before. Its **Reload** presses as the live banner's does, so a save still on its
+ * way, or text a closing page has yet to keep on the device, is waited for or asked about rather than dropped
+ * (docs/design/m5-coediting.md, section 5.1).
+ */
 export function TakenOver({ narrow }: { narrow: boolean }) {
+  const reload = useReloadPress();
+  const button = useReloadFocus(reload.view);
   return (
-    <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.sessionChanged}>
-      <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
+    <CampaignLoadingColumn narrow={narrow} words={[PAGE_WORDS.sessionChanged, ...pressWords(reload.view)].join(" ")}>
+      <Button ref={button} aria-busy={pressing(reload.view) || undefined} onClick={reload.press} style={{ alignSelf: "flex-start" }}>
         Reload
       </Button>
+      {(reload.view === "asking" || reload.view === "rechecking") && (
+        <ReloadQuestion question={reload.question} busy={reload.view === "rechecking"} answer={reload.answer} stay="Wait" />
+      )}
     </CampaignLoadingColumn>
   );
 }
