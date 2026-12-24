@@ -495,7 +495,7 @@ Decided as the owner would, from the sources and earlier decisions, on 2026-12-2
 - **D-261222-457, amended by D-261223-56. A page's change sets its own source row's tags at once, and its other sources follow after the commit in the build's batches of 2,000, each its own transaction, which give up on a lock after 100 ms and run again after a pause.** Rejected: a reserve that holds the largest page's change, since the pins on other maps that link a page have no cap of their own, about 1.5 million and 11 GB at the defaults, and a map at its caps alone would leave the stop about 0.3 GB. Rejected: a batch that waits on its locks as long as a change, which met a deadlock with a change that locked a part of the page first. Why: one bound for every transaction, about 8,000 source rows, keeps the largest narrowing, about 56 MB, far inside the reserve.
 - **D-261222-458. `hoard_search_set_tags()` works a large statement's tags out in one query under a forced custom plan with no temporary table, and a statement of at most 20 sources one at a time.** Rejected: temporary tables for its steps, which a caller could make first under the same names, so that their triggers ran as the schema's owner, and an owner check with a test that plants each name, which guards only as long as the test knows every name. Rejected: `execute` in the definer, which milestone 2's catalog test allows only in a closed list of trigger functions. Why: one query plans the reaches, the groups and the update for the statement's own rows, and the small path is `hoard_search_source_tags()`, which also sets a new row's tags, so the Tags are exact test holds the two paths equal.
 - **D-261223-51. Search asks at the moment of searching who may read a page now, if the measurements allow it.** Until then a page's readers were copied into every entry on it and every pin that links it, up to 1.5 million, and a hold hid them while the copies changed, and most of a review's gaps sat in that hold. The copies stay as a help for speed alone. Rejected unless the numbers force it: the hold with five more fixes.
-- **D-261223-56. Search asks at the moment of searching who may read a page, for good, and the hold goes.** Every read tests an entry's own source row and the rows it depends on as they stand, the page's own row for its parts, a note's page, and a pin's map, its owner's right to the map and its target, the pages the viewer reads and the owners' rights each worked out once a statement as a hashed set (section 5.4). A page's change sets its own row and queues the page, and the build sets its other sources after the commit. The measurements: every heavy search stayed within a quarter of its time before but one, a DM's search that matches 10,000 of a Player's own pins, at 138 to 141 ms instead of 70 to 94, against a target of 300 ms ([Appendix G](#appendix-g-measured-numbers)). This is looser than D-261223-51's rule, which let no search grow by more than a quarter. Rejected: the hold with five more fixes. Why: the last two reviews each found new gaps in the hold, and this way who loses the right to a page finds nothing of it from that moment on. The price: who newly reads a page finds its secrets, notes and pins in search some seconds later than the page itself (section 5.10).
+- **D-261223-56. Search asks at the moment of searching who may read a page, for good, and the hold goes.** Every read tests an entry's own source row and the rows it depends on as they stand, the page's own row for its parts, a note's page, and a pin's map, its owner's right to the map and its target, the pages the viewer reads and the owners' rights each worked out once a statement as a hashed set (section 5.4). A page's change sets its own row and queues the page, and the build sets its other sources after the commit. The measurements: every heavy search stayed within a quarter of its time before but the searches in pins, above all a DM's search that matches 10,000 of a Player's own pins, at 100 to 162 ms instead of 78 to 95, against a target of 300 ms, and a DM's in 10,000 DM pins about 27 percent slower ([Appendix G](#appendix-g-measured-numbers)). This is looser than D-261223-51's rule, which let no search grow by more than a quarter. Rejected: the hold with five more fixes. Why: the last two reviews each found new gaps in the hold, and this way who loses the right to a page finds nothing of it from that moment on. The price: who newly reads a page finds its secrets, notes and pins in search some seconds later than the page itself (section 5.10).
 
 ## Appendix A. How other tools search
 
@@ -2150,6 +2150,8 @@ create or replace function hoard_search_queued(c uuid) returns setof uuid langua
 
 -- A page's Status as this viewer reads it: the true value when their tags reach its source, else the public one
 -- (D-261222-428).
+-- This and hoard_search_shadowed() run once a row, and a card's source is its page or a value on it, so their test
+-- asks the page's own row by its index: a set built at each call made the names from one letter half again as slow.
 create or replace function hoard_search_status(page uuid, vt text[]) returns text language sql stable security definer
   set search_path = pg_catalog, public, pg_temp as $$
   select coalesce(
@@ -2157,49 +2159,15 @@ create or replace function hoard_search_status(page uuid, vt text[]) returns tex
       where c.page_id = page and c.part = 'status' and c.value_id is not null
         and (select s.tags && vt
                     and (s.part = 'page'
-                      or (s.part in ('secret', 'value', 'log', 'path')
-                          and s.page_id in (select r from public.hoard_search_pages_reached(vt) r))
-                      or (s.part = 'note' and exists (
-                            select 1 from public.page_notes x
-                             where x.id = s.note_id
-                               and (x.page_id is null or x.author_id = (select public.hoard_search_me())
-                                    or x.page_id in (select r from public.hoard_search_pages_reached(vt) r))))
-                      or (s.part = 'pin' and s.page_id in (select r from public.hoard_search_pages_reached(vt) r)
-                          and exists (
-                            select 1 from public.map_pins m
-                             where m.id = s.pin_id
-                               and (m.owner_id is null or m.owner_id = (select public.hoard_search_me())
-                                    or (m.owner_id, m.page_id) in (
-                                         select k.owner_id, k.page_id
-                                           from public.hoard_search_pins_staying(vt) k))
-                               and (m.owner_id = (select public.hoard_search_me())
-                                    or (m.owner_id is null and (select public.hoard_search_dm(vt)))
-                                    or (m.target_id is null and not m.had_target)
-                                    or m.target_id in (select r from public.hoard_search_pages_reached(vt) r)))))
+                      or exists (select 1 from public.search_sources r
+                                  where r.page_id = s.page_id and r.part = 'page' and r.tags && vt))
                from public.search_sources s where s.id = c.source_id) order by c.id limit 1),
     (select c.facts ->> 'status' from public.search_cards c
       where c.page_id = page and c.part = 'status' and c.value_id is null
         and (select s.tags && vt
                     and (s.part = 'page'
-                      or (s.part in ('secret', 'value', 'log', 'path')
-                          and s.page_id in (select r from public.hoard_search_pages_reached(vt) r))
-                      or (s.part = 'note' and exists (
-                            select 1 from public.page_notes x
-                             where x.id = s.note_id
-                               and (x.page_id is null or x.author_id = (select public.hoard_search_me())
-                                    or x.page_id in (select r from public.hoard_search_pages_reached(vt) r))))
-                      or (s.part = 'pin' and s.page_id in (select r from public.hoard_search_pages_reached(vt) r)
-                          and exists (
-                            select 1 from public.map_pins m
-                             where m.id = s.pin_id
-                               and (m.owner_id is null or m.owner_id = (select public.hoard_search_me())
-                                    or (m.owner_id, m.page_id) in (
-                                         select k.owner_id, k.page_id
-                                           from public.hoard_search_pins_staying(vt) k))
-                               and (m.owner_id = (select public.hoard_search_me())
-                                    or (m.owner_id is null and (select public.hoard_search_dm(vt)))
-                                    or (m.target_id is null and not m.had_target)
-                                    or m.target_id in (select r from public.hoard_search_pages_reached(vt) r)))))
+                      or exists (select 1 from public.search_sources r
+                                  where r.page_id = s.page_id and r.part = 'page' and r.tags && vt))
                from public.search_sources s where s.id = c.source_id))) $$;
 -- A public value's card counts for nobody who reads the true value of the same field (D-261222-438).
 create or replace function hoard_search_shadowed(page uuid, part text, v uuid, vt text[]) returns boolean language sql stable
@@ -2209,25 +2177,8 @@ create or replace function hoard_search_shadowed(page uuid, part text, v uuid, v
                       where t.page_id = page and t.part = hoard_search_shadowed.part and t.value_id is not null
                         and (select s.tags && vt
                                     and (s.part = 'page'
-                                      or (s.part in ('secret', 'value', 'log', 'path')
-                                          and s.page_id in (select r from public.hoard_search_pages_reached(vt) r))
-                                      or (s.part = 'note' and exists (
-                                            select 1 from public.page_notes x
-                                             where x.id = s.note_id
-                                               and (x.page_id is null or x.author_id = (select public.hoard_search_me())
-                                                    or x.page_id in (select r from public.hoard_search_pages_reached(vt) r))))
-                                      or (s.part = 'pin' and s.page_id in (select r from public.hoard_search_pages_reached(vt) r)
-                                          and exists (
-                                            select 1 from public.map_pins m
-                                             where m.id = s.pin_id
-                                               and (m.owner_id is null or m.owner_id = (select public.hoard_search_me())
-                                                    or (m.owner_id, m.page_id) in (
-                                                         select k.owner_id, k.page_id
-                                                           from public.hoard_search_pins_staying(vt) k))
-                                               and (m.owner_id = (select public.hoard_search_me())
-                                                    or (m.owner_id is null and (select public.hoard_search_dm(vt)))
-                                                    or (m.target_id is null and not m.had_target)
-                                                    or m.target_id in (select r from public.hoard_search_pages_reached(vt) r)))))
+                                      or exists (select 1 from public.search_sources r
+                                                  where r.page_id = s.page_id and r.part = 'page' and r.tags && vt))
                                from public.search_sources s where s.id = t.source_id)) $$;
 -- The pages a Session filter reaches (D-261222-451): the session's page and the pages its cards and the passages of
 -- its page, its notes and its entries link, then only those the viewer reads, at most 400, the session's page first,
@@ -3322,13 +3273,29 @@ end $$;
 
 ## Appendix G. Measured numbers
 
+### The numbers that hold now
+
+Each round below measured the SQL of its own time, and its section stays as the record. Where a later round measured a thing again, the later number holds, and the earlier one is marked as replaced or cut. These are the numbers the note rests on now:
+
+- **Search times** under the read test (D-261223-56): [round 5's table](#after-round-5s-fixes). Every heavy search stayed within a quarter of round 4's definers or ran faster, but the searches in pins, each inside the target of 300 ms: a DM's that matches 10,000 of a Player's own pins, 100 to 162 ms against 78 to 95 in one run and 155 to 163 ms against 90 to 103 in another, a DM's in 10,000 DM pins, about 27 percent slower in both runs, and the Player's own 10,000 pins, within the noise in one run and about half again as slow in the other.
+- **The read test's form** (round 5): for that search, the owner's right asked by a function once a pin took 432 to 546 ms, written inline 148 to 193 ms, a hashed set over the campaign's own pins 138 to 141 ms, and the hashed set read from the viewer's own pin sources, the form Appendix F keeps, 100 to 162 ms.
+- **Memory** (round 4): what the heaviest plans hold at 6 MiB and a connection's own memory, which section 7's sum takes.
+- **Rates**: a batch of 2,000 source rows in about 0.15 s (round 3's leave), the build's retag in place at about 2,700 entries a second (round 2), a full rebuild at about 1,900 passages a second and a write at about 950 (rounds 3 and 2).
+- **Disk**: the passages' table at 5.7 times its text when freshly written and 7.4 times after churn (round 1), and a member's leave from a campaign at 50,000 secrets, 336 MB of log and 140 MB of tables (round 3), which the reserve keeps.
+- **The hide** of a page that 5,000 sources link, inside milestone 4c's five seconds (round 3), and **the retry**'s tries (round 4).
+- **Isolation**: the twins (round 1) and the plan test, which every round ran again.
+
+Replaced: round 1's search times at 4 MB and round 3's at 16 MiB, which predate the definers' later shape and memory, and round 4's times of the hold, cut with it.
+
+### Round 1
+
 Measured on 2026-12-22 against Postgres 17.11 in the development container (4 MB `work_mem`, 128 MB shared buffers), on a laptop that ran other work at the same time, its one-minute load between 8 and 25. Each time is the median of 30 runs after one warm run, with the 95th percentile where it matters, so the times carry that noise. The scripts stay outside the repository.
 
 **The campaign.** 5,000 pages at the cap: 2,475 the party's, 1,350 the DMs', 675 chosen Players' (225 each for Bree, for Corin and for both) and 500 only-me pages of two Players, with 1,575 secrets (1,050 the DMs', 315 chosen, 210 the party's) and 123 real names. A second campaign of 1,000 pages shares the tables. 107,566 passages hold 34.4 MB of text, as much as milestone 3's stress campaign (34.5 MB), each of 20 to 100 words (headings 2 to 5) drawn by a Zipf-like rank from 6,138 words, 3 percent of them page names, with 0 to 2 links, and 1 percent of pages 300 to 400 blocks long. 6,123 cards, 3 reader groups, and section 5.4's tags. Every search ran as the app's role in a read-only repeatable read transaction, as the design's two statements: a definer's IDs, then the rows read back by ID under the policies.
 
 **Under the policies, the GIN index is not used.** A Player's search for "uncle" (147 matches) written as one query under the policies read the whole table, by a sequential scan even with sequential scans off, the match a filter on every row, and was canceled at 30 s. An earlier run for "decisive", ordered by page, walked the unique index the same way and ran past 2 minutes. `@@` (`ts_match_vq`) is not leakproof, `uuid`, `int8` and `text` equality are, so the read back by ID uses its index (D-261222-434).
 
-**Search times, ms**, with stored keys (the expression index chosen in D-261222-435 is faster, below):
+**Search times, ms**, with stored keys (the expression index chosen in D-261222-435 is faster, below), replaced by [the numbers that hold now](#the-numbers-that-hold-now):
 
 | Search | DM | Player | Viewer | Rows for the Player |
 | --- | --- | --- | --- | --- |
@@ -3427,7 +3394,7 @@ Appendix F's SQL as round 3 left it was applied twice to a fresh database on 202
 
 **The golden walk.** Every row of [Appendix H](#appendix-h-the-golden-queries), 106 rows, ran through these definers as its viewer, with the ranking of section 5.2, the retry and the client's drop written in a script over their answers, on the fixture Appendix H lists. The table gives what came back. The same walk with `work_mem` at 64 kB, its least, gave every answer the same. The fixture's bitmaps stay exact even there, so that walk tests the sorts and hashes that spill, and the large campaign below tests the lossy lookup. The script and its answers are in the review's folder, and the script joins the repository with the build.
 
-**The scale probe** ran on the same laptop under the same lock, its one-minute load between 27 and 58 from other work, the probe at low priority. Each read ran as the app's role at round 3's default `SEARCH_MEMORY` of 16 MiB, the second and third of three runs counting, over round 2's large campaign with 41,000 more passages linking two each among 2,000 pages.
+**The scale probe** ran on the same laptop under the same lock, its one-minute load between 27 and 58 from other work, the probe at low priority. Its times are replaced by rounds 4 and 5. Each read ran as the app's role at round 3's default `SEARCH_MEMORY` of 16 MiB, the second and third of three runs counting, over round 2's large campaign with 41,000 more passages linking two each among 2,000 pages.
 
 | Search, with the Session filter on a session of 1,000 entries linking 400 pages | DM | Player |
 | --- | --- | --- |
@@ -3464,9 +3431,6 @@ Appendix F's SQL as round 4 left it was applied twice to a fresh database on 202
 - **The catalog.** No search definer names `pg_temp` but in its `search_path` or makes a temporary table, and `execute` appears only in the three trigger functions, each time with constant text.
 - **The walk.** With every source row of that campaign deleted and a page gone, so 14 of its notes have none, the walk made all 3,994 rows again with the tags the retags had kept, in 86 calls of at most 50 rows.
 - **The narrowing lock.** Two campaigns each narrowing a page of 1,100 secrets at the stop: the second waited on the server's lock with no search source row written until the first committed, and both finished. Above the stop neither waited.
-- **A queued page.** A page with 30 secrets and 10 notes, linked by 2,300 DM pins on five maps of 460: its narrowing set the page's own row alone and queued it, with its 2,340 dependents left at their old tags. Through the passage definer a Player then found neither of two pins that say the same word nor the secret, while the DM found all three, and a change back before the batches gave the Player both pins at once. A member's call of a batch was refused. The build's first batch set 2,000 dependents and kept its cursor, a second change started the walk again from the page's first source, and the batches then set all 2,340, deleted the queue's row and left every source current. A statement over two pages queued both, and a page with no source row of its own still queued its dependents. A Player kept their own note on a page they no longer read and their own pin that links it, the DM kept a DM pin that links a page only its owner reads, and an own pin went at once for a DM when its owner no longer read its map. Delete now of a page that 2,300 pins linked rewrote none of their source rows and queued the page: the Player found none of those pins at once, the DM found both DM pins that say the word, and the batches then set all 2,300.
-- **The lock order.** A transaction changed a secret of a queued page and so locked its source row, a batch of the page then waited on that row, and the transaction changed the page itself: the batch gave up after 100 ms, the change, which takes the queue's row, went through in 44 ms, and the batch run again left every source current and the page off the queue.
-- **The read test against the policies.** On the campaign of owners and lists above, 4,240 sources on 16 maps, for its 14 viewers and previews, the read definers kept each entry exactly when its own policy and its exact tags gave it, 59,360 pairs at each step: as written, after half the maps turned audience and readers, after the members' roles turned, after a second change and after the trash, each before any batch ran, and once the batches had run. Testing the source row alone, as before, kept 2,946, 917 and 1,799 entries too many after the first three changes.
 - **What people find.** Over Appendix H's fixture, a link lookup under a Session answered as before in all 612 combinations of target, session and viewer, and a session's own link field's card was found.
 
 Every definer that writes, or calls one that does, names `hoard_no_preview()`: 20 of them.
@@ -3486,6 +3450,33 @@ Every definer that writes, or calls one that does, names `hoard_no_preview()`: 2
 - **Seven searches at 8 MiB** at a load of about 37, before the default fell to 6: the DM's common word 321 to 345 ms and a phrase's full 20,000 rows 386 to 387 ms, importance of 400 298 to 327 ms, names from 1 letter 108 to 144 ms, a Session's Text 12 to 16 ms, and a Player's common word 204 to 227 ms and names from 1 letter 83 to 88 ms.
 - **A connection's own memory.** A connection held 1.9 MiB of private memory at its start, 7.4 MiB after one search of each kind on Appendix H's fixture, and 10.4 MiB after those seven searches. One that ran the build's definers held 2.5 MiB, and Postgres's own processes held 4.9 MiB. Section 7's sum counts the first at 11 MiB and the second at 3 MiB.
 - **The retry** (section 5.2), as the DM and as a Player, at a load of about 42: for `one the ravenbarow and`, a word no name holds among three common ones, the try that left a row, without `ravenbarow`, ended 161 to 248 ms into the request in the second and third of three passes, and the test of another reading ended 232 to 393 ms in, past the 300 ms cut in two of the four, which then answer without one. For `the and of qqqzx`, in one pass each at a load of about 37, No results came at 72 to 80 ms.
+
+### After round 5's fixes
+
+Appendix F's SQL as round 5 left it was applied twice to a fresh database on 2026-12-24, in the same container over the same stand-ins, and probed as the app's role.
+
+**The functional probe**, 476 checks, all passing. Round 5 added:
+
+- **A queued page.** A page with 30 secrets and 10 notes, linked by 2,300 DM pins on five maps of 460: its narrowing set the page's own row alone and queued it, with its 2,340 dependents left at their old tags. Through the passage definer a Player then found neither of two pins that say the same word nor the secret, while the DM found all three, and a change back before the batches gave the Player both pins at once. A member's call of a batch was refused. The build's first batch set 2,000 dependents and kept its cursor, a second change started the walk again from the page's first source, and the batches then set all 2,340, deleted the queue's row and left every source current. A statement over two pages queued both, and a page with no source row of its own still queued its dependents. A Player kept their own note on a page they no longer read and their own pin that links it, the DM kept a DM pin that links a page only its owner reads, and an own pin went at once for a DM when its owner no longer read its map. Delete now of a page that 2,300 pins linked rewrote none of their source rows and queued the page: the Player found none of those pins at once, the DM found both DM pins that say the word, and the batches then set all 2,300.
+- **The lock order.** A transaction changed a secret of a queued page and so locked its source row, a batch of the page then waited on that row, and the transaction changed the page itself: the batch gave up after 100 ms, the change, which takes the queue's row, went through in 44 ms, and the batch run again left every source current and the page off the queue.
+- **The read test against the policies.** On the campaign of owners and lists above, 4,240 sources on 16 maps, for its 14 viewers and previews, the read definers kept each entry exactly when its own policy and its exact tags gave it, 59,360 pairs at each step: as written, after half the maps turned audience and readers, after the members' roles turned, after a second change and after the trash, each before any batch ran, and once the batches had run. Testing the source row alone, as before, kept 2,946, 917 and 1,799 entries too many after the first three changes.
+
+**The scale probe** ran over round 3's large campaign with round 4's definers beside round 5's, in turns at 6 MiB, under the same lock, the probe at low priority, at a one-minute load of 15 to 23. The second large campaign holds 20,000 pages, 200 of them the party's, each with a party secret, 20 DM maps of 500 DM pins and 10 party maps of 1,000 pins owned by a Player, each pin linking one of 200 pages. Each search ran as the app's role, the second and third of three runs in each of two rounds counting.
+
+| Search | Round 4's definers | The read test |
+| --- | --- | --- |
+| The DM's common word in Text, 2,001 rows | 341 to 370 ms | 278 to 336 ms |
+| Importance of 400, `m`'s candidates | 279 to 364 ms | 288 to 349 ms |
+| Names from 1 letter, the card lookup | 92 to 111 ms | 45 to 50 ms |
+| A Player's common word in Text | 200 to 257 ms | 212 to 299 ms |
+| A word in 20,000 secrets, the DM | 328 to 694 ms | 353 to 446 ms |
+| The same word, a Player who reads 200 of the 20,000 pages | 13 to 45 ms | 12 to 22 ms |
+| A word in 10,000 of a Player's own pins, the DM | 90 to 103 ms | 155 to 163 ms |
+| The same word, the Player | 85 to 103 ms | 123 to 162 ms |
+| A word in 10,000 DM pins, the DM | 101 to 157 ms | 123 to 172 ms |
+
+- **The owner's right, four ways**, for the DM's search in 10,000 of a Player's own pins, the second and third of three runs in three rounds. At a load of about 18: round 4's definers 70 to 94 ms, a function asked once a pin 432 to 546 ms, the right written inline 148 to 193 ms, and a hashed set over the campaign's own pins 138 to 141 ms in one round. At a load of 23 to 25: that set 112 to 167 ms, and the hashed set read from the viewer's own pin sources 100 to 162 ms, against round 4's 78 to 95 ms. The set over the campaign's own pins read pins the viewer cannot read, so Appendix F keeps the one read from the viewer's own sources. Its rule's test, pushed into the scan by the planner, ran once a pin and took 374 to 458 ms, so the set's subquery keeps the test above its `distinct`.
+- **Per-row helpers.** `hoard_search_status()` and `hoard_search_shadowed()` run once a card, so a set built in them was built again at each call: names from 1 letter took 130 to 180 ms that way, and 45 to 50 ms with the page's own row asked by its index.
 
 ## Appendix H. The golden queries
 
