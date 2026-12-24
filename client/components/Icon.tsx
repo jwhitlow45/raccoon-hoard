@@ -30,8 +30,8 @@ export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off
  */
 export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "arrow-left";
 
-/** The signs of a menu's lines (Menu.tsx) beside those above: two sheets for a copy, three shapes for the type, arrows out for the part of a picture in view, lines of words, an open book for the campaigns and a person in a ring for your own account. */
-export type MenuSignName = "copy" | "shapes" | "move" | "text" | "book-open" | "circle-user-round";
+/** The signs of a menu's lines (Menu.tsx) beside those above: two sheets for a copy, three shapes for the type, arrows out for the part of a picture in view, lines of words, an open book for the campaigns and a card for your own account. */
+export type MenuSignName = "copy" | "shapes" | "move" | "text" | "book-open" | "id-card";
 
 /** The formatting bar's icons, one for each of its buttons. */
 export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus" | "lock";
@@ -164,11 +164,13 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
     </>
   ),
-  "circle-user-round": (
+  "id-card": (
     <>
-      <path d="M18 20a6 6 0 0 0-12 0" />
-      <circle cx="12" cy="10" r="4" />
-      <circle cx="12" cy="12" r="10" />
+      <path d="M16 10h2" />
+      <path d="M16 14h2" />
+      <path d="M6.17 15a3 3 0 0 1 5.66 0" />
+      <circle cx="9" cy="11" r="2" />
+      <rect x="2" y="5" width="20" height="14" rx="2" />
     </>
   ),
   text: (

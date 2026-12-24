@@ -157,7 +157,7 @@ export function AccountMenu({ account }: { account: Account }) {
             <MenuLink sign="book-open" href="/campaigns" onClick={() => close(true)}>
               Your campaigns
             </MenuLink>
-            <MenuLink sign="circle-user-round" href="/account" onClick={() => close(true)}>
+            <MenuLink sign="id-card" href="/account" onClick={() => close(true)}>
               Account
             </MenuLink>
             <MenuLine ref={signOut} sign="log-out" onClick={() => void signOutNow(false)} aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={(busy && !asking) || undefined} doing={DOING.signOut}>

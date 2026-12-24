@@ -264,7 +264,8 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **A sign means one thing.** The eye shows something to players, the lock
   hides it from them again, the bin deletes, the door lets somebody or a
   device leave, the broken chain unlinks, the mask is the name players see in place of the real one,
-  and the person is the app as one person sees it.
+  the person is the app as one person sees it, the open book is the
+  campaigns, and the card is the account.
 - **Three dots after the words** say that the tap asks for something first,
   as **Reveal…** does. A Remove has none, since its red already says that a
   question or an Undo follows.
