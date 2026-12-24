@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { useLook } from "../lib/look.ts";
-import { layoutBox } from "../lib/scale.ts";
-import { color, gap, space, weight } from "../lib/theme.ts";
+import { layoutBox, useLayoutFrom } from "../lib/scale.ts";
+import { color, gap, layout, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 import { Words } from "./Words.tsx";
@@ -20,15 +20,18 @@ export type Crumb = { words: string; href?: string };
  * why you look. A phone has room for one step back and no more, so
  * CampaignShell leaves the campaign out there, whose home is in Menu, and
  * the page's own name gives way first, since it stands right below as the
- * title.
+ * title. A layout under 320 px, which a larger interface size makes of a
+ * phone, has room for that name alone: the way back is in Menu, or outside
+ * a campaign in the account's menu.
  */
 export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly Crumb[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
   const here = crumbs.at(-1)?.words ?? "";
-  const steps = crumbs.slice(0, -1);
+  const roomy = useLayoutFrom(layout.smallestPhone);
+  const steps = roomy ? crumbs.slice(0, -1) : [];
   // The widths of the page's own crumb and of the steps before it, whole, which the breadcrumb asks room for.
   const list = useRef<HTMLOListElement>(null);
   const [widths, setWidths] = useState({ steps: 0, here: 0 });
-  const said = crumbs.map((c) => c.words).join("\n");
+  const said = [...steps.map((c) => c.words), here].join("\n");
   const look = useLook();
   useLayoutEffect(() => {
     const measure = () => {
@@ -40,7 +43,7 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
     void document.fonts?.ready.then(measure);
   }, [said, look]);
   const before = steps.length;
-  const room = narrow ? `${widths.steps}px + ${before} * ${SEPARATOR} + min(${widths.here}px, 4ch)` : `${3 * before}ch + ${before} * ${SEPARATOR} + ${widths.here}px`;
+  const room = narrow ? `${widths.steps}px + ${before} * ${SEPARATOR} + min(${widths.here}px, 4ch)` : `${before} * (max(3ch, ${touch - pastWords(false)}px) + ${SEPARATOR}) + ${widths.here}px`;
   return (
     <header
       style={{
@@ -72,7 +75,7 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
         {crumbs.length > 0 && (
           <ol ref={list} style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
             {steps.map((crumb, i) => (
-              <li key={i} style={narrow ? wayBack : crumbItem(crumb.words, 1_000, SEPARATOR)}>
+              <li key={i} style={narrow ? wayBack : crumbItem(crumb.words, 1_000, SEPARATOR, touch - pastWords(i === steps.length - 1))}>
                 {crumb.href === undefined ? (
                   <span data-crumb="" style={crumbText}>
                     {crumb.words}
@@ -121,15 +124,20 @@ function wordsWidth(crumb: Element): number {
 const SEPARATOR = "1em";
 
 /**
- * What a finger hits of a step: 44 px tall, and past the word's sides, since
- * "Lore" alone is 30 px wide. The page's own name goes nowhere, so the step
- * before it reaches 12 px that way, and one before another step as far as
- * leaves 4 px between them.
+ * What a finger hits of a step: 44 px tall and at least as wide, so past the
+ * word's sides, since "Lore" alone is 30 px wide. The page's own name goes
+ * nowhere, so the step before it reaches 12 px that way, and one before
+ * another step as far as leaves 4 px between them.
  */
 function stepTarget(last: boolean): CSSProperties {
-  const after = last ? space(3) : space(1.5);
-  return { color: color.link, textDecoration: "underline", textUnderlineOffset: 2, paddingBlock: space(3), paddingLeft: space(1), paddingRight: after, marginBlock: -space(3), marginLeft: -space(1), marginRight: -after, position: "relative" };
+  const after = pastEnd(last);
+  return { color: color.link, textDecoration: "underline", textUnderlineOffset: 2, boxSizing: "border-box", minWidth: touch, paddingBlock: space(3), paddingLeft: BEFORE, paddingRight: after, marginBlock: -space(3), marginLeft: -BEFORE, marginRight: -after, position: "relative" };
 }
+
+/** How far a step's target reaches before its words and past them, and both. */
+const BEFORE = space(1);
+const pastEnd = (last: boolean) => (last ? space(3) : space(1.5));
+const pastWords = (last: boolean) => BEFORE + pastEnd(last);
 
 /** A phone's step back keeps its words whole, up to a share of the path that leaves the page's own name a few letters. */
 const wayBack = { display: "flex", flexGrow: 0, flexShrink: 0, flexBasis: "auto", minWidth: 0, maxWidth: "75%" } as const;
@@ -147,9 +155,10 @@ const crumbText = { flexGrow: 0, flexShrink: 1, flexBasis: "auto", minWidth: 0, 
  * character and the ellipsis, with room for the separator after it, so a
  * crumb never disappears and leaves a bare "/" (docs/design/m2-campaigns.md,
  * section 8). A crumb of 3 characters or fewer is about that narrow
- * already, so it keeps its width and no empty room beside it.
+ * already, so it keeps its width and no empty room beside it. A step keeps
+ * `least` px, which its target needs of the row.
  */
-function crumbItem(text: string, shrink: number, separator: string) {
+function crumbItem(text: string, shrink: number, separator: string, least = 0) {
   const long = [...text].length > 3;
-  return { display: "flex", flexGrow: 0, flexShrink: long ? shrink : 0, flexBasis: "auto", minWidth: long ? `calc(3ch + ${separator})` : 0 } as const;
+  return { display: "flex", flexGrow: 0, flexShrink: long ? shrink : 0, flexBasis: "auto", minWidth: long ? `calc(max(3ch, ${least}px) + ${separator})` : 0 } as const;
 }

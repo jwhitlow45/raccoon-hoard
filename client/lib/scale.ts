@@ -69,7 +69,7 @@ export function layoutFrom(px: number, scale: number): string {
 
 /** The scale now, for a component that measures again when it changes. */
 export function useScale(): number {
-  return useSyncExternalStore(onLook, scaleNow);
+  return useSyncExternalStore(onLook, scaleNow, scaleNow);
 }
 
 /**
@@ -87,5 +87,6 @@ export function useLayoutFrom(px: number): boolean {
     },
     [query],
   );
-  return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
+  // Where nothing is drawn, as in the tests of the parts, there is no window to be narrower.
+  return useSyncExternalStore(subscribe, () => matchMedia(query).matches, () => true);
 }

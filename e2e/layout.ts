@@ -28,7 +28,7 @@ type El = {
   closest(selector: string): El | null;
   querySelectorAll(selector: string): ArrayLike<El>;
 };
-type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; paddingLeft: string; paddingRight: string; getPropertyValue(name: string): string };
+type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; paddingLeft: string; paddingRight: string; borderRightWidth: string; getPropertyValue(name: string): string };
 type Doc = {
   documentElement: { scrollWidth: number; clientWidth: number };
   querySelectorAll(selector: string): ArrayLike<El>;
@@ -69,7 +69,8 @@ export function sidewaysOverflow(): string[] {
   const heldPast = (el: El) => {
     const over = el.scrollWidth - el.clientWidth;
     if (over > HANGS + 1) return over;
-    const end = el.getBoundingClientRect().right;
+    // What it holds is counted from inside its border.
+    const end = el.getBoundingClientRect().right - Number.parseFloat(w.getComputedStyle(el).borderRightWidth) * scale;
     const hanging = Array.from(el.querySelectorAll("[data-hangs]")).map((h) => (h.getBoundingClientRect().right - end) / scale);
     return hanging.some((past) => Math.abs(past - over) <= 2) ? 0 : over;
   };
@@ -215,6 +216,7 @@ export function overlappingTargets(): string[] {
  */
 export function crumbProblems(): string[] {
   type Node = {
+    tagName: string;
     textContent: string | null;
     scrollWidth: number;
     previousElementSibling: Node | null;
@@ -226,9 +228,9 @@ export function crumbProblems(): string[] {
     remove(): void;
   };
   const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node }; getComputedStyle(el: Node): Style; matchMedia(query: string): { matches: boolean } };
-  const phone = w.matchMedia("(width < 640px)").matches;
   const problems: string[] = [];
   const scale = Number((w.getComputedStyle(w.document.querySelectorAll("#root")[0]!) as Style).getPropertyValue("--hoard-ui")) || 1;
+  const phone = w.matchMedia(`(width < ${640 * scale}px)`).matches;
   const widthOf = (el: Node) => el.getBoundingClientRect().width / scale;
   const hidden = '[aria-hidden="true"]';
   for (const nav of Array.from(w.document.querySelectorAll('nav[aria-label="Breadcrumb"]'))) {
@@ -256,7 +258,8 @@ export function crumbProblems(): string[] {
       const whole = words.scrollWidth - around;
       const least = [...text].length > 3 ? Math.min(threeCh, whole) : whole;
       if (drawn + 1 < least) problems.push(`the breadcrumb "${text.slice(0, 20)}" is ${Math.round(drawn)} px, under its least of ${Math.round(least)} px`);
-      spare.push(drawn > least + 1);
+      // The room a step's 44 px target needs is none that it could give.
+      spare.push(drawn > Math.max(least, words.tagName === "A" ? 44 - around : 0) + 1);
       cut.push(drawn + 1 < whole);
     }
     if (!phone && cut.at(-1) && spare.slice(0, -1).some(Boolean)) problems.push("the page's own breadcrumb is cut while a crumb before it has room to give");

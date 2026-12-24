@@ -429,6 +429,7 @@ describe("the path at the top", () => {
     // The line's 20 px with 12 px over and under it.
     assert.equal(campaign!["padding-block"], "12px");
     assert.deepEqual([section!["padding-left"], section!["padding-right"]], ["4px", "12px"]);
+    assert.deepEqual([campaign!["min-width"], section!["min-width"]], ["44px", "44px"], "in every font");
     // The "/" and its room are 1em, of 14 px.
     assert.equal(14 - Number.parseInt(campaign!["padding-right"]!, 10) - Number.parseInt(section!["padding-left"]!, 10), 4);
   });
