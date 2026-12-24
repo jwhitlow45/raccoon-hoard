@@ -1253,6 +1253,28 @@ for (const [what, submitted] of [["typed", false], ["submitted", true]] as const
       w.end();
     }
   });
+
+  test(`a title whose first try met no answer, refused for good only once the campaign was archived and open again, stays among those a later one ${what} before goes over, since it may have been stored (TWS-05)`, async () => {
+    const w = await opened();
+    try {
+      w.type("title", true);
+      await w.answer("network");
+      w.timers();
+      await w.render();
+      assert.equal(w.requests.length, 1);
+      w.type("title", submitted);
+      // Open again as the refusal comes, so the refused title is not owed itself, and only the later one's list says it.
+      for (const archived of [true, false]) w.store!.dispatch({ type: "membership", role: "dm", archived });
+      await w.answer("space");
+      await w.render();
+      assert.deepEqual((submitted ? w.record.props : w.record.drafts)?.base, { title: ["Value 0", "Value 1"] });
+      w.kill();
+      await w.settle();
+      assert.equal(w.stored.title, "Value 2");
+    } finally {
+      w.end();
+    }
+  });
 }
 
 for (const key of ["title", "class"] as const) {
