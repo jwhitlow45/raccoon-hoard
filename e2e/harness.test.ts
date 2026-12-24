@@ -62,7 +62,7 @@ test("a server's error lines are its whole log lines at error or above, from whe
   assert.deepEqual(serverErrorLines(out, out.indexOf(warn)).errors, [fatal], "lines before `from` were an earlier test's");
 });
 
-test("a test that fails prints its servers' error lines under its result, and one that passes prints none", () => {
+test("a test that fails prints its servers' error lines under its result, a server it stopped included, and one that passes prints none", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "hoard-harness-"));
   try {
     const file = path.join(dir, "report.test.ts");
@@ -71,12 +71,23 @@ test("a test that fails prints its servers' error lines under its result, and on
       `import { test } from "node:test";
 import { watchOutput } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "e2e", "harness.ts")).href)};
 let out = "";
-const line = (msg: string) => (out += JSON.stringify({ level: 50, msg }) + "\\n");
+let gone = "";
+const line = (msg: string) => JSON.stringify({ level: 50, msg }) + "\\n";
 watchOutput(() => out);
-test("passes", () => line("route failed in a test that passed"));
+const stop = watchOutput(() => gone);
+test("passes", () => void (out += line("route failed in a test that passed")));
 test("fails", () => {
-  line("request failed");
+  out += line("request failed");
   throw new Error("the page never showed it");
+});
+test("stops its server and then fails", () => {
+  gone += line("failed before its stop");
+  stop();
+  throw new Error("the page never showed it either");
+});
+test("fails after the stop", () => {
+  gone += line("written after the stop was reported");
+  throw new Error("nor this");
 });
 `,
     );
@@ -88,6 +99,8 @@ test("fails", () => {
     assert.equal(run.status, 1, said);
     assert.match(said, /server: \{"level":50,"msg":"request failed"\}/);
     assert.doesNotMatch(said, /route failed in a test that passed/);
+    assert.match(said, /server: \{"level":50,"msg":"failed before its stop"\}/, "a server stopped inside the test still reports");
+    assert.doesNotMatch(said, /written after the stop was reported/, "and is dropped once it has");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

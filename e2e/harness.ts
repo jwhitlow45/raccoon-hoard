@@ -95,8 +95,11 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
   };
 }
 
-/** Each running server's output, and how much of it a test that ended has already been given. */
-const watched = new Set<{ output: () => string; seen: number }>();
+/**
+ * Each server's output, how much of it a test that ended has already been
+ * given, and whether the server stopped, which the next test's end drops.
+ */
+const watched = new Set<{ output: () => string; seen: number; stopped: boolean }>();
 
 /**
  * Has each test that fails print the error lines its servers logged while
@@ -114,14 +117,20 @@ afterEach(async (context) => {
     const lines = serverErrorLines(server.output(), server.seen);
     server.seen = lines.end;
     if (failed) for (const line of lines.errors) t.diagnostic(`server: ${line}`);
+    if (server.stopped) watched.delete(server);
   }
 });
 
-/** Counts `output` among the servers whose error lines a failed test prints. Returns the call that stops it. */
+/**
+ * Counts `output` among the servers whose error lines a failed test
+ * prints. Returns the call for its stop, after which the end of the test
+ * it stopped in still reports the lines no test has read, and then drops
+ * it (WAITING-SOL-02).
+ */
 export function watchOutput(output: () => string): () => void {
-  const server = { output, seen: output().length };
+  const server = { output, seen: output().length, stopped: false };
   watched.add(server);
-  return () => void watched.delete(server);
+  return () => void (server.stopped = true);
 }
 
 /**
