@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
 import pg from "pg";
 import { asOneRequest, noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
-import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, clientLimitedTo, guardPoolWaits, HARMLESS_SETTINGS, ownerPoolConfig, PINNED_SETTINGS, PoolBusy, prepareDatabase, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
+import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, CLOSE_MS, clientLimitedTo, closeClient, endPool, guardPoolWaits, HARMLESS_SETTINGS, ownerPoolConfig, PINNED_SETTINGS, PoolBusy, prepareDatabase, provisionLogin, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 import { schemaKey } from "./schemaRun.ts";
 
 /** An owner's connection that answers the version check as `version`, finds the run's lock free and records every other query. */
@@ -102,19 +102,35 @@ describe("runSchema", () => {
   });
 });
 
+/** An ErrorResponse with ReadyForQuery after it: the answer that refuses one statement. */
+function refusal(message: string): Buffer {
+  const fields = Buffer.from(`SERROR\0CXX000\0M${message}\0\0`);
+  const head = Buffer.alloc(5);
+  head.write("E");
+  head.writeInt32BE(4 + fields.length, 1);
+  return Buffer.concat([head, fields, Buffer.from([0x5a, 0, 0, 0, 5, 0x49])]);
+}
+
 /**
  * A server that takes a Postgres login and then answers nothing, as a
  * database that went silent, or with `login: false` one that answers not
- * even the login.
+ * even the login. With `halfOpen` it never closes its side, even once the
+ * client has closed its own, as a paused database does, and with `refuse`
+ * it refuses the first statement before it goes silent.
  */
-async function silentPostgres({ login = true } = {}): Promise<{ url: string; close: () => Promise<void> }> {
+async function silentPostgres({ login = true, halfOpen = false, refuse = false } = {}): Promise<{ url: string; close: () => Promise<void> }> {
   const sockets = new Set<Socket>();
-  const server = createServer((socket) => {
+  const server = createServer({ allowHalfOpen: halfOpen }, (socket) => {
     sockets.add(socket);
     socket.on("error", () => undefined);
     // AuthenticationOk, then ReadyForQuery, in answer to the startup message: the login is through, and no query
     // after it gets an answer.
-    if (login) socket.once("data", () => socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49])));
+    if (login) {
+      socket.once("data", () => {
+        socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49]));
+        if (refuse) socket.once("data", () => socket.write(refusal("the stub refuses")));
+      });
+    }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -170,6 +186,62 @@ describe("the boot's limits (BOOT-DEADLINES)", () => {
       if (fails) await assert.rejects(runSchemaOn(pool, "hoard_app"), /Query read timeout/);
       else await runSchemaOn(pool, "hoard_app");
       assert.deepEqual(released, [fails ? true : undefined], String(fails));
+    }
+  });
+});
+
+describe("a close that a silent database never answers (WAITING-OPUS-1)", () => {
+  const settings = (url: string) => ({ DATABASE_URL: url, appRole: "hoard_app", secretKey: DEVELOPMENT_SECRET_KEY });
+
+  test("a boot whose statement failed on a database that then went silent stops with that statement's error, rather than wait on the goodbye", async () => {
+    const db = await silentPostgres({ halfOpen: true, refuse: true });
+    try {
+      assert.equal(await within(CLOSE_MS + 3_000, prepareDatabase(settings(db.url), { warn: () => undefined })), "the stub refuses");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the app's login that worked ends its connection, though the database went silent after it", async () => {
+    const db = await silentPostgres({ halfOpen: true });
+    try {
+      // The login works, so the owner's connection is never asked anything.
+      assert.equal(await within(CLOSE_MS + 3_000, provisionLogin({} as pg.Client, settings(db.url))), "passed");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a client and a pool each end within their wait, their sockets cut, and a close that is answered cuts nothing", async () => {
+    const db = await silentPostgres({ halfOpen: true });
+    const answers = await silentPostgres();
+    try {
+      // pg's own socket of each connection, which pg's end() alone leaves open waiting for the database's side.
+      const socketOf = (c: object) => (c as { connection: { stream: Socket } }).connection.stream;
+      const client = new pg.Client({ connectionString: db.url });
+      client.on("error", () => undefined);
+      await client.connect();
+      const pool = new pg.Pool({ connectionString: db.url });
+      pool.on("error", () => undefined);
+      const pooled = await pool.connect();
+      const sockets = [socketOf(client), socketOf(pooled)];
+      pooled.release();
+      const started = Date.now();
+      await Promise.all([closeClient(client, 200), endPool(pool, 200)]);
+      assert.ok(Date.now() - started < 2_000);
+      assert.deepEqual(
+        sockets.map((socket) => socket.destroyed),
+        [true, true],
+        "both sockets cut",
+      );
+
+      const polite = new pg.Client({ connectionString: answers.url });
+      await polite.connect();
+      const politeStart = Date.now();
+      await closeClient(polite, 5_000);
+      assert.ok(Date.now() - politeStart < 1_000, "a database that closes its side is not waited out");
+    } finally {
+      await Promise.all([db.close(), answers.close()]);
     }
   });
 });

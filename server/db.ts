@@ -1,4 +1,5 @@
 import { createHash, createHmac, hkdfSync, pbkdf2Sync, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
@@ -581,7 +582,7 @@ export async function prepareDatabase(settings: BootSettings, log: BootLog, quer
     await runSchema(owner, settings.appRole, (warning) => log.warn({ warning }, "schema warning"));
     await provisionLogin(owner, settings);
   } finally {
-    await owner.end();
+    await closeClient(owner);
   }
 }
 
@@ -635,7 +636,7 @@ async function loginRefusal(settings: DatabaseSettings): Promise<(Error & { code
   } catch (err) {
     return err instanceof Error ? err : new Error(String(err));
   } finally {
-    await client.end().catch(() => undefined);
+    await closeClient(client);
   }
 }
 
@@ -689,5 +690,47 @@ export async function closePool(): Promise<void> {
   const ending = [pool, ownerPool];
   pool = undefined;
   ownerPool = undefined;
-  await Promise.all(ending.map((p) => p?.end()));
+  await Promise.all(ending.map((p) => (p ? endPool(p) : undefined)));
+}
+
+/** How long a close waits for the database's goodbye before it cuts the socket. */
+export const CLOSE_MS = 2_000;
+
+type Socketed = { connection?: { stream?: NodeJS.EventEmitter & { destroyed?: boolean; destroy(): void } } };
+
+/**
+ * Waits up to `ms` for each connection's socket to close, then destroys
+ * every one still open (WAITING-OPUS-1). pg's end() cuts the socket only
+ * while a statement runs. On an idle connection it says goodbye and waits
+ * for the server to close its side, which a database that went silent
+ * never does, and an open socket also keeps a command's process from
+ * exiting.
+ */
+async function cutAfter(clients: readonly object[], ms: number): Promise<void> {
+  const streams = clients.flatMap((c) => {
+    const stream = (c as Socketed).connection?.stream;
+    return stream && !stream.destroyed ? [stream] : [];
+  });
+  if (streams.length === 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  await Promise.race([Promise.all(streams.map((stream) => once(stream, "close").catch(() => undefined))), late]);
+  clearTimeout(timer);
+  for (const stream of streams) if (!stream.destroyed) stream.destroy();
+}
+
+/** Ends `client`, its socket destroyed past `ms`. Never throws, so the error a caller is already raising comes through. */
+export async function closeClient(client: pg.Client, ms = CLOSE_MS): Promise<void> {
+  void client.end().catch(() => undefined);
+  await cutAfter([client], ms);
+}
+
+/** Ends `p`, each of its connections as closeClient() ends one. */
+export async function endPool(p: pg.Pool, ms = CLOSE_MS): Promise<void> {
+  // pg-pool's own list, read before end() empties it, of every connection the pool holds.
+  const open = [...((p as unknown as { _clients?: object[] })._clients ?? [])];
+  await p.end();
+  await cutAfter(open, ms);
 }
