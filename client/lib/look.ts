@@ -16,7 +16,7 @@ import { SCALE_PROPERTY } from "./theme.ts";
  * for its own, or an older choice for the newest (D-261223-616).
  */
 
-/** Where this device keeps the look it last drew. Absent on a device signed in as nobody for the look every account starts with. */
+/** Where this device keeps the look it last drew. Absent for the look every account starts with after a sign-out or an account's deletion here. */
 export const LOOK_KEY = "hoard.look";
 
 /** When a look came to be: `chosenAt`, when somebody chose it on this device, and `knownAt`, the last moment the account was known to have it, absent until it does. */
@@ -191,11 +191,11 @@ export function lookSaved(): void {
 }
 
 /**
- * Keeps the look now drawn on this device. Also after a sign-out and an
- * account's deletion, whose `Clear-Site-Data` takes the kept look with
- * everything else, so the screens after them stay as large as they were
- * (D-261222-223). It names no one, and on a device signed in as nobody it
- * says no more than the look, not when its last person was here.
+ * Keeps the look now drawn on this device. Also after a sign-out or an
+ * account's deletion here, whose `Clear-Site-Data` takes the kept look with
+ * everything else, so the screens after it stay as large as they were
+ * (D-261222-223). It names no one, and after either of them it says no more
+ * than the look, not when the device's last person was here.
  */
 export function keepLook(): void {
   if (screen === null) return;
