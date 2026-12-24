@@ -670,6 +670,10 @@ describe("a page", () => {
         await pressSpot(page, size, spot);
         await sleep(200);
         assert.equal(await field.isVisible(), true);
+        const focused = () => field.evaluate((el) => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } } }).document.activeElement === (el as unknown) || (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } } }).document.activeElement.getAttribute("aria-label"));
+        assert.equal(await focused(), true, "what is typed next goes on searching");
+        await page.keyboard.press("Tab");
+        assert.equal(await focused(), "Close the list for Location", "the keyboard still reaches it");
         await pastDoubleTap(page);
         await pressSpot(page, size, spot);
         await field.waitFor({ state: "detached" });

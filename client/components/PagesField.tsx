@@ -342,12 +342,13 @@ export function PagesField({
                 }}
                 style={{ ...fieldStyle, padding: `0 ${touch}px 0 ${space(3)}px` }}
               />
-              {/* A finger has no Escape. It stands where Change's own arrow stood, so the second half of a double tap on Change lands here and must not shut the list. */}
+              {/* A finger has no Escape. It stands where Change's own arrow stood, so the second half of a double tap on Change lands here and must neither shut the list nor take the focus from the field. */}
               <IconButton
                 icon="chevron-up"
                 kind="open"
                 label={`Close the list for ${field.label}`}
                 hangs={false}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={(e) => {
                   if (alwaysCounts(e.nativeEvent) || e.timeStamp - openedAt.current >= PRESS_AGAIN_MS) close();
                 }}
