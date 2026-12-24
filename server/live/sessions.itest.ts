@@ -7,6 +7,7 @@ import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import fc from "fast-check";
 import WebSocket from "ws";
+import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { runSettings } from "#core/testing/property.ts";
 import { CLOSE, livePath } from "#shared/live/limits.ts";
 import { buildApp } from "../app.ts";
@@ -205,6 +206,23 @@ describe("a session that ends closes its sockets right after its commit", () => 
     await endedNow(b);
     await stillOpen(c);
     c.ws.close();
+  });
+
+  test("a sign-out that ends the session its browser's trip to the sign-in provider made closes that session's sockets too", async () => {
+    const p = await person();
+    const campaign = await seedCampaign(owner, [[p.account, "dm"]]);
+    // The session a finish made for this browser, whose cookie may still have been on its way, as the trip's row names it.
+    const made = await signIn(p.email);
+    const other = await signIn(p.email);
+    const trip = randomToken();
+    await owner.query("insert into sso_flows (token_hash, kind, taken, made_session) values ($1, 'sign_in', true, $2)", [sha256(trip), made.id]);
+    const [mine, tripped, theirs] = [await socket(p.session, campaign), await socket(made, campaign), await socket(other, campaign)];
+    const out = await app.inject({ method: "DELETE", url: "/api/session", headers: { ...SAME_ORIGIN, cookie: `${p.session.cookie}; hoard-sso=${trip}` }, payload: "{}" });
+    assert.equal(out.statusCode, 204);
+    await endedNow(mine);
+    await endedNow(tripped);
+    await stillOpen(theirs);
+    theirs.ws.close();
   });
 
   test("signing out other devices closes theirs and keeps this one's", async () => {
