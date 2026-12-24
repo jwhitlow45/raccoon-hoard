@@ -1,5 +1,6 @@
 import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
 import { breaksAnywhere } from "./Form.tsx";
+import { useLayoutFrom } from "../lib/scale.ts";
 import { cardPadding, color, font, gap, layout, leading, radius, space, touch, weight } from "../lib/theme.ts";
 
 /*
@@ -53,6 +54,7 @@ export function PageColumn({ narrow, width = "list", as: Column = "div", aside, 
  * phone (`narrow`) it can wrap onto a line of its own, and keeps its height.
  */
 export function PageTitle({ children, line, action, narrow = false }: { children: ReactNode; line?: ReactNode; action?: ReactNode; narrow?: boolean }) {
+  const titleStyle = useTitleStyle();
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: `${gap.between}px ${gap.within}px`, marginBottom: gap.section - gap.between }}>
       <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
@@ -64,10 +66,20 @@ export function PageTitle({ children, line, action, narrow = false }: { children
   );
 }
 
-/** A page's or a campaign's name at the top of its column, whole, with its lines balanced, breaking anywhere rather than running off a phone (section 2, rule 11). */
-export const titleStyle: CSSProperties = {
+/**
+ * A page's or a campaign's name at the top of its column, whole, with its
+ * lines balanced, breaking anywhere rather than running off a phone
+ * (section 2, rule 11). Only where a larger interface size leaves a phone
+ * less than 320 px is it smaller, so it breaks between words there too. It
+ * takes no hyphens, since nobody asked for one in a name.
+ */
+export function useTitleStyle(size: number = font.pageTitle): CSSProperties {
+  const roomy = useLayoutFrom(layout.smallestPhone);
+  return { ...title, fontSize: roomy ? size : font.pageTitleSmall };
+}
+
+const title: CSSProperties = {
   margin: 0,
-  fontSize: font.pageTitle,
   fontWeight: weight.bold,
   letterSpacing: "-0.015em",
   lineHeight: leading.tight,

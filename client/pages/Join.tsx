@@ -4,7 +4,7 @@ import { formatInviteCode } from "#shared/inviteCode.ts";
 import { Button } from "../components/Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
-import { titleStyle } from "../components/PageColumn.tsx";
+import { useTitleStyle } from "../components/PageColumn.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, checkInvite, joinCampaign } from "../lib/api.ts";
@@ -76,6 +76,7 @@ function plainClick(e: MouseEvent): boolean {
 }
 
 export function Join({ config, account }: { config: ServerConfig; account: Account | null }) {
+  const titleStyle = useTitleStyle(28);
   const secret = useLinkSecret();
   const link = secret?.kind === "campaign_invite" ? secret : null;
   const [start] = useState(() => startJoin(link, heldCode()));
@@ -263,7 +264,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
     const { preview, source } = view;
     return (
       <section aria-labelledby="join-title" style={card()}>
-        <h1 id="join-title" ref={previewRef} tabIndex={-1} style={{ ...titleStyle, fontSize: 28, outline: "none" }}>
+        <h1 id="join-title" ref={previewRef} tabIndex={-1} style={{ ...titleStyle, outline: "none" }}>
           {preview.campaign.name}
         </h1>
         <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{invitedWords(preview.invitedBy, preview.role)}</p>

@@ -71,6 +71,8 @@ export const font = {
   ...tokens.font,
   /** A campaign's or a section's name at the top of the main column, as the design canvas draws it. */
   pageTitle: 32,
+  /** The same in a layout under `layout.smallestPhone`, where a word of ten letters fills the line at 32. */
+  pageTitleSmall: 24,
 } as const;
 
 /** The interface's scale as a number, which look.ts sets on the app's root beside its zoom, for the sizes CSS works out from it. */

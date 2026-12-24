@@ -13,7 +13,7 @@ import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
-import { PageColumn, titleStyle } from "../components/PageColumn.tsx";
+import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
@@ -127,6 +127,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const [editorTrashLine, setEditorTrashLine] = useState(false);
   const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
   const wide = useWide();
+  const titleStyle = useTitleStyle();
   // "Mira Vell (copy) is added." on a copy just made, until the reader moves on (docs/design/m4-audiences.md, section 5.6).
   const added = useAdded(campaignId, pageId);
   // Whether this page's screen is still open, so a copy that answers after the reader left opens nothing (hoard-m4-build6's OPUS-1).
@@ -523,6 +524,7 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
   const value = textOf(state, TITLE);
   const error = state.drafts[TITLE]?.error ?? null;
   const look = useLook();
+  const titleStyle = useTitleStyle();
 
   const fit = useCallback(() => {
     const box = ref.current;
@@ -530,7 +532,7 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
     box.style.height = "auto";
     box.style.height = `${box.scrollHeight}px`;
   }, []);
-  useLayoutEffect(fit, [fit, value, look]);
+  useLayoutEffect(fit, [fit, value, look, titleStyle.fontSize]);
   // The title wraps anew when a phone is turned, when the interface size changes its column, and when its font arrives after it was drawn.
   useLayoutEffect(() => {
     const box = ref.current;

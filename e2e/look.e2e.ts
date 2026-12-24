@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
+import { checkCrumbs, checkSideways, checkTargets, checkTitle } from "./layout.ts";
 import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
@@ -92,7 +92,7 @@ function keptLook(page: Page): Promise<string | null> {
 /** What a screen's layout breaks. A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows. */
 async function layoutProblems(page: Page, size: Size, inText: string): Promise<string[]> {
   const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`)) : [];
-  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...targets];
+  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkTitle(page)), ...targets];
 }
 
 describe("every screen at every interface size, in both fonts", () => {

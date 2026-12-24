@@ -202,6 +202,44 @@ export function crumbProblems(): string[] {
 }
 
 /**
+ * Every word of the page's title that breaks inside itself, but for one of
+ * more than 12 letters, which no phone has the room for. A writer's title is
+ * a field, whose lines nothing in a page can read, so its words are laid
+ * out once more in a box like it.
+ */
+export function brokenTitleWords(): string[] {
+  type Range = { setStart(n: Node, i: number): void; setEnd(n: Node, i: number): void; getClientRects(): ArrayLike<Rect> };
+  type Node = { nodeType: number; textContent: string | null; value?: string; clientWidth: number; childNodes: ArrayLike<Node>; parentElement: Node; style: Record<string, string>; append(n: Node): void; remove(): void };
+  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node; createRange(): Range }; getComputedStyle(el: Node): Record<string, string> };
+  const problems: string[] = [];
+  const read = (el: Node) => {
+    for (const node of Array.from(el.childNodes).filter((n) => n.nodeType === 3)) {
+      for (const word of (node.textContent ?? "").matchAll(/\S+/g)) {
+        if (word[0].length > 12) continue;
+        const range = w.document.createRange();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        if (new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size > 1) problems.push(`the title breaks inside "${word[0]}"`);
+      }
+    }
+  };
+  for (const title of Array.from(w.document.querySelectorAll('main h1, main textarea[aria-label="Title"]'))) {
+    if (title.value === undefined) {
+      read(title);
+      continue;
+    }
+    const { fontFamily, fontSize, fontWeight, letterSpacing } = w.getComputedStyle(title);
+    const like = w.document.createElement("div");
+    Object.assign(like.style, { position: "absolute", visibility: "hidden", width: `${title.clientWidth}px`, overflowWrap: "anywhere", whiteSpace: "pre-wrap", fontFamily, fontSize, fontWeight, letterSpacing });
+    like.textContent = title.value;
+    title.parentElement.append(like);
+    read(like);
+    like.remove();
+  }
+  return problems;
+}
+
+/**
  * Waits for what is moving to settle, such as the phone's index sliding in
  * from the edge, which stands past the window until it has. An animation
  * that never ends, such as a blinking cursor, is not waited for.
@@ -229,4 +267,8 @@ export function checkOverlaps(page: Page): Promise<string[]> {
 
 export function checkCrumbs(page: Page): Promise<string[]> {
   return page.evaluate(crumbProblems);
+}
+
+export function checkTitle(page: Page): Promise<string[]> {
+  return page.evaluate(brokenTitleWords);
 }
