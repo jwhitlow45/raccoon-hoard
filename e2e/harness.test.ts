@@ -68,7 +68,7 @@ test("a test that fails prints its servers' error lines under its result, a serv
     const file = path.join(dir, "report.test.ts");
     writeFileSync(
       file,
-      `import { test } from "node:test";
+      `import { after, describe, test } from "node:test";
 import { watchOutput } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "e2e", "harness.ts")).href)};
 let out = "";
 let gone = "";
@@ -89,6 +89,20 @@ test("fails after the stop", () => {
   gone += line("written after the stop was reported");
   throw new Error("nor this");
 });
+let torn = "";
+const stopTorn = watchOutput(() => torn);
+describe("a suite whose server stops in its after()", () => {
+  test("passes", () => undefined);
+  after(() => {
+    torn += line("written as its suite ended");
+    stopTorn();
+  });
+});
+describe("the next suite", () => {
+  test("fails", () => {
+    throw new Error("unrelated");
+  });
+});
 `,
     );
     // A run of its own, not a part of this one, which Node reads from NODE_TEST_CONTEXT.
@@ -101,6 +115,8 @@ test("fails after the stop", () => {
     assert.doesNotMatch(said, /route failed in a test that passed/);
     assert.match(said, /server: \{"level":50,"msg":"failed before its stop"\}/, "a server stopped inside the test still reports");
     assert.doesNotMatch(said, /written after the stop was reported/, "and is dropped once it has");
+    assert.doesNotMatch(said, /written as its suite ended/, "a server stopped in a suite's after() never shows under the next suite's failure");
+    assert.match(said, /unrelated/, "the next suite's test ran and failed");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

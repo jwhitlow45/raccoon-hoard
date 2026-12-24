@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach } from "node:test";
+import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
@@ -101,6 +101,12 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
  */
 const watched = new Set<{ output: () => string; seen: number; stopped: boolean }>();
 
+/** Whether a test is running, rather than a suite's hook, which no test's report covers. */
+let inTest = false;
+beforeEach(() => {
+  inTest = true;
+});
+
 /**
  * Has each test that fails print the error lines its servers logged while
  * it ran, `request failed` among them, under the test's own result. A
@@ -109,6 +115,7 @@ const watched = new Set<{ output: () => string; seen: number; stopped: boolean }
  * lines are the server's own log, which names no secret.
  */
 afterEach(async (context) => {
+  inTest = false;
   // Node's own field, which @types/node 24 names only on a suite's context. Missing, nothing is printed.
   const t = context as unknown as { passed?: boolean; diagnostic(message: string): void };
   const failed = t.passed === false;
@@ -125,12 +132,16 @@ afterEach(async (context) => {
  * Counts `output` among the servers whose error lines a failed test
  * prints. Returns the call for its stop, after which the end of the test
  * it stopped in still reports the lines no test has read, and then drops
- * it (WAITING-SOL-02).
+ * it (WAITING-SOL-02). A stop in a suite's hook drops it at once, so its
+ * lines never show under a later suite's failure (WAITING-SOL-05).
  */
 export function watchOutput(output: () => string): () => void {
   const server = { output, seen: output().length, stopped: false };
   watched.add(server);
-  return () => void (server.stopped = true);
+  return () => {
+    if (inTest) server.stopped = true;
+    else watched.delete(server);
+  };
 }
 
 /**
