@@ -126,6 +126,33 @@ describe("the queue of reader cleanups", () => {
     assert.equal(calls.length, 8, "queued again, it is called again");
   });
 
+  test("a refused rejoin's move to the front keeps the count of calls that took nothing, and a call is counted though a rejoin queued its cleanup again while it ran", async () => {
+    const stuck = more(0);
+    const warning = { level: "warn", fields: { campaignId: "c1", accountId: "a" }, msg: "reader cleanup took nothing in three calls and waits for the sweep" };
+    let cleanups!: ReaderCleanups;
+    // A rejoin refused while each of the first four calls runs, so a queue that never counts them still ends.
+    const during = logs();
+    const retried = scripted({ "c1 a": [stuck, stuck, stuck, ended(0)] }, [], (key) => {
+      if (key === "c1 a" && retried.calls.length <= 4) cleanups.hurry("c1", "a");
+    });
+    cleanups = new ReaderCleanups({ pool: retried.pool, log: during.log, pauseMs: 0 });
+    cleanups.after("c1", ["a"]);
+    await cleanups.drained();
+    assert.deepEqual(retried.calls, ["c1 a", "c1 a", "c1 a"]);
+    assert.deepEqual(during.lines, [warning]);
+    // A rejoin refused while the cleanup waits in the queue behind another.
+    const queued = logs();
+    const moved = scripted({ "c1 a": [stuck, stuck, stuck, ended(0)], "c2 b": [ended(1)] }, [], (key) => {
+      if (key === "c2 b") cleanups.hurry("c1", "a");
+    });
+    cleanups = new ReaderCleanups({ pool: moved.pool, log: queued.log, pauseMs: 0 });
+    cleanups.after("c1", ["a"]);
+    cleanups.after("c2", ["b"]);
+    await cleanups.drained();
+    assert.deepEqual(moved.calls, ["c1 a", "c2 b", "c1 a", "c1 a"]);
+    assert.deepEqual(queued.lines, [warning]);
+  });
+
   test("the pause comes before the next cleanup is taken, so a move to the front during it runs first and a close during it starts no call", async () => {
     let cleanups!: ReaderCleanups;
     const hurried = scripted({ "c1 a": [more(), ended(1)], "c2 b": [ended(1)], "c3 c": [ended(1)] }, [], (key) => {

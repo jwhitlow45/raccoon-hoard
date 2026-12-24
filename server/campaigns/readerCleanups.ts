@@ -84,11 +84,16 @@ export class ReaderCleanups {
     this.#start();
   }
 
-  /** Moves a cleanup to the front, queuing it when it is not there, for a rejoin it refused. */
+  /**
+   * Moves a cleanup to the front, queuing it when it is not there, for a
+   * rejoin it refused. A queued cleanup keeps its count of calls that took
+   * nothing, so retries cannot keep a cleanup with no progress going.
+   */
   hurry(campaignId: string, accountId: string): void {
-    const cleanup = { campaignId, accountId, stalls: 0 };
-    const rest = [...this.#queue].filter(([key]) => key !== keyOf(cleanup));
-    this.#queue = new Map([[keyOf(cleanup), cleanup], ...rest]);
+    const key = keyOf({ campaignId, accountId });
+    const cleanup = this.#queue.get(key) ?? { campaignId, accountId, stalls: 0 };
+    const rest = [...this.#queue].filter(([other]) => other !== key);
+    this.#queue = new Map([[key, cleanup], ...rest]);
     this.#start();
   }
 
@@ -130,10 +135,15 @@ export class ReaderCleanups {
       const cleanup = next.value;
       this.#queue.delete(keyOf(cleanup));
       const answer = await this.#call(cleanup);
-      if (!answer?.leftOpen || this.#queue.has(keyOf(cleanup))) continue;
+      if (!answer?.leftOpen) continue;
+      // Counted even when a refused rejoin queued the cleanup again while the call ran, which keeps its place.
       const stalls = answer.taken > 0 ? 0 : cleanup.stalls + 1;
-      if (stalls < STALL_TRIES) this.#queue.set(keyOf(cleanup), { ...cleanup, stalls });
-      else this.#log.warn({ campaignId: cleanup.campaignId, accountId: cleanup.accountId }, "reader cleanup took nothing in three calls and waits for the sweep");
+      if (stalls < STALL_TRIES) {
+        this.#queue.set(keyOf(cleanup), { ...(this.#queue.get(keyOf(cleanup)) ?? cleanup), stalls });
+      } else {
+        this.#queue.delete(keyOf(cleanup));
+        this.#log.warn({ campaignId: cleanup.campaignId, accountId: cleanup.accountId }, "reader cleanup took nothing in three calls and waits for the sweep");
+      }
     }
   }
 
