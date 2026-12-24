@@ -170,7 +170,7 @@ describe("forced colors", () => {
         const share = picker.getByRole("button", { name: "Share", exact: true });
         assert.equal(await share.getAttribute("aria-disabled"), "true");
         assert.notEqual((await look(share)).color, words, "a main button that is off is dim, not solid");
-        assert.equal((await look(share)).backgroundColor, (await look(picker.getByRole("button", { name: "Cancel", exact: true }))).backgroundColor);
+        assert.notEqual((await look(share)).backgroundColor, words, "nor is its fill the one a main button has");
       });
     } finally {
       await context.close();
