@@ -549,6 +549,46 @@ describe("an answer given while another is on its way", () => {
     }
   });
 
+  test("never goes out under the account that signed in while it waited", async () => {
+    await clearLoopbackLimits();
+    const [dm, other] = [await signedUpAccount(server, { displayName: "Wren" }), await signedUpAccount(server, { email: newAddress("odo"), displayName: "Odo" })];
+    const { id } = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(id, other.email, "dm");
+    await newInvite(server, dm, id);
+    const { context, page } = await open(LAPTOP, dm, `/c/${id}/members`);
+    try {
+      const invites = page.getByRole("region", { name: "Invites that still work" });
+      const revoke = invites.getByRole("button", { name: "Revoke", exact: true });
+      await revoke.waitFor();
+      const codes = await holds(page, "POST", /\/invites\/[^/]+\/code$/);
+      const revokes: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() === "DELETE" && req.url().includes("/invites/")) revokes.push(new URL(req.url()).pathname);
+      });
+      await invites.getByRole("button", { name: "New code", exact: true }).click();
+      await waitFor("the new code asked for", () => codes.held.length === 1 || null);
+      await revoke.click();
+      await page.waitForTimeout(600);
+      await invites.getByRole("button", { name: "Revoke?", exact: true }).click();
+      await waitFor("its wait", async () => (await revoke.getAttribute("aria-busy")) === "true" || null);
+
+      await page.getByRole("button", { name: "Account: Wren", exact: true }).click();
+      await page.getByRole("button", { name: "Sign out", exact: true }).click();
+      await page.waitForURL(`${server.origin}/signin`);
+      await page.getByLabel("Email", { exact: true }).fill(other.email);
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByRole("button", { name: "Account: Odo", exact: true }).waitFor();
+      const answered = page.waitForResponse((res) => /\/invites\/[^/]+\/code$/.test(res.url()));
+      await codes.letGo();
+      await answered;
+      await page.waitForTimeout(300);
+      assert.deepEqual(revokes, []);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("takes an only-you value away once the write before it is done, and shows its own wait until then", async () => {
     const w = await world();
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.plain}`);

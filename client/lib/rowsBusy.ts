@@ -19,3 +19,26 @@ export function useRowsBusy(): { busy: ReadonlySet<string>; during: (key: string
     },
   };
 }
+
+/**
+ * The requests of each row in turn, by the row's key: one waits for the
+ * row's last, so a **Revoke** answered while a new code is on its way goes
+ * after it.
+ */
+export class RowTurns {
+  readonly #out = new Map<string, Promise<void>>();
+
+  /**
+   * Does `work` once the row's last is done, whatever came of it. `stands`
+   * is asked then and not as it was tapped: a request takes the cookie of
+   * the moment it goes, and another account may have signed in meanwhile.
+   */
+  next(row: string, stands: () => boolean, work: () => Promise<void>): Promise<void> {
+    const go = async () => {
+      if (stands()) await work();
+    };
+    const now = (this.#out.get(row) ?? Promise.resolve()).then(go, go);
+    this.#out.set(row, now);
+    return now;
+  }
+}

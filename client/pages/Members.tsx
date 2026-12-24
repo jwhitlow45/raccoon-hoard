@@ -18,7 +18,7 @@ import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteC
 import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useMadeInvites } from "../lib/madeInvites.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
-import { useRowsBusy } from "../lib/rowsBusy.ts";
+import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
 import { color, font, gap, leading, weight } from "../lib/theme.ts";
 
@@ -309,8 +309,7 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
 function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; state: InvitesState; reload: () => void; retry: () => void }) {
   const { codes } = useMadeInvites(campaign.id);
   const { busy, during } = useRowsBusy();
-  // Each row's last request, which the row's next one waits for.
-  const out = useRef(new Map<string, Promise<void>>());
+  const [turns] = useState(() => new RowTurns());
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   // Once an invite is revoked, the next one's **Revoke** stands where its own did, and an invite's first new code brings
@@ -319,14 +318,15 @@ function LiveInvites({ campaign, state, reload, retry }: { campaign: Campaign; s
 
   function act(invite: CampaignInvite, what: "code" | "revoke") {
     if (busy.has(`${invite.id} ${what}`) || busy.has(`${invite.id} revoke`)) return;
-    const before = out.current.get(invite.id);
     const waits = focusWaits();
     const since = sessionGeneration();
-    const now = during(`${invite.id} ${what}`, async () => {
-      await before;
-      await send(invite, what, since, waits);
-    });
-    out.current.set(invite.id, now);
+    void during(`${invite.id} ${what}`, () =>
+      turns.next(
+        invite.id,
+        () => since === sessionGeneration(),
+        () => send(invite, what, since, waits),
+      ),
+    );
   }
 
   async function send(invite: CampaignInvite, what: "code" | "revoke", since: number, waits: () => boolean) {
