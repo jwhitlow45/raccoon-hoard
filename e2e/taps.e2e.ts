@@ -653,6 +653,30 @@ describe("the text bar", () => {
     });
   }
 
+  test("Enter pressed twice on Link opens its field and sends nothing from it, on a wide window", async () => {
+    const { context, page, bar } = await writing(LAPTOP, [words("Kept by Mira.")]);
+    try {
+      const link = bar.getByRole("button", { name: "Link", exact: true });
+      const refused = bar.getByRole("status").filter({ hasText: "Use an address that starts with https:// or mailto:." });
+      await link.focus();
+      // To it by keys. The button stands outside the row that its first press brings in, which takes the focus.
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await holdClock(page);
+      await pastDoubleTap(page);
+      await page.keyboard.press("Enter");
+      await bar.getByRole("button", { name: "Save link", exact: true }).waitFor();
+      await page.keyboard.press("Enter");
+      await sleep(200);
+      assert.equal(await refused.count(), 0);
+      await pastDoubleTap(page);
+      await page.keyboard.press("Enter");
+      await refused.waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [SMALL, PHONE]) {
     test(`a double tap on a link low on the window leaves it as it was, whatever the bar brings over it, at ${size.width} px`, async () => {
       const many = Array.from({ length: 30 }, (_, i) => words(`Barrel ${i + 1}.`));

@@ -23,37 +23,38 @@ export function pressedOn(list: Pick<Element, "contains" | "closest">, target: E
   return list.contains(pressed) && pressed.closest(OVER_THE_PAGE) === list.closest(OVER_THE_PAGE);
 }
 
-/** The presses of a list or a stack, told what keys go down on the page (lib/pressAgain.ts `SteeredPresses`). */
-export function useSteeredPresses(): SteeredPresses {
-  const [presses] = useState(() => new SteeredPresses());
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => presses.key(e.key);
-    // On the page and not the list: the focus may have fallen out of the list with its row.
-    document.addEventListener("keydown", onKey, true);
-    return () => document.removeEventListener("keydown", onKey, true);
-  }, [presses]);
-  return presses;
+/** The page's presses by keys, and whether the click now on its way was steered (lib/pressAgain.ts `SteeredPresses`). */
+const presses = new SteeredPresses();
+let steered = false;
+
+/**
+ * Whether a press counts however lately something moved: one by keys, on a
+ * control that the person went to by keys, and a script's click, which is
+ * no press at all. A button that counted makes one itself, as on the hidden
+ * field that opens the file picker.
+ *
+ * The page judges each press once, at the window, and every guard reads
+ * that answer. Enter on a button outside a list may hand the focus into the
+ * list, where Enter again is its twin.
+ */
+export function alwaysCounts(e: Pick<globalThis.MouseEvent, "isTrusted">): boolean {
+  return !e.isTrusted || steered;
 }
 
 /** One guard, and the word to it that what it holds has moved. */
-function useMoves(): { guard: Guard; moved: () => void; presses: SteeredPresses } {
+function useMoves(): { guard: Guard; moved: () => void } {
   const [moves] = useState(() => new PressGuard());
-  const presses = useSteeredPresses();
   const moved = useCallback(() => moves.moved(LIST, performance.now()), [moves]);
   const onClickCapture = useCallback(
     (e: MouseEvent) => {
-      // A script's click is no press: a button that counted makes one itself, as on the hidden field that opens the file picker.
-      if (!e.isTrusted) return;
-      // Asked of every press, since Enter in a row's menu may hand the focus back to the list, where Enter again is its twin.
-      const steered = presses.press(e.detail);
-      if (steered || !pressedOn(e.currentTarget, e.target) || !moves.refuses(LIST, e.timeStamp)) return;
+      if (alwaysCounts(e) || !pressedOn(e.currentTarget, e.target) || !moves.refuses(LIST, e.timeStamp)) return;
       // A checkbox would turn by itself.
       e.preventDefault();
       e.stopPropagation();
     },
-    [moves, presses],
+    [moves],
   );
-  return { guard: { onClickCapture }, moved, presses };
+  return { guard: { onClickCapture }, moved };
 }
 
 /**
@@ -149,7 +150,7 @@ export function usePressGuard(rows: readonly string[], hangs = false): PlacedGua
  * needs its room held from the start.
  */
 export function useSheetGuard(open: boolean, rows: readonly string[] = [], content?: RefObject<HTMLElement | null>): Guard {
-  const { guard, moved, presses } = useMoves();
+  const { guard, moved } = useMoves();
   useGuardBehind(open);
   useRowMoves(rows, false, moved);
   // Before the browser draws the sheet, so no press comes between its opening and the guard's knowing of it.
@@ -157,7 +158,7 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
     if (!open) return;
     moved();
     presses.cameUp();
-  }, [open, moved, presses]);
+  }, [open, moved]);
   useLayoutEffect(() => {
     const box = content?.current;
     if (!open || !box) return;
@@ -175,16 +176,20 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
 
 const WINDOW = "window";
 const behind = new PressGuard();
-const behindPresses = new SteeredPresses();
-let listening = false;
 
-function refuseBehind(e: globalThis.MouseEvent): void {
+/** Hears each press at the window, before any guard: judges it for all of them, and refuses it where a sheet has just closed. */
+function hearPress(e: globalThis.MouseEvent): void {
   if (!e.isTrusted) return;
-  // As in a list, Tab or an arrow since the last press says that the person went to what they press now.
-  const steered = e.type === "click" && behindPresses.press(e.detail);
-  if (steered || !behind.refuses(WINDOW, e.timeStamp)) return;
+  steered = e.type === "click" && presses.press(e.detail);
+  if (alwaysCounts(e) || !behind.refuses(WINDOW, e.timeStamp)) return;
   e.preventDefault();
   e.stopPropagation();
+}
+
+// As the file loads and not with the first guard, which a press may bring up. A test loads it with no window.
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", (e) => presses.key(e.key), true);
+  for (const type of ["pointerdown", "mousedown", "click"] as const) window.addEventListener(type, hearPress, true);
 }
 
 /**
@@ -200,12 +205,6 @@ export function useGuardBehind(open: boolean): void {
   // As the sheet leaves the page and not once the page is drawn, so no press comes between.
   useLayoutEffect(() => {
     if (!open) return;
-    if (!listening) {
-      // For good, since the press to refuse comes once the sheet is gone.
-      listening = true;
-      for (const type of ["pointerdown", "mousedown", "click"] as const) window.addEventListener(type, refuseBehind, true);
-      window.addEventListener("keydown", (e) => behindPresses.key(e.key), true);
-    }
     return () => behind.moved(WINDOW, performance.now());
   }, [open]);
 }
