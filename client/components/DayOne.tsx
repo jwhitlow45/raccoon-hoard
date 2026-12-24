@@ -48,6 +48,8 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
   const archived = campaign.archived;
   // A step that is opened later is still of this screen.
   const [session] = useState(screenSession);
+  // Asked for here and not in the step, since the link is a tap away while its step is folded, and a reload drops it all the same.
+  useInvitesOnScreen(campaign.id, (now) => !archived && now.made?.invite.role === "player");
   const invited = campaign.memberCount > 1;
   const paged = pages > 0;
   const roomy = useLayoutFrom(layout.smallestPhone);
@@ -123,7 +125,6 @@ function InviteStep({ campaign, session, current, retry }: { campaign: Pick<Camp
   const held = useMadeInvites(campaign.id);
   // Day one shows the tab's last invite only when it is the kind Day one makes.
   const shown = held.made?.invite.role === "player" ? held.made : null;
-  useInvitesOnScreen(campaign.id, (now) => now.made?.invite.role === "player");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);

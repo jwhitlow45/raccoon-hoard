@@ -984,6 +984,34 @@ describe("Reload's question and the reload itself", () => {
     }
   });
 
+  test("an invite asks on Home too while the step that shows it is folded, since somebody joined before", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const player = await signedUpAccount(server, { displayName: "Corin" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await addMember(campaign.id, player.email, "player");
+    const stand = standIn(() => ({ welcome: true }));
+    const { context, page } = await open(LAPTOP, dm, stand.route);
+    try {
+      await go(page, `/c/${campaign.id}/members`);
+      await page.getByRole("button", { name: "Make invite" }).click();
+      await page.getByLabel("Invite link", { exact: true }).waitFor();
+      await page.getByRole("navigation", { name: "Campaign" }).getByRole("link", { name: "Home", exact: true }).click();
+      const step = page.getByRole("region", { name: "Step 1: Invite your players" });
+      await step.waitFor();
+      assert.equal(await step.getByRole("button").first().getAttribute("aria-expanded"), "false");
+      await waitFor("the campaign's socket", () => stand.hellos() >= 1);
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      const invited = page.getByRole("dialog", { name: `${LIVE_WORDS.inviteShown} ${LIVE_WORDS.reloadAnyway}`, exact: true });
+      await invited.waitFor({ timeout: 10_000 });
+      await invited.getByRole("button", { name: "Keep editing" }).click();
+      await step.getByRole("button").first().click();
+      await step.getByRole("button", { name: "Copy link", exact: true }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
   test("an invite still on its way when Reload is pressed is waited for, and one that never answers asks", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const stand = standIn(() => ({ welcome: true }));
