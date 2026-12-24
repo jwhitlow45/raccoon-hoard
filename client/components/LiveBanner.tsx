@@ -28,7 +28,9 @@ export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; 
   const lastView = useRef(reload.view);
   useEffect(() => {
     // `inert` took the focus as the page froze, so a reload that never came gives it back to **Reload** (M5A1-FABLE-32).
-    if (lastView.current === "reloading" && reload.view === "unreachable") reloadButton.current?.focus();
+    // So does the question's own **Reload** when Hoard can't be reached: the question goes while still open, which leaves
+    // the focus on the page's body (M5A1-OPUS-31).
+    if ((lastView.current === "reloading" || lastView.current === "rechecking") && reload.view === "unreachable") reloadButton.current?.focus();
     lastView.current = reload.view;
   }, [reload.view]);
   const words = bannerWords(live, writer, preview, reload.view);

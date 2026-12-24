@@ -29,14 +29,16 @@ import { setLook } from "./lookScreens.ts";
  * waits for the device's storage after its last save was refused, a
  * changed form field or a refused title, an invite on screen or its role
  * chosen, an invite still on its way, a dialog opened while it runs, while
- * Hoard can't be reached, with its question closed while the index is
- * asked again, with its banner leaving the screen, and with a reload that
- * never finishes. Then a copy another tab took before the closing
- * editor's last write: **Reload** asks for the tab's deletions and the text
- * with them, and the words over text whose page turned read only under it
- * don't say the device keeps it. Then the question after tries that never
- * opened: no preview's header, even while the tab previews, and the banner
- * naming whose cap refuses the tab's sockets.
+ * Hoard can't be reached, pressed in the banner or in its question, which
+ * gives the focus back to the banner's **Reload**, with its question closed
+ * while the index is asked again, with its banner leaving the screen, and
+ * with a reload that never finishes. Then a copy another tab took before
+ * the closing editor's last write: **Reload** asks for the tab's
+ * deletions and the text with them, and the words over text whose page
+ * turned read only under it don't say the device keeps it. Then the
+ * question after tries that never opened: no preview's header, even while
+ * the tab previews, and the banner naming whose cap refuses the tab's
+ * sockets.
  */
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
@@ -905,6 +907,32 @@ describe("Reload's question and the reload itself", () => {
       await page.waitForTimeout(1_500);
       assert.equal(watch.reloadedAt(), null, "the press left with its banner");
       assert.equal(new URL(page.url()).pathname, "/campaigns");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the question's own Reload, when Hoard can't be reached, closes the question and gives the focus back to the banner's Reload", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/body", () => undefined);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Not stored yet.");
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await page.route(`${server.origin}/`, (route) => route.abort("internetdisconnected"));
+      // Past the half second the question holds presses back as it opens.
+      await sleep(600);
+      await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.unreachable}`, { exact: true }).waitFor({ timeout: 15_000 });
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      await waitFor("the focus on Reload", () => banner(page).getByRole("button", { name: "Reload" }).evaluate((b) => b === (b.ownerDocument as unknown as { activeElement: unknown }).activeElement));
+      assert.equal(stand.hellos(), 1, "no reload");
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Not stored yet.").waitFor();
     } finally {
       await context.close();
     }
