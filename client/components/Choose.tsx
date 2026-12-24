@@ -23,7 +23,9 @@ const frame: CSSProperties = { display: "inline-flex", flexWrap: "wrap", alignSe
  * one. A tap moves the pick at once, and no choice looks like a button of
  * its own. It is a radio group, so Tab stops at it once, on the picked one,
  * and the arrow keys move the pick. `label` names the group, or `labelledBy`
- * the words that stand over it. `onPick` also hears which control was used.
+ * the words that stand over it. `onPick` also hears which control was used,
+ * and nothing of a press on the choice that already stands, so one that is
+ * saved at once is never sent again by it.
  *
  * `even` is for four short choices, each as wide as the others in a frame
  * at most that many pixels wide. `off` takes no pick and shows the one that
@@ -41,6 +43,9 @@ export function Choose<T extends string>({
 }: { value: T; choices: ReadonlyArray<Choice<T>>; onPick: (value: T, control: HTMLElement) => void; even?: number; off?: boolean; describedBy?: string | undefined } & ({ label: string; labelledBy?: undefined } | { labelledBy: string; label?: undefined })) {
   const group = useRef<HTMLDivElement>(null);
   const at = Math.max(0, choices.findIndex((choice) => choice.value === value));
+  const pick = (next: T, control: HTMLElement) => {
+    if (next !== value) onPick(next, control);
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (off || e.altKey || e.ctrlKey || e.metaKey) return;
     const next = pickedByKey(e.key, at, choices.length);
@@ -48,7 +53,7 @@ export function Choose<T extends string>({
     const control = next === null ? undefined : group.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next];
     if (choice === undefined || control === undefined) return;
     e.preventDefault();
-    onPick(choice.value, control);
+    pick(choice.value, control);
     control.focus();
   };
   return (
@@ -62,7 +67,7 @@ export function Choose<T extends string>({
           aria-disabled={off || undefined}
           tabIndex={i === at ? 0 : -1}
           onClick={(e) => {
-            if (!off) onPick(choice.value, e.currentTarget);
+            if (!off) pick(choice.value, e.currentTarget);
           }}
           {...drawn(kinds.choose, stateOf({ off, chosen: choice.value === value }), { margin: OVER_EDGE, ...(even === undefined ? {} : EVEN) })}
         >

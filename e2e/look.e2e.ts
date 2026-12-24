@@ -187,6 +187,8 @@ describe("the account's look", () => {
   test("a size and the font chosen on the Account page draw at once, where the finger is, and every device of the account draws them", async () => {
     const account = await signedUpAccount(server);
     const { context, page } = await openContext(PHONE);
+    const sent: unknown[] = [];
+    page.on("request", (r) => void (r.url().endsWith("/api/account/look") && sent.push(r.postDataJSON())));
     try {
       await accountPage(page, account);
       assert.deepEqual(await look(page).getByRole("radio").evaluateAll((all) => all.map((r) => [r.textContent, r.getAttribute("aria-checked")])), LOOK_SCALES.map((s) => [`${s}%`, String(s === 100)]));
@@ -197,9 +199,11 @@ describe("the account's look", () => {
       const now = await sizeOf(page, 130).boundingBox();
       assert.ok(before && now && Math.abs(now.y - before.y) <= 1, `the size tapped stays where it was: ${before?.y} to ${now?.y}`);
       await waitFor("the size kept", async () => (await storedLook(account)).scale === 130);
+      await sizeOf(page, 130).tap();
       await easyFont(page).tap();
       assert.deepEqual(await drawnLook(page), drawnAt(130, EASY));
       await waitFor("the font kept", async () => (await storedLook(account)).easyFont);
+      assert.deepEqual(sent, [{ scale: 130, easyFont: false }, LARGE_EASY], "a tap on the size that stands sends nothing");
       await settledLook(page);
       await shots.take(page, "look-card-390-130");
       assert.deepEqual(await layoutProblems(page, PHONE, ""), []);
@@ -307,6 +311,8 @@ describe("the account's look", () => {
         await held;
         await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"internal"}' });
       });
+      await sizeOf(page, 115).tap();
+      assert.deepEqual([tries, await again.getAttribute("aria-busy")], [0, null], "the size that stands is no way to try again");
       await again.focus();
       // Its words are measured in 64ths of a pixel, which a new layout rounds anew.
       const place = async () => Object.values((await again.boundingBox())!).map((px) => Math.round(px * 10) / 10);
