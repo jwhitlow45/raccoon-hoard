@@ -1308,6 +1308,40 @@ describe("unsaved edits kept on the device", () => {
     });
   }
 
+  test("a page whose kept words were just sent and that can't be read again stays read only with its line, and Edit here opens it on those words (PLAY-1)", async () => {
+    const player = await signedUpAccount(server, { displayName: "Corin" });
+    const campaign = await newCampaign(server, player, "Lanterns of Vel");
+    const made = await newPage(player, campaign.id, "lore", "Corin's notes");
+    const context = await newContext(LAPTOP, player);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await adopted(page);
+      await page.route("**/body", () => undefined);
+      await editorOf(page).click();
+      await page.keyboard.type("The bell rang twice");
+      await waitFor("the copy", () => copyHolds(page, "The bell rang twice"));
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      let connected = true;
+      await page.route(`**/api/**/pages/${made.id}`, (route) => (connected ? route.continue() : route.abort()));
+      await page.route("**/assets/PageEditor-*.js", async (route) => {
+        await waitFor("the words sent", async () => ((await storedText(made.id)).text.includes("The bell rang twice") && (await kept(page)).copies.length === 0) || null);
+        connected = false;
+        await route.continue();
+      });
+      await page.reload();
+      await page.getByText("This page couldn't load its newest changes, so you can't edit it here yet.").waitFor();
+      assert.equal(await page.getByRole("button", { name: "Bold", exact: true }).count(), 0);
+      await layoutOk(page, LAPTOP, "page-behind");
+      connected = true;
+      await page.getByRole("button", { name: "Edit here" }).click();
+      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      assert.equal((await editorOf(page).innerText()).trim(), "The bell rang twice");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const how of ["a reload", "the browser put away"] as const) {
     test(`the letters typed just before ${how} are in the copy, though its 300 ms had not passed (PLAY-1)`, async () => {
       const player = await signedUpAccount(server, { displayName: "Corin" });
