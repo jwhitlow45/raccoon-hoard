@@ -45,19 +45,27 @@ async function open(size: Size, at: string, account?: TestAccount): Promise<{ co
   return { context, page };
 }
 
-/** The path of a new page of the DM's own campaign, with one player whose name is as long as names go. */
-async function pageToShare(dm: TestAccount): Promise<{ campaign: string; at: string }> {
+/** The path of a new page of the DM's own campaign, with one player whose name is as long as names go, and who may see the page already. */
+async function pageToShare(dm: TestAccount, { shared = false } = {}): Promise<{ campaign: string; at: string }> {
   const { id } = await newCampaign(server, dm, "Lanterns of Vel");
   await addMember(id, (await signedUpAccount(server, { displayName: LONG })).email, "player");
   const cookie = `hoard=${dm.cookie}`;
   const { sessionId } = (await (await fetch(`${server.origin}/api/account`, { headers: { cookie } })).json()) as { sessionId: string };
-  const res = await fetch(`${server.origin}/api/campaigns/${id}/pages`, {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: server.origin, cookie, [PAGE_SESSION_HEADER]: sessionId },
-    body: JSON.stringify({ type: "person", title: "Marrow" }),
-  });
-  assert.equal(res.ok, true);
-  return { campaign: `/c/${id}`, at: `/c/${id}/pages/${((await res.json()) as { page: PageAnswer }).page.id}` };
+  const ask = async <T>(path: string, body?: unknown): Promise<T> => {
+    const res = await fetch(`${server.origin}/api/campaigns/${id}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", origin: server.origin, cookie, [PAGE_SESSION_HEADER]: sessionId },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    assert.equal(res.ok, true);
+    return (await res.json()) as T;
+  };
+  const { page } = await ask<{ page: PageAnswer }>("/pages", { type: "person", title: "Marrow" });
+  if (shared) {
+    const { members } = await ask<{ members: { accountId: string; displayName: string }[] }>("/members");
+    await ask(`/pages/${page.id}/audience`, { audience: "chosen", readers: [members.find((m) => m.displayName === LONG)!.accountId] });
+  }
+  return { campaign: `/c/${id}`, at: `/c/${id}/pages/${page.id}` };
 }
 
 type Ends = { left: number; right: number; top: number };
@@ -111,7 +119,7 @@ function doubleLetters(): void {
 describe("where a form ends", () => {
   test("on a tablet the sharing sheet's main step stands at the right end, as wide as its words, and Cancel keeps the left end whatever is chosen", async () => {
     const dm = await signedUpAccount(server, { displayName: "Wren" });
-    const { at } = await pageToShare(dm);
+    const { at } = await pageToShare(dm, { shared: true });
     const { context, page } = await open({ width: 768, height: 1024, phone: true }, at, dm);
     try {
       await button(page, /^Who sees this page/).click();
@@ -121,8 +129,9 @@ describe("where a form ends", () => {
       const line = await ends(sheet.locator("h2 ~ div").first());
       const cancel = await ends(button(sheet, "Cancel"));
       const wide = new Set<number>();
-      for (const choose of [() => sheet.getByRole("radio").nth(1).click(), () => sheet.getByRole("checkbox").first().click()]) {
-        await choose();
+      // From one player to the party, which shares, and to the DMs alone, which hides.
+      for (const choice of [1, 0]) {
+        await sheet.getByRole("radio").nth(choice).click();
         await waitFor("a choice to share", async () => (await main.getAttribute("aria-disabled")) === null || null);
         const step = await ends(main);
         assert.deepEqual(await ends(button(sheet, "Cancel")), cancel);
