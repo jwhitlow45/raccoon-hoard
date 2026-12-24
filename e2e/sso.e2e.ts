@@ -111,6 +111,49 @@ async function on(size: Size, at: string, account: Pick<TestAccount, "cookie"> |
   }
 }
 
+type Told = (event: unknown) => void;
+type StorageChange = { key: string | null; newValue: string | null; stopImmediatePropagation(): void };
+type LateTab = {
+  heardEarly?: boolean;
+  Storage: { prototype: { getItem(key: string): string | null } };
+  BroadcastChannel: { prototype: object };
+  StorageEvent: new (type: string, init: { key: string | null; newValue: string | null }) => unknown;
+  addEventListener(type: string, listener: (event: StorageChange) => void): void;
+  dispatchEvent(event: unknown): void;
+};
+
+/**
+ * Keeps what storage says of the device's sign-in from a tab until it has
+ * heard the first message on a channel, so the message comes first. Runs
+ * in the page before the app, on a device nobody has signed in to yet, and
+ * names nothing outside itself.
+ */
+function storageComesLate(): void {
+  const tab = globalThis as unknown as LateTab;
+  const keys = ["hoard.epoch", "hoard.ended"];
+  const waiting: StorageChange[] = [];
+  const { getItem } = tab.Storage.prototype;
+  tab.Storage.prototype.getItem = function (key) {
+    return !tab.heardEarly && keys.includes(key) ? null : getItem.call(this, key);
+  };
+  tab.addEventListener("storage", (event) => {
+    if (tab.heardEarly || !keys.includes(event.key ?? "")) return;
+    event.stopImmediatePropagation();
+    waiting.push(event);
+  });
+  const onmessage = Object.getOwnPropertyDescriptor(tab.BroadcastChannel.prototype, "onmessage")!;
+  Object.defineProperty(tab.BroadcastChannel.prototype, "onmessage", {
+    configurable: true,
+    set(this: object, told: Told) {
+      onmessage.set!.call(this, (event: unknown) => {
+        told(event);
+        tab.heardEarly = true;
+        for (const { key, newValue } of waiting.splice(0)) tab.dispatchEvent(new tab.StorageEvent("storage", { key, newValue }));
+      });
+    },
+  });
+}
+
 async function layoutOk(page: Page, size: Size, name: string): Promise<void> {
   await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
   await shots.take(page, `sso-${name}-${size.width}`);
@@ -651,7 +694,12 @@ served("with passwords on", {}, () => {
     }
   });
 
-  test("a sign-out in another tab takes the invite that a trip gave back from Sign up and from Join, and leaves one the tab opened itself", async () => {
+  test("a sign-out in another tab takes the invite that a trip gave back from Sign up and from Join, and leaves one the tab opened itself", () => takesTheInvite(false));
+
+  test("a sign-in in another tab takes no such invite when word of it comes before storage shows it, and the sign-out after it still does", () => takesTheInvite(true));
+
+  /** With `late`, each tab hears of the device's first sign-in on the channel before its storage shows it, as a browser delivers them now and then. */
+  async function takesTheInvite(late: boolean): Promise<void> {
     const [dm, account] = [await signedUpAccount(server), await signedUpAccount(server)];
     const { link } = await newInvite(server, dm, (await newCampaign(server, dm, "Lanterns of Vel")).id);
     const invite = link.slice(server.origin.length);
@@ -659,6 +707,7 @@ served("with passwords on", {}, () => {
       const pages: Page[] = [];
       for (const [way, came] of [["Sign up to join", true], ["Sign in to join", true], ["", false]] as const) {
         const page = await context.newPage();
+        if (late) await page.addInitScript(storageComesLate);
         pages.push(page);
         await page.goto(server.origin + invite);
         if (!came) continue;
@@ -675,6 +724,7 @@ served("with passwords on", {}, () => {
       await other.getByLabel("Password").fill(account.password);
       await button(other, "Sign in").tap();
       await button(other, /^Account: /).waitFor();
+      if (late) for (const page of pages) await page.waitForFunction(() => (globalThis as { heardEarly?: boolean }).heardEarly === true);
       for (const page of pages) assert.notEqual(await page.getByText("Lanterns of Vel").count(), 0, "a sign-in takes nothing");
       await button(other, /^Account: /).tap();
       await button(other, "Sign out").tap();
@@ -684,7 +734,7 @@ served("with passwords on", {}, () => {
       assert.deepEqual([await signUp.getByText("Lanterns of Vel").count(), await join.getByText("Lanterns of Vel").count()], [0, 0]);
       assert.notEqual(await own.getByText("Lanterns of Vel").count(), 0);
     });
-  });
+  }
 
   test("an older tab's question answers nothing once another tab began a trip", async () => {
     const invite = (await makeInvite(server)).slice(server.origin.length);

@@ -23,8 +23,8 @@ function twoTabs(): { storage: MemoryStorage; store: DeviceStore; a: EpochKeeper
   const storage = new MemoryStorage();
   const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
   const tabs: EpochKeeper[] = [];
-  const a = new EpochKeeper({ store, post: () => tabs[1]?.heard() });
-  const b = new EpochKeeper({ store, post: () => tabs[0]?.heard() });
+  const a = new EpochKeeper({ store, post: (first) => tabs[1]?.heard(first) });
+  const b = new EpochKeeper({ store, post: (first) => tabs[0]?.heard(first) });
   tabs.push(a, b);
   const lost = { a: [] as Lost[], b: [] as Lost[] };
   a.onLost((l) => lost.a.push(l));
@@ -498,8 +498,8 @@ function watcher(): { store: DeviceStore; tab: EpochKeeper; other: EpochKeeper; 
   tab.onEnded(() => state.ends++);
   const other = new EpochKeeper({
     store,
-    post: () => {
-      if (state.awake) tab.heard();
+    post: (first) => {
+      if (state.awake) tab.heard(first);
     },
   });
   return { store, tab, other, state };
@@ -524,6 +524,59 @@ test("a tab hears once of each sign-in another tab ends, whether or not it read 
     assert.equal(state.ends, ends, what);
   }
   assert.notEqual(store.endedRaw(), null);
+});
+
+test("a message that comes before storage shows its change ends nothing at the device's first sign-in, and a sign-out is heard however late storage shows it", async () => {
+  for (const refused of [false, true]) {
+    const [stored, shown] = [new MemoryStorage(), new MemoryStorage()];
+    const lock = new QueueLock().lock;
+    const tab = new EpochKeeper({ store: new DeviceStore({ storage: () => shown, lock, mark: testMark }), post: () => undefined });
+    const other = new EpochKeeper({ store: new DeviceStore({ storage: () => stored, lock, mark: testMark }), post: (first) => tab.heard(first) });
+    /** The other tab's writes reach this one, one at a time as they were made, each with its `storage` event. */
+    const lands = (keys: string[]) => {
+      for (const key of keys) {
+        const value = stored.items.get(key);
+        if (value === undefined) shown.items.delete(key);
+        else shown.items.set(key, value);
+        tab.heard();
+      }
+    };
+    let ends = 0;
+    tab.onEnded(() => ends++);
+    await other.adopt(other.ticket(), BREE, S1);
+    lands(["hoard.ended", "hoard.epoch"]);
+    assert.equal(ends, 0, "a sign-in ends nothing");
+    stored.full = refused;
+    await other.retire();
+    assert.equal(ends, 0, "storage shows the sign-in still");
+    lands(["hoard.epoch", "hoard.ended"]);
+    assert.equal(ends, 1, refused ? "a sign-out whose mark the device refused" : "a sign-out");
+  }
+});
+
+test("a sign-out whose message is handled only after `Clear-Site-Data` emptied storage is still heard, whatever the tab had read", async () => {
+  for (const had of ["the epoch it adopted", "the epoch it met", "the sign-in alone", "nothing"]) {
+    const storage = new MemoryStorage();
+    const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+    const waiting: boolean[] = [];
+    const tab = new EpochKeeper({ store, post: () => undefined });
+    const other = new EpochKeeper({ store, post: (first) => waiting.push(first) });
+    const lost: Lost[] = [];
+    let ends = 0;
+    tab.onLost((l) => lost.push(l));
+    tab.onEnded(() => ends++);
+    await other.adopt(other.ticket(), BREE, S1);
+    if (had !== "nothing") tab.heard(waiting.shift());
+    if (had === "the epoch it adopted") assert.equal(await tab.adopt(tab.ticket(), BREE, S1), "adopted");
+    if (had === "the epoch it met") assert.equal(await tab.leave(tab.ticket(), BREE), "left");
+    await other.retire();
+    // The server's answer clears storage, which no tab hears of, and the tab that signed out closes before it writes its mark again.
+    storage.items.clear();
+    while (waiting.length > 0) tab.heard(waiting.shift());
+    assert.equal(ends, 1, had);
+    assert.deepEqual(lost, had === "nothing" ? [] : [{ why: "gone", local: false }], had);
+    assert.equal(tab.mine(), null);
+  }
 });
 
 test("a tab that slept through a sign-in and its end hears of it as it shows again, and a look at another tab costs its requests nothing (SSO-08)", async () => {

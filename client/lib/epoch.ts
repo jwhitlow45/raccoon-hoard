@@ -1,4 +1,4 @@
-import { endedBetween, parseEpoch, type DeviceStore, type Seen, type Ticket } from "./deviceStore.ts";
+import { endedBetween, isFirstMark, parseEpoch, type DeviceStore, type Seen, type Ticket } from "./deviceStore.ts";
 
 /*
  * This tab's side of the sign-in epoch (docs/design/m3-pages.md, section
@@ -44,8 +44,8 @@ export type Lost = { why: "gone" | "moved"; local: boolean };
 
 export type EpochDeps = {
   store: DeviceStore;
-  /** Says on the device's channel that the epoch changed. */
-  post: () => void;
+  /** Says on the device's channel that the epoch changed, and with `first` that the end mark stored with it is a sign-in's own. */
+  post: (first: boolean) => void;
 };
 
 export class EpochKeeper {
@@ -122,7 +122,7 @@ export class EpochKeeper {
     if (result === "stale") return "stale";
     // The epoch the cleanup kept, the one its ticket saw, or none once it removed another account's.
     this.#took(result ? null : ticket.stored, ended);
-    if (result) this.#deps.post();
+    if (result) this.#deps.post(isFirstMark(ended));
     return "left";
   }
 
@@ -138,11 +138,11 @@ export class EpochKeeper {
     if (result.kind !== "stale") this.#took(result.kind === "adopted" ? result.epoch : null, ended);
     if (result.kind === "adopted") {
       this.#mine = result.epoch;
-      if (result.changed) this.#deps.post();
+      if (result.changed) this.#deps.post(isFirstMark(ended));
     } else if (result.kind === "unavailable") {
       this.#mine = null;
       // The epoch before is gone even so, and the device's other tabs hear of it.
-      if (result.changed === true) this.#deps.post();
+      if (result.changed === true) this.#deps.post(isFirstMark(ended));
     }
     return result.kind;
   }
@@ -158,7 +158,7 @@ export class EpochKeeper {
     let ended: string | null = null;
     await this.#deps.store.retire((mark) => (ended = mark));
     this.#took(null, ended);
-    this.#deps.post();
+    this.#deps.post(isFirstMark(ended));
   }
 
   /**
@@ -170,13 +170,21 @@ export class EpochKeeper {
    * (M4-HELD-CROSS-TAB). Until a loss, such a tab keeps the last epoch it
    * read: an empty slot no sign-out made, as a full device's refusal, takes
    * nothing from it, so a later sign-out still does.
+   *
+   * `first` is what the channel's message says of its change (`post`). The
+   * message and what storage shows come to a tab each their own way, so
+   * the message can be first.
    */
-  heard(): void {
+  heard(first = false): void {
     this.#count++;
     const read = this.#snapshot();
     // Another tab wrote between the reads. Its post and `storage` event bring a clean read next, so nothing is
     // recorded from this one, which could pair an epoch with a mark that does not describe it (SOL-03, OPUS-8).
     if (read === null) return;
+    // The device's first sign-in, whose mark storage does not show yet: read now, it would look like a sign-out whose
+    // mark was refused. The mark's own `storage` event comes as it lands. A tab that read a mark or an epoch before
+    // finds them cleared instead, as `Clear-Site-Data` does unheard, and a sign-out's own message is never this one.
+    if (first && read.ended === null && this.#ended === null && this.#mine === null && this.#known === null) return;
     const { ended: endedNow, epoch: now } = read;
     // No mark at all while the slot is empty may be a sign-out whose mark the device refused, so it counts as one: a
     // false loss drops a held name with words, a missed one keeps it past a sign-out (SOL-04).

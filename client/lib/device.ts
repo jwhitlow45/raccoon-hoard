@@ -44,9 +44,10 @@ export function device(): Device {
   const store = new DeviceStore({ storage: browserStorage, lock: storageLock, mark: () => crypto.randomUUID(), changed: copiesChanged });
   // Only a page in a browser listens: a channel would keep a test's process alive.
   const channel = typeof document !== "undefined" && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(CHANNEL) : null;
-  const epochs = new EpochKeeper({ store, post: () => channel?.postMessage("epoch") });
+  const epochs = new EpochKeeper({ store, post: (first) => channel?.postMessage({ first }) });
   made = { store, epochs };
-  if (channel !== null) channel.onmessage = () => epochs.heard();
+  // A tab of the build before posts no more than a word, which is read as any change but the first sign-in, as that build did.
+  if (channel !== null) channel.onmessage = ({ data }: MessageEvent<{ first?: boolean } | string>) => epochs.heard(typeof data === "object" && data.first === true);
   if (typeof document !== "undefined") {
     addEventListener("storage", (event: StorageEvent) => {
       // `clear()` names no key.

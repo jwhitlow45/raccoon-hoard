@@ -40,9 +40,14 @@ export const ENDED_KEY = "hoard.ended";
 /** Begins the mark a sign-in writes where there is none, so whoever read none before it can tell it from the mark of a later sign-out. */
 const FIRST = "first-";
 
+/** Whether an end mark is a sign-in's own, written where there was none, so no sign-in ended as it was made. */
+export function isFirstMark(ended: string | null): boolean {
+  return ended?.startsWith(FIRST) === true;
+}
+
 /** Whether a sign-in on this device ended between two reads of its end mark, `before` and `now`. A first mark over none is a sign-in's own. */
 export function endedBetween(before: string | null, now: string | null): boolean {
-  return now !== before && !(before === null && now?.startsWith(FIRST) === true);
+  return now !== before && !(before === null && isFirstMark(now));
 }
 
 /** Told the end mark a write left, read under `hoard.storage` with the epoch it saw, so the two are one state. */
