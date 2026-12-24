@@ -131,7 +131,8 @@ describe("the middle line of a control", () => {
           const all = [...document.querySelectorAll("[data-words]")].filter((el) => el.checkVisibility() && getComputedStyle(el).overflowY === "hidden");
           all.forEach((el, i) => {
             el.dataset.cut = String(i);
-            el.textContent = "\u00c5\u00c9jgy";
+            // An H at the end, whose sides are straight: a y leans over its own room by part of a pixel, which the end of the words may cut.
+            el.textContent = "\u00c5\u00c9jgyH";
           });
           return all.length;
         }, zoom);

@@ -23,6 +23,12 @@ import sharp from "sharp";
  * A spinner is read as it stands with less motion asked for, since what turns
  * paints nowhere the same for long. So ask for that.
  *
+ * Chrome without a window fits the letters to whole pixels on Linux, which
+ * moves their top and foot by up to one, and with a window on a screen of
+ * two pixels for each CSS px it doesn't, there or on any other system. So
+ * the letters are drawn by their exact shape, as in a window, but for a
+ * field's, whose line the browser lays out anew with them.
+ *
  * It is the last thing to do with a page, whose words are gone.
  *
  * The shape of raccoon-vtt's e2e/helpers/paint.ts at commit f1d4cd27, whose
@@ -57,20 +63,24 @@ const SAME_ROOM = 1;
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Part = { control: number; what: "words" | "sign"; name: string; rect: Rect };
-type Found = { controls: { name: string; kind: string; rect: Rect; loose: string }[]; parts: Part[]; height: number; width: number; pixels: number };
+type Spelled = { name: string; loose: string }[];
+type Found = { controls: { kind: string; rect: Rect }[]; parts: Part[]; height: number; width: number; pixels: number };
 
 type El = {
   textContent: string | null;
   innerText: string;
-  style: { position: string; top: string };
+  style: { position: string; top: string; textRendering: string };
   offsetHeight: number;
   value?: string;
+  labels?: Iterable<El> | null;
   nodeValue: string | null;
   parentElement: El | null;
   dataset: Record<string, string | undefined>;
   tagName: string;
   getAttribute(name: string): string | null;
   closest(selector: string): El | null;
+  cloneNode(): El;
+  replaceWith(el: El): void;
   matches(selector: string): boolean;
   checkVisibility(how: { visibilityProperty: boolean }): boolean;
   getBoundingClientRect(): Rect;
@@ -90,33 +100,47 @@ export async function paintedPage(page: Page, size: { width: number; height: num
   await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 0, mobile: false });
 }
 
-function find([root, EDGE]: [string, number]): Found {
+/** A field whose words show. A password's dots stand where the browser puts them. */
+const FIELD = 'input:not([type="radio"], [type="checkbox"], [type="file"], [type="password"])';
+
+/** Marks every control with its number, makes each letter an H, and says what the words were. */
+function spell([root, FIELD]: [string, string]): Spelled {
+  const dom = globalThis as unknown as Dom;
+  const seen = (el: El) => el.checkVisibility({ visibilityProperty: true });
+  // Each field's place is taken by its copy, since React puts back what one of its own held as soon as anything is drawn anew.
+  for (const under of dom.document.querySelectorAll(root)) for (const el of [...under.querySelectorAll(FIELD)]) el.replaceWith(el.cloneNode());
+  const all = [...dom.document.querySelectorAll(root)].flatMap((under) => [...under.querySelectorAll(`[data-kind], ${FIELD}, label:has(> span > input[type="checkbox"]), :has(> svg):has(> [data-words]):not([data-kind], [data-kind] *)`)]).filter((el) => seen(el) && el.getBoundingClientRect().height > 1);
+  // A link in a sentence is part of its line, and what only a screen reader hears stands nowhere.
+  const loose = all.map((el) => {
+    if (el.matches('[data-kind="goLink"], label') || ![...el.querySelectorAll("svg")].some(seen)) return "";
+    const texts = dom.document.createTreeWalker(el, 4);
+    let found = "";
+    for (let t = texts.nextNode(); t; t = texts.nextNode()) if (t.parentElement !== null && !t.parentElement.closest("[data-words], [role=tooltip]") && seen(t.parentElement) && t.parentElement.getBoundingClientRect().width > 1) found += t.nodeValue ?? "";
+    return found.trim();
+  });
+  const names = all.map((el) => (el.getAttribute("aria-label") ?? ([...(el.labels ?? [])][0] ?? el).innerText).replace(/\s+/g, " ").trim());
+  all.forEach((el, i) => {
+    el.dataset.painted = String(i);
+    for (const words of el.querySelectorAll("[data-words]")) {
+      words.style.textRendering = "geometricPrecision";
+      const texts = dom.document.createTreeWalker(words, 4);
+      for (let t = texts.nextNode(); t; t = texts.nextNode()) t.nodeValue = (t.nodeValue ?? "").replace(/\S/g, "H");
+    }
+    // A field's words are the browser's, with no box of their own to ask for. One for a number takes no letters, and a 1 is as high.
+    if (el.matches(FIELD) && el.getAttribute("type") !== "date") el.value = el.getAttribute("type") === "number" ? "111" : "HHH";
+  });
+  return all.map((_, i) => ({ name: names[i]!, loose: loose[i]! }));
+}
+
+/** Puts every marked control on a whole pixel and says where it stands with what it holds. */
+function find([FIELD, EDGE]: [string, number]): Found {
   const dom = globalThis as unknown as Dom;
   const rectOf = (el: El): Rect => {
     const { x, y, width, height } = el.getBoundingClientRect();
     return { x, y: y + dom.scrollY, width, height };
   };
   const seen = (el: El) => el.checkVisibility({ visibilityProperty: true });
-  // A password's dots stand where the browser puts them.
-  const FIELD = 'input:not([type="radio"], [type="checkbox"], [type="file"], [type="password"])';
-  const all = [...dom.document.querySelectorAll(root)].flatMap((under) => [...under.querySelectorAll(`[data-kind], ${FIELD}, label:has(> span > input[type="checkbox"]), :has(> svg):has(> [data-words]):not([data-kind], [data-kind] *)`)]).filter((el) => seen(el) && rectOf(el).height > 1);
-  // A link in a sentence is part of its line, and what only a screen reader hears stands nowhere.
-  const loose = all.map((el) => {
-    if (el.matches('[data-kind="goLink"], label') || ![...el.querySelectorAll("svg")].some(seen)) return "";
-    const texts = dom.document.createTreeWalker(el, 4);
-    let found = "";
-    for (let t = texts.nextNode(); t; t = texts.nextNode()) if (t.parentElement !== null && !t.parentElement.closest("[data-words], [role=tooltip]") && seen(t.parentElement) && rectOf(t.parentElement).width > 1) found += t.nodeValue ?? "";
-    return found.trim();
-  });
-  const names = all.map((el) => (el.getAttribute("aria-label") ?? el.innerText).replace(/\s+/g, " ").trim());
-  for (const el of all) {
-    for (const words of el.querySelectorAll("[data-words]")) {
-      const texts = dom.document.createTreeWalker(words, 4);
-      for (let t = texts.nextNode(); t; t = texts.nextNode()) t.nodeValue = (t.nodeValue ?? "").replace(/\S/g, "H");
-    }
-    // A field's words are the browser's, with no box of their own to ask for.
-    if (el.matches(FIELD) && el.getAttribute("type") !== "date") el.value = "HHH";
-  }
+  const all = [...dom.document.querySelectorAll("[data-painted]")].sort((a, b) => Number(a.dataset.painted) - Number(b.dataset.painted));
   for (const el of all) {
     if (!["static", "relative"].includes(dom.getComputedStyle(el).position)) continue;
     const { y, height } = rectOf(el);
@@ -134,7 +158,7 @@ function find([root, EDGE]: [string, number]): Found {
     }
     for (const sign of el.querySelectorAll("svg")) if (seen(sign)) parts.push({ control, what: "sign", name: sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign) });
   });
-  return { controls: all.map((el, i) => ({ name: names[i]!, kind: el.dataset.kind ?? (el.tagName === "LABEL" ? "checkbox" : el.tagName === "INPUT" ? "type" : "words beside a sign"), rect: rectOf(el), loose: loose[i]! })), parts, height: dom.document.documentElement.scrollHeight, width: dom.innerWidth, pixels: dom.devicePixelRatio };
+  return { controls: all.map((el) => ({ kind: el.dataset.kind ?? (el.tagName === "LABEL" ? "checkbox" : el.tagName === "INPUT" ? "type" : "words beside a sign"), rect: rectOf(el) })), parts, height: dom.document.documentElement.scrollHeight, width: dom.innerWidth, pixels: dom.devicePixelRatio };
 }
 
 /** A field's border, its ring's inner line at 200% and a pixel to spare. */
@@ -174,7 +198,11 @@ function inkOf(raw: Buffer, width: number, height: number, from: { left: number;
 
 /** Every control inside `root`, as painted. */
 export async function readPainted(page: Page, root = "body"): Promise<Painted[]> {
-  const { controls, parts, height, width, pixels } = await page.evaluate(find, [root, FIELD_EDGE] as [string, number]);
+  const spelled = await page.evaluate(spell, [root, FIELD] as [string, string]);
+  // The words are wider now, and what the page measures to lay itself out by follows them a drawing later.
+  await page.waitForTimeout(200);
+  const { controls, parts, height, width, pixels } = await page.evaluate(find, [FIELD, FIELD_EDGE] as [string, number]);
+  if (controls.length !== spelled.length) throw new Error(`the page changed as it was measured: ${spelled.length} controls, then ${controls.length}`);
   if (pixels !== PER_PX) throw new Error(`the browser draws ${pixels} pixels for each CSS px, not ${PER_PX}`);
   const ink = new Map<Part, { top: number; bottom: number }>();
   // Slices overlap by more than the highest control, so each part is whole in one of them.
@@ -192,7 +220,8 @@ export async function readPainted(page: Page, root = "body"): Promise<Painted[]>
       if (found) ink.set(part, { top: found.top / PER_PX + y, bottom: found.bottom / PER_PX + y });
     }
   }
-  return controls.map(({ name, kind, rect, loose }, i) => {
+  return controls.map(({ kind, rect }, i) => {
+    const { name, loose } = spelled[i]!;
     const mine = parts.filter((p) => p.control === i && ink.has(p));
     const words = mine.filter((p) => p.what === "words").map((p) => ink.get(p)!);
     const top = Math.min(...words.map((w) => w.top));
