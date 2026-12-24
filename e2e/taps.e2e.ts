@@ -765,10 +765,12 @@ describe("the text bar", () => {
     await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content }, newLinks: {} });
     const opened = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
     const bar = opened.page.getByRole("toolbar", { name: "Formatting" });
-    await bar.waitFor();
+    await opened.page.getByRole("button", { name: "Add text", exact: true }).waitFor();
     const text = opened.page.locator(".hoard-editor");
     await press(size, text.locator("p").first());
     await waitFor("the cursor in the text", async () => (await inText(opened.page)) || null);
+    // On a phone it comes with the cursor.
+    await bar.waitFor();
     return { ...opened, bar, text };
   }
 
@@ -910,21 +912,20 @@ describe("the text bar", () => {
       const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
       try {
         const bar = page.getByRole("toolbar", { name: "Formatting" });
-        await bar.waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         const text = page.locator(".hoard-editor");
         await page.evaluate(() => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, 400));
         // Where **Divider** comes to stand once the text has the cursor, and lines of the text before.
         const divider = bar.getByRole("button", { name: "Divider", exact: true });
-        const floats = async () => (await bar.evaluate((el) => (globalThis as unknown as { getComputedStyle(el: unknown): { position: string } }).getComputedStyle(el).position)) === "fixed";
         await press(size, text.locator("p").nth(16));
-        await waitFor("the bar over the window's foot", async () => (await floats()) || null);
+        await bar.waitFor();
         const spot = await spotOf(divider);
         await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
-        await waitFor("the bar back in the page", async () => !(await floats()) || null);
+        await bar.waitFor({ state: "detached" });
         await holdClock(page);
         const html = await text.innerHTML();
         await pressSpot(page, size, spot);
-        await waitFor("the bar over the spot", async () => (await floats()) || null);
+        await bar.waitFor();
         await pressSpot(page, size, spot);
         await sleep(200);
         assert.equal(await text.innerHTML(), html);
@@ -1008,6 +1009,8 @@ describe("a sheet", () => {
       const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
       try {
         const sheet = page.getByRole("dialog", { name: "Add an image" });
+        // A phone's bar comes with the cursor.
+        await press(size, page.getByRole("button", { name: "Add text", exact: true }));
         await opensOnce(page, size, page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Image", exact: true }), sheet);
         await closesAlone(page, size, sheet, sheet.getByRole("button", { name: "Cancel", exact: true }));
       } finally {
@@ -1119,6 +1122,8 @@ describe("a sheet", () => {
           await page.keyboard.press("Enter");
           await waitFor("the file picker", async () => picking === before + 1 || null);
         };
+        // A phone's bar comes with the cursor.
+        await press(size, page.getByRole("button", { name: "Add text", exact: true }));
         await holdClock(page);
         await goes(page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Image", exact: true }));
         await pastDoubleTap(page);
