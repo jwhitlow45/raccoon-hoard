@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { onLook } from "../lib/look.ts";
 import { layoutBox, layoutView, type LayoutBox } from "../lib/scale.ts";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { hideFromTop, placeBeside, placeTip, showOnTop, TipStage, TipTimer, tipMaxWidth, type TipClick, type TipClock } from "./tooltip.ts";
@@ -77,7 +78,10 @@ export function useTooltip(text: string, beside: boolean): { anchor: TipAnchor; 
     };
     window.addEventListener("keydown", close, true);
     window.addEventListener("scroll", close, true);
+    // Another size moves the button from under its tip, as a scroll does.
+    const forget = onLook(() => timer.send({ t: "scroll" }));
     return () => {
+      forget();
       window.removeEventListener("keydown", close, true);
       window.removeEventListener("scroll", close, true);
       if (tip.isConnected) hideFromTop(tip);

@@ -533,6 +533,16 @@ describe("the caret, a selection and the menus at the cursor", () => {
         assert.equal((await drawnLook(page)).zoom, String(scale / 100), "this browser takes a size");
         await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
 
+        // A name open on the keyboard's focus, which no pointer leaves, closes when another tab changes the look and so moves its button.
+        await page.keyboard.press("Tab");
+        const bold = page.getByRole("button", { name: "Bold", exact: true });
+        const tip = page.getByRole("tooltip");
+        await bold.focus();
+        await tip.waitFor();
+        await lookFromAnotherTab(page, { scale: scale === 85 ? 100 : 115, easyFont: false });
+        await waitFor("the name to close", async () => (await tip.count()) === 0);
+        await lookFromAnotherTab(page, { scale, easyFont: false });
+
         // Far from the page's corner, where a scale left out would be many characters and lines off.
         const starts = "Line 7. ";
         await page.locator(".hoard-editor p").filter({ hasText: starts }).scrollIntoViewIfNeeded();
@@ -549,9 +559,7 @@ describe("the caret, a selection and the menus at the cursor", () => {
         await waitFor("the selection", async () => (await selected(page)).text === words);
 
         // The name of a bar's button, above or under it and in the middle of it.
-        const bold = page.getByRole("button", { name: "Bold", exact: true });
         await bold.hover();
-        const tip = page.getByRole("tooltip");
         await tip.waitFor();
         const [button, name] = [await bold.boundingBox(), await tip.boundingBox()];
         assert.ok(button && name);
