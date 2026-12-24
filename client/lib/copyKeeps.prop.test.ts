@@ -10,9 +10,9 @@ import { followProps } from "./copyProps.ts";
 import { copyKey, DeviceStore, type CopyDrafts, type CopyProps, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark, untyped } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
-import { editable, namesOf, TITLE, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
+import { editable, namesOf, TITLE, typedOf, unsentDrafts, unsentProperties, wordsShow, type Op, type PageState } from "./pageState.ts";
 import { carryHeldName, closeStore, drainingStore, PageStore } from "./pageStore.ts";
-import { withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
+import { later, withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
 
 /*
  * What a person typed into a page's title, fields and Other names, over
@@ -143,8 +143,8 @@ class World {
   readonly #acknowledged = new Set<string>();
   /** Edits of the other tab's already on their way as a later one was made, which land as they come. */
   readonly #racing = new Set<string>();
-  /** Edits stored, then gone over by one that raced them. */
-  readonly #overtaken = new Set<string>();
+  /** Every edit the server stored, whatever went over it since. */
+  readonly #landed = new Set<string>();
   /** The words and names stored by a write whose answer was lost, and those of any write that met none. */
   readonly #unheard = new Set<string>();
   readonly #unanswered = new Set<string>();
@@ -198,12 +198,19 @@ class World {
     return { id: `edit ${at}`, at };
   }
 
-  #ask(tab: Tab, request: Omit<Request, "resolve" | "reject" | "typed">): Promise<never> {
+  #ask(tab: Tab, request: Omit<Request, "resolve" | "reject" | "typed">, op?: Op, signal?: AbortSignal): Promise<never> {
     this.#gone(tab.mustGo, request.body ?? null, "was sent");
     if (request.body !== undefined) this.writes.push(request.body);
-    const op = tab.store?.snapshot().sent.at(-1) ?? tab.ended.at(-1)?.snapshot().sent.at(-1);
-    const typed = op?.kind === "set" ? { [op.key]: op.edit } : op?.kind === "props" ? (op.input.typed ?? {}) : {};
-    return new Promise((resolve, reject) => tab.requests.push({ ...request, typed: request.body === undefined ? {} : typed, resolve, reject }));
+    return new Promise((resolve, reject) => {
+      const asked: Request = { ...request, typed: op === undefined ? {} : typedOf(op), resolve, reject };
+      tab.requests.push(asked);
+      // One given up on its way landed already, or never does.
+      signal?.addEventListener("abort", () => {
+        if (!tab.requests.includes(asked)) return;
+        tab.requests.splice(tab.requests.indexOf(asked), 1);
+        reject(new ApiError(0, "network", null));
+      });
+    });
   }
 
   /** Nothing of `mustGo` is in `where`, but for what the server stores or stored, which a list of names, its base or a title's sends again. */
@@ -242,12 +249,15 @@ class World {
     for (const [key, value] of sent) {
       const edit = request.typed[key];
       // On an open page the last one wins, over another DM's name for it too.
-      const racing = edit !== undefined && this.#racing.has(edit.id);
-      const wins = (key === "title" && known === undefined && this.#theirs) || racing;
-      const before = this.storedAs[key];
-      if (racing && before !== undefined && before.at > edit.at) this.#overtaken.add(before.id);
+      const wins = (key === "title" && known === undefined && this.#theirs) || (edit !== undefined && this.#racing.has(edit.id));
+      if (edit !== undefined) this.#landed.add(edit.id);
+      // The same words change nothing, whichever edit they are.
+      if (value === this.stored[key]) {
+        if (later(edit, this.storedAs[key])) this.storedAs[key] = edit;
+        continue;
+      }
       assert.ok(wins || (edit?.at ?? 0) >= (this.storedAs[key]?.at ?? 0), `never older over newer: ${key} ${value} landed over ${this.stored[key]}`);
-      if (value !== this.stored[key] || !wins) this.storedAs[key] = edit;
+      this.storedAs[key] = edit;
       this.stored[key] = value;
       if (key === "title") this.#theirs = false;
     }
@@ -295,7 +305,8 @@ class World {
         request.reject(result.error);
       } else {
         for (const edit of Object.values(request.typed)) this.#acknowledged.add(edit.id);
-        if (request.body?.otherNames !== undefined) this.#namesStored = JSON.stringify(request.body.otherNames);
+        // A tab that took the copy over meanwhile sends the list once more, and hears that it is stored.
+        if (request.body?.otherNames !== undefined && this.#holder?.tab === tab) this.#namesStored = JSON.stringify(request.body.otherNames);
         // An answer made for a reader who is no DM takes the copies of the DMs' pages with it (`forgetDmCopies()`).
         if (request.kind === "read" && (result.ok as Page).audience.readers === undefined) await this.#forget();
         request.resolve(result.ok as never);
@@ -318,7 +329,7 @@ class World {
   }
 
   #isStored(key: Key, { value, edit }: Made): boolean {
-    return this.stored[key] === value || this.#overtaken.has(edit.id) || (key === "title" && this.#onceStored.has(value));
+    return this.stored[key] === value || this.#landed.has(edit.id);
   }
 
   /** The device drops the page's record, and a copy an editor holds of it writes nothing more. */
@@ -338,12 +349,12 @@ class World {
 
   open(tab = this.tab): void {
     if (tab.store !== null) return;
-    const store = new PageStore(
+    const store: PageStore = new PageStore(
       { role: "dm", archived: this.archived },
       {
         transport: {
           read: () => this.#ask(tab, { kind: "read" }),
-          write: (body) => this.#ask(tab, { kind: "write", body }),
+          write: (body, signal) => this.#ask(tab, { kind: "write", body }, store.snapshot().sent.at(-1), signal),
           retype: () => Promise.reject(new ApiError(400, "invalid_body", null)),
           saveBody: (req) => this.#ask(tab, { kind: "body", req }),
         },
@@ -471,6 +482,7 @@ class World {
     const { store } = tab;
     if (store === null || !tab.elsewhere || tab.loading || !editable(store.snapshot())) return;
     const other = tab === this.tabs[0] ? this.tabs[1] : this.tabs[0];
+    this.#races(other);
     if (other.session !== null && other.store !== null) {
       await other.session.copy.flush();
       this.#letCopyGo(other, other.store);
@@ -536,15 +548,18 @@ class World {
     this.last.delete(key);
     for (const tab of this.tabs) {
       tab.loose.delete(key);
-      if (tab === this.tab) continue;
-      // What the other tab has out may land after this one, and with no copy to ask first, so may all it has waiting.
-      for (const store of [...tab.ended, ...(tab.store === null ? [] : [tab.store])]) {
-        const { sent, queue, held } = store.snapshot();
-        for (const op of [...sent, ...[...queue, ...held].filter((o) => !("kept" in o && o.kept === true))]) for (const e of op.kind === "set" ? [op.edit] : op.kind === "props" ? Object.values(op.input.typed ?? {}) : []) this.#racing.add(e.id);
-      }
+      if (tab !== this.tab) this.#races(tab);
     }
     if (this.tab.session?.copy.ended() || ((this.tab.session !== null || this.tab.closing !== null) && this.device.record(ACCOUNT, PAGE_ID) === null)) return;
     (this.#keeping(before) ? this.last : this.tab.loose).set(key, { value, edit });
+  }
+
+  /** What `tab` has out may land after what the other tab sends from now on, and with no copy to ask first, so may all it has waiting. */
+  #races(tab: Tab): void {
+    for (const store of [...tab.ended, ...(tab.store === null ? [] : [tab.store])]) {
+      const { sent, queue, held } = store.snapshot();
+      for (const op of [...sent, ...[...queue, ...held].filter((o) => !("kept" in o && o.kept === true))]) for (const edit of Object.values(typedOf(op))) this.#racing.add(edit.id);
+    }
   }
 
   /** Types into a field, new words or, with `same`, those last typed there, unless some are kept apart, which nothing would tell from these. */

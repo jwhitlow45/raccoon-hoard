@@ -8,7 +8,7 @@ import { asText, namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, 
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
-import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, withoutTyped, type Typed } from "./typedEdits.ts";
+import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Typed } from "./typedEdits.ts";
 
 /*
  * A page's properties in its copy on the device (docs/design/m3-pages.md,
@@ -21,7 +21,7 @@ import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, w
  */
 
 /** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
-export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: ReadonlySet<string>) => void) => void };
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: Typed) => void) => void };
 
 /** What a copy taken up again held of the properties: the values submitted, and the drafts. */
 export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; titles?: Record<string, string> | null };
@@ -72,10 +72,10 @@ export class Replay {
     if (this.#input !== null) this.set(withoutOlder({ props: this.#input }, by).props);
   }
 
-  /** Another tab of this device took `edits` out of the page's copy, stored or gone over by a later one: they never go from here. */
-  takenOut(edits: ReadonlySet<string>): void {
+  /** Another tab of this device took `edits` out of the page's copy, stored or gone over by a later one: neither they nor any before them go from here. */
+  takenOut(edits: Typed): void {
     if (this.#input === null) return;
-    const { props } = withoutTyped({ props: this.#input }, (_key, edit) => edit !== undefined && edits.has(edit.id));
+    const { props } = withoutTyped({ props: this.#input }, upTo(edits));
     if (props !== this.#input) this.set(props);
   }
 

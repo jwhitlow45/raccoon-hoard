@@ -7,7 +7,7 @@ import { EDITOR_WORDS } from "./editorWords.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { editsIn, withoutTyped } from "./typedEdits.ts";
+import { editsIn, latestOf, upTo, withoutTyped, type Typed } from "./typedEdits.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -110,7 +110,7 @@ export class PageCopy<D> {
   #drafts: CopyDrafts | null = null;
   /** The edits of the title and the fields this hold left in the page's record, by ID, and who hears of those another tab took out of it. */
   #written: ReadonlySet<string>;
-  #takenOut: ((edits: ReadonlySet<string>) => void) | null = null;
+  #takenOut: ((edits: Typed) => void) | null = null;
   #kept: KeptField[];
   #lines: string[];
   #stuck: Stuck | null;
@@ -376,9 +376,10 @@ export class PageCopy<D> {
    * Tells `heard` the edits another tab of this device took out of the
    * page's record since this copy wrote them there: its own edits that were
    * stored, and the older ones a later edit of its went over. They are in
-   * this copy no more, and must never go from here (TYP-OPUS-7).
+   * this copy no more, and neither they nor any from before them may go
+   * from here (TYP-OPUS-7).
    */
-  onTakenOut(heard: (edits: ReadonlySet<string>) => void): void {
+  onTakenOut(heard: (edits: Typed) => void): void {
     this.#takenOut = heard;
   }
 
@@ -387,18 +388,19 @@ export class PageCopy<D> {
     this.#cancel?.();
     this.#cancel = null;
     if (this.#ended) return "ended";
-    let taken: ReadonlySet<string> = new Set();
+    let taken: Typed = {};
     let edits: Edits | null = null;
     const result = await this.#deps.store.write(this.#deps.guard, (stored) => {
       const there = editsIn(stored);
-      taken = new Set([...this.#written].filter((id) => !there.has(id)));
-      ({ props: this.#props, drafts: this.#drafts } = withoutTyped({ props: this.#props, drafts: this.#drafts }, (_key, edit) => edit !== undefined && taken.has(edit.id)));
+      const gone = (typed: Typed | undefined): Typed => Object.fromEntries(Object.entries(typed ?? {}).filter(([, { id }]) => this.#written.has(id) && !there.has(id)));
+      taken = latestOf(gone(this.#props?.typed), gone(this.#drafts?.typed));
+      ({ props: this.#props, drafts: this.#drafts } = withoutTyped({ props: this.#props, drafts: this.#drafts }, upTo(taken)));
       edits = this.edits();
       return edits;
     });
     if (result === "ok") this.#written = editsIn(edits);
     if (this.#ended) return result;
-    if (taken.size > 0) this.#takenOut?.(taken);
+    if (Object.keys(taken).length > 0) this.#takenOut?.(taken);
     this.#last = result;
     if (this.edits() === null) this.#at = null;
     if (result === "ended" || result === "taken" || result === "gone") {

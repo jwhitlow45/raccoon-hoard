@@ -123,6 +123,11 @@ export function editsIn(held: Held | null): ReadonlySet<string> {
   return new Set([held?.props?.typed, held?.drafts?.typed].flatMap((typed) => Object.values(typed ?? {}).map((edit) => edit.id)));
 }
 
+/** Whether `edit` is `by`'s edit of its key or one from before it, for `withoutTyped()`: what another tab took out of a copy takes those with it. */
+export function upTo(by: Typed): (key: string, edit: Edit | undefined) => boolean {
+  return (key, edit) => by[key] !== undefined && !later(edit, by[key]);
+}
+
 /** `held` without the edits `settled`, submitted or as typed, since an answer said they are stored. Another edit stays, whatever its words. */
 export function withoutEdits<H extends Held>(held: H, settled: Typed): H {
   return withoutTyped(held, (key, edit) => edit !== undefined && settled[key]?.id === edit.id);

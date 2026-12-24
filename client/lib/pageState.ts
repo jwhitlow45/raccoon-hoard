@@ -8,7 +8,7 @@ import type { SaveRequest } from "./autosave.ts";
 import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, propertiesInput, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
-import { keysOf, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, withoutTyped, type Edit, type Typed } from "./typedEdits.ts";
+import { keysOf, later, latestOf, mergeProps, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Edit, type Typed } from "./typedEdits.ts";
 
 export { NAMES_MAX, namesEdits, TITLE };
 export type { NamesEdit };
@@ -318,8 +318,8 @@ export type PageEvent =
   | { type: "sendProps"; input: CopyProps; ask: number; names?: boolean; again?: boolean }
   /** Edits typed in another tab, which the page's copy brought: what this screen holds of those keys from before them goes. */
   | { type: "supersede"; by: Typed }
-  /** Edits another tab took out of the page's copy, by ID, stored or gone over by a later one: they leave this screen too, which reads the page again. */
-  | { type: "takenOut"; edits: ReadonlySet<string> }
+  /** Edits another tab took out of the page's copy, stored or gone over by a later one: they and any before them leave this screen too, which reads the page again. */
+  | { type: "takenOut"; edits: Typed }
   | { type: "sendValues"; body: PropertiesInput; ask: number }
   | { type: "sendReveal"; ask: number }
   /**
@@ -916,7 +916,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       return { ...next, queue: withoutSets(next.queue, goes) };
     }
     case "takenOut": {
-      const goes: Goes = (_key, edit) => edit !== undefined && event.edits.has(edit.id);
+      const goes = upTo(event.edits);
       const next = without(state, goes);
       return reducePage({ ...next, queue: withoutSets(next.queue, goes) }, { type: "read" });
     }

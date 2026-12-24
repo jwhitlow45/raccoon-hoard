@@ -9,7 +9,7 @@ import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } 
 import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
-import { keysOf, newEdit, withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
+import { keysOf, latestOf, newEdit, upTo, withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -91,9 +91,10 @@ export type PageStoreDeps = {
    */
   superseded?: (by: Typed) => void;
   /**
-   * The server stored the edits `stored` while this tab keeps no copy of
-   * the page, as a save answered after its editor let the copy go: the copy
-   * lets go of those very edits, so they never go again.
+   * The server stored the edits `stored`: the page's copy on the device
+   * lets go of those very edits, whichever tab holds it by now, as when a
+   * save is answered after its editor let the copy go, so they never go
+   * again (TWS-04).
    */
   stored?: (stored: Typed) => void;
   /** The fence a name takes as it is held (`fenceNow()` in a page): its sign-in and epoch (D-261202-43). */
@@ -206,12 +207,16 @@ export class PageStore {
     return false;
   }
 
-  /** The edits another tab of this device took out of the page's copy, by ID, which never go from here. */
-  readonly #gone = new Set<string>();
+  /** The last edit of each key another tab of this device took out of the page's copy: neither it nor any before it goes from here. */
+  #gone: Typed = {};
+
+  #isGone(typed: Typed): boolean {
+    return Object.entries(typed).some(([key, edit]) => upTo(this.#gone)(key, edit));
+  }
 
   /** Another tab of this device took `edits` out of the page's copy this tab keeps: stored, or gone over by a later one. */
-  takenOut(edits: ReadonlySet<string>): void {
-    for (const id of edits) this.#gone.add(id);
+  takenOut(edits: Typed): void {
+    this.#gone = latestOf(this.#gone, edits);
     this.dispatch({ type: "takenOut", edits });
     this.#settleWaiters();
   }
@@ -514,7 +519,7 @@ export class PageStore {
       };
       const edits = again === undefined ? { typed: Object.fromEntries(keysOf(input).map((key) => [key, this.#edit()])) } : {};
       // A pick another tab went over since is no refusal to say.
-      const over = () => again === undefined && Object.values(edits.typed ?? {}).some((edit) => this.#gone.has(edit.id));
+      const over = () => again === undefined && this.#isGone(edits.typed ?? {});
       this.#bodyAsks.set(ask, { resolve: stored, reject: (error) => (over() ? stored(undefined) : reject(error)), signal: undefined, aborted: false });
       this.dispatch({ type: "sendProps", input: { ...input, ...edits }, ask, ...(again === undefined ? {} : { again: true, names: again.names }) });
       this.#settleWaiters();
@@ -749,7 +754,7 @@ export class PageStore {
       if (go) await this.#released();
       if (this.#copy !== copy && this.#copy !== null && !abort.signal.aborted) continue;
       if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw copyEnded();
-      if (Object.values(typedOf(op)).some((edit) => this.#gone.has(edit.id))) throw new TakenOut();
+      if (this.#isGone(typedOf(op))) throw new TakenOut();
       return this.#deps.transport.write(body, abortable ? abort.signal : undefined);
     }
   }
@@ -886,7 +891,7 @@ export class PageStore {
     }
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
-    if (!("error" in outcome) && !this.#state.keeps && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));
+    if (!("error" in outcome) && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
     // carried (M4-NAMES-BASE), still go, and their call waits for that answer. Queued again, they may be out already,
     // as a listener of the step above can send them.

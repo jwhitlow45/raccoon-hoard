@@ -858,9 +858,9 @@ export class DeviceStore {
   }
 
   /**
-   * Writes what `change` makes of the edits a page's copy holds, for a tab
-   * that does not hold it, as a save answered after its editor let the copy
-   * go. Only while the epoch `epoch` is stored, and nothing when `change`
+   * Writes what `change` makes of the edits a page's copy holds, whichever
+   * tab holds it, as a save answered after its editor let the copy go needs.
+   * Only while the epoch `epoch` is stored, and nothing when `change`
    * answers the same object.
    */
   async amend(account: string, epoch: string, page: string, change: (edits: Edits) => Edits): Promise<void> {
