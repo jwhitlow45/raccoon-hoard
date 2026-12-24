@@ -143,6 +143,8 @@ class World {
   readonly #acknowledged = new Set<string>();
   /** Edits of the other tab's already on their way as a later one was made, which land as they come. */
   readonly #racing = new Set<string>();
+  /** Edits stored, then gone over by one that raced them. */
+  readonly #overtaken = new Set<string>();
   /** The words and names stored by a write whose answer was lost, and those of any write that met none. */
   readonly #unheard = new Set<string>();
   readonly #unanswered = new Set<string>();
@@ -240,7 +242,10 @@ class World {
     for (const [key, value] of sent) {
       const edit = request.typed[key];
       // On an open page the last one wins, over another DM's name for it too.
-      const wins = (key === "title" && known === undefined && this.#theirs) || (edit !== undefined && this.#racing.has(edit.id));
+      const racing = edit !== undefined && this.#racing.has(edit.id);
+      const wins = (key === "title" && known === undefined && this.#theirs) || racing;
+      const before = this.storedAs[key];
+      if (racing && before !== undefined && before.at > edit.at) this.#overtaken.add(before.id);
       assert.ok(wins || (edit?.at ?? 0) >= (this.storedAs[key]?.at ?? 0), `never older over newer: ${key} ${value} landed over ${this.stored[key]}`);
       if (value !== this.stored[key] || !wins) this.storedAs[key] = edit;
       this.stored[key] = value;
@@ -312,8 +317,8 @@ class World {
     this.#theirs = true;
   }
 
-  #isStored(key: Key, value: string): boolean {
-    return this.stored[key] === value || (key === "title" && this.#onceStored.has(value));
+  #isStored(key: Key, { value, edit }: Made): boolean {
+    return this.stored[key] === value || this.#overtaken.has(edit.id) || (key === "title" && this.#onceStored.has(value));
   }
 
   /** The device drops the page's record, and a copy an editor holds of it writes nothing more. */
@@ -647,10 +652,11 @@ class World {
     return made === undefined ? [] : this.#where(key, made);
   }
 
-  #where(key: Key, { value, edit }: Made): string[] {
+  #where(key: Key, made: Made): string[] {
+    const { value, edit } = made;
     const { props, drafts, kept } = this.record;
     const copied = [props?.typed?.[key], drafts?.typed?.[key]].some((e) => e?.id === edit.id);
-    return [...(this.#isStored(key, value) ? ["server"] : []), ...(copied ? ["copy"] : []), ...(kept.some((k) => k.key === key && k.value === value) ? ["kept"] : [])];
+    return [...(this.#isStored(key, made) ? ["server"] : []), ...(copied ? ["copy"] : []), ...(kept.some((k) => k.key === key && k.value === value) ? ["kept"] : [])];
   }
 
   namePlaces(name: string): string[] {

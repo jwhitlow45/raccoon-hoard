@@ -7,6 +7,7 @@ import { EDITOR_WORDS } from "./editorWords.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
+import { editsIn, withoutTyped } from "./typedEdits.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -92,7 +93,7 @@ export type CopyStart<D> = {
 };
 
 /** What one copy hands the next on the same hold of the page. */
-export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[]; titles?: Record<string, string> | null };
+export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[]; titles?: Record<string, string> | null; written?: ReadonlySet<string> };
 
 export class PageCopy<D> {
   readonly #deps: PageCopyDeps<D>;
@@ -107,6 +108,9 @@ export class PageCopy<D> {
   /** The titles of the pages fields in `#props`, by key, as text (B5-OPUS-16). */
   #titles: Record<string, string> | null = null;
   #drafts: CopyDrafts | null = null;
+  /** The edits of the title and the fields this hold left in the page's record, by ID, and who hears of those another tab took out of it. */
+  #written: ReadonlySet<string>;
+  #takenOut: ((edits: ReadonlySet<string>) => void) | null = null;
   #kept: KeptField[];
   #lines: string[];
   #stuck: Stuck | null;
@@ -128,6 +132,7 @@ export class PageCopy<D> {
     this.#props = start.carried?.props ?? start.edits?.props ?? null;
     this.#titles = start.carried?.titles ?? start.edits?.titles ?? null;
     this.#drafts = start.carried?.drafts ?? start.edits?.drafts ?? null;
+    this.#written = start.carried?.written ?? editsIn(start.edits);
     this.#kept = start.carried?.kept ?? start.edits?.kept ?? [];
     this.#lines = start.edits?.lines ?? [];
     this.#stuck = start.edits?.stuck ?? null;
@@ -190,7 +195,7 @@ export class PageCopy<D> {
 
   /** What the next copy on this hold carries over (M3D-ASTRA-03). */
   carry(): Carried {
-    return { props: this.#props, drafts: this.#drafts, kept: this.#kept, titles: this.#titles };
+    return { props: this.#props, drafts: this.#drafts, kept: this.#kept, titles: this.#titles, written: this.#written };
   }
 
   /**
@@ -367,13 +372,33 @@ export class PageCopy<D> {
     void this.flush();
   }
 
+  /**
+   * Tells `heard` the edits another tab of this device took out of the
+   * page's record since this copy wrote them there: its own edits that were
+   * stored, and the older ones a later edit of its went over. They are in
+   * this copy no more, and must never go from here (TYP-OPUS-7).
+   */
+  onTakenOut(heard: (edits: ReadonlySet<string>) => void): void {
+    this.#takenOut = heard;
+  }
+
   /** Writes the copy now, as a handoff or a page that closes needs, answering what the device said. */
   async flush(): Promise<WriteResult> {
     this.#cancel?.();
     this.#cancel = null;
     if (this.#ended) return "ended";
-    const result = await this.#deps.store.write(this.#deps.guard, () => this.edits());
+    let taken: ReadonlySet<string> = new Set();
+    let edits: Edits | null = null;
+    const result = await this.#deps.store.write(this.#deps.guard, (stored) => {
+      const there = editsIn(stored);
+      taken = new Set([...this.#written].filter((id) => !there.has(id)));
+      ({ props: this.#props, drafts: this.#drafts } = withoutTyped({ props: this.#props, drafts: this.#drafts }, (_key, edit) => edit !== undefined && taken.has(edit.id)));
+      edits = this.edits();
+      return edits;
+    });
+    if (result === "ok") this.#written = editsIn(edits);
     if (this.#ended) return result;
+    if (taken.size > 0) this.#takenOut?.(taken);
     this.#last = result;
     if (this.edits() === null) this.#at = null;
     if (result === "ended" || result === "taken" || result === "gone") {

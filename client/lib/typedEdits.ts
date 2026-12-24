@@ -12,6 +12,11 @@ import type { CopyDrafts, CopyProps } from "./deviceStore.ts";
  * - An answer settles its own edit (`withoutEdits()`).
  * - Of two edits of one key the later typed stands (`withoutOlder()`).
  *
+ * The page's record on the device is where the tabs meet. A tab that does
+ * not hold the page takes its own settled edit, and what its edit goes over,
+ * out of the record, and the tab that does gives up what was taken out of
+ * it (PageCopy), so neither sends it again.
+ *
  * Other names are one list, merged by name, and carry no edit.
  */
 
@@ -111,6 +116,11 @@ export function withoutTyped<H extends Held>(held: H, goes: (key: string, edit: 
 /** `held` without what the later edits `by` go over, the same object when that is nothing. */
 export function withoutOlder<H extends Held>(held: H, by: Typed): H {
   return withoutTyped(held, (key, edit) => later(by[key], edit));
+}
+
+/** The edits `held` holds, submitted or as typed, by ID. */
+export function editsIn(held: Held | null): ReadonlySet<string> {
+  return new Set([held?.props?.typed, held?.drafts?.typed].flatMap((typed) => Object.values(typed ?? {}).map((edit) => edit.id)));
 }
 
 /** `held` without the edits `settled`, submitted or as typed, since an answer said they are stored. Another edit stays, whatever its words. */

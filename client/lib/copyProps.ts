@@ -4,7 +4,7 @@ import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames, keptTitle, titleRefusal } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
-import { namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, parseDraft, storedLabel, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
+import { namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, parseDraft, storedLabel, TakenOut, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
@@ -21,7 +21,7 @@ import { draftsWithout, editsRead, later, latestOf, mergeProps, TITLE, withoutKe
  */
 
 /** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
-export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void };
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: ReadonlySet<string>) => void) => void };
 
 /** What a copy taken up again held of the properties: the values submitted, and the drafts. */
 export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; titles?: Record<string, string> | null };
@@ -70,6 +70,13 @@ export class Replay {
   /** The person wrote the edits `by`: the older values sent again never go over them. */
   supersede(by: Typed): void {
     if (this.#input !== null) this.set(withoutOlder({ props: this.#input }, by).props);
+  }
+
+  /** Another tab of this device took `edits` out of the page's copy, stored or gone over by a later one: they never go from here. */
+  takenOut(edits: ReadonlySet<string>): void {
+    if (this.#input === null) return;
+    const { props } = withoutTyped({ props: this.#input }, (_key, edit) => edit !== undefined && edits.has(edit.id));
+    if (props !== this.#input) this.set(props);
   }
 
   listen(listener: () => void): () => void {
@@ -203,6 +210,11 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const stopReplay = replay.listen(follow);
   const stopSuperseded = store.onSuperseded((by) => replay.supersede(by));
   replay.attach(copy);
+  copy.onTakenOut?.((edits) => {
+    if (stopped) return;
+    replay.takenOut(edits);
+    store.takenOut(edits);
+  });
   const stop = () => {
     stopped = true;
     stopStore();
@@ -394,6 +406,8 @@ export async function replayProperties(store: PageStore, replay: Replay, titles:
       await store.sendProperties(input ?? {}, { names: replay.names, stored: () => replay.stored() });
       return { stored: true };
     } catch (err) {
+      // Another tab took a part of it out of the copy as it was to go: the rest goes, as `replay` holds it now.
+      if (err instanceof TakenOut) continue;
       // Kept apart, it would show its words to nobody now, and still be in the copy of a store that ended.
       if (!wordsShow(store.snapshot())) return { stored: false, error: err };
       const now = replay.input();

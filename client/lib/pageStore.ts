@@ -6,7 +6,7 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts"
 import { device, useWaitingNames } from "./device.ts";
 import type { CopyProps } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
-import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TITLE, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { keysOf, newEdit, withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
@@ -204,6 +204,16 @@ export class PageStore {
     if (this.#deps.generation() === this.#since) return true;
     this.end();
     return false;
+  }
+
+  /** The edits another tab of this device took out of the page's copy, by ID, which never go from here. */
+  readonly #gone = new Set<string>();
+
+  /** Another tab of this device took `edits` out of the page's copy this tab keeps: stored, or gone over by a later one. */
+  takenOut(edits: ReadonlySet<string>): void {
+    for (const id of edits) this.#gone.add(id);
+    this.dispatch({ type: "takenOut", edits });
+    this.#settleWaiters();
   }
 
   /** The edit made now, each keystroke's its own. */
@@ -502,8 +512,10 @@ export class PageStore {
         again?.stored();
         resolve(answer as { properties: PageProperties; links: LinkMap } | undefined);
       };
-      this.#bodyAsks.set(ask, { resolve: stored, reject, signal: undefined, aborted: false });
       const edits = again === undefined ? { typed: Object.fromEntries(keysOf(input).map((key) => [key, this.#edit()])) } : {};
+      // A pick another tab went over since is no refusal to say.
+      const over = () => again === undefined && Object.values(edits.typed ?? {}).some((edit) => this.#gone.has(edit.id));
+      this.#bodyAsks.set(ask, { resolve: stored, reject: (error) => (over() ? stored(undefined) : reject(error)), signal: undefined, aborted: false });
       this.dispatch({ type: "sendProps", input: { ...input, ...edits }, ask, ...(again === undefined ? {} : { again: true, names: again.names }) });
       this.#settleWaiters();
     });
@@ -724,9 +736,10 @@ export class PageStore {
    * its turn (M3D-ASTRA-13, M3D-ASTRA-22). A copy's properties sent again
    * carry the signal that letting the copy go aborts (`abortable`). The
    * person's own write, once it went, is left to land, as the copy that let
-   * it go may not hold it.
+   * it go may not hold it. One of an edit that another tab took out of the
+   * copy, as that check hears, never goes.
    */
-  async #copyWrite(body: PropertiesInput, abortable: boolean): Promise<{ properties: PageProperties; links: LinkMap }> {
+  async #copyWrite(op: Op, body: PropertiesInput, abortable: boolean): Promise<{ properties: PageProperties; links: LinkMap }> {
     for (;;) {
       const copy = this.#copy;
       const abort = this.#copyAbort;
@@ -736,6 +749,7 @@ export class PageStore {
       if (go) await this.#released();
       if (this.#copy !== copy && this.#copy !== null && !abort.signal.aborted) continue;
       if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw copyEnded();
+      if (Object.values(typedOf(op)).some((edit) => this.#gone.has(edit.id))) throw new TakenOut();
       return this.#deps.transport.write(body, abortable ? abort.signal : undefined);
     }
   }
@@ -783,7 +797,7 @@ export class PageStore {
         request.kind === "read"
           ? transport.read().then((page) => ({ page }))
           : request.kind === "write"
-            ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(request.body, request.ask !== undefined))
+            ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(op, request.body, request.ask !== undefined))
             : request.kind === "body"
               ? this.#sendBody(request)
               : request.kind === "values"
@@ -872,8 +886,7 @@ export class PageStore {
     }
     const heldBefore = this.#state.held.length;
     this.#step({ type: "answer", id: op.id, outcome });
-    const typed = op.kind === "set" ? { [op.key]: op.edit } : op.kind === "props" ? op.input.typed : undefined;
-    if (typed !== undefined && !("error" in outcome) && !this.#state.keeps) this.#deps.stored?.(typed);
+    if (!("error" in outcome) && !this.#state.keeps && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
     // carried (M4-NAMES-BASE), still go, and their call waits for that answer. Queued again, they may be out already,
     // as a listener of the step above can send them.

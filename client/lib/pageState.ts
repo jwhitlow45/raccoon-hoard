@@ -8,7 +8,7 @@ import type { SaveRequest } from "./autosave.ts";
 import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, propertiesInput, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
-import { keysOf, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, type Edit, type Typed } from "./typedEdits.ts";
+import { keysOf, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, withoutTyped, type Edit, type Typed } from "./typedEdits.ts";
 
 export { NAMES_MAX, namesEdits, TITLE };
 export type { NamesEdit };
@@ -318,6 +318,8 @@ export type PageEvent =
   | { type: "sendProps"; input: CopyProps; ask: number; names?: boolean; again?: boolean }
   /** Edits typed in another tab, which the page's copy brought: what this screen holds of those keys from before them goes. */
   | { type: "supersede"; by: Typed }
+  /** Edits another tab took out of the page's copy, by ID, stored or gone over by a later one: they leave this screen too, which reads the page again. */
+  | { type: "takenOut"; edits: ReadonlySet<string> }
   | { type: "sendValues"; body: PropertiesInput; ask: number }
   | { type: "sendReveal"; ask: number }
   /**
@@ -378,6 +380,8 @@ export class CopyEnded extends Error {
   }
 }
 
+/** A write of the page's copy that never went, since another tab of this device took an edit of it out of the copy. Neither held nor said. */
+export class TakenOut extends CopyEnded {}
 
 export function initialPage(membership: Membership): PageState {
   return {
@@ -695,27 +699,40 @@ export function nextToSend(state: PageState): Op | null {
  * another name than the later one does (M4C3-ASTRA-08).
  */
 function supersede(state: PageState, by: Typed): PageState {
+  return without(state, (key, edit) => later(by[key], edit));
+}
+
+/** Which edits of a key go. */
+type Goes = (key: string, edit: Edit | undefined) => boolean;
+
+/** `state` without the edits `goes` names, but for this screen's own writes out or in their turn. */
+function without(state: PageState, goes: Goes): PageState {
   const trim = (ops: readonly Op[]): Op[] =>
     ops.flatMap((op): Op[] => {
       if (op.kind !== "props") return [op];
-      const { props: input } = withoutOlder({ props: op.input }, by);
+      const { props: input } = withoutTyped({ props: op.input }, goes);
       if (input === null && op.names !== true) return [];
       return [input === op.input ? op : { ...op, input: input ?? {} }];
     });
-  const { props: owed, drafts: owedDrafts } = withoutOlder({ props: state.owed, drafts: state.owedDrafts }, by);
+  const { props: owed, drafts: owedDrafts } = withoutTyped({ props: state.owed, drafts: state.owedDrafts }, goes);
   // One that says what the server stores is no edit to come, and goes with that value.
-  const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([key, draft]) => draft.state === "saved" || !later(by[key], draft.edit)));
-  return { ...state, drafts, held: withoutSets(trim(state.held), by), queue: trim(state.queue), owed, owedDrafts };
+  const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([key, draft]) => draft.state === "saved" || !goes(key, draft.edit)));
+  return { ...state, drafts, held: withoutSets(trim(state.held), goes), queue: trim(state.queue), owed, owedDrafts };
 }
 
-/** `ops` without the writes of this screen's own the later edits `by` go over. */
-function withoutSets(ops: readonly Op[], by: Typed): readonly Op[] {
-  return ops.filter((op) => op.kind !== "set" || !later(by[op.key], op.edit));
+/** `ops` without the writes of this screen's own whose edit `goes` names. */
+function withoutSets(ops: readonly Op[], goes: Goes): readonly Op[] {
+  return ops.filter((op) => op.kind !== "set" || !goes(op.key, op.edit));
 }
 
 /** The last edit of each key the writes `ops` carry. */
 function typedIn(ops: readonly Op[]): Typed {
-  return ops.reduce<Typed>((typed, op) => latestOf(typed, op.kind === "set" ? { [op.key]: op.edit } : op.kind === "props" ? op.input.typed : undefined), {});
+  return ops.reduce<Typed>((typed, op) => latestOf(typed, typedOf(op)), {});
+}
+
+/** The edits `op` carries, by key. */
+export function typedOf(op: Op): Typed {
+  return op.kind === "set" ? { [op.key]: op.edit } : op.kind === "props" ? (op.input.typed ?? {}) : {};
 }
 
 /**
@@ -887,8 +904,14 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}) });
     case "supersede": {
       // Another tab sends those, in no order with this screen's queue.
-      const next = supersede(state, event.by);
-      return { ...next, queue: withoutSets(next.queue, event.by) };
+      const goes: Goes = (key, edit) => later(event.by[key], edit);
+      const next = without(state, goes);
+      return { ...next, queue: withoutSets(next.queue, goes) };
+    }
+    case "takenOut": {
+      const goes: Goes = (_key, edit) => edit !== undefined && event.edits.has(edit.id);
+      const next = without(state, goes);
+      return reducePage({ ...next, queue: withoutSets(next.queue, goes) }, { type: "read" });
     }
     case "sendValues":
       if (!mayQueue(state)) return state;
