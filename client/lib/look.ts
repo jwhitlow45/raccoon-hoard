@@ -47,6 +47,8 @@ export type LookScreen = {
 let screen: LookScreen | null = null;
 let look: Look = DEFAULT_LOOK;
 let times: LookTimes = {};
+/** The mark of the sign-in whose look is drawn, or null for none. */
+let drawnUnder: string | null = null;
 const listeners = new Set<() => void>();
 
 /** What a kept text holds, or for one that holds no look, the look every account starts with, of no sign-in. */
@@ -90,9 +92,10 @@ function draw(next: Look): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Draws `next` on every screen of this tab, and keeps nothing on the device. `its` says when it came to be. */
-export function drawLook(next: Look, its: LookTimes): void {
+/** Draws `next` on every screen of this tab, and keeps nothing on the device. `its` says when it came to be, and `under` which sign-in it is of, this tab's own unless told. */
+export function drawLook(next: Look, its: LookTimes, under: string | null = screen?.signIn() ?? null): void {
   times = its;
+  drawnUnder = under;
   if (!sameLook(next, look)) draw(next);
 }
 
@@ -146,6 +149,7 @@ export function startLook(on: LookScreen): void {
   screen = on;
   const found = keptHere();
   times = found.times;
+  drawnUnder = found.signIn;
   draw(found.look);
 }
 
@@ -170,9 +174,11 @@ export function applyLook(next: Look, its: LookTimes = { knownAt: lookMoment() }
  * Draws and keeps the look the account answered to a read begun at
  * `askedAt` (`lookMoment()`), unless another tab told of a newer one
  * meanwhile, which the answer may have missed. Answers false when the two
- * differ, so the account is to be read again.
+ * differ, so the account is to be read again. The tab is on its sign-in by
+ * then, and one of another sign-in, heard before that, counts for nothing.
  */
 export function readLook(next: Look, askedAt: number): boolean {
+  if (drawnUnder !== (screen?.signIn() ?? null)) times = {};
   const drawn = drawNewer(next, { knownAt: askedAt });
   if (drawn) keepLook();
   return drawn || sameLook(next, look);

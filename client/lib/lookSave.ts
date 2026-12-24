@@ -96,7 +96,7 @@ export function lookHeard(event: { readonly key: string | null; readonly newValu
   if (event.key !== LOOK_KEY) return;
   const next = lookKept(event.newValue);
   // A tab that shows no account has none to save a look to, and draws in the device's own.
-  if (accountId() === null) return drawLook(next.look, next.times);
+  if (accountId() === null) return drawLook(next.look, next.times, next.signIn);
   // Another account's, chosen in a tab that has not heard of this sign-in yet. Drawn here, the next change would save it to this one's.
   if (!ofThisSignIn(next)) return;
   if (next.times.chosenAt === undefined && (wanted !== null || saving === "failed")) return;
