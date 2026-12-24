@@ -109,6 +109,20 @@ test("a choice that is not saved stays on the device and says so, until Try agai
   assert.deepEqual(looks(), [LARGE, LARGE, LARGE]);
 });
 
+test("a save that fails while a newer choice waits sends the newer one, and says nothing of the older", async () => {
+  const { page, looks, answer } = await heldSaves();
+  void chooseLook(LARGE, page);
+  await settled();
+  void chooseLook(SMALL, page);
+  await answer(new TypeError("no network"));
+  assert.deepEqual(looks(), [LARGE, SMALL]);
+  assert.equal(lookSaving(), "idle", "the older one's failure is no news");
+  await answer(json({ error: "internal" }, 500));
+  assert.equal(lookSaving(), "failed", "its own is");
+  assert.deepEqual(lookNow(), SMALL);
+  assert.deepEqual(looks(), [LARGE, SMALL]);
+});
+
 test("another look drawn, from here or another tab, takes the words with it", async () => {
   const { page, answer } = await heldSaves();
   void chooseLook(LARGE, page);
