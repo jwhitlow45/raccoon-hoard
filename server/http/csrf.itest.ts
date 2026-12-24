@@ -452,9 +452,9 @@ const ROUTES: Route[] = [
 
 const SIGNS_IN = "it signs in or up, before there is an account to act for";
 const BY_LINK = "it acts by the link it carries, for the account that link was sent to, whoever is signed in";
-const CHECKS = "it reads what an invite or an emailed link is, and changes nothing";
+const CHECKS = "it reads what a sign-up invite or an emailed link is, signed in or not, and changes nothing";
 const SIGNS_OUT = "it signs out whoever is signed in on the device, which is what a person who presses it there wants";
-const TRIP = "a trip to the sign-in provider is held to the session that began it, by the server's own record of the trip";
+const TRIP = "a trip that links or confirms is held to the session that began it, by the server's own record of the trip";
 
 /**
  * Every request above that names no page's session, with why it needs none.
@@ -472,17 +472,17 @@ const NOT_BOUND = new Map<string, string>([
   ["POST /api/sso/start, to sign in", SIGNS_IN],
   ["DELETE /api/session", SIGNS_OUT],
   ["POST /api/sign-up-invites/check", CHECKS],
-  ["POST /api/campaign-invites/check", CHECKS],
+  ["POST /api/campaign-invites/check", "it works signed out and never uses the invite, and all it writes is a refused one's count against the address's budget and the server's"],
   ["POST /api/email-links/check", CHECKS],
   ["POST /api/password/forgot", "it sends a link to the address it carries, for somebody who can't sign in"],
   ["POST /api/password/reset", BY_LINK],
   ["POST /api/email/confirm", BY_LINK],
   ["POST /api/email/confirm, with an email change link", BY_LINK],
-  ["POST /api/sso/finish", TRIP],
+  ["POST /api/sso/finish", SIGNS_IN],
   ["POST /api/sso/finish, confirming a change", TRIP],
   ["POST /api/sso/answer, linking", TRIP],
-  ["POST /api/sso/answer, making an account", TRIP],
-  ["POST /api/sso/answer, cancelling", TRIP],
+  ["POST /api/sso/answer, making an account", SIGNS_IN],
+  ["POST /api/sso/answer, cancelling", "it ends the question of the trip this browser's own cookie names, and changes no account"],
 ]);
 
 /** The routes that write a campaign's pages, each with a body it takes. */
