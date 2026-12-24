@@ -398,7 +398,11 @@ class World {
 
   #endSession(tab: Tab, store: PageStore): void {
     const { session } = tab;
-    if (session === null) return;
+    if (session === null) {
+      // An editor whose copy went with the record, as after a `404`, still held the page's lock.
+      if (tab.closing === null && this.#holder?.tab === tab) this.#holder = null;
+      return;
+    }
     const hold = this.#holder;
     tab.session = null;
     const last = [...tab.bodies];
@@ -494,7 +498,7 @@ class World {
         if (store === null) continue;
         const writable = editable(store.snapshot());
         if (!writable) tab.elsewhere = false;
-        if (tab.session !== null && !writable) this.#endSession(tab, store);
+        if (!writable) this.#endSession(tab, store);
         else if (tab.session === null && writable && tab.closing === null && !tab.loading && !tab.elsewhere) {
           if (this.#holder === null) await this.#takeUp(tab, store);
           else tab.elsewhere = true;
@@ -539,7 +543,7 @@ class World {
         for (const op of [...sent, ...[...queue, ...held].filter((o) => !("kept" in o && o.kept === true))]) for (const e of op.kind === "set" ? [op.edit] : op.kind === "props" ? Object.values(op.input.typed ?? {}) : []) this.#racing.add(e.id);
       }
     }
-    if (this.tab.session?.copy.ended() || (this.tab.closing !== null && this.device.record(ACCOUNT, PAGE_ID) === null)) return;
+    if (this.tab.session?.copy.ended() || ((this.tab.session !== null || this.tab.closing !== null) && this.device.record(ACCOUNT, PAGE_ID) === null)) return;
     (this.#keeping(before) ? this.last : this.tab.loose).set(key, { value, edit });
   }
 
@@ -731,7 +735,8 @@ class World {
   }
 
   #onePlace(word: string, places: readonly string[]): void {
-    if (this.#unheard.has(word) && places.join() === "server,kept") return;
+    // Another DM gave the page the very name kept apart here, too.
+    if ((this.#unheard.has(word) || (this.#theirs && this.stored.title === word)) && places.join() === "server,kept") return;
     assert.equal(places.length, 1, `never in two: ${word} is in ${places.join(" and ")}`);
   }
 
@@ -1135,7 +1140,7 @@ for (const as of ["reader", "player"] as const) {
       await w.render();
       w.type("title", false);
       await w.render();
-      assert.deepEqual(w.record.drafts, { fields: { title: "Value 2" }, base: { title: ["Value 0"] } });
+      assert.deepEqual(untyped(w.record.drafts), { fields: { title: "Value 2" }, base: { title: ["Value 0"] } });
     } finally {
       w.end();
     }

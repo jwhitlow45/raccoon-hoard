@@ -4,11 +4,11 @@ import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames, keptTitle, titleRefusal } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
-import { namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, parseDraft, storedLabel, TakenOut, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
+import { asText, namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, parseDraft, storedLabel, TakenOut, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
-import { draftsWithout, editsRead, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, withoutTyped, type Typed } from "./typedEdits.ts";
+import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, withoutKeys, withoutOlder, withoutTyped, type Typed } from "./typedEdits.ts";
 
 /*
  * A page's properties in its copy on the device (docs/design/m3-pages.md,
@@ -159,6 +159,10 @@ export function pagesTitles(store: PageStore, props: CopyProps | null, before: R
  * has moves to the kept values (M3D-ASTRA-06). The title's goes with the
  * properties instead, so the page's title is checked for it too.
  *
+ * What goes again shows in its field as typed until its answer comes, a
+ * title on its way with the properties included, so no text jumps back to
+ * the page's older value under a person's hand.
+ *
  * A title goes with the titles the copy knows of (`CopyBase`). When the
  * page was given another since, it moves to the kept values with its words
  * and the rest goes on (D-261223-47).
@@ -180,7 +184,9 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   // (M3D-R4-OPUS-1).
   const names = carried === undefined ? (taken.props?.otherNames ?? null) : null;
   const own: CopyReplay = { ...taken, props: taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES]) };
-  const { props: input, drafts } = carried === undefined ? withTitleDraft(store, newest(store, own)) : own;
+  const left = carried === undefined ? newest(store, own) : own;
+  const { props: input, drafts } = carried === undefined ? withTitleDraft(store, left) : own;
+  if (carried === undefined) showWaiting(store, input, left.drafts?.fields?.[TITLE]);
   const replay = carried ?? new Replay(input, names !== null);
   // On the base the copy kept with them, so a list another device changed since merges rather than goes over it (M4-NAMES-BASE).
   const base = taken.props?.otherNamesBase;
@@ -240,6 +246,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
       const names = replay.names && !namesOnTheirWay(store.snapshot());
       const kept = [...(left === null ? [] : keptFrom(left, why, titles, linkRefusedField(result.error))), ...(names ? namesKept(store.snapshot(), why) : [])];
       if (kept.length > 0) replay.keep(kept);
+      keptApart(store, left);
       if (names) store.dispatch({ type: "dropNames" });
       replay.names = false;
       replay.set(null);
@@ -330,12 +337,36 @@ function withTitleDraft(store: PageStore, taken: CopyReplay): Pick<CopyReplay, "
   if (drafts === null || typed === undefined || page === null) return taken;
   const parsed = parseDraft(page.type, TITLE, typed);
   if (!("ok" in parsed) || typeof parsed.ok !== "string") return taken;
-  // A store that kept its page open still shows the text it left in the copy, which would be in the copy twice.
-  store.dispatch({ type: "dropDraft", key: TITLE });
   const { sawAlias, base } = drafts;
   const edit = drafts.typed?.[TITLE];
   const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(base === undefined ? {} : { base }), ...(edit === undefined ? {} : { typed: { [TITLE]: edit } }) };
   return { props: mergeProps(props, title), drafts: draftsWithout(drafts, [TITLE]) };
+}
+
+/**
+ * Shows in their fields the title and the values `input` sends again, the
+ * title as it was typed when that was never submitted (`typed`). One from a
+ * copy written before copies kept edits or a title's base shows the page's
+ * value until it is answered, as nothing tells its answer from another's.
+ */
+function showWaiting(store: PageStore, input: CopyProps | null, typed: string | undefined): void {
+  const state = store.snapshot();
+  for (const key of keysOf(input)) {
+    const edit = input?.typed?.[key];
+    const value = key === TITLE ? input?.title : input?.fields?.[key];
+    if (edit === undefined || value === undefined || Array.isArray(value) || state.server === null) continue;
+    if (key === TITLE ? input?.base?.title === undefined : "gone" in parseDraft(state.server.type, key, asText(value))) continue;
+    // This screen's own field still holds the very text.
+    const own = state.drafts[key];
+    const text = own?.edit.id === edit.id ? own.value : key === TITLE ? (typed ?? asText(value)) : asText(value);
+    store.dispatch({ type: "waits", key, value: text, edit, ...(key === TITLE ? { sawAlias: input?.sawAlias === true, base: input?.base?.title ?? [] } : {}) });
+  }
+}
+
+/** The edits `held` holds, for its page's fields to let go of as the copy keeps them apart. */
+function keptApart(store: PageStore, held: CopyProps | null, keys: readonly string[] = keysOf(held)): void {
+  const edits = new Set(keys.flatMap((key) => held?.typed?.[key]?.id ?? []));
+  if (edits.size > 0) store.dispatch({ type: "keptApart", edits });
 }
 
 /** A draft as a copy restored it to the store: the key, or the name, and the version the store gave it. */
@@ -416,6 +447,7 @@ export async function replayProperties(store: PageStore, replay: Replay, titles:
         // One the person wrote over meanwhile is no longer in the replay, and is not kept.
         if (now?.title !== undefined) {
           replay.keep([keptTitle(now.title, why)]);
+          keptApart(store, now, [TITLE]);
           replay.set(withoutKeys(now, [TITLE]));
         }
         continue;
@@ -427,6 +459,7 @@ export async function replayProperties(store: PageStore, replay: Replay, titles:
       // A pages field's list is kept as the titles its entries showed (B5-OPUS-16).
       const text = value === null ? null : keptValue(value, titles?.[key]);
       if (text !== null) replay.keep([{ key, label: keptLabel(key), value: text }]);
+      keptApart(store, input, [key]);
       replay.set(now === null ? null : withoutKeys(now, [key]));
     }
   }

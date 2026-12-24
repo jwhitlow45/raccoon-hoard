@@ -338,8 +338,15 @@ export type PageEvent =
   | { type: "carryName"; value: string }
   /** A held name goes: handed to the page's next screen, or its sign-in or epoch ended (D-261202-43). */
   | { type: "dropName" }
-  /** A field's text goes with the properties of the page's copy instead, so the field shows the page's value until it is stored. */
-  | { type: "dropDraft"; key: string }
+  /**
+   * The page's copy sends the edit `edit` of `key` again: its field shows
+   * its text, submitted, until that write is answered, so what a person
+   * typed never jumps back to the page's older value while it waits.
+   * `base`, for the title, is what the copy says it goes over.
+   */
+  | { type: "waits"; key: string; value: string; edit: Edit; sawAlias?: boolean; base?: readonly string[] }
+  /** The page's copy keeps these edits apart with why, by ID: their fields show the page's values again. */
+  | { type: "keptApart"; edits: ReadonlySet<string> }
   /** This tab took or let go of the page's copy on the device. */
   | { type: "keep"; on: boolean }
   /**
@@ -946,8 +953,16 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "carryName":
       if (state.nameDraft !== null) return state;
       return { ...state, next: state.next + 1, nameDraft: { value: event.value, version: state.next + 1, submitted: false, held: true } };
-    case "dropDraft":
-      return setDraft(state, event.key, null);
+    case "waits": {
+      const next = state.next + 1;
+      const [over, ...sent] = event.base ?? [];
+      // A title typed on from here goes over what this one does, and over this one once it went.
+      const known = over === undefined ? {} : { titleOver: over, titlesSent: sent.map((title) => ({ title, edit: undefined, unheard: true })) };
+      const draft: Draft = { value: event.value, version: next, state: "submitted", error: null, edit: event.edit, ...(event.key === TITLE ? { sawAlias: event.sawAlias === true } : {}) };
+      return setDraft({ ...state, ...known, next, typed: latestOf(state.typed, { [event.key]: event.edit }) }, event.key, draft);
+    }
+    case "keptApart":
+      return { ...state, drafts: Object.fromEntries(Object.entries(state.drafts).filter(([, draft]) => draft.state !== "submitted" || !event.edits.has(draft.edit.id))) };
     case "dropName":
       return state.nameDraft === null || state.nameDraft.submitted ? state : { ...state, nameDraft: null };
     case "namesAsideKept":
@@ -1132,13 +1147,17 @@ function owe(state: PageState, op: Extract<Op, { kind: "set" | "names" | "props"
   const names = carried && ![...next.queue, ...next.held].some((o) => o.kind === "names") ? namesOwed(next) : null;
   next = { ...next, owed: mergeProps(mergeProps(left, names), next.owed) };
   if (names !== null) next = oweNames(next);
-  return op.kind === "set" && submittedAs(next, op) ? setDraft(next, op.key, null) : next;
+  return withoutSubmitted(next, op);
 }
 
-/** Whether the draft `op`'s field shows is the edit `op` carried, still waiting on it. */
-function submittedAs(state: PageState, op: Extract<Op, { kind: "set" }>): boolean {
-  const draft = state.drafts[op.key];
-  return draft?.state === "submitted" && draft.edit.id === op.edit.id;
+/** The keys whose fields show the very edit `op` carried, still waiting on it. */
+function submittedAs(state: PageState, op: Op): string[] {
+  return Object.entries(typedOf(op)).flatMap(([key, edit]) => (state.drafts[key]?.state === "submitted" && state.drafts[key].edit.id === edit.id ? [key] : []));
+}
+
+/** `state` with the page's values shown again in the fields that waited on `op`. */
+function withoutSubmitted(state: PageState, op: Op): PageState {
+  return submittedAs(state, op).reduce((next, key) => setDraft(next, key, null), state);
 }
 
 /** The names a write of this screen's stored are owed no more, and ones intended since it go over the list it stored. */
@@ -1165,7 +1184,7 @@ function letGo(state: PageState): PageState {
   const gone = [...state.held, ...state.queue.filter(copyBacked)];
   let next: PageState = { ...state, held: [], owed: null, owedDrafts: null, queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
   // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out still lands.
-  for (const op of gone) if (op.kind === "set" && submittedAs(next, op)) next = setDraft(next, op.key, null);
+  for (const op of gone) next = withoutSubmitted(next, op);
   return next;
 }
 
@@ -1286,13 +1305,13 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   }
   // The page holds this screen's title now, which one typed on since goes over.
   if (titleOf(op) !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [] };
-  if (op.kind === "set") {
-    const draft = next.drafts[op.key];
+  for (const key of submittedAs(next, op)) {
+    const draft = next.drafts[key];
     // The draft goes once its own write is answered, kept as typed while it says what the server stores. A field
     // emptied goes back to **Add**, so its draft goes too, while the title keeps the spaces typed (M3B-ASTRA-13).
-    if (draft !== undefined && submittedAs(next, op) && next.server !== null) {
-      const kept = canonical(next.server.type, op.key, draft.value);
-      next = setDraft(next, op.key, kept === serverText(next.server, op.key) && (op.key === TITLE || kept !== "") ? { ...draft, state: "saved" } : null);
+    if (draft !== undefined && next.server !== null) {
+      const kept = canonical(next.server.type, key, draft.value);
+      next = setDraft(next, key, kept === serverText(next.server, key) && (key === TITLE || kept !== "") ? { ...draft, state: "saved" } : null);
     }
   }
   if (op.kind === "names") next = { ...next, namesError: null };
@@ -1643,7 +1662,7 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };
   const draft = next.drafts[op.key];
-  const own = submittedAs(next, op);
+  const own = submittedAs(next, op).length > 0;
   const field = error instanceof ApiError && error.code === "invalid_body" ? error.detail.field : undefined;
   if (field === `fields.${op.key}` && next.server !== null) {
     // Read again, first, to tell a field another tab's Change type took away from a value of its own. The
