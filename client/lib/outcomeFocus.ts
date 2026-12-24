@@ -39,13 +39,14 @@ export function focusWaits(): () => boolean {
  * the focused control. `ready` is false for a step that is not the
  * outcome yet, such as "Checking your link…", which leaves the claim for
  * what comes after it. `key` is what changes when the same element shows
- * a new outcome, such as a notice's words.
+ * a new outcome, such as a notice's words. `target` may find the element
+ * once it shows, where more than one could stand there.
  */
-export function useOutcomeFocus(target: RefObject<HTMLElement | null>, ready = true, key: unknown = null): void {
+export function useOutcomeFocus(target: RefObject<HTMLElement | null> | (() => HTMLElement | null), ready = true, key: unknown = null): void {
   useLayoutEffect(() => {
     if (!ready || !replaced) return;
     replaced = false;
     const active = document.activeElement;
-    if (active === null || active === document.body || !active.isConnected) target.current?.focus();
+    if (active === null || active === document.body || !active.isConnected) (typeof target === "function" ? target() : target.current)?.focus();
   }, [ready, key]);
 }

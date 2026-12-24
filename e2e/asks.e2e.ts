@@ -540,6 +540,19 @@ describe("a question that another device takes away", () => {
       await onAnotherDevice(page, w, { factions: [{ pageId: reeds }] });
       await gone(/^Remove The Reeds from Factions, shared with/);
 
+      // It asks, and another device puts in as many as the field can hold, which leaves no Add.
+      const more = await Promise.all(["The Ferrymen", "The Lamplighters", "The Tide Wardens", "The Gulls"].map((title) => made(w.dm, w.id, "faction", title)));
+      const all = [reeds, ...more].map((pageId) => ({ pageId }));
+      await panel.getByRole("button", { name: /^Remove The Reeds from Factions/ }).click();
+      await step.waitFor();
+      await onAnotherDevice(page, w, { factions: all });
+      await gone(/^Remove The Reeds from Factions, shared with/);
+      // Nor is there one once the last page that fits is picked here.
+      await onAnotherDevice(page, w, { factions: all.slice(0, -1) });
+      await panel.getByRole("button", { name: /^Add Factions, shared with/ }).click();
+      await panel.getByRole("option", { name: /The Gulls/ }).click();
+      await gone(/^Remove The Gulls from Factions, shared with/);
+
       // The list of a field that holds one page asks, and another page comes there.
       const ask = async () => {
         await panel.getByRole("button", { name: /^Change Location, shared with/ }).click();

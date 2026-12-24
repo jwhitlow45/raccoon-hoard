@@ -152,7 +152,10 @@ export function PagesField({
   const { list, removes } = useRowFocus(named.length, undefined, guard.ref);
   const single = field.max === 1;
   const opener = useRef<HTMLButtonElement>(null);
-  useOutcomeFocus(opener, !adding && named.length > 0);
+  const box = useRef<HTMLDivElement>(null);
+  // A field that holds all it can has no **Add**, so a page's own button takes the focus: the last one's, right over where **Add** stood, or the first one's.
+  const rowButton = (at: 0 | -1) => [...(box.current?.querySelectorAll<HTMLElement>("li button") ?? [])].at(at) ?? null;
+  useOutcomeFocus(() => opener.current ?? rowButton(-1), !adding && named.length > 0);
   // The page whose step is open, which asks about it alone, and the bin that opened it. Another page in its place, picked
   // here or on another device, is one nobody was asked about. No bin opens it for a field that holds one page.
   const [asking, setAsking] = useState<string | null>(null);
@@ -161,7 +164,7 @@ export function PagesField({
   if (asking !== null && (!asks || adding || busy || named[0]?.link !== asking)) setAsking(null);
   // The question goes with the focus in it when another device changes the field, and what would ask again takes it.
   useLayoutEffect(() => (asking === null ? undefined : outcomeReplacesControl), [asking]);
-  useOutcomeFocus(asks && !single ? bin : opener, asking === null && !adding && named.length > 0);
+  useOutcomeFocus(() => (asks && !single ? bin : opener).current ?? rowButton(0), asking === null && !adding && named.length > 0);
   // The pages found stand over **None** and come up under a finger as more or fewer of them do.
   const noneGuard = usePressGuard(["none"]);
   // A pick shuts the list, and what stood under it comes up where the second tap of the same finger lands.
@@ -239,7 +242,7 @@ export function PagesField({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: adding ? gap.within : gap.line, width: "100%", minWidth: 0 }}>
+    <div ref={box} style={{ display: "flex", flexDirection: "column", gap: adding ? gap.within : gap.line, width: "100%", minWidth: 0 }}>
       {named.length > 0 && !(single && adding) && (
         // With no button beside them the names are lines of text, which stand as far from their label as any value does.
         <ul {...guard} ref={list} style={{ listStyle: "none", margin: canEdit ? 0 : `${linkTargetPull}px 0`, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
