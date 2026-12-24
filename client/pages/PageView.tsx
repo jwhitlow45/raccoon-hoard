@@ -665,7 +665,9 @@ function PageActions({
   /** The page's history as the DM last read it, which says whether a value Change type drops was ever shared, or null while it cannot tell (`removalHistory()`). */
   history: readonly HistoryChange[] | null;
 }) {
-  const [to, setTo] = useState<PageType | null>(null);
+  const [picked, setPicked] = useState<PageType | null>(null);
+  // The page can come to have the type picked here, from a change that went out before.
+  const to = picked === page.type ? null : picked;
   // A menu still open closes with the focus in it or on its button, since it goes as the focus goes anywhere else.
   const shown = useRef(true);
   useEffect(() => {
@@ -687,7 +689,7 @@ function PageActions({
   const change = async (type: PageType) => {
     if (busy) return;
     if (!(await store.changeType(type)) || !shown.current) return;
-    setTo(null);
+    setPicked(null);
     changed();
   };
 
@@ -715,10 +717,7 @@ function PageActions({
         label="Change type"
         disabled={copying}
         value={to ?? page.type}
-        onChange={(e) => {
-          const next = e.target.value as PageType;
-          setTo(next === page.type ? null : next);
-        }}
+        onChange={(e) => setPicked(e.target.value as PageType)}
         options={PAGE_TYPE_KEYS.map((t) => (
           <option key={t} value={t}>
             {PAGE_TYPES[t].label}

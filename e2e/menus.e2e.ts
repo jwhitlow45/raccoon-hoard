@@ -272,9 +272,12 @@ describe("the page's menu", () => {
 
       await change("lore");
       await actions.click();
-      await menu.waitFor();
+      // Picked again while the first change is still out, the page has the type by the time it could be confirmed.
+      await menu.getByLabel("Change type", { exact: true }).selectOption("lore");
+      await menu.getByRole("button", { name: "Change type", exact: true }).waitFor();
       await changed("Lore");
       assert.equal(await menu.isVisible(), true);
+      assert.equal(await menu.getByRole("button", { name: "Change type", exact: true }).count(), 0, "nothing to confirm");
     } finally {
       await context.close();
     }
