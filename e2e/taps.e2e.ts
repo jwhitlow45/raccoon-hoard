@@ -605,6 +605,14 @@ describe("the text bar", () => {
         await pressSpot(page, size, add);
         await pressSpot(page, size, add);
         await waitFor("two more rows", async () => (await text.locator("tr").count()) === 5 || null);
+        // With the cursor in a table its menu is open already, and a double tap still makes one.
+        await pastDoubleTap(page);
+        const again = await spotOf(icon);
+        await pressSpot(page, size, again);
+        await waitFor("the second table", async () => (await text.locator("table").count()) === 2 || null);
+        await pressSpot(page, size, again);
+        await sleep(200);
+        assert.equal(await text.locator("table").count(), 2);
       } finally {
         await context.close();
       }

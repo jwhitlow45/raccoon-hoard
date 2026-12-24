@@ -102,6 +102,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
   // so the text under the finger stays where it was tapped rather than jumping up by the bar's height.
   const [inFlow, setInFlow] = useState(0);
   const [linkOpen, setLinkOpen] = useState(false);
+  const [tablesMade, setTablesMade] = useState(0);
   const state = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -129,10 +130,10 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
   const tableRow = state.table ? "table" : "";
   const rowsGuard = usePressGuard([linkRow, imageRow, tableRow]);
   // No row moves the buttons, so each that opens one rests alone. Pressed twice, it would close the field that it had
-  // just opened, or put a second table in the first.
+  // just opened, or put a second table in the first, whose row may be open already.
   const linkGuard = usePressGuard([linkOpen ? "field" : ""]);
   const imageGuard = usePressGuard([imageRow]);
-  const tableGuard = usePressGuard([tableRow]);
+  const tableGuard = usePressGuard([String(tablesMade)]);
   // As the text takes the cursor on a phone, the whole bar comes over its last lines, maybe under the finger.
   const barGuard = usePressGuard([floating ? "floating" : "in the page"]);
   const line: CSSProperties = { [floating ? "borderBottom" : "borderTop"]: `1px solid ${color.border}` };
@@ -208,7 +209,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
           {BLOCKS.filter(hasIcon)
             .filter((b) => b.key === "table")
             .map((b) => (
-              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
+              <BarButton key={b.key} icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b) && setTablesMade(tablesMade + 1)} />
             ))}
           {image !== null && (
             <BarButton icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} pressed={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
