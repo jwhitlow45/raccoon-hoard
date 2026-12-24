@@ -442,11 +442,18 @@ export class PageCopy<D> {
    * written a last time, then the page is let go. It answers the last
    * write's answer when the device did not take that write, or else the
    * release's. A release after a write the device refused still answers
-   * `ok`, since it finds the older edits in the record and leaves them.
+   * `ok`, since it finds the older edits in the record and leaves them. A
+   * copy that had ended is not released and answers its closing write's
+   * answer, `ended` when nothing was written, so what was typed after its
+   * last write never counts as kept (M5A1-ASTRA-19).
    */
   async close(): Promise<WriteResult> {
     const written = await this.flush();
-    if (this.#ended) return written;
+    if (this.#ended) {
+      // Never over a close that completed: a second one writes nothing and knows less.
+      this.#closed ??= written;
+      return written;
+    }
     this.end();
     const released = await this.#deps.store.release(this.#deps.guard);
     this.#closed = written === "ok" ? released : written;

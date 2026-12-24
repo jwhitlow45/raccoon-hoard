@@ -120,3 +120,20 @@ test("a closing whose last write the device refused holds only older edits, thou
     assert.equal(copy.state(), "unkept", deleted.length > 0 ? "the deletions" : "the words");
   }
 });
+
+test("a copy that ended before it closed counts nothing typed after its last write as kept, and a second close changes no answer (M5A1-ASTRA-19)", async () => {
+  const { store, copy } = await opened();
+  copy.edited("Typed first.");
+  assert.equal(await copy.flush(), "ok");
+  copy.edited("Typed after the last write.");
+  copy.end();
+  assert.equal(await copy.close(), "ended");
+  assert.equal(copy.state(), "unkept");
+  assert.ok(!JSON.stringify(store.record(BREE, PAGE)?.edits?.body).includes("after the last write"), "nothing was written");
+
+  const closed = await opened();
+  closed.copy.edited("Typed last.");
+  assert.equal(await closed.copy.close(), "ok");
+  assert.equal(await closed.copy.close(), "ended");
+  assert.equal(closed.copy.state(), "kept", "the first close's answer stands");
+});
