@@ -18,7 +18,7 @@ import { drawnWidth } from "./drawnWidth.ts";
 import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { ShowMore } from "./OpenButton.tsx";
-import { useSheetGuard } from "./rowsInPlace.ts";
+import { useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
 
 /*
  * The audience chip under a page's title, the audience picker it opens for
@@ -285,6 +285,7 @@ export function AudiencePicker({
     return () => clearTimeout(timer);
   }, []);
   const opens = (ready && told) || late;
+  useSheetAsked();
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (dialog === null || !opens) return;

@@ -142,7 +142,7 @@ export function usePressGuard(rows: readonly string[], hangs = false): PlacedGua
   return { ...guard, ref };
 }
 
-/** How many sheets and dialogs stand over the page, and who hears when that changes. */
+/** How many sheets and dialogs stand over the page or are on their way there, and who hears when that changes. */
 let sheets = 0;
 const hearSheets = new Set<() => void>();
 
@@ -156,11 +156,24 @@ const watchSheets = (hear: () => void) => {
   return () => void hearSheets.delete(hear);
 };
 
-/** Whether a sheet or a dialog stands over the page now. */
+/** Whether a sheet or a dialog stands over the page now, or was asked for and is about to. */
 export const underSheet = (): boolean => sheets > 0;
 
 /** The same for what draws by it. Each of them has a guard of its own, which counts it (`useSheetGuard()`). */
 export const useUnderSheet = (): boolean => useSyncExternalStore(watchSheets, underSheet);
+
+/**
+ * Counts a sheet that waits for what it shows before it opens, from the
+ * moment it is asked for until it leaves the page, opened or not. What
+ * comes up on the page in between would go again as the sheet takes the
+ * focus, and nobody would have read it.
+ */
+export function useSheetAsked(): void {
+  useLayoutEffect(() => {
+    countSheets(1);
+    return () => countSheets(-1);
+  }, []);
+}
 
 /**
  * The guard of a sheet or a dialog over the page, as the props of its

@@ -280,28 +280,45 @@ describe("the page's menu", () => {
     }
   });
 
-  test("a refusal that comes under a sheet waits until the sheet closes, whose Escape it leaves alone", async () => {
-    const { context, page, menu, actions } = await openPage(LAPTOP, "Sable Finch");
-    try {
-      const copy = await refuses(page, "**/duplicate");
-      await actions.click();
-      await menu.getByRole("button", { name: "Duplicate", exact: true }).click();
-      await copy.asked();
-      await page.getByRole("button", { name: /^Who sees this page/ }).click();
-      const sheet = page.getByRole("dialog");
-      await sheet.waitFor();
-      const refused = page.waitForResponse("**/duplicate");
-      copy.answer();
-      await refused;
-      await sleep(300);
-      assert.equal(await menu.count(), 0);
-      await page.keyboard.press("Escape");
-      await sheet.waitFor({ state: "hidden" });
-      await menu.getByRole("status").waitFor();
-    } finally {
-      await context.close();
-    }
-  });
+  for (const { when, name } of [
+    { when: "under a sheet", name: "Sable Finch" },
+    { when: "while a sheet that was asked for still loads", name: "Linnet Finch" },
+  ]) {
+    test(`a refusal that comes ${when} waits until the sheet closes, whose Escape it leaves alone`, async () => {
+      const { context, page, menu, actions } = await openPage(LAPTOP, name);
+      try {
+        const loads = when.endsWith("loads");
+        const copy = await refuses(page, "**/duplicate");
+        await actions.click();
+        await menu.getByRole("button", { name: "Duplicate", exact: true }).click();
+        await copy.asked();
+        // The sheet waits for the members, for 300 ms at most, which only pass here once the clock runs again.
+        if (loads) {
+          await page.route("**/members", () => undefined);
+          await holdClock(page);
+        }
+        await page.getByRole("button", { name: /^Who sees this page/ }).click();
+        const sheet = page.getByRole("dialog");
+        if (loads) assert.equal(await sheet.isVisible(), false);
+        else await sheet.waitFor();
+        const refused = page.waitForResponse("**/duplicate");
+        copy.answer();
+        await refused;
+        await sleep(300);
+        assert.equal(await menu.count(), 0);
+        if (loads) {
+          await page.clock.runFor(1_000);
+          await sheet.waitFor();
+          assert.equal(await menu.count(), 0);
+        }
+        await page.keyboard.press("Escape");
+        await sheet.waitFor({ state: "hidden" });
+        await menu.getByRole("status").waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+  }
 
   test("a tap where Delete page comes up as a refusal opens the menu deletes nothing", async () => {
     const { context, page, menu, actions } = await openPage(PHONE, "Rook Finch");

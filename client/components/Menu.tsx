@@ -56,7 +56,8 @@ export function Menu({ id, label, edge = "right", button, itself = false, close,
  * Whether a menu is open whose actions may be refused after a tap beside it
  * closed it. Each of the `refusals` then opens it again as it comes, with
  * its words under the line they are about, rather than going unsaid. Never
- * under a sheet, where nobody would see it: it waits until that closes.
+ * under a sheet, where nobody would see it, nor while one that was asked
+ * for still loads: it waits until that closes.
  * `itself` says that the menu came up so, at a moment that nobody chose.
  */
 export function useMenuOpen(refusals: readonly (string | null)[]): { open: boolean; itself: boolean; setOpen: (open: boolean) => void } {
