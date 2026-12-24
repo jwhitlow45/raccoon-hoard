@@ -5,7 +5,9 @@ import type pg from "pg";
  * Transactions on one pooled connection, with callbacks that run only once
  * the transaction commits (docs/design/m1-accounts.md, section 4.9).
  *
- * Copied from raccoon-vtt's server/auth/tx.ts at commit d2768be0258d.
+ * Copied from raccoon-vtt's server/auth/tx.ts at commit d2768be0258d, with
+ * the watch on a COMMIT added for milestone 5's executor
+ * (docs/design/m5-coediting.md, section 5.2).
  */
 
 /** A pool or a client inside a transaction: anything that runs a query. */
@@ -39,6 +41,26 @@ export type TxOptions = {
   /** Set for a transaction begun read only, whose commit leaves no work behind to count (POOL-BUSY). */
   readsOnly?: boolean;
 };
+
+/**
+ * What a transaction that wrote is, for a caller that must settle a COMMIT
+ * whose answer was lost: its transaction ID, as `pg_current_xact_id()`
+ * writes it, and its backend's process ID.
+ */
+export type CommitRecord = { xid: string; pid: number };
+
+/** The caller's watch on the transactions it runs, which withTx() tells each one's record before its COMMIT. */
+const watches = new AsyncLocalStorage<(record: CommitRecord) => void>();
+
+/**
+ * Runs `fn`, telling `watch` the record of each transaction under it that
+ * wrote, just before its COMMIT is sent. A transaction with no ID by then
+ * wrote nothing, so its lost COMMIT changes nothing and needs no record
+ * (docs/design/m5-coediting.md, section 5.2, D-261223-135).
+ */
+export function watchCommits<T>(watch: (record: CommitRecord) => void, fn: () => Promise<T>): Promise<T> {
+  return watches.run(watch, fn);
+}
 
 // The after-commit callbacks of each open transaction, by its client, so a
 // helper deep in a transaction can register one with only the client in hand.
@@ -105,6 +127,12 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
   try {
     await client.query("begin");
     const result = await fn(client);
+    const watch = watches.getStore();
+    if (watch) {
+      const { rows } = await client.query<{ xid: string | null; pid: number }>("select pg_current_xact_id_if_assigned()::text as xid, pg_backend_pid() as pid");
+      const row = rows[0];
+      if (row && row.xid !== null) watch({ xid: row.xid, pid: row.pid });
+    }
     committing = true;
     await client.query("commit");
     if (!opts.readsOnly) noteWorkDone();

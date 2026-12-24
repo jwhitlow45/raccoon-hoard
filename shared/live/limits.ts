@@ -96,6 +96,28 @@ export const RELOAD_INDEX_MS = 8_000;
  */
 export const RELOAD_STUCK_MS = 10_000;
 
+const KIB = 1024;
+
+/**
+ * What an account may hold waiting on one campaign's executor, checked
+ * once, before a task is queued, and what waits across the server, which
+ * keeps a floor for every account holding floors free up front (section
+ * 7, Waiting input, D-261222-23, D-261222-161). Past an account's own,
+ * an `open` answers `closed` with `busy` and its retry, and a route's hold
+ * `429 busy`. Past the server's, only an account above its floor is
+ * refused.
+ */
+export const WAITING = { tasks: 200, bytes: 2 * 1024 * KIB, server: 64 * 1024 * KIB, floor: 64 * KIB } as const;
+
+/**
+ * Settling a COMMIT whose answer was lost (section 5.2, D-261222-133,
+ * D-261223-134): how long its status is read before its backend is ended,
+ * and how long in all before a status still unread or in progress counts
+ * as unknown, which the caller treats as narrowing. Each read on the
+ * settle's own connection, and each connect, gives up after `queryMs`.
+ */
+export const SETTLE = { endAfterMs: 10_000, unknownAfterMs: 20_000, queryMs: 2_000, pollMs: 100 } as const;
+
 /** A rate: tokens a second and the burst, as RaccoonVTT's token buckets count them. */
 export type Rate = { readonly perSec: number; readonly burst: number };
 
