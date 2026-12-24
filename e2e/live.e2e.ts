@@ -792,6 +792,77 @@ describe("Reload after a new version's 4005", () => {
     }
   });
 
+  test("a tap on Reload that takes the focus keeps the phone's bar and the address in it through the wait, the question and an answer that Hoard can't be reached", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(PHONE);
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).tap();
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await bar.getByRole("button", { name: "Link", exact: true }).tap();
+      const address = page.getByPlaceholder("https://");
+      await address.fill("example.com/vault");
+      stand.latest()!.close({ code: CLOSE.version });
+      // The index answers only well past the moment the bar waits before it asks where the focus went.
+      await page.route(`${server.origin}/`, async (route) => {
+        await sleep(600);
+        await route.continue();
+      });
+      const reload = banner(page).getByRole("button", { name: "Reload" });
+      const focused = () => reload.evaluate((b) => b === (b.ownerDocument as unknown as { activeElement: unknown }).activeElement);
+      // As Chrome on a phone presses a button: the tap takes the focus.
+      await reload.tap();
+      assert.equal(await focused(), true, "the tap took the focus");
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      assert.equal(await bar.count(), 1, "the bar stands under the question");
+      // Past the half second the question holds presses back as it opens.
+      await sleep(600);
+      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).tap();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      await sleep(500);
+      assert.equal(await bar.count(), 1, "the bar stands after Keep editing");
+      assert.equal(await address.inputValue(), "example.com/vault");
+      await page.unroute(`${server.origin}/`);
+      await page.route(`${server.origin}/`, async (route) => {
+        await sleep(600);
+        await route.abort("internetdisconnected");
+      });
+      await reload.tap();
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.unreachable}`, { exact: true }).waitFor({ timeout: 15_000 });
+      await sleep(500);
+      assert.equal(await bar.count(), 1, "the bar stands after Hoard could not be reached");
+      assert.equal(await address.inputValue(), "example.com/vault");
+      assert.equal(stand.hellos(), 1, "no reload");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Reload and its question keep a phone's bar that was down down", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(PHONE);
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/body", () => undefined);
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).tap();
+      await page.keyboard.insertText("Not stored yet.");
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await bar.waitFor();
+      // The keyboard goes down: nothing on the page has the focus.
+      await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } | null } }).document.activeElement?.blur());
+      await bar.waitFor({ state: "detached" });
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByRole("button", { name: "Reload" }).tap();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await sleep(500);
+      assert.equal(await bar.count(), 0, "no bar behind the question");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the banner and its question lay out on a phone at 85 and 130 percent, in both fonts", async () => {
     const { context, page, stand, campaign, dm } = await updatingPage(PHONE);
     try {
