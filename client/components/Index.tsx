@@ -87,7 +87,13 @@ function IndexRow({ href, section, current, height, count }: { href: string; sec
   );
 }
 
-/** Read by a screen reader, drawn nowhere. */
+/**
+ * Read by a screen reader, drawn nowhere. It keeps its own place in the
+ * page, with no `top` and `left`, since an outcome takes the focus before
+ * its words are drawn, and the page scrolls to where they stand. So a box
+ * that scrolls needs a `position`, or what stands at the end of its content
+ * gives the page around it as much room to scroll.
+ */
 export const visuallyHidden = { position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" } as const;
 
 /** A campaign's crest: its initials on crest yellow. */

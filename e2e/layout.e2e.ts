@@ -53,6 +53,14 @@ test("what is marked as opening over its line may lie past its place, and never 
   assert.equal((await problems(bin(330))).length, 1, "330 px end at the column's 320, so 10 px are past the window");
 });
 
+test("words drawn nowhere never give a page or a sheet room to scroll to", async () => {
+  const hidden = `<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap">Read aloud</span>`;
+  const list = (place: string) => `<div style="${place}overflow-y:auto;height:200px;width:200px"><p style="height:1500px;margin:0">A long list</p>${hidden}</div>`;
+  assert.match((await problems(list(""))).join("\n"), /^<body> scrolls 0 by 1101 px further than what it shows, for words drawn nowhere$/);
+  assert.deepEqual(await problems(list("position:relative;")), []);
+  assert.deepEqual(await problems(`<div><p style="height:1500px;margin:0">A long page</p>${hidden}</div>`), []);
+});
+
 test("a step of the path at its least is no room to give, however far a finger hits past its words", async () => {
   const path = async (step: number) => {
     const context = await browser.newContext({ viewport: { width: 768, height: 400 } });

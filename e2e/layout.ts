@@ -115,6 +115,43 @@ export function sidewaysOverflow(): string[] {
 export type LowerRows = { within: string; tall: number };
 
 /**
+ * Every box that scrolls further than what it shows, because of words drawn
+ * nowhere that only a screen reader reads. They are `position: absolute`,
+ * so in a box that scrolls and holds no place of its own they count for the
+ * page around it, as far down as its content goes, and a focus or a
+ * `scrollIntoView` then takes what is on top out of sight. For the
+ * measuring a sheet of styles takes them out of every box, since a change
+ * of their own attributes inside the editor would be read as an edit, and
+ * hiding them would take the focus from one that has it.
+ */
+export function hiddenRoom(): string[] {
+  type Box = { tagName: string; id: string; scrollWidth: number; scrollHeight: number };
+  type Sheet = { replaceSync(css: string): void };
+  const w = globalThis as unknown as {
+    document: { scrollingElement: Box; adoptedStyleSheets: Sheet[]; querySelectorAll(selector: string): ArrayLike<Box> };
+    getComputedStyle(el: Box): { overflowX: string; overflowY: string };
+    CSSStyleSheet: new () => Sheet;
+  };
+  const doc = w.document;
+  const scrolls = (el: Box) => {
+    const { overflowX, overflowY } = w.getComputedStyle(el);
+    return [overflowX, overflowY].some((flow) => flow === "auto" || flow === "scroll");
+  };
+  const boxes = [doc.scrollingElement, ...Array.from(doc.querySelectorAll("body *")).filter(scrolls)];
+  const size = (el: Box) => [el.scrollWidth, el.scrollHeight] as const;
+  const all = boxes.map(size);
+  const away = new w.CSSStyleSheet();
+  away.replaceSync('.hoard-sr, [style*="inset(50%)"] { position: fixed !important; top: 0 !important; left: 0 !important }');
+  doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, away];
+  const seen = boxes.map(size);
+  doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter((sheet) => sheet !== away);
+  return boxes.flatMap((el, i) => {
+    const [wide, tall] = [all[i]![0] - seen[i]![0], all[i]![1] - seen[i]![1]];
+    return wide > 1 || tall > 1 ? [`<${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}> scrolls ${wide} by ${tall} px further than what it shows, for words drawn nowhere`] : [];
+  });
+}
+
+/**
  * Every control smaller than a 44 px target of the layout, which the
  * interface size makes smaller or larger with everything else, and every
  * field under 16 px text on the screen, which iOS zooms into. A radio
@@ -279,9 +316,10 @@ async function settled(page: Page): Promise<void> {
   });
 }
 
+/** What scrolls and shouldn't: anything sideways, and what only hidden words make room for. */
 export async function checkSideways(page: Page): Promise<string[]> {
   await settled(page);
-  return page.evaluate(sidewaysOverflow);
+  return [...(await page.evaluate(sidewaysOverflow)), ...(await page.evaluate(hiddenRoom))];
 }
 
 export function checkTargets(page: Page, rows?: LowerRows): Promise<string[]> {
