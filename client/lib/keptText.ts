@@ -46,7 +46,7 @@ export type Kept = { doc: BodyJson; baseRev: number; newLinks: Readonly<Record<s
 
 const kept = new Map<string, { signIn: number; entry: Kept }>();
 const listeners = new Map<string, Set<{ signIn: number; heard: (entry: Kept) => void }>>();
-const deletions = new Map<string, { signIn: number; deletes: SecretDeletes; dm: boolean }>();
+const deletions = new Map<string, { signIn: number; deletes: SecretDeletes; dm: boolean; inCopy: boolean }>();
 
 /** Clears every entry and every page's deletions, as a new sign-in does and another sign-in taking this one over does. */
 export function clearKept(): void {
@@ -60,14 +60,18 @@ onTakenOver(clearKept);
 /**
  * Whether this tab keeps, under the sign-in now, text an editor could not
  * save as it closed, or a page's deletion a stored save has not yet named
- * or a save whose outcome is not known, for **Reload**'s question
- * (client/live/reload.ts). Each outlives its editor in this tab's memory
- * alone, so a reload takes it on a device that keeps no copy
- * (M5A1-OPUS-22, M5A1-FABLE-25).
+ * or a save whose outcome is not known, that the page's copy on the device
+ * does not hold, for **Reload**'s question (client/live/reload.ts). Each
+ * outlives its editor in this tab's memory alone, so a reload takes it on
+ * a device that keeps no copy, or refused to keep it (M5A1-OPUS-22,
+ * M5A1-FABLE-25). What the copy holds outlives the reload, and the copy's
+ * sender sends it, so a question about it would say something could be
+ * lost when nothing can, and teach people to press through the one that
+ * is true.
  */
 export function keptUnsaved(): boolean {
-  for (const held of kept.values()) if (current(held.signIn)) return true;
-  for (const held of deletions.values()) if (current(held.signIn) && (held.deletes.owes() || held.deletes.unknown().length > 0)) return true;
+  for (const held of kept.values()) if (current(held.signIn) && !held.entry.inCopy) return true;
+  for (const held of deletions.values()) if (current(held.signIn) && !held.inCopy && (held.deletes.owes() || held.deletes.unknown().length > 0)) return true;
   return false;
 }
 
@@ -117,8 +121,19 @@ export function tabDeletes(key: string, signIn: number, dm = false): SecretDelet
     return held.deletes;
   }
   const deletes = new SecretDeletes();
-  if (current(signIn)) deletions.set(key, { signIn, deletes, dm });
+  if (current(signIn)) deletions.set(key, { signIn, deletes, dm, inCopy: false });
   return deletes;
+}
+
+/**
+ * Says whether the page's copy on the device holds the tab's deletions and
+ * its save of unknown outcome under `signIn`: as an editor's copy closes
+ * over them, or the device refuses its last write, and never while an
+ * editor's copy writes them anew, which may be refused at any write.
+ */
+export function deletesInCopy(key: string, signIn: number, inCopy: boolean): void {
+  const held = deletions.get(key);
+  if (held !== undefined && held.signIn === signIn) held.inCopy = inCopy;
 }
 
 /**

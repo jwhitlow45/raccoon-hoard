@@ -22,7 +22,8 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * on saving and never reloads by itself. Then **Reload**: in a preview,
  * with nothing open, right after a keystroke, with a save that can't land,
  * with text whose page turned read only under it and whose last save
- * failed, shown or left before that answer, a closed editor's text that
+ * failed, shown, or left before that answer, which asks only when the
+ * device refused to keep the page's copy, a closed editor's text that
  * waits for the device's storage after its last save was refused, a
  * changed form field or a refused title, an invite on screen or its role
  * chosen, an invite still on its way, a dialog opened while it runs, while
@@ -329,6 +330,27 @@ async function trashedUnderTyping(page: Page, stand: ReturnType<typeof standIn>,
 /** Long enough for an answer just given to reach the closing editor, a task or two later. */
 const ANSWER_REACHES_MS = 1_500;
 
+/** A device out of room for the page's copy: every write of the copy's edits throws, as e2e/copies.e2e.ts has it. */
+const REFUSES_COPIES = `
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (String(key).startsWith("hoard.draft.") && !String(value).includes('"edits":null')) throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+`;
+
+/** Whether a copy kept on this device holds `words`. */
+async function deviceHolds(page: Page, words: string): Promise<boolean> {
+  return page.evaluate((words) => {
+    const storage = (globalThis as unknown as { localStorage: { length: number; key(i: number): string | null; getItem(key: string): string | null } }).localStorage;
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (key?.startsWith("hoard.draft.") && (storage.getItem(key) ?? "").includes(words)) return true;
+    }
+    return false;
+  }, words);
+}
+
 describe("Reload after a new version's 4005", () => {
   test("in a preview the banner says a reload ends it, and Reload ends it", async () => {
     const dm = await signedUpAccount(server, { displayName: "Corin" });
@@ -454,25 +476,37 @@ describe("Reload after a new version's 4005", () => {
     }
   });
 
-  test("a press asks for that text when the page was left before its last save failed", async () => {
-    const { context, page, stand, campaign, made, dm } = await updatingPage();
-    try {
-      await go(page, `/c/${campaign}/pages/${made}`);
-      await waitFor("the first socket", () => stand.hellos() >= 1);
-      const saves = await trashedUnderTyping(page, stand, dm, made);
-      await goWithin(page, `/c/${campaign}`);
-      await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
-      await saves.answer(503, {});
-      await sleep(ANSWER_REACHES_MS);
-      await banner(page).getByRole("button", { name: "Reload" }).click();
-      await reloadQuestion(page).waitFor({ timeout: 10_000 });
-      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
-      await reloadQuestion(page).waitFor({ state: "detached" });
-      assert.equal(stand.hellos(), 1, "no reload");
-    } finally {
-      await context.close();
-    }
-  });
+  for (const refuses of [true, false]) {
+    test(refuses ? "a press asks for that text when the page was left before its last save failed, on a device that refused to keep it" : "a press asks nothing for that text when the device's copy of the page holds it, and the reload leaves it there", async () => {
+      const { context, page, stand, campaign, made, dm } = await updatingPage();
+      try {
+        if (refuses) await page.addInitScript(REFUSES_COPIES);
+        await go(page, `/c/${campaign}/pages/${made}`);
+        await waitFor("the first socket", () => stand.hellos() >= 1);
+        const saves = await trashedUnderTyping(page, stand, dm, made);
+        await goWithin(page, `/c/${campaign}`);
+        await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
+        await saves.answer(503, {});
+        await sleep(ANSWER_REACHES_MS);
+        assert.equal(await deviceHolds(page, "Typed before the trash."), !refuses);
+        const watch = reloadWatch(page);
+        await banner(page).getByRole("button", { name: "Reload" }).click();
+        if (refuses) {
+          await reloadQuestion(page).waitFor({ timeout: 10_000 });
+          await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
+          await reloadQuestion(page).waitFor({ state: "detached" });
+          assert.equal(stand.hellos(), 1, "no reload");
+        } else {
+          await waitFor("the reload", () => watch.reloadedAt(), 10_000);
+          await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+          assert.equal(await reloadQuestion(page).count(), 0);
+          assert.ok(await deviceHolds(page, "Typed before the trash."), "the device still holds the words");
+        }
+      } finally {
+        await context.close();
+      }
+    });
+  }
 
   test("a press asks while a closed editor's text waits for the device's storage to keep it, after its last save was refused", async () => {
     const { context, page, stand, campaign, made } = await updatingPage();

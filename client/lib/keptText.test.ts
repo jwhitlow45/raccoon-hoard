@@ -5,7 +5,7 @@ import { ApiError } from "./api.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { forgetDmCopies } from "./fence.ts";
-import { clearKept, dropKept, keepText, keptKey, keptPages, keptUnsaved, onKept, peekKept, tabDeletes, type Kept } from "./keptText.ts";
+import { clearKept, deletesInCopy, dropKept, keepText, keptKey, keptPages, keptUnsaved, onKept, peekKept, tabDeletes, type Kept } from "./keptText.ts";
 import type { SecretDeletes } from "./secretDeletes.ts";
 import { screenSession, signInTakenOver } from "./pageSession.ts";
 import { loadSession, sessionGeneration, signedIn, signedOut } from "./session.ts";
@@ -96,14 +96,16 @@ test("an answer that shows the account is no DM here any more drops the tab's de
   assert.equal(elsewhere.owes(), true);
 });
 
-test("the tab's kept text, a deletion owed and a save of unknown outcome count for Reload's question (M5A1-OPUS-22, M5A1-FABLE-25)", () => {
+test("the tab's kept text, a deletion owed and a save of unknown outcome count for Reload's question while the device's copy doesn't hold them (M5A1-OPUS-22, M5A1-FABLE-25)", () => {
   clearKept();
   const signIn = sessionGeneration();
   const X = "00000000-0000-4000-8000-000000000002";
   const doc = (...ids: string[]): BodyJson => ({ type: "doc", content: [...ids.map((id) => ({ type: "secret", attrs: { id }, content: [{ type: "paragraph" }] })), { type: "paragraph" }] });
   assert.equal(keptUnsaved(), false);
+  keepText(keptKey("c7", "p1"), { ...entry("Mira"), inCopy: false }, signIn);
+  assert.equal(keptUnsaved(), true, "text an editor could not save as it closed, which the device refused to keep");
   keepText(keptKey("c7", "p1"), entry("Mira"), signIn);
-  assert.equal(keptUnsaved(), true, "text an editor could not save as it closed");
+  assert.equal(keptUnsaved(), false, "the same text the page's copy on the device holds, which a reload never takes");
   dropKept(keptKey("c7", "p1"), signIn);
   assert.equal(keptUnsaved(), false);
   const deletes = tabDeletes(keptKey("c7", "p2"), signIn, true);
@@ -111,6 +113,12 @@ test("the tab's kept text, a deletion owed and a save of unknown outcome count f
   assert.equal(keptUnsaved(), false, "a page's deletions with nothing owed");
   deletes.add(X);
   assert.equal(keptUnsaved(), true, "a deletion no stored save has named");
+  deletesInCopy(keptKey("c7", "p2"), signIn, true);
+  assert.equal(keptUnsaved(), false, "one the copy closed over");
+  deletesInCopy(keptKey("c7", "p2"), signIn + 1, false);
+  assert.equal(keptUnsaved(), false, "another sign-in's word changes nothing");
+  deletesInCopy(keptKey("c7", "p2"), signIn, false);
+  assert.equal(keptUnsaved(), true, "one an editor's copy writes anew, or the device refused");
   deletes.read({ rev: 5, ids: [] });
   assert.equal(keptUnsaved(), false, "the page no longer stores the secret");
   const req: SaveRequest = { baseRev: 5, saveId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", doc: doc(), newLinks: {} };
@@ -118,6 +126,9 @@ test("the tab's kept text, a deletion owed and a save of unknown outcome count f
   deletes.going(req);
   deletes.answered(req.saveId, { kind: "temporary", why: "network", retryAfter: null });
   assert.equal(keptUnsaved(), true, "a save whose answer was lost");
+  deletesInCopy(keptKey("c7", "p2"), signIn, true);
+  assert.equal(keptUnsaved(), false, "one the copy closed over, which its sender sends again with the same ID");
+  deletesInCopy(keptKey("c7", "p2"), signIn, false);
   clearKept();
   assert.equal(keptUnsaved(), false, "a new sign-in clears them");
 });

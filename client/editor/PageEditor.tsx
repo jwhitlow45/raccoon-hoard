@@ -22,7 +22,7 @@ import type { Edits, KeptField } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords } from "../lib/editorWords.ts";
-import { dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
+import { deletesInCopy, dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
 import type { SecretDeletes } from "../lib/secretDeletes.ts";
 import { holdsDeletionsAlone, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
@@ -481,6 +481,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
           store.holdUnsent();
           await copy.close();
           store.keepCopies(null);
+          // Its last write holds the tab's deletions and a save whose answer was lost too, unless the device refused it.
+          deletesInCopy(keepKey, signIn, copy.state() !== "unkept");
         }
         // The copy's last write says whether the device holds the words typed last, or an older text (TYP-OPUS-4). With
         // no session nothing was typed since, so what was known stands. A session that never got a copy has none kept.
@@ -545,13 +547,17 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       // answered, after the device's copy closes where there is one. **Reload** counts it in between (M5A1-ASTRA-14).
       const handing = addUnsaved({ unsaved: () => true });
       // Its base is read once its last saves are answered: the highest revision they stored (M3C-OPUS-12). A closing
-      // that failed stored nothing it can tell, so the text is kept as unsaved.
+      // that failed stored nothing it can tell, so the text is kept as unsaved, and as the tab's alone, since the copy's
+      // last write may never have come.
       void closingRef.current
-        .catch(() => null)
-        .then((outcome) => {
+        .then(
+          (outcome) => ({ outcome, closed: true }),
+          () => ({ outcome: null, closed: false }),
+        )
+        .then(({ outcome, closed }) => {
           const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
           // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
-          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: stoppedKeptRef.current }, signIn);
+          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: closed && stoppedKeptRef.current }, signIn);
         })
         .finally(handing);
     };
@@ -666,6 +672,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const resume = opened.resume ?? (waiting !== null && waitingDoc !== null ? { pending: waiting, pendingDoc: waitingDoc } : null);
     // The copy records that save with its own document when it goes, as it does a pending save it took up.
     if (opened.resume === null && waiting !== null && waitingDoc !== null) opened.copy?.carries(waiting.saveId, waitingDoc);
+    // The tab's deletions count as the tab's alone until this editor's copy closes over them.
+    deletesInCopy(keepKey, signIn, false);
     copyRef.current = opened.copy;
     if (opened.copy !== null) {
       const copy = opened.copy;
