@@ -1486,3 +1486,44 @@ test("a field waiting in a tab without the copy goes no more once that tab takes
     w.end();
   }
 });
+
+test("every value of a field waiting in the tab that holds the copy goes no more once a second tab submitted a later one, those before the copy's own included", async () => {
+  const w = await opened();
+  try {
+    const [first] = w.tabs;
+    w.addName();
+    const before = [w.type("class", true), w.type("class", true)];
+    w.switchTab();
+    w.open();
+    await w.answer("ok");
+    await w.render();
+    const later = w.type("class", true);
+    await w.answer("ok");
+    assert.equal(w.stored.class, later);
+    w.switchTab();
+    for (let i = 0; i < 5; i++) await w.answer("ok", first);
+    assert.equal(w.stored.class, later);
+    assert.ok(!w.writes.some((body) => before.includes((body.fields?.class ?? null) as string | null)));
+  } finally {
+    w.end();
+  }
+});
+
+for (const [key, how] of [["title", "space"], ["class", "no_class"], ["class", "space"]] as const) {
+  test(`a ${key} of the copy kept apart with its reason (${how}) leaves its field, which shows the page's own again`, async () => {
+    const w = await opened([key]);
+    try {
+      const typed = w.last.get(key)!.value;
+      assert.equal(textOf(w.store!.snapshot(), key), typed);
+      const page = w.stored[key];
+      await w.answer(how);
+      for (let i = 0; i < 2; i++) await w.answer("ok");
+      await w.render();
+      assert.deepEqual(w.places(key), ["kept"]);
+      assert.equal(textOf(w.store!.snapshot(), key), page);
+      assert.equal(w.store!.snapshot().drafts[key], undefined);
+    } finally {
+      w.end();
+    }
+  });
+}
