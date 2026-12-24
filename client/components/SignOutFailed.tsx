@@ -8,6 +8,7 @@ import { signOutDevice } from "../lib/signOut.ts";
 import { leading } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
 import { SignOutStep } from "./SignOutStep.tsx";
@@ -61,9 +62,11 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
         {stillSignedIn(account.email)} {words}
       </p>
       <StatusLine message={failed} drawn={failed !== null} tone="error" statusRef={statusRef} />
-      <Button ref={signOut} kind="main" aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} doing={DOING.signOut} onClick={() => void again(false)} style={{ alignSelf: "flex-start" }}>
-        Sign out
-      </Button>
+      <Foot>
+        <Button ref={signOut} kind="main" aria-expanded={copies.length > 0 ? asking : undefined} aria-busy={busy || undefined} doing={DOING.signOut} onClick={() => void again(false)}>
+          Sign out
+        </Button>
+      </Foot>
       {asking && <SignOutStep inside titles={copies.map((c) => c.title)} busy={busy} opener={signOut} onAnyway={() => void again(true)} onStay={() => setAsking(false)} />}
     </Banner>
   );

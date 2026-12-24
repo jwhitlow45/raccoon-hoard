@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { Account, LinkInfo } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, pageHeading, StatusLine } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
@@ -125,9 +126,11 @@ function ConfirmStep({
       </h1>
       <p style={{ margin: 0, ...breaksAnywhere }}>{info.email}</p>
       <StatusLine message={error} drawn statusRef={statusRef} />
-      <Button ref={confirmRef} kind="main" aria-busy={busy || undefined} onClick={() => void confirm()} style={{ alignSelf: "flex-start" }}>
-        Confirm
-      </Button>
+      <Foot>
+        <Button ref={confirmRef} kind="main" aria-busy={busy || undefined} onClick={() => void confirm()}>
+          Confirm
+        </Button>
+      </Foot>
     </section>
   );
 }

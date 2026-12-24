@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "re
 import type { Account, ServerConfig } from "#shared/accounts.ts";
 import { formatInviteCode } from "#shared/inviteCode.ts";
 import { Button, ButtonLink } from "../components/Button.tsx";
-import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
+import { Foot } from "../components/Foot.tsx";
+import { breaksAnywhere, card, linkAlone, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { HANG, SIGN_INSET } from "../lib/kinds.ts";
 import { useTitleStyle } from "../components/PageColumn.tsx";
@@ -276,39 +277,43 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
             {preview.member !== null ? (
               <>
                 <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{alreadyIn(preview.campaign.name, preview.member)}</p>
-                <ButtonLink href={`/c/${preview.campaign.id}`} kind="main" style={{ alignSelf: "flex-start" }}>
-                  Open campaign
-                </ButtonLink>
+                <Foot>
+                  <ButtonLink href={`/c/${preview.campaign.id}`} kind="main">
+                    Open campaign
+                  </ButtonLink>
+                </Foot>
               </>
             ) : (
               <>
                 {source.kind === "code" && checkWidget}
                 {status}
-                <Button kind="main" aria-busy={busy || flow.pending !== null || undefined} onClick={() => step(pressJoin(flowRef.current, turnstile))} style={{ alignSelf: "flex-start" }}>
-                  Join campaign
-                </Button>
+                <Foot>
+                  <Button kind="main" aria-busy={busy || flow.pending !== null || undefined} onClick={() => step(pressJoin(flowRef.current, turnstile))}>
+                    Join campaign
+                  </Button>
+                </Foot>
               </>
             )}
           </>
         ) : (
           <>
             {config.signup === "closed" && <p style={muted}>{INVITE_WORDS.closed}</p>}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
-              {!signInOnly && (
-                <ButtonLink href="/signup" onClick={keepOnLeave} kind="main">
-                  Sign up to join
-                </ButtonLink>
-              )}
+            <Foot>
               {signInOnly ? (
                 <ButtonLink href={signInPath("/join")} onClick={keepOnLeave} kind="main">
                   Sign in to join
                 </ButtonLink>
               ) : (
-                <Link href={signInPath("/join")} onClick={keepOnLeave} style={{ ...linkTarget, padding: `0 ${space(2)}px` }}>
-                  Sign in to join
-                </Link>
+                <ButtonLink href="/signup" onClick={keepOnLeave} kind="main">
+                  Sign up to join
+                </ButtonLink>
               )}
-            </div>
+            </Foot>
+            {!signInOnly && (
+              <Link href={signInPath("/join")} onClick={keepOnLeave} style={linkAlone}>
+                Sign in to join
+              </Link>
+            )}
           </>
         )}
         <Button
@@ -371,9 +376,11 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
         />
         {checkWidget}
         {view.status !== "failed" && status}
-        <Button kind={view.status === "failed" ? "act" : "main"} type="submit" aria-busy={busy || flow.pending !== null || undefined} style={{ alignSelf: "flex-start" }}>
-          Continue
-        </Button>
+        <Foot>
+          <Button kind={view.status === "failed" ? "act" : "main"} type="submit" aria-busy={busy || flow.pending !== null || undefined}>
+            Continue
+          </Button>
+        </Foot>
       </form>
     </section>
   );

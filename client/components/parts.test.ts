@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import { createElement } from "react";
 import type { ListCover } from "#shared/pages.ts";
@@ -170,8 +171,8 @@ describe("GoRow", () => {
 });
 
 describe("Foot", () => {
-  const foot = (props: { phone?: boolean; over?: boolean; far?: string }) => {
-    const markup = html(FootOn, { phone: false, ...props, leave: createElement("i", null, "Cancel"), children: createElement("b", null, "Save") });
+  const foot = (props: { phone?: boolean; column?: boolean; over?: boolean; far?: string }) => {
+    const markup = html(FootOn, { phone: false, column: false, ...props, leave: createElement("i", null, "Cancel"), children: createElement("b", null, "Save") });
     return { markup, order: [...markup.matchAll(/<(?:i|b)>(\w+)</g)].map((m) => m[1]), line: tags(markup, "div")[0]!.style };
   };
 
@@ -189,17 +190,36 @@ describe("Foot", () => {
     assert.equal(line["justify-content"], "flex-end");
   });
 
-  test("over the page on a phone the main step fills what the way out leaves, whose letters stand on the edge", () => {
-    const { order, markup } = foot({ over: true, phone: true });
+  test("a narrow column of the page ends at the right too, with the main step last", () => {
+    const { order, line } = foot({ column: true });
     assert.deepEqual(order, ["Cancel", "Save"]);
-    assert.match(markup, /margin-left:-12px/);
-    assert.match(markup, /display:grid[^"]*flex:1 1 auto/);
-    assert.doesNotMatch(foot({ over: true }).markup, /display:grid/);
-    assert.doesNotMatch(foot({ phone: true }).markup, /display:grid/, "in the page a button is as wide as its words");
+    assert.equal(line["justify-content"], "flex-end");
+  });
+
+  test("in a narrow column, and over a phone's page, the main step fills what the way out leaves, whose letters stand on the edge", () => {
+    for (const props of [{ over: true, phone: true, column: true }, { phone: true, column: true }, { column: true }]) {
+      const { markup } = foot(props);
+      assert.match(markup, /margin-left:-12px/);
+      assert.match(markup, /<span data-main-fills=""[^>]*justify-content:flex-end/);
+    }
+    // A dialog over a laptop's page is as narrow, and its button stays as wide as its words, as in a wide form.
+    for (const props of [{ over: true }, { over: true, column: true }, { phone: true }, {}]) assert.doesNotMatch(foot(props).markup, /data-main-fills/);
+    // Without a way out nothing says which end, and what isn't a main step starts where the words do.
+    const alone = html(FootOn, { phone: true, column: true, children: createElement("b", null, "Restore") });
+    assert.match(alone, /data-main-fills=""[^>]*justify-content:flex-start/);
+  });
+
+  test("only the main step fills a narrow column, never a red button", async () => {
+    const css = await readFile(here("../globals.css"), "utf8");
+    const fills = [...css.matchAll(/([^{}]*data-main-fills[^{}]*)\{([^}]*)\}/g)].map((m) => [m[1]!.replace(/\/\*[\s\S]*?\*\//g, "").trim(), m[2]!.trim()]);
+    assert.deepEqual(fills, [
+      ['[data-main-fills]:has(> [data-kind="main"])', "flex: 1 1 auto;"],
+      ['[data-main-fills] > [data-kind="main"]', "flex: 1 1 auto;"],
+    ]);
   });
 
   test("a way out alone has its letters on the edge the others would stand on", () => {
-    const alone = (over: boolean, phone: boolean) => html(FootOn, { phone, over, leave: createElement("i", null, "Done") });
+    const alone = (over: boolean, phone: boolean) => html(FootOn, { phone, column: false, over, leave: createElement("i", null, "Done") });
     for (const phone of [false, true]) {
       assert.match(alone(true, phone), /justify-content:flex-end.*margin-right:-12px/);
       assert.match(alone(false, phone), /justify-content:flex-start.*margin-left:-12px/);

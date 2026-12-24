@@ -8,6 +8,7 @@ import type { Crumb } from "./components/Header.tsx";
 import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
+import { Foot } from "./components/Foot.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
 import { PageColumn } from "./components/PageColumn.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
@@ -364,9 +365,11 @@ function Unreachable({ error }: { error: unknown }) {
         <p role="status" style={muted}>
           {commonWords(error)}
         </p>
-        <Button kind="main" onClick={() => void loadSession()} style={{ alignSelf: "flex-start" }}>
-          Try again
-        </Button>
+        <Foot>
+          <Button kind="main" onClick={() => void loadSession()}>
+            Try again
+          </Button>
+        </Foot>
       </section>
     </SignedOutShell>
   );

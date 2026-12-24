@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { campaignNameProblem } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { card, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
@@ -81,9 +82,11 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
           }
         />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create} style={{ alignSelf: "flex-start" }}>
-          Create campaign
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create}>
+            Create campaign
+          </Button>
+        </Foot>
       </form>
     </PageColumn>
   );

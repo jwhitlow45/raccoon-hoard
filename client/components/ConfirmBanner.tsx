@@ -5,6 +5,7 @@ import { ApiError, sendConfirmLink } from "../lib/api.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
 
@@ -48,9 +49,11 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
         {WORDS.unconfirmed} We'll send a link to {account.email}.
       </p>
       <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
-      <Button kind="main" aria-busy={busy || undefined} onClick={() => void send()} style={{ alignSelf: "flex-start" }}>
-        Send link
-      </Button>
+      <Foot>
+        <Button kind="main" aria-busy={busy || undefined} onClick={() => void send()}>
+          Send link
+        </Button>
+      </Foot>
     </Banner>
   );
 }

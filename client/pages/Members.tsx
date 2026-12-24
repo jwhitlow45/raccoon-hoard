@@ -197,9 +197,11 @@ function InvitePanel({ campaign, retry, made, sent }: { campaign: Campaign; retr
           </Field>
         </div>
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-          Make invite
-        </Button>
+        <Foot>
+          <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined}>
+            Make invite
+          </Button>
+        </Foot>
       </form>
       {held && (
         <div style={{ ...formFields, paddingTop: gap.between, borderTop: `1px solid ${color.border}` }}>
@@ -284,9 +286,11 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
       <TextField id="invite-email" label={INVITE_WORDS.emailLabel} autoComplete="off" {...emailInput} value={address} onChange={(e) => setAddress(e.target.value)} error={error} inputRef={fieldRef} />
       {/* Every error reaches the status line, drawn there only when it belongs to no field, so a refusal is announced when focus is already in the field. */}
       <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-      <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-        Send invite
-      </Button>
+      <Foot>
+        <Button kind="main" type="submit" aria-busy={busy || undefined}>
+          Send invite
+        </Button>
+      </Foot>
     </form>
   );
 }

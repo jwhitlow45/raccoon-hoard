@@ -1,0 +1,26 @@
+import { useLayoutEffect, useState, type RefObject } from "react";
+import { layout } from "./theme.ts";
+
+/**
+ * Whether what `at` names stands in a narrow column (theme.ts
+ * layout.narrowColumn), whatever the window's width: a phone's page, a
+ * laptop's side panel and a card for one short form all are. `guess` holds
+ * until it is measured, which is before anything shows.
+ */
+export function useColumn(at: RefObject<HTMLElement | null>, guess: boolean): boolean {
+  const [narrow, setNarrow] = useState(guess);
+  useLayoutEffect(() => {
+    const el = at.current;
+    if (el === null) return;
+    const measure = () => {
+      const width = el.getBoundingClientRect().width;
+      // One that isn't shown has no width, and keeps what it had.
+      if (width > 0) setNarrow(width <= layout.narrowColumn);
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  return narrow;
+}

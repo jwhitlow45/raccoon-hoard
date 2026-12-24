@@ -3,6 +3,7 @@ import type { Campaign, Role } from "#shared/campaigns.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { navigate } from "../lib/navigation.ts";
@@ -93,9 +94,11 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
             </Field>
             <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{newPageAudienceWords(role === "dm" ? "dm" : "player", dmCount)}</p>
             <StatusLine message={error?.text ?? null} drawn={error !== null && error.field === null} statusRef={statusRef} />
-            <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create} style={{ alignSelf: "flex-start" }}>
-              Create page
-            </Button>
+            <Foot>
+              <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create}>
+                Create page
+              </Button>
+            </Foot>
           </>
         ) : (
           <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{campaign.archived ? "Reopen the campaign to add pages." : "A Viewer reads pages and makes none."}</p>

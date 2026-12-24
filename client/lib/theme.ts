@@ -111,6 +111,8 @@ export const layout = {
   narrowBelow: 640,
   /** The narrowest phone at its usual size. Less is only ever a small phone at a larger interface size, down to 246 (docs/design/m6-players.md, section 5.12). */
   smallestPhone: 320,
+  /** Up to this width a column ends its forms and steps at the right, its main step as wide as what the way out leaves (docs/design/ux-pass.md, section 6). */
+  narrowColumn: 480,
   sidebarWidth: 256,
   /** A list and a campaign's Home. */
   listWidth: 760,

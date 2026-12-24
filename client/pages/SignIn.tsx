@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SignInBody, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { card, emailInput, type FormError, linkTarget, linkTargetPull, muted, pageHeading, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { SignInWithProvider } from "../components/SsoButton.tsx";
@@ -159,9 +160,11 @@ function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }
         )}
         <StatusLine message={error?.text ?? hint?.notice ?? null} drawn={error ? error.field === null : hint !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
         {/* It refuses every tap while the check is out, and a check that fails ends the wait, in the effect on `turnstile.failed` above, so nobody gets stuck. */}
-        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} doing={busy ? DOING.signIn : undefined} style={{ alignSelf: "flex-start" }}>
-          Sign in
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} doing={busy ? DOING.signIn : undefined}>
+            Sign in
+          </Button>
+        </Foot>
       </form>
       <div style={{ display: "flex", flexWrap: "wrap", columnGap: space(4), alignItems: "center", marginBlock: linkTargetPull }}>
         <Link href="/forgot" style={linkTarget}>

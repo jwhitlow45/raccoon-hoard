@@ -20,6 +20,7 @@ import { ARCHIVED_ID } from "./ArchivedBanner.tsx";
 import { AudienceChip } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle, selectStyle } from "./Field.tsx";
+import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine, TextField } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
@@ -152,9 +153,11 @@ function InviteStep({ campaign, retry }: { campaign: Pick<Campaign, "id" | "name
           below={held.code !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{codeLine(held.code)}</p>}
         />
       ) : (
-        <Button kind="main" aria-busy={busy || undefined} onClick={() => void makeLink()} style={{ alignSelf: "flex-start" }}>
-          Make invite link
-        </Button>
+        <Foot>
+          <Button kind="main" aria-busy={busy || undefined} onClick={() => void makeLink()}>
+            Make invite link
+          </Button>
+        </Foot>
       )}
       <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
       {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}

@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { ResetBody, type Account, type LinkInfo, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
@@ -171,9 +172,11 @@ function ResetForm({
         <TextField id="email" label="Email" type="email" autoComplete="username" readOnly value={info.email} />
         <NewPasswordField id="password" label="New password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-          Save password
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || undefined}>
+            Save password
+          </Button>
+        </Foot>
       </form>
     </section>
   );

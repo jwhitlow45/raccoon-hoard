@@ -43,6 +43,7 @@ import { color, font, gap, leading, radius } from "../lib/theme.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
+import { useNarrow } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
@@ -1030,6 +1031,7 @@ type Removes = { word: string; question: string; act: string; onAct: () => void 
  * button that acts.
  */
 function Line({ children, actions, removes = null, tone = "warning" }: { children: ReactNode; actions?: ReactNode; removes?: Removes | null; tone?: "warning" | "quiet" }) {
+  const narrow = useNarrow();
   const [asking, setAsking] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   // One line can say one thing after another, and a question asked of what is gone must not come up again by itself.
@@ -1039,8 +1041,8 @@ function Line({ children, actions, removes = null, tone = "warning" }: { childre
       <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between }}>
         <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{children}</p>
         {(actions || removes) && (
-          // What takes something away needs the whole width to stand away from the rest.
-          <div style={{ flex: removes ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
+          // What takes something away needs the whole width to stand away from the rest, and a main step on a phone fills it.
+          <div style={{ flex: removes || narrow ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
             <Foot
               far={
                 removes && (

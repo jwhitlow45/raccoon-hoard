@@ -6,6 +6,7 @@ import { CAMPAIGN_WORDS } from "../lib/campaignWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
+import { Foot } from "./Foot.tsx";
 import { StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
 
@@ -62,9 +63,11 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
           {role === "dm" && (
             <>
               <StatusLine message={failed} drawn={failed !== null} statusRef={statusRef} />
-              <Button kind="main" aria-busy={busy || undefined} onClick={() => void reopen()} style={{ alignSelf: "flex-start" }}>
-                Reopen
-              </Button>
+              <Foot>
+                <Button kind="main" aria-busy={busy || undefined} onClick={() => void reopen()}>
+                  Reopen
+                </Button>
+              </Foot>
             </>
           )}
         </>

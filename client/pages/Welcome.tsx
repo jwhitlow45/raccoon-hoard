@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { FinishSignUpBody, type Account, type LinkInfo, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
@@ -136,9 +137,11 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
         <NewPasswordField id="password" label="Password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-          Create account
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || undefined}>
+            Create account
+          </Button>
+        </Foot>
       </form>
     </section>
   );

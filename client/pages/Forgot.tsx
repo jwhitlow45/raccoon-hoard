@@ -1,7 +1,8 @@
 import { useRef, useState, type FormEvent } from "react";
 import { ForgotBody, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
-import { card, emailInput, linkAlone, linkTarget, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { Foot } from "../components/Foot.tsx";
+import { card, emailInput, linkAlone, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
 import { commonWords, signUpSlowedWords, WORDS } from "../lib/accountWords.ts";
@@ -85,15 +86,15 @@ function ForgotForm({ onSent }: { onSent: () => void }) {
       <form noValidate onSubmit={submit} style={{ display: "flex", flexDirection: "column", gap: space(4) }}>
         <TextField id="email" label="Email" autoComplete="email" {...emailInput} value={email} onChange={(e) => setEmail(e.target.value)} error={error} inputRef={emailRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <div style={{ display: "flex", flexWrap: "wrap", gap: space(2), alignItems: "center" }}>
+        <Foot>
           <Button kind="main" type="submit" aria-busy={busy || undefined}>
             Send reset link
           </Button>
-          <Link href="/signin" style={linkTarget}>
-            Back to Sign in
-          </Link>
-        </div>
+        </Foot>
       </form>
+      <Link href="/signin" style={linkAlone}>
+        Back to Sign in
+      </Link>
     </section>
   );
 }

@@ -23,6 +23,7 @@ import { AudienceControl, SharingNotice, useSharing } from "../components/Sharin
 import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
 import { useTrueValues } from "../components/TrueValues.tsx";
 import { AudienceChip } from "../components/AudienceChip.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { useLook } from "../lib/look.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
@@ -52,6 +53,7 @@ import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
+import { useNarrow } from "../lib/useNarrow.ts";
 import { useWide } from "../lib/useWide.ts";
 import { DOING } from "../lib/working.ts";
 
@@ -586,13 +588,18 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
  * open campaign (section 5.10, Appendix G).
  */
 function TrashedLine({ words, restore, busy }: { words: string; restore: (() => void) | null; busy: boolean }) {
+  const narrow = useNarrow();
   return (
     <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{words}</p>
       {restore !== null && (
-        <Button kind="main" aria-busy={busy || undefined} doing={DOING.restore} onClick={restore}>
-          {TRASH_WORDS.restore}
-        </Button>
+        <div style={{ flex: narrow ? "1 1 100%" : "0 0 auto" }}>
+          <Foot>
+            <Button kind="main" aria-busy={busy || undefined} doing={DOING.restore} onClick={restore}>
+              {TRASH_WORDS.restore}
+            </Button>
+          </Foot>
+        </div>
       )}
     </div>
   );
@@ -719,9 +726,11 @@ function PageActions({
               {error}
             </p>
           )}
-      <Button kind="main" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)} style={{ alignSelf: "flex-start" }}>
-        Change type
-      </Button>
+      <Foot>
+        <Button kind="main" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)}>
+          Change type
+        </Button>
+      </Foot>
       <div style={{ borderTop: `1px solid ${color.border}`, paddingTop: gap.between }}>
         <Button
           kind="remove"

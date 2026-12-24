@@ -3,6 +3,7 @@ import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMemb
 import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
@@ -129,9 +130,11 @@ function NameCard({ campaign, change }: { campaign: Campaign; change: Change }) 
       <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="campaignName" label="Name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (savedShows ? CAMPAIGN_WORDS.nameSaved : null)} drawn={error ? error.field === null : savedShows} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
-          Save
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+            Save
+          </Button>
+        </Foot>
       </form>
     </Card>
   );
@@ -192,13 +195,17 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
       {!campaign.archived && <p style={muted}>{CAMPAIGN_WORDS.archiveHint}</p>}
       <StatusLine message={shown?.text ?? null} drawn={shown !== null} tone={shown?.tone ?? "info"} statusRef={statusRef} />
       {campaign.archived ? (
-        <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(false)} style={{ alignSelf: "flex-start" }}>
-          Reopen campaign
-        </Button>
+        <Foot>
+          <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(false)}>
+            Reopen campaign
+          </Button>
+        </Foot>
       ) : (
-        <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(true)} style={{ alignSelf: "flex-start" }}>
-          Archive campaign
-        </Button>
+        <Foot>
+          <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(true)}>
+            Archive campaign
+          </Button>
+        </Foot>
       )}
     </Card>
   );

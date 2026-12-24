@@ -343,9 +343,11 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
           <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
           {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
           <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
-            Change email
-          </Button>
+          <Foot>
+            <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+              Change email
+            </Button>
+          </Foot>
         </form>
       ) : (
         <StatusLine message={done} drawn={done !== null} tone="info" />
@@ -404,9 +406,11 @@ function NameCard({ account, session }: { account: AccountData; session: ScreenS
       <form noValidate onSubmit={submit} style={formFields}>
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
         <StatusLine message={error?.text ?? (saved ? WORDS.nameSaved : null)} drawn={error ? error.field === null : saved} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
-          Save
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+            Save
+          </Button>
+        </Foot>
       </form>
     </Card>
   );
@@ -506,9 +510,11 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
           <StatusLine message={error?.text ?? changed} drawn={error ? error.field === null : changed !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
           {/* A thief's link outlasts the password change, so the change points at it. With passwords off only a reset removes one. */}
           {changed !== null && link !== null && config.passwordLogin && <p style={{ ...muted, ...breaksAnywhere }}>{staysLinked(link.label, config.sso?.name ?? "")}</p>}
-          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save} style={{ alignSelf: "flex-start" }}>
-            {hasPassword ? "Change password" : "Set password"}
-          </Button>
+          <Foot>
+            <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+              {hasPassword ? "Change password" : "Set password"}
+            </Button>
+          </Foot>
         </form>
       )}
     </Card>

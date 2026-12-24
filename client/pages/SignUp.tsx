@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { InviteSignUpBody, SignUpBody, type Account, type ServerConfig } from "#shared/accounts.ts";
 import { Button } from "../components/Button.tsx";
+import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, emailInput, linkAlone, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
@@ -240,9 +241,11 @@ function EmailForm({ invite, config, siteKey, onGone, onSent }: { invite: string
         )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
         {/* It refuses every tap while the check is out, and a check that fails ends the wait, in the effect on `turnstile.failed` above, so nobody gets stuck. */}
-        <Button kind="main" type="submit" aria-busy={busy || waiting || undefined} style={{ alignSelf: "flex-start" }}>
-          Send sign-up link
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || waiting || undefined}>
+            Send sign-up link
+          </Button>
+        </Foot>
       </form>
     </section>
   );
@@ -319,9 +322,11 @@ function InviteForm({ invite, config, onGone }: { invite: string; config: Server
         <TextField id="displayName" label="Display name" autoComplete="nickname" value={displayName} onChange={(e) => setDisplayName(e.target.value)} error={error} inputRef={nameRef} />
         <NewPasswordField id="password" label="Password" value={password} onChange={setPassword} error={error} inputRef={passwordRef} />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Button kind="main" type="submit" aria-busy={busy || undefined} style={{ alignSelf: "flex-start" }}>
-          Create account
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || undefined}>
+            Create account
+          </Button>
+        </Foot>
       </form>
     </section>
   );
@@ -536,9 +541,11 @@ function CampaignForm({
         )}
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
         {/* It refuses every tap while the check is out, and a check that fails ends the wait, in the effect on `turnstile.failed` above, so nobody gets stuck. */}
-        <Button kind="main" type="submit" aria-busy={busy || pending || undefined} style={{ alignSelf: "flex-start" }}>
-          {config.email ? "Send sign-up link" : "Create account"}
-        </Button>
+        <Foot>
+          <Button kind="main" type="submit" aria-busy={busy || pending || undefined}>
+            {config.email ? "Send sign-up link" : "Create account"}
+          </Button>
+        </Foot>
       </form>
     </section>
   );
