@@ -79,6 +79,8 @@ class Server {
   body = "";
   lastSave: string | null = null;
   deleted = false;
+  /** The revisions stored by another device, or by a save of this one that landed once its page was let go. */
+  readonly elsewhere = new Set<number>();
   readonly sessions = new Map<string, string>();
   cookie: { account: string; session: string } | null = null;
 
@@ -95,6 +97,10 @@ class Server {
     if (cookie === null || !this.sessions.has(cookie.session)) throw new ApiError(401, "no_session", null);
     if (bound !== cookie.session) throw new ApiError(409, "session_changed", null);
     if (cookie.account !== BREE || this.deleted) throw new ApiError(404, "not_found", null);
+  }
+
+  elsewhereSince(rev: number): boolean {
+    return [...this.elsewhere].some((stored) => stored > rev);
   }
 
   read(bound: string | null): Page {
@@ -176,8 +182,6 @@ class Tab {
   editor: Editor | null = null;
   /** The page's screen, which read the page while the editor's code was still on its way. */
   screen: PageStore | null = null;
-  /** Whether someone other than this device's copies stored a body since that read, as another device or a save that lands late. */
-  otherMeanwhile = false;
   /** What happens to this tab once it resumes: another tab took its lock meanwhile. */
   stolen = false;
   /** Signals from other tabs that wait while this tab is frozen. */
@@ -229,7 +233,6 @@ class Tab {
   /** The page's screen opens and reads the page, with no editor yet. */
   async #show(): Promise<void> {
     const { world } = this;
-    this.otherMeanwhile = false;
     const refused = () => Promise.reject(new ApiError(400, "invalid_body", null));
     this.screen = new PageStore(
       { role: "player", archived: false },
@@ -267,8 +270,6 @@ class Tab {
     const epoch = this.keeper.mine();
     const acquisition: Acquisition = { tab: this };
     let page: Page;
-    const { otherMeanwhile } = this;
-    this.otherMeanwhile = false;
     if (this.screen === null) {
       try {
         page = world.server.read(this.session);
@@ -297,7 +298,7 @@ class Tab {
       return;
     }
     this.editor = this.#editor(guard, page, taken.edits, undefined);
-    this.editor.otherSince = otherMeanwhile;
+    this.editor.otherSince = world.server.elsewhereSince(page.bodyRev ?? 0);
   }
 
   /** An editor of the page on `guard`'s hold, from the body read, a copy taken up or what an editor before it carried. */
@@ -426,11 +427,12 @@ class Tab {
       // A save sent before its editor ended still lands while the session stands, as after a sign-out the server
       // refused: to another tab's editor that is a save from elsewhere, as another device's is.
       if (this.world.server.lastSave === req.saveId) for (const tab of this.world.tabs) if (tab !== this && tab.editor !== null) tab.editor.otherSince = true;
-      if (editor.ended) for (const tab of this.world.tabs) tab.otherMeanwhile = true;
+      if (editor.ended) this.world.server.elsewhere.add(this.world.server.rev);
       outcome = fate === "ok" ? { kind: "saved", bodyRev: answer.bodyRev } : fate === "lost_after" ? { kind: "temporary", why: "network", retryAfter: null } : { kind: "temporary", why: "server", retryAfter: null };
     } catch (err) {
       outcome = outcomeOf(err);
     }
+    if (outcome.kind === "conflict" && !editor.ended && !this.world.server.elsewhereSince(req.baseRev)) this.world.violation ??= "own words are no one else's: a save met this device's own words as a change from somewhere else";
     if (outcome.kind === "saved" && !editor.ended) editor.acked = textOf(req.doc);
     editor.copy.answered(req.saveId, outcome);
     editor.auto.answered(outcome, this.world.clock.now);
@@ -596,7 +598,13 @@ async function sendFrom(world: World, tab: Tab, gate: Promise<void> | null = nul
         if (world.store.epochRaw() !== epoch) world.violation ??= "one epoch: a background send went under an epoch no longer stored";
         await gate;
         try {
-          return world.server.save(tab.session, req);
+          const answer = world.server.save(tab.session, req);
+          // Stored after another tab took the page from this send: to that tab's editor it is a save from elsewhere.
+          if (world.lock !== held) {
+            world.server.elsewhere.add(world.server.rev);
+            for (const other of world.tabs) if (other.editor !== null) other.editor.otherSince = true;
+          }
+          return answer;
         } catch (err) {
           return gone(err);
         }
@@ -845,10 +853,8 @@ async function run(steps: readonly Step[], after: (world: World) => void = () =>
         server.rev += 1;
         server.body = s.text;
         server.lastSave = `other-${server.rev}`;
-        for (const tab of tabs) {
-          tab.otherMeanwhile = true;
-          if (tab.editor) tab.editor.otherSince = true;
-        }
+        server.elsewhere.add(server.rev);
+        for (const tab of tabs) if (tab.editor) tab.editor.otherSince = true;
         break;
       case "full":
         storage.full = s.on;
