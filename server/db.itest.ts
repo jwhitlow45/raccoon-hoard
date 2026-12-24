@@ -4,9 +4,11 @@ import { readFile } from "node:fs/promises";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
+import { sha256 } from "#core/server/tokens.ts";
 import { runSchemaOn } from "./db.ts";
 import { forgetSchemaRun } from "./schemaRun.ts";
 import { ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE } from "./itesting.ts";
+import { keepMade } from "./sso/trips.ts";
 
 /** Milestone 0's db/schema.sql, word for word: the file a database of format 1 was first set up with. */
 async function milestone0Schema(): Promise<string> {
@@ -537,14 +539,22 @@ describe("db/schema.sql on milestone 1's database", () => {
     assert.deepEqual(await signupMode(pool), [{ signup_mode: "closed" }]);
   });
 
-  test("a run gives the trips of a database from before them what a sign-out needs, and keeps their rows", async () => {
+  test("a run gives the trips of a database from before them what a sign-out needs, and keeps their rows, with a question that waits still to be answered", async () => {
     await runSchema(pool);
     await pool.query("alter table sso_flows drop column taken, drop column made_session");
     const insert = "insert into sso_flows (token_hash, kind) values ($1, 'sign_in')";
     await pool.query(insert, [Buffer.alloc(32, 1)]);
+    await pool.query("insert into sso_flows (token_hash, kind, issuer, subject, label) values ($1, 'sign_in', 'https://id.example.com', 'bree', 'bree')", [sha256("waits")]);
     await runSchema(pool);
     await assertAccountTables(pool);
-    assert.deepEqual((await pool.query("select taken, made_session from sso_flows")).rows, [{ taken: false, made_session: null }]);
+    assert.deepEqual((await pool.query("select subject, taken, made_session from sso_flows order by subject nulls first")).rows, [
+      { subject: null, taken: false, made_session: null },
+      { subject: "bree", taken: true, made_session: null },
+    ]);
+    const [id, session] = [randomUUID(), randomUUID()];
+    await pool.query("insert into users (id, email, display_name) values ($1, $2, 'Bree')", [id, `${id}@example.com`]);
+    await pool.query("insert into auth_sessions (id, user_id, token_hash, device_label, expires_at) values ($1, $2, $3, 'x', now() + interval '1 day')", [session, id, Buffer.alloc(32, 2)]);
+    assert.equal(await keepMade(pool, "waits", session), true, "its answer signs somebody in");
     assert.equal((await pool.query("select 1 from pg_constraint where conname = 'sso_flows_session_made'")).rowCount, 1);
   });
 

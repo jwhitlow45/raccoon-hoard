@@ -198,6 +198,8 @@ begin
       add column taken boolean not null default false,
       add column made_session uuid references auth_sessions on delete cascade,
       add constraint sso_flows_session_made check (made_session is null or (kind = 'sign_in' and taken and issuer is null));
+    -- A question that waits from before this column has had its finish, and its answer may sign somebody in.
+    update sso_flows set taken = true where subject is not null;
   end if;
 end $$;
 create index if not exists sso_flows_made_session on sso_flows (made_session) where made_session is not null;
