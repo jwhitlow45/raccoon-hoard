@@ -70,7 +70,7 @@ test("a choice draws at once and is sent after, one at a time with the newest la
   assert.deepEqual(looks(), [LARGE, LARGEST_EASY]);
   await answer(json({ look: LARGEST_EASY }));
   await first;
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
   assert.deepEqual(lookNow(), LARGEST_EASY);
   assert.deepEqual(
     sent.map((s) => s.session),
@@ -87,13 +87,13 @@ test("a choice made on a page that another account's sign-in has overtaken goes 
   assert.deepEqual(sent, [{ look: LARGE, session: "bree-1" }], "still under the session the page began under");
   await answer(json({ error: "session_changed" }, 409));
   assert.equal(signInTakenOver(), true);
-  assert.equal(lookSaving(), "idle", "the page that stopped says why, not the card");
+  assert.equal(lookSaving(page), "idle", "the page that stopped says why, not the card");
 });
 
 test("a choice that is not saved stays on the device and says so, until Try again saves it, and each try says that it tries", async () => {
   const { page, looks, answer } = await heldSaves();
   const said: LookSaving[] = [];
-  const leave = watchLookSaving(() => said.push(lookSaving()));
+  const leave = watchLookSaving(() => said.push(lookSaving(page)));
   void chooseLook(LARGE, page);
   await settled();
   await answer(new TypeError("no network"));
@@ -107,37 +107,39 @@ test("a choice that is not saved stays on the device and says so, until Try agai
   assert.deepEqual(said, ["failed", "saving", "failed", "saving", "saved"]);
   assert.deepEqual(looks(), [LARGE, LARGE, LARGE]);
   leave();
-  assert.equal(lookSaving(), "idle", "the words go with the page");
+  assert.equal(lookSaving(screenSession()), "idle", "the words go with the page");
 });
 
-test("only the look that Try again sent is said to be saved, and only to the page that is still open", async () => {
+test("only the look that Try again sent is said to be saved, and only to the visit that pressed it", async () => {
   const { page, looks, answer } = await heldSaves();
-  const fail = async (look: Look) => {
-    void chooseLook(look, page);
+  const fail = async (look: Look, visit = page) => {
+    void chooseLook(look, visit);
     await settled();
     await answer(new TypeError("no network"));
-    void saveLookAgain(page);
+    void saveLookAgain(visit);
     await settled();
   };
-  let leave = watchLookSaving(() => undefined);
   await fail(LARGE);
   void chooseLook(SMALL, page);
-  assert.equal(lookSaving(), "idle", "a new choice is no try");
+  assert.equal(lookSaving(page), "idle", "a new choice is no try");
   await answer(json({ look: LARGE }));
-  assert.equal(lookSaving(), "idle", "the look before it is news to nobody");
+  assert.equal(lookSaving(page), "idle", "the look before it is news to nobody");
   await answer(json({ look: SMALL }));
-  assert.equal(lookSaving(), "idle", "and a choice that is saved at once says nothing");
+  assert.equal(lookSaving(page), "idle", "and a choice that is saved at once says nothing");
   assert.deepEqual(looks(), [LARGE, LARGE, SMALL]);
 
   await fail(LARGE);
-  leave();
+  // The page is left and opened again while the try is on its way.
+  const next = screenSession();
+  const heard: LookSaving[] = [];
+  const leave = watchLookSaving(() => heard.push(lookSaving(next)));
+  assert.equal(lookSaving(next), "saving", "a visit that finds it under way sees that");
   await answer(json({ look: LARGE }));
-  assert.equal(lookSaving(), "idle");
-  leave = watchLookSaving(() => undefined);
-  await fail(SMALL);
+  assert.deepEqual(heard, ["idle"], "but asked for nothing, so nothing greets it and takes the focus");
+  await fail(SMALL, next);
   leave();
   await answer(new TypeError("no network"));
-  assert.equal(lookSaving(), "failed", "one that failed again says so on the next visit");
+  assert.equal(lookSaving(screenSession()), "failed", "one that failed again says so on the next visit too");
 });
 
 test("a save that fails while a newer choice waits sends the newer one, and says nothing of the older", async () => {
@@ -147,9 +149,9 @@ test("a save that fails while a newer choice waits sends the newer one, and says
   void chooseLook(SMALL, page);
   await answer(new TypeError("no network"));
   assert.deepEqual(looks(), [LARGE, SMALL]);
-  assert.equal(lookSaving(), "idle", "the older one's failure is no news");
+  assert.equal(lookSaving(page), "idle", "the older one's failure is no news");
   await answer(json({ error: "internal" }, 500));
-  assert.equal(lookSaving(), "failed", "its own is");
+  assert.equal(lookSaving(page), "failed", "its own is");
   assert.deepEqual(lookNow(), SMALL);
   assert.deepEqual(looks(), [LARGE, SMALL]);
 });
@@ -159,17 +161,17 @@ test("another look drawn, from here or another tab, takes the words with it", as
   void chooseLook(LARGE, page);
   await settled();
   await answer(new TypeError("no network"));
-  assert.equal(lookSaving(), "failed");
+  assert.equal(lookSaving(page), "failed");
   applyLook(SMALL);
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
   void chooseLook(LARGE, page);
   await settled();
   await answer(new TypeError("no network"));
   void chooseLook(SMALL, page);
   await settled();
-  assert.equal(lookSaving(), "idle", "a new choice is a new try");
+  assert.equal(lookSaving(page), "idle", "a new choice is a new try");
   await answer(json({ look: SMALL }));
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
 });
 
 /** The mark of the sign-in this tab is on, and of one that came after it on the same device. */
@@ -206,7 +208,7 @@ test("another tab's read of the account takes back no choice that is on its way 
   await answer(new TypeError("no network"));
   hears(DEFAULT_LOOK, { knownAt: chosenAt + 2 });
   assert.deepEqual(lookNow(), LARGE, "failed");
-  assert.equal(lookSaving(), "failed", "and it still says so");
+  assert.equal(lookSaving(page), "failed", "and it still says so");
   assert.deepEqual(kept(), { look: LARGE, signIn: HERE, times: { chosenAt } });
   void saveLookAgain(page);
   await settled();
@@ -228,7 +230,7 @@ test("another tab's newer choice takes a failed choice's words, and goes out aft
   await settled();
   await answer(new TypeError("no network"));
   hears(LARGE, { chosenAt: chosenAt() + 1 });
-  assert.equal(lookSaving(), "idle", "even the same look, which that tab now saves");
+  assert.equal(lookSaving(page), "idle", "even the same look, which that tab now saves");
   void chooseLook(LARGE, page);
   await settled();
   hears(SMALL, { chosenAt: chosenAt() + 1 });
@@ -236,7 +238,7 @@ test("another tab's newer choice takes a failed choice's words, and goes out aft
   await answer(json({ look: LARGE }));
   assert.deepEqual(looks(), [LARGE, LARGE, SMALL], "so the account ends at the newest whichever arrived first");
   await answer(json({ look: SMALL }));
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
 });
 
 test("an older choice heard late, or saved late, replaces no newer one: not drawn, not kept and not sent", async () => {
@@ -260,7 +262,7 @@ test("an older choice heard late, or saved late, replaces no newer one: not draw
   await settled();
   await answer(new TypeError("no network"));
   hears(SMALL, { chosenAt: saved.times.chosenAt });
-  assert.equal(lookSaving(), "failed", "nor does it take the words of one that failed");
+  assert.equal(lookSaving(page), "failed", "nor does it take the words of one that failed");
   assert.deepEqual(lookNow(), LARGEST_EASY);
 });
 
@@ -300,7 +302,7 @@ test("a save that finds no session signs the device out", async () => {
   await answer(json({ error: "no_session" }, 401));
   const now = sessionState();
   assert.equal(now.status === "ready" && now.account, null);
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
 });
 
 test("an answer from before a new sign-in says nothing about it, and its own choice is sent once that answer is in", async () => {
@@ -317,7 +319,7 @@ test("an answer from before a new sign-in says nothing about it, and its own cho
   assert.equal(now.status === "ready" && now.account?.id, BREE.id, "the new sign-in stays");
   assert.deepEqual(looks(), [LARGE, SMALL]);
   await answer(json({ look: SMALL }));
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
 });
 
 test("a choice still on its way under one sign-in is never sent under the next, nor its failure told there", async () => {
@@ -328,5 +330,5 @@ test("a choice still on its way under one sign-in is never sent under the next, 
   signedIn({ ...BREE, id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c02", displayName: "Corin" });
   await answer(new TypeError("no network"));
   assert.deepEqual(looks(), [LARGE]);
-  assert.equal(lookSaving(), "idle");
+  assert.equal(lookSaving(page), "idle");
 });

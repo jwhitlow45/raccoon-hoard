@@ -21,11 +21,11 @@ import { buttonRow, muted, StatusLine } from "./Form.tsx";
  */
 export function LookSettings({ session }: { session: ScreenSession }) {
   const look = useLook();
-  const saving = useLookSaving();
+  const saving = useLookSaving(session);
   const trying = saving === "saving";
   const status = useRef<HTMLParagraphElement>(null);
   useLayoutEffect(() => {
-    // Claimed only here, where the button has gone: a try that fails keeps it, and one that ends after the page was left had none.
+    // Claimed only here, where the button has gone: a try that fails keeps it, and one pressed on an earlier visit never says so here.
     if (saving === "saved") outcomeReplacesControl();
   }, [saving]);
   useOutcomeFocus(status, saving === "saved");
