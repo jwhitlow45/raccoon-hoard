@@ -340,12 +340,14 @@ async function trashedUnderTyping(page: Page, stand: ReturnType<typeof standIn>,
 
 /**
  * Runs the tab's clock past the closing editor's 10 seconds for its last
- * save, so its closing ends with no answer, neither stored nor refused,
- * then answers whatever save went with `status`, and lets the clock run.
+ * save, so its closing ends with no answer, neither stored nor refused.
+ * Then the server's refusal of a save on a page in the trash answers
+ * whatever save went, which leaves the page's store nothing to send again,
+ * so only the editor's text can count, and the clock runs again.
  */
-async function closingUnanswered(page: Page, saves: Awaited<ReturnType<typeof savesHeld>>, status: number): Promise<void> {
+async function closingUnanswered(page: Page, saves: Awaited<ReturnType<typeof savesHeld>>): Promise<void> {
   await page.clock.runFor(11_000);
-  await saves.answer(status, {});
+  await saves.answer(409, { error: "page_in_trash" });
   await page.clock.runFor(1_000);
   await page.clock.resume();
   await sleep(ANSWER_REACHES_MS);
@@ -491,7 +493,7 @@ describe("Reload after a new version's 4005", () => {
       await waitFor("the first socket", () => stand.hellos() >= 1);
       const saves = await trashedUnderTyping(page, stand, dm, made, true);
       // An answer that never came is no refusal: the editor that stays on screen keeps the text stopped all the same.
-      await closingUnanswered(page, saves, 503);
+      await closingUnanswered(page, saves);
       await banner(page).getByRole("button", { name: "Reload" }).click();
       await reloadQuestion(page).waitFor({ timeout: 10_000 });
       await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
@@ -514,7 +516,7 @@ describe("Reload after a new version's 4005", () => {
         const saves = await trashedUnderTyping(page, stand, dm, made, !refuses);
         await goWithin(page, `/c/${campaign}`);
         await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
-        await closingUnanswered(page, saves, 503);
+        await closingUnanswered(page, saves);
         assert.equal(await deviceHolds(page, "Typed before the trash."), !refuses);
         const watch = reloadWatch(page);
         await banner(page).getByRole("button", { name: "Reload" }).click();
