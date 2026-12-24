@@ -9,7 +9,7 @@ const OVER_THE_PAGE = "dialog, [popover]";
 /** The props that put a guard on an element. */
 export type Guard = { onClickCapture(e: MouseEvent): void };
 
-/** A guard's props with a `ref`, which hears when something above the element moves it. An element that sticks as the page scrolls takes `onClickCapture` alone. */
+/** A guard's props with a `ref`, which hears when something above the element moves it. An element that sticks as the page scrolls, or stands in one that does, takes `onClickCapture` alone. */
 export type PlacedGuard = Guard & { ref: RefCallback<HTMLElement> };
 
 /**

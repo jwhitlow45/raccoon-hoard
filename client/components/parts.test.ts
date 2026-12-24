@@ -22,7 +22,7 @@ const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.t
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
 const { NewPasswordField } = await loadTsx<typeof import("./Form.tsx")>(here("./Form.tsx"));
 const { GoRow } = await loadTsx<typeof import("./GoRow.tsx")>(here("./GoRow.tsx"));
-const { Held } = await loadTsx<typeof import("./Held.tsx")>(here("./Held.tsx"));
+const { HeldRoom } = await loadTsx<typeof import("./HeldRoom.tsx")>(here("./HeldRoom.tsx"));
 const { IconButton } = await loadTsx<typeof import("./IconButton.tsx")>(here("./IconButton.tsx"));
 const { Header } = await loadTsx<typeof import("./Header.tsx")>(here("./Header.tsx"));
 const { OpenButton, ShowMore } = await loadTsx<typeof import("./OpenButton.tsx")>(here("./OpenButton.tsx"));
@@ -231,12 +231,12 @@ describe("Foot", () => {
   });
 });
 
-describe("Held", () => {
-  test("keeps the room of all the words that can stand there, and only the ones that do are read", () => {
-    const markup = html(Held, { also: ["Players read.", "Viewers read what the party reads."], children: "DMs run the campaign." });
+describe("HeldRoom", () => {
+  test("keeps the room of all the words that can stand there, and only the ones that do are on the page", () => {
+    const markup = html(HeldRoom, { room: ["Players read.", "Viewers read what the party reads."], children: "DMs run the campaign." });
     assert.equal(markup.match(/grid-area:1 \/ 1/g)?.length, 3, "all on one spot");
     assert.equal(markup.match(/aria-hidden="true" style="[^"]*visibility:hidden/g)?.length, 2);
-    assert.ok(markup.indexOf("DMs run") > markup.lastIndexOf("aria-hidden"));
+    assert.equal(markup.replace(/<[^>]*>/g, ""), "DMs run the campaign.");
   });
 });
 
@@ -246,12 +246,12 @@ describe("NewPasswordField", () => {
     const { style } = tags(markup, "button")[0]!;
     assert.equal(style["border-color"], "transparent", "no edge: a tap sends nothing");
     assert.equal(style["background-color"], color.patch);
-    const held = /<div aria-hidden="true"[^>]*>(.*?)<\/div>/s.exec(markup)?.[1]?.replace(/<[^>]*>/g, "") ?? "";
+    const held = [...markup.matchAll(/<span data-room="([^"]*)"/g)].map((m) => m[1]).join("");
     assert.match(held, /^Your password: [a-z]+(-[a-z]+){4}$/);
     const widest = Math.max(...WORDS.map((word) => word.length));
     assert.ok(held.slice("Your password: ".length).split("-").every((word) => word.length === widest), held);
     assert.ok(markup.includes("Five words that are easy to read and type."));
-    assert.match(markup, /<p role="status"[^>]*><\/p>/, "the live region is there before it speaks");
+    assert.match(markup, /<span role="status"><\/span>/, "the live region is there before it speaks");
   });
 });
 

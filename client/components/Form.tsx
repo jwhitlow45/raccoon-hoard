@@ -4,7 +4,7 @@ import { WORDS } from "#shared/words.ts";
 import { cardPadding, color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
-import { Held } from "./Held.tsx";
+import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { Words } from "./Words.tsx";
 
@@ -99,13 +99,8 @@ const LONGEST = [...WORDS]
   .slice(0, 5)
   .join("-");
 
-function Suggested({ words }: { words: string }) {
-  return (
-    <>
-      Your password: <span style={{ color: color.text, fontFamily: font.mono }}>{words}</span>
-    </>
-  );
-}
+const YOURS = "Your password: ";
+const suggestion: CSSProperties = { color: color.text, fontFamily: font.mono };
 
 /**
  * A new password, with **Use a suggested password**, which fills the field
@@ -139,13 +134,26 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
           >
             Use a suggested password
           </Button>
-          <Held also={[<p style={{ ...muted, ...breaksAnywhere }}><Suggested words={LONGEST} /></p>]}>
-            {!showing && <p style={muted}>Five words that are easy to read and type.</p>}
+          <HeldRoom
+            room={[
+              <>
+                <span data-room={YOURS} />
+                <span data-room={LONGEST} style={suggestion} />
+              </>,
+            ]}
+            style={{ ...muted, ...breaksAnywhere }}
+          >
+            {!showing && "Five words that are easy to read and type."}
             {/* A live region from the first render, so a screen reader reads the words out as they appear, while focus stays on the button. */}
-            <p role="status" style={{ ...muted, ...breaksAnywhere }}>
-              {showing && <Suggested words={suggested} />}
-            </p>
-          </Held>
+            <span role="status">
+              {showing && (
+                <>
+                  {YOURS}
+                  <span style={suggestion}>{suggested}</span>
+                </>
+              )}
+            </span>
+          </HeldRoom>
         </div>
       }
     />

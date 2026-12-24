@@ -1,3 +1,5 @@
+import { PRESS_AGAIN_MS } from "./pressAgain.ts";
+
 /**
  * A step that asks on its own spot: the first tap turns the control into a
  * question and the second one acts (docs/design/ux-pass.md, section 6). No
@@ -5,8 +7,8 @@
  */
 export type TapClock = { set(run: () => void, ms: number): unknown; clear(handle: unknown): void };
 
-/** A double tap is one slip, so the second tap counts only after this long. */
-export const COUNTS_AFTER_MS = 500;
+/** A double tap is one slip, so the second tap counts only after this long, as every guard has it. */
+export const COUNTS_AFTER_MS = PRESS_AGAIN_MS;
 /**
  * A question a finger or a mouse opened and nobody answers goes back to
  * rest, so a tap much later asks again. Long enough to look up from the
