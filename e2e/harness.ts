@@ -316,22 +316,11 @@ export async function stopClock(page: Page): Promise<void> {
 }
 
 /**
- * Stops the page's clock, so every press from here on is made at one
- * moment, as a double tap's two nearly are, however slow the machine,
- * until `pastDoubleTap()`.
+ * Lets the browser draw. A guard that measures learns of a move only then,
+ * so one that is not drawn yet would count as made at whatever time a test
+ * gives the page's clock next.
  */
-export async function holdClock(page: Page): Promise<void> {
-  await stopClock(page);
-  await hurried(page);
-}
-
-/**
- * Moves the held clock past a double tap, so the next press counts as one
- * of its own. The browser draws first, since a guard that measures learns
- * of a move only then, and would otherwise take it for one made at the
- * later time.
- */
-export async function pastDoubleTap(page: Page): Promise<void> {
+async function draws(page: Page): Promise<void> {
   await page.evaluate(() => {
     type Drawn = new (run: () => void) => { observe(el: object): void; disconnect(): void };
     const { ResizeObserver, document } = globalThis as unknown as { ResizeObserver: Drawn; document: { documentElement: object } };
@@ -344,6 +333,26 @@ export async function pastDoubleTap(page: Page): Promise<void> {
       next.observe(document.documentElement);
     });
   });
+}
+
+/**
+ * Stops the page's clock, so every press from here on is made at one
+ * moment, as a double tap's two nearly are, however slow the machine,
+ * until `pastDoubleTap()`. What still loads above a button has to be there
+ * before, since it would move the button under the held clock.
+ */
+export async function holdClock(page: Page): Promise<void> {
+  await draws(page);
+  await stopClock(page);
+  await hurried(page);
+}
+
+/**
+ * Moves the held clock past a double tap, so the next press counts as one
+ * of its own. The browser draws first (`draws()`).
+ */
+export async function pastDoubleTap(page: Page): Promise<void> {
+  await draws(page);
   await page.clock.runFor(PRESS_AGAIN_MS);
 }
 

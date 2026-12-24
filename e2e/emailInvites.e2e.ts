@@ -304,6 +304,8 @@ describe("on a server with email", () => {
       const to = newAddress("twice");
       await form.getByLabel("Email", { exact: true }).fill(to);
       const send = form.getByRole("button", { name: "Send invite" });
+      // The members' list stands above the button and moves it as it comes, and a move under the held clock takes the tap.
+      await page.getByRole("region", { name: "Members", exact: true }).getByRole("listitem").first().waitFor();
       await holdClock(page);
       await send.tap();
       await form.getByText(`Invite sent to ${to}.`).waitFor();
