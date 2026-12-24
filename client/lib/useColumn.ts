@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { layoutBox } from "./scale.ts";
 import { layout } from "./theme.ts";
 
 /**
@@ -14,7 +15,7 @@ export function useColumn(at: RefObject<HTMLElement | null>, guess: boolean): bo
     const el = at.current;
     if (el === null) return;
     const measure = () => {
-      const width = el.getBoundingClientRect().width;
+      const { width } = layoutBox(el.getBoundingClientRect());
       // One that isn't shown has no width, and keeps what it had.
       if (width > 0) setNarrow(width <= layout.narrowColumn);
     };

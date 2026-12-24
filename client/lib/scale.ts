@@ -18,6 +18,11 @@ export function inLayout(px: number): number {
   return px / scaleNow();
 }
 
+/** A length in the root's own pixels, on the screen, as the window counts what it scrolls by. */
+export function onScreen(px: number): number {
+  return px * scaleNow();
+}
+
 /** A box as an inline style places one. */
 export type LayoutBox = { readonly top: number; readonly left: number; readonly right: number; readonly bottom: number; readonly width: number; readonly height: number };
 

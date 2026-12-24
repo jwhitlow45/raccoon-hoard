@@ -4,7 +4,7 @@
  * plain numbers.
  */
 
-/** A box as `getBoundingClientRect()` gives it. */
+/** A box in the pixels it is laid out in (scale.ts). */
 export type Box = { top: number; bottom: number; left: number; right: number };
 
 /** What stays free under the step, and between the finger and the nearest control. */

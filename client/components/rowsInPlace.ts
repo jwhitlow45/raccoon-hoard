@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefCallback, type RefObject } from "react";
 import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
+import { inLayout, layoutBox } from "../lib/scale.ts";
 
 const LIST = "list";
 
@@ -70,9 +71,10 @@ function useMoves(): { guard: Guard; moved: () => void } {
  */
 function watchPlace(el: Element, moved: () => void): () => void {
   const read = () => {
-    const screen = el.getBoundingClientRect().top;
+    const screen = layoutBox(el.getBoundingClientRect()).top;
     let page = screen;
-    for (let box = el.parentElement; box; box = box.parentElement) page += box.scrollTop;
+    // The page counts what it scrolls in the screen's pixels, and a box in the app's root in the root's own.
+    for (let box = el.parentElement; box; box = box.parentElement) page += box === document.scrollingElement ? inLayout(box.scrollTop) : box.scrollTop;
     return { screen, page };
   };
   let was = read();

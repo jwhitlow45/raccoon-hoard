@@ -230,7 +230,8 @@ export function onLook(listener: () => void): () => void {
 }
 
 export function useLook(): Look {
-  return useSyncExternalStore(onLook, lookNow);
+  // The same where nothing is drawn, as in the tests of the parts.
+  return useSyncExternalStore(onLook, lookNow, lookNow);
 }
 
 /** How large the probe is, and how many times as large it is drawn. */

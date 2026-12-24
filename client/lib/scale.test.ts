@@ -98,6 +98,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
     { why: "whether the width changed", uses: ["let width = window.innerWidth;", "if (window.innerWidth === width) return;", "width = window.innerWidth;"] },
     { why: "in the root, and in the body only where there is none", uses: ["document.getElementById(\"root\") ?? document.body,"] },
   ],
+  "components/AskStep.tsx": [{ why: "divided there", uses: ["const seen = window.visualViewport;", "inLayout(seen?.height ?? window.innerHeight)", "inLayout(document.documentElement.scrollHeight - window.innerHeight - window.scrollY)"] }],
   "components/CoverSheet.tsx": [
     {
       why: "whether a press landed on the backdrop, all of it on the screen",
@@ -105,7 +106,6 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
     },
     { why: "a point as a share of the picture", uses: ["const box = drawn.current?.getBoundingClientRect();", "pressedPoint(box, { x: e.clientX, y: e.clientY }, picked)"] },
   ],
-  "components/Header.tsx": [{ why: "divided there", uses: ["inLayout(hereRef.current?.firstElementChild?.getBoundingClientRect().width ?? 0)"] }],
   "components/LookSettings.tsx": [{ why: "how far the page scrolls, which the window counts", uses: ["window.scrollBy(0, control.getBoundingClientRect().top - top)", "top: control.getBoundingClientRect().top"] }],
   "components/MenuSheet.tsx": [
     {
@@ -113,19 +113,20 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
       uses: ["pullCloses(p.dx, e.timeStamp - p.at, e.currentTarget.getBoundingClientRect().width)", "x: e.clientX, y: e.clientY", "const dx = e.clientX - p.x;", "swipeIntent(dx, e.clientY - p.y)", "pullOffset(dx) / dialog.getBoundingClientRect().width"],
     },
   ],
-  "components/rowsInPlace.ts": [{ why: "whether a row moved, beside where it was", uses: ["const screen = el.getBoundingClientRect().top;"] }],
   "editor/AddImage.tsx": [
     { why: "whether a press landed on the backdrop, all of it on the screen", uses: ["const box = e.currentTarget.getBoundingClientRect();", "e.clientY < box.top || e.clientY > box.bottom || e.clientX < box.left || e.clientX > box.right"] },
   ],
   "editor/FormattingBar.tsx": [
     {
-      why: "the keyboard's height, which divides where it is drawn",
+      why: "the keyboard's height and what it leaves in view, which divide where they are drawn",
       uses: [
+        "typeof visualViewport === \"undefined\" ? null : visualViewport",
         "typeof visualViewport === \"undefined\" ? null : visualViewport",
         "typeof visualViewport === \"undefined\" ? null : visualViewport",
         "const vv = visualViewport;",
         "Math.round(innerHeight - (vv.height + vv.offsetTop))",
         "Math.round(innerHeight - vv.height)",
+        "Math.floor(vv?.height ?? innerHeight)",
       ],
     },
     { why: "what it covers, as the editor counts it, and how far the page scrolls", uses: ["const height = el.getBoundingClientRect().height;", "editor.view.dom.getBoundingClientRect().top"] },
@@ -181,12 +182,12 @@ test("each name for a rectangle or the pointer's place is caught, and a layout's
 });
 
 test("an exception allows its one use, and neither a second beside it nor the same words elsewhere", () => {
-  const use = "const screen = el.getBoundingClientRect().top;";
-  assert.deepEqual(pastTheScale("components/rowsInPlace.ts", `${use}\n`), []);
-  assert.equal(pastTheScale("components/rowsInPlace.ts", `${use}\n${use}\n`).length, 1);
-  assert.equal(pastTheScale("components/rowsInPlace.ts", `${use}\nconst left = el.getBoundingClientRect().left;\n`).length, 1);
+  const use = "const box = e.currentTarget.getBoundingClientRect();";
+  assert.deepEqual(pastTheScale("editor/AddImage.tsx", `${use}\n`), []);
+  assert.equal(pastTheScale("editor/AddImage.tsx", `${use}\n${use}\n`).length, 1);
+  assert.equal(pastTheScale("editor/AddImage.tsx", `${use}\nconst left = e.currentTarget.getBoundingClientRect().left;\n`).length, 1);
   assert.equal(pastTheScale("components/Home.tsx", `${use}\n`).length, 1);
-  assert.deepEqual(pastTheScale("components/rowsInPlace.ts", ""), [], "one that is gone fails nothing");
+  assert.deepEqual(pastTheScale("editor/AddImage.tsx", ""), [], "one that is gone fails nothing");
   assert.deepEqual(pastTheScale("components/Home.tsx", "const a = 1; // not visualViewport\n/* nor 100vw */\n"), [], "nor does a comment");
   assert.deepEqual(pastTheScale("components/Home.tsx", "const at = layoutBox(el.getBoundingClientRect());\n"), [], "nor what scale.ts divides");
 });

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { inLayout, layoutBox, onScreen } from "../lib/scale.ts";
 import { stepScroll } from "../lib/stepScroll.ts";
 import { color, gap, leading, radius } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -81,15 +82,15 @@ export function AskStep({
 /** Scrolls the page until the step shows, and stops short of putting one of its controls where the finger is. */
 function showStep(step: HTMLElement, opener: HTMLElement): void {
   const seen = window.visualViewport;
-  const top = seen?.offsetTop ?? 0;
+  const top = inLayout(seen?.offsetTop ?? 0);
   const by = stepScroll({
-    opener: opener.getBoundingClientRect(),
-    step: step.getBoundingClientRect(),
-    controls: [...step.querySelectorAll("button, input, select, label, a")].map((el) => el.getBoundingClientRect()),
-    view: { top, bottom: top + (seen?.height ?? window.innerHeight) },
-    room: document.documentElement.scrollHeight - window.innerHeight - window.scrollY,
+    opener: layoutBox(opener.getBoundingClientRect()),
+    step: layoutBox(step.getBoundingClientRect()),
+    controls: [...step.querySelectorAll("button, input, select, label, a")].map((el) => layoutBox(el.getBoundingClientRect())),
+    view: { top, bottom: top + inLayout(seen?.height ?? window.innerHeight) },
+    room: inLayout(document.documentElement.scrollHeight - window.innerHeight - window.scrollY),
   });
-  if (by > 0) window.scrollBy(0, by);
+  if (by > 0) window.scrollBy(0, onScreen(by));
 }
 
 const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "stretch", gap: gap.between, width: "100%", minWidth: 0, boxSizing: "border-box", borderStyle: "solid", borderColor: color.border };
