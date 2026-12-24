@@ -6,11 +6,13 @@ import type { Page, PropertiesInput } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { followProps, type PropsCopy } from "./copyProps.ts";
-import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
-import { holdsAsync } from "./deviceTesting.ts";
-import { editable, namesOf, supersedeInput, TITLE, unsentDrafts, unsentProperties, withoutStored, wordsShow, type PageState, type Superseded } from "./pageState.ts";
+import { followProps } from "./copyProps.ts";
+import { copyKey, DeviceStore, type CopyDrafts, type CopyProps, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { holdsAsync, MemoryStorage, QueueLock, testMark, untyped } from "./deviceTesting.ts";
+import { PageCopy } from "./pageCopy.ts";
+import { editable, namesOf, TITLE, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
 import { carryHeldName, closeStore, drainingStore, PageStore } from "./pageStore.ts";
+import { withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
 
 /*
  * What a person typed into a page's title, fields and Other names, over
@@ -18,33 +20,42 @@ import { carryHeldName, closeStore, drainingStore, PageStore } from "./pageStore
  * (docs/design/m3-pages.md, section 5.6): saves out and held, answers lost,
  * refused, or landed on the server and heard here only later, the campaign
  * archived and reopened, the page in the trash and back, the page left and
- * opened again, another DM's new name for the page, the DM made a Player
- * and a DM again, and the page deleted for good, in any order, with the editor's lock and copy closed and taken
- * up as `PageEditor.tsx` does. Every value is typed once, so where it is
- * has one answer. Named invariants:
+ * opened again, left before its editor took the copy up too, another DM's
+ * new name for the page, the DM made a Player and a DM again, and the page
+ * deleted for good, in any order. Two tabs of the device show the page and
+ * write the same keys, now and then the same words, and take it over from
+ * each other, or go without closing. Their stores, copies and the device's
+ * storage are the app's own, and the editor's lock and copy are closed and
+ * taken up as `PageEditor.tsx` does. The person is in one tab at a time, so
+ * a field they leave for the other tab submits as its blur does. Named
+ * invariants:
  *
- * - **Somewhere, always**: the last value typed for each key, and each name
- *   added or removed, is on the server, in the copy, or among the kept
- *   values with the words that say why, unless its refusal showed on an
- *   open page.
- * - **On screen with no copy**: a value typed while the page's copy is not
- *   this tab's, as while the editor loads, is on the server, in the copy
- *   once it is, or still in its field, as long as the page takes writes, and
- *   no older value of a copy taken up since goes over it.
- * - **Never in two**: no value is in the copy and kept apart at once, and
+ * - **Somewhere, always**: the last edit of each key, and each name added
+ *   or removed, is on the server, in the copy, or among the kept values
+ *   with the words that say why, unless its refusal showed on an open page.
+ * - **On screen with no copy**: an edit made while the page's copy is not
+ *   that tab's, as while the editor loads or another tab holds the page, is
+ *   on the server, in the copy, or still in its field, as long as the page
+ *   takes writes there.
+ * - **Never in two**: no edit is in the copy and kept apart at once, and
  *   one whose answer said stored is in the copy no more. Once every request
  *   is answered, each is in one place alone, but for one stored with its
  *   answer lost, then sent again in a write refused for good, which is kept
  *   apart too, as nothing here knows it was stored.
- * - **Never older over newer**: no write of a key lands after one made from
- *   a value typed later, nor a copy's title over a name another DM gave the
- *   page after it was typed (D-261223-47).
+ * - **Never older over newer**: no write of a key lands after one of a
+ *   later edit, nor a copy's title over a name another DM gave the page
+ *   after it was typed, a name this device was refused before included
+ *   (D-261223-47, TWS-05). Two tabs' writes on their way at once land as
+ *   they come.
  * - **What must go goes**: once a read says the account is no DM here, or
- *   the page is gone, nothing typed before is in the copy, in the page's
- *   store or in any request made after, a DM again or not.
+ *   the page is gone, nothing typed before is in the copy, or in that tab's
+ *   store or any request it makes after, a DM again or not.
  */
 
 const PAGE_ID = "0f8e6b8a-3c1d-4e5f-9a7b-1c2d3e4f5a6b";
+const ACCOUNT = "11111111-1111-4111-8111-111111111111";
+const SESSION = "22222222-2222-4222-8222-222222222222";
+const CAMPAIGN = "33333333-3333-4333-8333-333333333333";
 type Key = "title" | "class" | "factions";
 const KEYS: readonly Key[] = ["title", "class", "factions"];
 
@@ -52,8 +63,10 @@ const KEYS: readonly Key[] = ["title", "class", "factions"];
 type How = "ok" | "network" | "lost" | "server" | "space" | "no_class";
 
 type Result = { ok: unknown } | { error: unknown };
-type Request = { kind: "read" | "write" | "body"; body?: PropertiesInput; req?: SaveRequest; landed?: Result; resolve: (v: never) => void; reject: (e: unknown) => void };
+type Request = { kind: "read" | "write" | "body"; body?: PropertiesInput; typed: Typed; req?: SaveRequest; landed?: Result; resolve: (v: never) => void; reject: (e: unknown) => void };
 type Kept = { props: CopyProps | null; drafts: CopyDrafts | null; titles: Record<string, string> | null; kept: KeptField[] };
+/** An edit the person made: its words, and which it is. */
+type Made = { value: string; edit: Edit };
 
 /** Who the account is on the page now: a DM, a Player the page is shared with, a Player who cannot read it, or nobody, once it is deleted for good. */
 type Standing = "dm" | "reader" | "player" | "gone";
@@ -64,11 +77,6 @@ function noRecord(): Kept {
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
-}
-
-/** The number a value was typed as, which rises with each. */
-function turn(value: string): number {
-  return Number(/\d+$/.exec(value)?.[0] ?? 0);
 }
 
 /** `props`'s value for `key` as text, or undefined for none. */
@@ -82,59 +90,126 @@ function valueOf(props: CopyProps | null, key: Key): string | undefined {
 
 let worlds = 0;
 
+/** One tab of the device: its page's store, its editor's hold of the page, and its requests. */
+class Tab {
+  readonly key: string;
+  store: PageStore | null = null;
+  readonly ended: PageStore[] = [];
+  readonly requests: Request[] = [];
+  session: { copy: PageCopy<string>; stop: () => void } | null = null;
+  /** The editor's last saves, and the hold of the page that waits on them. */
+  closing: Promise<void> | null = null;
+  /** The editor found the page held by the other tab, or lost it to that one, and offers **Edit here**. */
+  elsewhere = false;
+  /** The editor still loads, so it takes nothing up. */
+  loading = false;
+  readonly bodies = new Set<Promise<unknown>>();
+  timers: Array<() => void> = [];
+  toldNames: string | null = null;
+  /** What the person typed last here with no copy to keep it, on a page this tab still shows. */
+  readonly loose = new Map<Key, Made>();
+  /** What was typed before a read told this tab the person may no longer read it. */
+  readonly mustGo = new Set<string>();
+
+  constructor(key: string) {
+    this.key = key;
+  }
+}
+
 class World {
   // The server.
   readonly stored: Record<Key, string> = { title: "Value 0", class: "", factions: "" };
+  /** The edit each key's value on the server was typed as, none for another DM's. */
+  readonly storedAs: Partial<Record<Key, Edit>> = {};
   names: string[] = [];
   rev = 0;
   archived = false;
   trashed = false;
   standing: Standing = "dm";
-  readonly requests: Request[] = [];
-  // The device: the page's record, and whether an editor holds the page's lock, its last saves included.
-  record: Kept = noRecord();
-  closing: Promise<void> | null = null;
-  /** Whether a `404` took the record from the copy a closing editor still holds, whose writes then go nowhere. */
-  #closingGone = false;
-  // The tab.
-  store: PageStore | null = null;
-  readonly #ended: PageStore[] = [];
-  readonly #key = `copy-keeps-${++worlds}`;
-  session: { copy: PropsCopy; end: () => void; stop: () => void } | null = null;
-  readonly bodies = new Set<Promise<unknown>>();
-  #timers: Array<() => void> = [];
-  #toldNames: string | null = null;
+  // The device: its storage, and which hold has the page's lock.
+  readonly #storage = new MemoryStorage();
+  readonly device: DeviceStore;
+  readonly #epoch: string;
+  #holder: { tab: Tab } | null = null;
+  readonly tabs: readonly [Tab, Tab];
+  /** The tab the person is in. */
+  tab: Tab;
   #typed = 0;
+  #edits = 0;
   #saves = 0;
-  // What the person typed last, while this tab kept the copy, and which values an answer said were stored.
-  readonly last = new Map<Key, string>();
+  // The person's last edit of each key, while the tab kept the copy, and the edits an answer said were stored.
+  readonly last = new Map<Key, Made>();
   readonly named = new Map<string, "added" | "removed">();
-  /** What the person typed last with no copy to keep it, on a page this tab still shows. */
-  readonly loose = new Map<Key, string>();
-  readonly acknowledged = new Set<string>();
-  /** The values and names stored by a write whose answer was lost. */
+  readonly #acknowledged = new Set<string>();
+  /** Edits of the other tab's already on their way as a later one was made, which land as they come. */
+  readonly #racing = new Set<string>();
+  /** The words and names stored by a write whose answer was lost, and those of any write that met none. */
   readonly #unheard = new Set<string>();
+  readonly #unanswered = new Set<string>();
+  /** The last title refused for good. */
+  #refusedTitle: string | null = null;
   /** The list of names an answer said is stored, until the person edits it or a later write of it fails. */
   #namesStored: string | null = null;
-  /** Every value and name typed, and those typed before a read said the person may no longer read them. */
   readonly #words = new Set<string>();
-  readonly #mustGo = new Set<string>();
   /** The titles stored here that another DM's name for the page went over, and the names removed since they were stored. */
   readonly #onceStored = new Set<string>();
   /** Every write asked for, in order. */
   readonly writes: PropertiesInput[] = [];
 
-  #ask(request: Omit<Request, "resolve" | "reject">): Promise<never> {
-    this.#gone(request.body ?? null, "was sent");
-    if (request.body !== undefined) this.writes.push(request.body);
-    return new Promise((resolve, reject) => this.requests.push({ ...request, resolve, reject }));
+  constructor() {
+    const { lock } = new QueueLock();
+    this.device = new DeviceStore({ storage: () => this.#storage, lock, mark: testMark });
+    void this.device.adopt({ stored: null, count: 0 }, ACCOUNT, SESSION, () => true);
+    this.#epoch = this.device.epochRaw() ?? "";
+    this.tabs = [new Tab(`copy-keeps-${++worlds}`), new Tab(`copy-keeps-${++worlds}`)];
+    this.tab = this.tabs[0];
   }
 
-  /** Nothing that had to go is in `where`, but for what the server stores or stored, which a list of names, its base or a title's sends again. */
-  #gone(where: unknown, how: string): void {
+  get store(): PageStore | null {
+    return this.tab.store;
+  }
+
+  get session(): Tab["session"] {
+    return this.tab.session;
+  }
+
+  get requests(): Request[] {
+    return this.tab.requests;
+  }
+
+  /** The page's copy as the device stores it now. */
+  get record(): Kept {
+    const edits = this.device.record(ACCOUNT, PAGE_ID)?.edits;
+    return edits == null ? noRecord() : { props: edits.props, drafts: edits.drafts ?? null, titles: edits.titles ?? null, kept: edits.kept };
+  }
+
+  /** An earlier opening's copy, which no tab holds. */
+  leaveCopy(kept: Partial<Kept>): void {
+    const { titles, ...held } = { ...noRecord(), ...kept };
+    const edits: Edits = { campaign: CAMPAIGN, title: "", at: 0, ackRev: 0, pending: null, body: null, newLinks: {}, lines: [], stuck: null, ...held, ...(titles === null ? {} : { titles }) };
+    this.#storage.items.set(copyKey(ACCOUNT, PAGE_ID), JSON.stringify({ v: 1, holder: "earlier", edits }));
+  }
+
+  /** The device's clock, which each edit takes its time from. */
+  #edit(): Edit {
+    const at = ++this.#edits;
+    return { id: `edit ${at}`, at };
+  }
+
+  #ask(tab: Tab, request: Omit<Request, "resolve" | "reject" | "typed">): Promise<never> {
+    this.#gone(tab.mustGo, request.body ?? null, "was sent");
+    if (request.body !== undefined) this.writes.push(request.body);
+    const op = tab.store?.snapshot().sent.at(-1) ?? tab.ended.at(-1)?.snapshot().sent.at(-1);
+    const typed = op?.kind === "set" ? { [op.key]: op.edit } : op?.kind === "props" ? (op.input.typed ?? {}) : {};
+    return new Promise((resolve, reject) => tab.requests.push({ ...request, typed: request.body === undefined ? {} : typed, resolve, reject }));
+  }
+
+  /** Nothing of `mustGo` is in `where`, but for what the server stores or stored, which a list of names, its base or a title's sends again. */
+  #gone(mustGo: ReadonlySet<string>, where: unknown, how: string): void {
+    if (mustGo.size === 0) return;
     const text = JSON.stringify(where);
     const stored = [...Object.values(this.stored), ...this.#onceStored, ...this.names];
-    for (const word of this.#mustGo) assert.ok(stored.includes(word) || !text.includes(`"${word}"`), `what must go goes: ${word} ${how}`);
+    for (const word of mustGo) assert.ok(stored.includes(word) || !text.includes(`"${word}"`), `what must go goes: ${word} ${how}`);
   }
 
   #page(): Page {
@@ -163,10 +238,13 @@ class World {
     // A write that changes nothing takes no room, so it is stored as it stands.
     if (refuse && (sent.some(([key, value]) => this.stored[key] !== value) || (body.otherNames !== undefined && !same(body.otherNames)))) return { error: new ApiError(409, "page_space", null) };
     for (const [key, value] of sent) {
+      const edit = request.typed[key];
       // On an open page the last one wins, over another DM's name for it too.
-      const wins = key === "title" && known === undefined && this.stored.title.startsWith("Theirs");
-      assert.ok(wins || turn(value) >= turn(this.stored[key]), `never older over newer: ${key} ${value} landed over ${this.stored[key]}`);
+      const wins = (key === "title" && known === undefined && this.#theirs) || (edit !== undefined && this.#racing.has(edit.id));
+      assert.ok(wins || (edit?.at ?? 0) >= (this.storedAs[key]?.at ?? 0), `never older over newer: ${key} ${value} landed over ${this.stored[key]}`);
+      if (value !== this.stored[key] || !wins) this.storedAs[key] = edit;
       this.stored[key] = value;
+      if (key === "title") this.#theirs = false;
     }
     if (body.otherNames !== undefined) {
       for (const name of this.names) if (!body.otherNames.includes(name)) this.#onceStored.add(name);
@@ -177,20 +255,23 @@ class World {
   }
 
   /** The request out reaches the server, which answers it, but the answer is not here yet. */
-  async land(): Promise<void> {
+  async land(tab = this.tab): Promise<void> {
     await flush();
-    const request = this.requests[0];
+    const request = tab.requests[0];
     if (request !== undefined) request.landed ??= this.#take(request);
   }
 
-  async answer(how: How): Promise<void> {
+  async answer(how: How, tab = this.tab): Promise<void> {
     await flush();
-    const request = this.requests.shift();
+    const request = tab.requests.shift();
     if (request === undefined) return;
     if (request.body?.otherNames !== undefined) this.#namesStored = null;
+    const said = JSON.stringify(request.body ?? null);
+    const words = [...this.#words].filter((word) => said.includes(`"${word}"`));
+    if (how === "network" || how === "lost" || (how === "server" && request.landed === undefined)) for (const word of words) this.#unanswered.add(word);
     if (how === "network" || how === "lost") {
       if (how === "lost") request.landed ??= this.#take(request);
-      if (request.landed !== undefined && "ok" in request.landed) for (const word of this.#words) if (JSON.stringify(request.body ?? null).includes(`"${word}"`)) this.#unheard.add(word);
+      if (request.landed !== undefined && "ok" in request.landed) for (const word of words) this.#unheard.add(word);
       request.reject(new ApiError(0, "network", null));
     } else if (how === "server" && request.landed === undefined) {
       request.reject(new ApiError(500, undefined, null));
@@ -199,209 +280,295 @@ class World {
     } else {
       const result = request.landed ?? this.#take(request, how === "space");
       if ("error" in result) {
+        const refused = result.error instanceof ApiError ? result.error.code : undefined;
         // A names write refused where its words show goes with them, as a pages field's pick does.
-        const state = this.store?.snapshot();
-        if (request.body?.otherNames !== undefined && result.error instanceof ApiError && result.error.code === "page_space" && state !== undefined && wordsShow(state)) this.named.clear();
+        const state = tab.store?.snapshot();
+        if (request.body?.otherNames !== undefined && refused === "page_space" && state !== undefined && wordsShow(state)) this.named.clear();
+        if (request.body?.title !== undefined && refused === "page_space") this.#refusedTitle = request.body.title;
         // The request that met the `404` takes the page's copy with it (`forgetCopies()`).
-        if (result.error instanceof ApiError && result.error.code === "not_found") this.#forget();
+        if (refused === "not_found") await this.#forget();
         request.reject(result.error);
       } else {
-        for (const key of KEYS) {
-          const value = valueOf((request.body ?? null) as CopyProps | null, key);
-          if (value !== undefined) this.acknowledged.add(value);
-        }
+        for (const edit of Object.values(request.typed)) this.#acknowledged.add(edit.id);
         if (request.body?.otherNames !== undefined) this.#namesStored = JSON.stringify(request.body.otherNames);
         // An answer made for a reader who is no DM takes the copies of the DMs' pages with it (`forgetDmCopies()`).
-        if (request.kind === "read" && (result.ok as Page).audience.readers === undefined) this.#forget();
+        if (request.kind === "read" && (result.ok as Page).audience.readers === undefined) await this.#forget();
         request.resolve(result.ok as never);
       }
     }
     await flush();
-    if (request.kind === "read" && this.#told()) for (const word of this.#words) this.#mustGo.add(word);
+    if (request.kind === "read" && this.#told(tab)) for (const word of this.#words) tab.mustGo.add(word);
   }
 
-  /** Another DM gives the page a new name. */
-  rename(): void {
+  /** Whether the page has the name another DM gave it. */
+  #theirs = false;
+
+  /** Another DM gives the page a new name, or with `refused` the one this device was last refused, which no try of it left in doubt. */
+  rename(refused = false): void {
+    const again = refused && this.#refusedTitle !== null && !this.#unanswered.has(this.#refusedTitle) ? this.#refusedTitle : null;
     this.#onceStored.add(this.stored.title);
-    this.stored.title = `Theirs ${++this.#typed}`;
+    this.stored.title = again ?? `Theirs ${++this.#typed}`;
+    this.storedAs.title = { id: "theirs", at: this.#edits };
+    this.#theirs = true;
   }
 
   #isStored(key: Key, value: string): boolean {
     return this.stored[key] === value || (key === "title" && this.#onceStored.has(value));
   }
 
-  /** The device drops the page's record, and the copy an editor holds of it writes nothing more. */
-  #forget(): void {
-    this.record = noRecord();
-    this.session?.end();
-    this.#closingGone = true;
+  /** The device drops the page's record, and a copy an editor holds of it writes nothing more. */
+  async #forget(): Promise<void> {
+    await this.device.forget(ACCOUNT, this.#epoch, { page: PAGE_ID });
     this.last.clear();
-    this.loose.clear();
+    for (const tab of this.tabs) tab.loose.clear();
     this.named.clear();
-    this.acknowledged.clear();
     this.#namesStored = null;
   }
 
-  /** Whether the screen's last read, one it takes, said the account is no DM here or the page is gone. */
-  #told(): boolean {
-    const state = this.store?.snapshot();
+  /** Whether `tab`'s last read, one it takes, said the account is no DM here or the page is gone. */
+  #told(tab: Tab): boolean {
+    const state = tab.store?.snapshot();
     return state !== undefined && (state.view === "gone" || (state.view === "ready" && state.server?.audience.readers === undefined));
   }
 
-  open(): void {
-    if (this.store !== null) return;
+  open(tab = this.tab): void {
+    if (tab.store !== null) return;
     const store = new PageStore(
       { role: "dm", archived: this.archived },
       {
         transport: {
-          read: () => this.#ask({ kind: "read" }),
-          write: (body) => this.#ask({ kind: "write", body }),
+          read: () => this.#ask(tab, { kind: "read" }),
+          write: (body) => this.#ask(tab, { kind: "write", body }),
           retype: () => Promise.reject(new ApiError(400, "invalid_body", null)),
-          saveBody: (req) => this.#ask({ kind: "body", req }),
+          saveBody: (req) => this.#ask(tab, { kind: "body", req }),
         },
         generation: () => 0,
         schedule: (run) => {
-          this.#timers.push(run);
+          tab.timers.push(run);
           return () => {
-            this.#timers = this.#timers.filter((t) => t !== run);
+            tab.timers = tab.timers.filter((t) => t !== run);
           };
         },
         signedOut: () => undefined,
         retry: () => undefined,
-        superseded: (by) => this.#strip(by),
-        stored: (stored) => void Object.assign(this.record, withoutStored(this.record, stored)),
-        after: drainingStore(this.#key),
+        edit: () => this.#edit(),
+        superseded: (by) => void this.device.strip(ACCOUNT, this.#epoch, PAGE_ID, by),
+        stored: (stored) => void this.device.amend(ACCOUNT, this.#epoch, PAGE_ID, (edits) => withoutEdits(edits, stored)),
+        after: drainingStore(tab.key),
       },
     );
-    this.store = store;
-    this.#toldNames = null;
-    this.#tellNames();
-    carryHeldName(this.#key, store);
+    tab.store = store;
+    tab.elsewhere = false;
+    tab.toldNames = null;
+    this.#tellNames(tab);
+    carryHeldName(tab.key, store);
   }
 
-  leave(): void {
-    if (this.store === null) return;
-    const store = this.store;
-    closeStore(this.#key, store);
-    this.#ended.push(store);
-    this.#endSession(store);
-    this.store = null;
+  leave(tab = this.tab): void {
+    if (tab.store === null) return;
+    const store = tab.store;
+    closeStore(tab.key, store);
+    tab.ended.push(store);
+    this.#endSession(tab, store);
+    tab.store = null;
   }
 
-  /** What the person writes while no copy is kept takes the older value out of the record, as the device store strips it. */
-  #strip(by: Superseded): void {
-    if (this.record.props !== null) this.record.props = supersedeInput(this.record.props, by);
+  /** The tab goes with no close, as one the system ends: its requests out may still land, but nobody hears them. */
+  kill(tab = this.tab): void {
+    for (const store of [...tab.ended, ...(tab.store === null ? [] : [tab.store])]) store.end();
+    tab.session?.copy.end();
+    tab.session?.stop();
+    if (this.#holder?.tab === tab) this.#holder = null;
+    Object.assign(tab, { store: null, session: null, closing: null, timers: [] });
+    tab.requests.length = 0;
+    tab.loose.clear();
   }
 
-  #endSession(store: PageStore): void {
-    const session = this.session;
+  /** The person goes to the other tab, and the fields they leave submit as their blur does. */
+  switchTab(): void {
+    const { store } = this.tab;
+    for (const [key, draft] of Object.entries(store?.snapshot().drafts ?? {})) if (draft.state === "typing") store?.dispatch({ type: "submit", key });
+    this.tab = this.tab === this.tabs[0] ? this.tabs[1] : this.tabs[0];
+  }
+
+  #endSession(tab: Tab, store: PageStore): void {
+    const { session } = tab;
     if (session === null) return;
-    this.session = null;
-    this.#closingGone = session.copy.ended();
-    const last = [...this.bodies];
-    this.closing = (async () => {
+    const hold = this.#holder;
+    tab.session = null;
+    const last = [...tab.bodies];
+    const closing: Promise<void> = (async () => {
       await Promise.allSettled(last);
       await store.propertiesAnswered();
       store.holdUnsent();
-      // The copy's last write waits for the storage's lock, and what comes meanwhile goes with it.
-      await flush();
-      session.end();
-      store.keepCopies(null);
+      await session.copy.close();
+      // Killed meanwhile, or taken over: the lock is no longer this hold's to let go of.
+      if (!store.snapshot().ended || tab.closing !== null) store.keepCopies(null);
       session.stop();
-      this.closing = null;
-    })();
+      if (this.#holder === hold) this.#holder = null;
+    })().then(() => {
+      if (tab.closing === closing) tab.closing = null;
+    });
+    tab.closing = closing;
   }
 
-  #takeUp(store: PageStore): void {
-    let ended = false;
-    const record = this.record;
-    const copy: PropsCopy = {
-      props: (props) => void (ended || (record.props = props)),
-      drafts: (drafts) => void (ended || (record.drafts = drafts)),
-      titles: (titles) => void (ended || (record.titles = titles)),
-      keep: (fields) => void (ended || (record.kept = [...record.kept.filter((k) => !fields.some((f) => f.key === k.key)), ...fields])),
-      ended: () => ended,
-    };
-    store.keepCopies({ sending: async () => !ended, current: async () => !ended });
-    const { stop } = followProps(store, copy, { props: record.props, drafts: record.drafts, titles: record.titles });
-    this.session = { copy, stop, end: () => void (ended = true) };
+  /** `tab`'s editor lost the page's copy to another tab, or with the record. */
+  #letCopyGo(tab: Tab, store: PageStore): void {
+    const { session } = tab;
+    session?.copy.end();
+    store.keepCopies(null);
+    session?.stop();
+    tab.session = null;
+    tab.elsewhere = true;
+  }
+
+  async #takeUp(tab: Tab, store: PageStore): Promise<void> {
+    this.#holder = { tab };
+    const hold = this.#holder;
+    const guard: Guard = { account: ACCOUNT, page: PAGE_ID, epoch: this.#epoch, token: testMark() };
+    const claimed = await this.device.claim(guard, () => this.#holder === hold);
+    if (claimed.kind !== "ok") return;
+    const { edits } = claimed;
+    const copy: PageCopy<string> = new PageCopy<string>(
+      {
+        store: this.device,
+        guard,
+        campaign: CAMPAIGN,
+        title: () => "",
+        same: (a, b) => a === b,
+        json: () => ({ type: "doc", content: [] }) as unknown as BodyJson,
+        schedule: (run) => {
+          let on = true;
+          queueMicrotask(() => on && run());
+          return () => {
+            on = false;
+          };
+        },
+        now: () => 0,
+        stopped: () => {
+          if (tab.session?.copy === copy) this.#letCopyGo(tab, store);
+        },
+        changed: () => undefined,
+      },
+      { ackRev: 0, ackDoc: "", pending: null, pendingDoc: null, latest: null, edits },
+    );
+    store.keepCopies({ sending: async () => !copy.ended(), current: () => copy.current() });
+    const { stop } = followProps(store, copy, { props: edits?.props ?? null, drafts: edits?.drafts ?? null, titles: edits?.titles ?? null });
+    tab.session = { copy, stop };
+  }
+
+  /** **Edit here**: this tab's editor takes the page over from the other one, which writes its copy a last time first. */
+  async editHere(tab = this.tab): Promise<void> {
+    const { store } = tab;
+    if (store === null || !tab.elsewhere || tab.loading || !editable(store.snapshot())) return;
+    const other = tab === this.tabs[0] ? this.tabs[1] : this.tabs[0];
+    if (other.session !== null && other.store !== null) {
+      await other.session.copy.flush();
+      this.#letCopyGo(other, other.store);
+    }
+    tab.elsewhere = false;
+    await this.#takeUp(tab, store);
   }
 
   /** The names the device's copy holds, as the page's screen tells its store after each change of the record. */
-  #tellNames(): void {
+  #tellNames(tab: Tab): void {
     const list = this.record.props?.otherNames ?? null;
     const now = JSON.stringify(list);
-    if (this.store === null || this.#toldNames === now) return;
-    this.#toldNames = now;
-    this.store.dispatch({ type: "deviceNames", list });
+    if (tab.store === null || tab.toldNames === now) return;
+    tab.toldNames = now;
+    tab.store.dispatch({ type: "deviceNames", list });
   }
 
   /** What React does after a change: the editor goes once the page takes no writes, and comes once it does and the lock is free. */
   async render(): Promise<void> {
     for (let i = 0; i < 4; i++) {
-      await flush();
-      this.#tellNames();
-      const store = this.store;
-      if (store === null) continue;
-      const writable = editable(store.snapshot());
-      if (this.session !== null && !writable) this.#endSession(store);
-      else if (this.session === null && writable && this.closing === null) this.#takeUp(store);
+      for (const tab of this.tabs) {
+        await flush();
+        this.#tellNames(tab);
+        const { store } = tab;
+        if (store === null) continue;
+        const writable = editable(store.snapshot());
+        if (!writable) tab.elsewhere = false;
+        if (tab.session !== null && !writable) this.#endSession(tab, store);
+        else if (tab.session === null && writable && tab.closing === null && !tab.loading && !tab.elsewhere) {
+          if (this.#holder === null) await this.#takeUp(tab, store);
+          else tab.elsewhere = true;
+        }
+      }
     }
   }
 
-  /** The campaign's list told this tab whether it is archived. */
+  /** The campaign's list told the device's tabs whether it is archived. */
   heardArchive(): void {
-    this.store?.dispatch({ type: "membership", role: this.standing === "dm" ? "dm" : "player", archived: this.archived });
+    for (const { store } of this.tabs) store?.dispatch({ type: "membership", role: this.standing === "dm" ? "dm" : "player", archived: this.archived });
   }
 
-  #state(): PageState | null {
-    const state = this.store?.snapshot();
+  #state(tab = this.tab): PageState | null {
+    const state = tab.store?.snapshot();
     return state !== undefined && editable(state) ? state : null;
   }
 
   /** Whether this tab's editor keeps the page's copy now: not before it took the page up, nor once a `404` took the copy. */
   #keeping(state: PageState): boolean {
-    return state.keeps && (this.closing !== null || (this.session !== null && !this.session.copy.ended()));
+    return state.keeps && this.#holder?.tab === this.tab && this.device.record(ACCOUNT, PAGE_ID) !== null && !(this.tab.session?.copy.ended() ?? false);
   }
 
-  /** The next value or name typed, each a new one. */
-  #word(kind: "Value" | "Name"): string {
-    const word = `${kind} ${++this.#typed}`;
+  /** The next value or name typed, or the ID of the next page picked, each a new one. */
+  #word(kind: "Value" | "Name" | "Page"): string {
+    const n = ++this.#typed;
+    const word = kind === "Page" ? `0f8e6b8a-3c1d-4e5f-9a7b-${String(n).padStart(12, "0")}` : `${kind} ${n}`;
     this.#words.add(word);
     return word;
   }
 
-  /** Remembers `value` as the last typed for `key`, unless a `404` took the page's copy and the screen has yet to hear, or its closing editor still holds it. */
-  #typedNow(key: Key, value: string, state: PageState): void {
+  /** Remembers the edit just made of `key` as the last, `before` being the page as it was, unless a `404` took the page's copy and the screen has yet to hear. */
+  #typedNow(key: Key, value: string, before: PageState): void {
+    const edit = this.store!.snapshot().typed[key]!;
     this.last.delete(key);
-    this.loose.delete(key);
-    if (this.session?.copy.ended() || (this.closing !== null && this.#closingGone)) return;
-    (this.#keeping(state) ? this.last : this.loose).set(key, value);
+    for (const tab of this.tabs) {
+      tab.loose.delete(key);
+      if (tab === this.tab) continue;
+      // What the other tab has out may land after this one, and with no copy to ask first, so may all it has waiting.
+      for (const store of [...tab.ended, ...(tab.store === null ? [] : [tab.store])]) {
+        const { sent, queue, held } = store.snapshot();
+        for (const op of [...sent, ...[...queue, ...held].filter((o) => !("kept" in o && o.kept === true))]) for (const e of op.kind === "set" ? [op.edit] : op.kind === "props" ? Object.values(op.input.typed ?? {}) : []) this.#racing.add(e.id);
+      }
+    }
+    if (this.tab.session?.copy.ended() || (this.tab.closing !== null && this.device.record(ACCOUNT, PAGE_ID) === null)) return;
+    (this.#keeping(before) ? this.last : this.tab.loose).set(key, { value, edit });
   }
 
-  type(key: "title" | "class", submit: boolean): string | null {
+  /** Types into a field, new words or, with `same`, those last typed there, unless some are kept apart, which nothing would tell from these. */
+  type(key: "title" | "class", submit: boolean, same = false): string | null {
     const state = this.#state();
     if (state === null) return null;
-    const value = this.#word("Value");
+    const before = same ? this.#lastWords.get(key) : undefined;
+    const value = before !== undefined && !this.record.kept.some((k) => k.value === before) ? before : this.#word("Value");
+    this.#lastWords.set(key, value);
     this.store!.dispatch({ type: "type", key, value });
-    if (submit) this.store!.dispatch({ type: "submit", key });
     this.#typedNow(key, value, state);
+    if (submit) this.store!.dispatch({ type: "submit", key });
     return value;
   }
 
+  readonly #lastWords = new Map<Key, string>();
+
   /** A page picked for a pages field, which goes as the field's own control sends it. */
-  pick(): void {
+  pick(): string | null {
     const state = this.#state();
-    if (state === null) return;
-    const value = this.#word("Value");
-    this.store!.nameTarget(value, value);
+    if (state === null) return null;
+    const { tab } = this;
+    const value = this.#word("Page");
+    tab.store!.nameTarget(value, value);
+    const store = tab.store!;
+    const sent = store.sendProperties({ fields: { factions: [{ pageId: value }] } });
     this.#typedNow("factions", value, state);
-    const store = this.store!;
-    store.sendProperties({ fields: { factions: [{ pageId: value }] } }).catch(() => {
+    sent.catch(() => {
       // The field says why under itself, on a page that still shows it.
-      this.loose.delete("factions");
-      if (wordsShow(store.snapshot()) && this.last.get("factions") === value && valueOf(this.record.props, "factions") !== value) this.last.delete("factions");
+      if (tab.loose.get("factions")?.value === value) tab.loose.delete("factions");
+      if (wordsShow(store.snapshot()) && this.last.get("factions")?.value === value && valueOf(this.record.props, "factions") !== value) this.last.delete("factions");
     });
+    return value;
   }
 
   addName(): void {
@@ -427,48 +594,63 @@ class World {
   }
 
   saveBody(): void {
-    if (this.#state() === null || this.session === null) return;
+    const { tab } = this;
+    if (this.#state() === null || tab.session === null) return;
     const doc = { type: "doc", content: [] } as unknown as BodyJson;
-    const save = this.store!.saveBody({ baseRev: this.rev, saveId: `save-${++this.#saves}`, doc, newLinks: {} }).catch(() => undefined);
-    this.bodies.add(save);
-    void save.then(() => this.bodies.delete(save));
+    const save = tab.store!.saveBody({ baseRev: this.rev, saveId: `save-${++this.#saves}`, doc, newLinks: {} }).catch(() => undefined);
+    tab.bodies.add(save);
+    void save.then(() => tab.bodies.delete(save));
   }
 
-  /** An earlier opening of the page left these typed and unsaved in its copy. */
-  leftBehind(what: readonly (Key | "name")[]): void {
-    const props: CopyProps = {};
-    const fields: NonNullable<CopyProps["fields"]> = {};
+  /** An earlier opening of the page left these in its copy, submitted and not saved, or with `typed` the title and Class as text its fields still held. */
+  leftBehind(what: readonly (Key | "name")[], typed = false): void {
+    const kept = noRecord();
+    const held = { props: { fields: {}, typed: {} } as Required<Pick<CopyProps, "fields" | "typed">> & CopyProps, drafts: { fields: {}, typed: {} } as Required<Pick<CopyDrafts, "fields" | "typed">> & CopyDrafts };
     for (const key of what) {
       if (key === "name") {
         const name = this.#word("Name");
-        props.otherNames = [name];
-        props.otherNamesBase = [];
+        held.props.otherNames = [name];
+        held.props.otherNamesBase = [];
         this.named.set(name, "added");
         continue;
       }
-      const value = this.#word("Value");
-      if (key === "title") Object.assign(props, { title: value, base: { title: [this.stored.title] } });
-      else fields[key] = key === "class" ? value : [{ pageId: value }];
-      this.last.set(key, value);
-      if (key === "factions") this.record.titles = { factions: value };
+      const value = this.#word(key === "factions" ? "Page" : "Value");
+      const edit = this.#edit();
+      const draft = typed && key !== "factions";
+      const into = draft ? held.drafts : held.props;
+      into.typed = { ...into.typed, [key]: edit };
+      if (key === "title") into.base = { title: [this.stored.title] };
+      if (draft) held.drafts.fields[key] = value;
+      else if (key === "title") held.props.title = value;
+      else held.props.fields[key] = key === "class" ? value : [{ pageId: value }];
+      if (key === "factions") kept.titles = { factions: value };
+      this.last.set(key, { value, edit });
     }
-    if (Object.keys(fields).length > 0) props.fields = fields;
-    if (Object.keys(props).length > 0) this.record.props = props;
+    const some = <T extends { fields?: object; typed?: object }>(part: T): T | null => {
+      const { fields, typed: edits, ...rest } = part;
+      const left = { ...rest, ...(Object.keys(fields ?? {}).length === 0 ? {} : { fields }), ...(Object.keys(edits ?? {}).length === 0 ? {} : { typed: edits }) };
+      return Object.keys(left).length === 0 ? null : (left as T);
+    };
+    if (what.length > 0) this.leaveCopy({ ...kept, props: some(held.props), drafts: some(held.drafts) });
   }
 
   /** The title's pause and the held writes' next try. */
-  timers(): void {
-    const due = this.#timers;
-    this.#timers = [];
+  timers(tab = this.tab): void {
+    const due = tab.timers;
+    tab.timers = [];
     for (const run of due) run();
   }
 
-  /** Where the last value of `key` is now. */
+  /** Where the last edit of `key` is now. */
   places(key: Key): string[] {
-    const value = this.last.get(key);
-    if (value === undefined) return [];
-    const copied = valueOf(this.record.props, key) === value || this.record.drafts?.fields?.[key === "title" ? TITLE : key] === value;
-    return [...(this.#isStored(key, value) ? ["server"] : []), ...(copied ? ["copy"] : []), ...(this.record.kept.some((k) => k.key === key && k.value === value) ? ["kept"] : [])];
+    const made = this.last.get(key);
+    return made === undefined ? [] : this.#where(key, made);
+  }
+
+  #where(key: Key, { value, edit }: Made): string[] {
+    const { props, drafts, kept } = this.record;
+    const copied = [props?.typed?.[key], drafts?.typed?.[key]].some((e) => e?.id === edit.id);
+    return [...(this.#isStored(key, value) ? ["server"] : []), ...(copied ? ["copy"] : []), ...(kept.some((k) => k.key === key && k.value === value) ? ["kept"] : [])];
   }
 
   namePlaces(name: string): string[] {
@@ -479,27 +661,27 @@ class World {
   }
 
   check(): void {
-    const state = this.store?.snapshot();
-    this.#gone([this.record, state === undefined ? null : [unsentProperties(state), unsentDrafts(state)]], "is still kept");
-    if (this.#state() === null) this.loose.clear();
-    for (const [key, value] of this.loose) {
-      const shown = JSON.stringify([state!.drafts[key]?.value, state!.sent, state!.queue, state!.held, this.record]);
-      assert.ok(this.#isStored(key, value) || shown.includes(`"${value}"`), `on screen with no copy: ${key} ${value} is nowhere`);
+    const { record } = this;
+    for (const tab of this.tabs) {
+      const state = tab.store?.snapshot();
+      this.#gone(tab.mustGo, [record, state === undefined ? null : [unsentProperties(state), unsentDrafts(state)]], "is still kept");
+      if (this.#state(tab) === null) tab.loose.clear();
+      for (const [key, made] of tab.loose) {
+        const shown = JSON.stringify([state!.drafts[key]?.value, state!.sent, state!.queue, state!.held]);
+        assert.ok(this.#where(key, made).length > 0 || shown.includes(`"${made.value}"`), `on screen with no copy: ${key} ${made.value} is nowhere`);
+      }
     }
-    const names = this.record.props?.otherNames;
+    const names = record.props?.otherNames;
     assert.ok(names === undefined || JSON.stringify(names) !== this.#namesStored, "never in two: the names were answered as stored and are still in the copy");
     for (const key of KEYS) {
-      const value = this.last.get(key);
-      if (value === undefined) continue;
+      const made = this.last.get(key);
+      if (made === undefined) continue;
       const places = this.places(key);
-      assert.ok(places.length > 0, `somewhere, always: ${key} ${value} is nowhere`);
-      assert.ok(!(places.includes("copy") && places.includes("kept")), `never in two: ${key} ${value} is in the copy and kept apart`);
+      assert.ok(places.length > 0, `somewhere, always: ${key} ${made.value} is nowhere`);
+      assert.ok(!(places.includes("copy") && places.includes("kept")), `never in two: ${key} ${made.value} is in the copy and kept apart`);
     }
     for (const [name, what] of this.named) assert.ok(this.namePlaces(name).length > 0, `somewhere, always: ${name}, ${what}, is nowhere`);
-    for (const key of KEYS) {
-      const copied = valueOf(this.record.props, key);
-      assert.ok(copied === undefined || !this.acknowledged.has(copied), `never in two: ${key} ${copied} was answered as stored and is still in the copy`);
-    }
+    for (const held of [record.props, record.drafts]) for (const [key, edit] of Object.entries(held?.typed ?? {})) assert.ok(!this.#acknowledged.has(edit.id), `never in two: ${key} ${edit.id} was answered as stored and is still in the copy`);
   }
 
   /** Everything is answered on a page that takes writes, and the page is opened once more, so a refused value goes again. */
@@ -508,6 +690,18 @@ class World {
     this.standing = "dm";
     this.archived = false;
     this.trashed = false;
+    this.heardArchive();
+    // The other tab closes first, its last writes answered.
+    const main = this.tab;
+    const other = main === this.tabs[0] ? this.tabs[1] : this.tabs[0];
+    main.loading = false;
+    this.leave(other);
+    for (let i = 0; i < 30 && (other.requests.length > 0 || other.closing !== null); i++) {
+      await this.answer("ok", other);
+      await this.answer("ok", main);
+      await this.render();
+      this.check();
+    }
     for (let opening = 0; opening < 2; opening++) {
       this.open();
       this.heardArchive();
@@ -516,15 +710,17 @@ class World {
         this.timers();
         await this.answer("ok");
         await this.render();
+        await this.editHere();
+        await this.render();
         this.check();
-        if (this.requests.length === 0 && this.session !== null && this.closing === null && this.store!.snapshot().held.length === 0) break;
+        if (this.requests.length === 0 && this.session !== null && main.closing === null && this.store!.snapshot().held.length === 0) break;
       }
       assert.equal(this.requests.length, 0, "a request stayed out");
       assert.ok(this.session !== null, "the page was never taken up again");
       if (opening === 0) this.leave();
       await this.render();
     }
-    for (const [key, value] of this.last) this.#onePlace(value, this.places(key));
+    for (const [key, made] of this.last) this.#onePlace(made.value, this.places(key));
     for (const name of this.named.keys()) this.#onePlace(name, this.namePlaces(name));
   }
 
@@ -533,25 +729,27 @@ class World {
     assert.equal(places.length, 1, `never in two: ${word} is in ${places.join(" and ")}`);
   }
 
-  /** The tab goes, so nothing of the test waits. */
+  /** The tabs go, so nothing of the test waits. */
   end(): void {
-    this.store?.end();
-    for (const store of this.#ended) store.end();
+    for (const tab of this.tabs) this.kill(tab);
   }
 }
 
 type Ev =
-  | { e: "type"; key: "title" | "class"; submit: boolean }
-  | { e: "pick" | "addName" | "removeName" | "body" | "land" | "timers" | "leave" | "open" | "read" | "rename" }
+  | { e: "type"; key: "title" | "class"; submit: boolean; same: boolean }
+  | { e: "pick" | "addName" | "removeName" | "body" | "land" | "timers" | "leave" | "open" | "read" | "switch" | "editHere" | "kill" }
+  | { e: "rename"; refused: boolean }
+  | { e: "loading"; on: boolean }
   | { e: "archive" | "trash"; on: boolean; heard: boolean }
   | { e: "standing"; as: Standing; heard: boolean }
   | { e: "answer"; how: How };
 
 const EV: fc.Arbitrary<Ev> = fc.oneof(
-  { weight: 5, arbitrary: fc.record({ e: fc.constant("type" as const), key: fc.constantFrom<"title" | "class">("title", "class"), submit: fc.boolean() }) },
+  { weight: 5, arbitrary: fc.record({ e: fc.constant("type" as const), key: fc.constantFrom<"title" | "class">("title", "class"), submit: fc.boolean(), same: fc.integer({ min: 0, max: 3 }).map((n) => n === 0) }) },
   { weight: 5, arbitrary: fc.constantFrom<Ev>({ e: "pick" }, { e: "addName" }, { e: "addName" }, { e: "removeName" }, { e: "body" }) },
-  { weight: 3, arbitrary: fc.constantFrom<Ev>({ e: "land" }, { e: "timers" }, { e: "read" }, { e: "rename" }) },
+  { weight: 3, arbitrary: fc.constantFrom<Ev>({ e: "land" }, { e: "timers" }, { e: "read" }, { e: "rename", refused: false }, { e: "rename", refused: true }) },
   { weight: 3, arbitrary: fc.constantFrom<Ev>({ e: "leave" }, { e: "open" }, { e: "open" }) },
+  { weight: 4, arbitrary: fc.constantFrom<Ev>({ e: "switch" }, { e: "switch" }, { e: "switch" }, { e: "editHere" }, { e: "editHere" }, { e: "loading", on: true }, { e: "loading", on: false }, { e: "kill" }) },
   { weight: 4, arbitrary: fc.record({ e: fc.constantFrom<"archive" | "trash">("archive", "trash"), on: fc.boolean(), heard: fc.boolean() }) },
   { weight: 1, arbitrary: fc.record({ e: fc.constant("standing" as const), as: fc.constantFrom<Standing>("dm", "dm", "reader", "player", "gone"), heard: fc.boolean() }) },
   { weight: 10, arbitrary: fc.record({ e: fc.constant("answer" as const), how: fc.constantFrom<How>("ok", "ok", "ok", "ok", "network", "lost", "server", "space", "no_class") }) },
@@ -560,7 +758,7 @@ const EV: fc.Arbitrary<Ev> = fc.oneof(
 async function step(w: World, ev: Ev): Promise<void> {
   switch (ev.e) {
     case "type":
-      w.type(ev.key, ev.submit);
+      w.type(ev.key, ev.submit, ev.same);
       break;
     case "pick":
       w.pick();
@@ -590,7 +788,20 @@ async function step(w: World, ev: Ev): Promise<void> {
       w.store?.dispatch({ type: "read" });
       break;
     case "rename":
-      w.rename();
+      w.rename(ev.refused);
+      break;
+    case "switch":
+      w.switchTab();
+      w.open();
+      break;
+    case "editHere":
+      await w.editHere();
+      break;
+    case "loading":
+      w.tab.loading = ev.on;
+      break;
+    case "kill":
+      w.kill();
       break;
     case "archive":
       w.archived = ev.on;
@@ -598,13 +809,13 @@ async function step(w: World, ev: Ev): Promise<void> {
       break;
     case "trash":
       w.trashed = ev.on;
-      if (ev.heard) w.store?.dispatch({ type: "read" });
+      if (ev.heard) for (const { store } of w.tabs) store?.dispatch({ type: "read" });
       break;
     case "standing":
       // A page deleted for good never comes back.
       if (w.standing !== "gone") w.standing = ev.as;
       if (ev.heard) w.heardArchive();
-      if (ev.heard) w.store?.dispatch({ type: "read" });
+      if (ev.heard) for (const { store } of w.tabs) store?.dispatch({ type: "read" });
       break;
     case "answer":
       await w.answer(ev.how);
@@ -615,9 +826,9 @@ async function step(w: World, ev: Ev): Promise<void> {
 }
 
 /** A page open and taken up, on a device that kept `left` of an earlier opening of it: a title, a field, a pages field's pick, a name. */
-async function opened(left: readonly (Key | "name")[] = []): Promise<World> {
+async function opened(left: readonly (Key | "name")[] = [], typed = false): Promise<World> {
   const w = new World();
-  w.leftBehind(left);
+  w.leftBehind(left, typed);
   w.open();
   await w.answer("ok");
   await w.render();
@@ -627,8 +838,8 @@ async function opened(left: readonly (Key | "name")[] = []): Promise<World> {
 
 test("what a person typed stays on the server, in the copy or kept apart with its reason, in one of them, whatever the page turns into and whenever an answer comes", async () => {
   await holdsAsync(
-    fc.asyncProperty(fc.subarray(["title", "class", "factions", "name"] as const), fc.array(EV, { minLength: 5, maxLength: 50 }), async (left, events) => {
-      const w = await opened(left);
+    fc.asyncProperty(fc.subarray(["title", "class", "factions", "name"] as const), fc.boolean(), fc.array(EV, { minLength: 5, maxLength: 50 }), async (left, typed, events) => {
+      const w = await opened(left, typed);
       try {
         for (const ev of events) await step(w, ev);
         await w.settle();
@@ -687,7 +898,7 @@ test("a title, a field, a pages field's pick and a name waiting behind a save, o
     w.saveBody();
     w.type("title", true);
     w.type("class", false);
-    w.pick();
+    const page = w.pick();
     w.addName();
     await w.render();
     for (const archived of [true, false]) {
@@ -698,7 +909,7 @@ test("a title, a field, a pages field's pick and a name waiting behind a save, o
       assert.deepEqual(w.namePlaces("Name 4"), ["copy"]);
     }
     await w.settle();
-    assert.deepEqual(w.stored, { title: "Value 1", class: "Value 2", factions: "Value 3" });
+    assert.deepEqual(w.stored, { title: "Value 1", class: "Value 2", factions: page });
     assert.deepEqual(w.names, ["Name 4"]);
     assert.equal(w.writes.filter((body) => body.title === "Value 1").length, 1);
   } finally {
@@ -855,7 +1066,7 @@ for (const how of ["submitted, waiting behind a save", "typed and never submitte
         assert.deepEqual(w.places("title"), [renamed ? "kept" : "server"]);
         assert.equal(w.stored.title, renamed ? "Theirs 2" : "Value 1");
         assert.equal(w.store!.snapshot().drafts.title, undefined);
-        assert.deepEqual(w.writes.at(-1), { title: "Value 1", base: { title: how.startsWith("refused") ? ["Value 0", "Value 1"] : ["Value 0"] } });
+        assert.deepEqual(w.writes.at(-1), { title: "Value 1", base: { title: ["Value 0"] } });
       } finally {
         w.end();
       }
