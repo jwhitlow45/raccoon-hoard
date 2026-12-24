@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Audience, FieldValue, LinkMap, MatchRow, PagesFieldEntry } from "#shared/pages.ts";
 import type { Field, PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "../lib/api.ts";
@@ -158,6 +158,9 @@ export function PagesField({
   const bin = useRef<HTMLButtonElement>(null);
   const asks = canEdit && lastStep !== null && named.length === 1;
   if (asking !== null && (!asks || adding || busy || named[0]?.link !== asking)) setAsking(null);
+  // The question goes with the focus in it when another device changes the field, and what would ask again takes it.
+  useLayoutEffect(() => (asking === null ? undefined : outcomeReplacesControl), [asking]);
+  useOutcomeFocus(asks && !single ? bin : opener, asking === null && !adding && named.length > 0);
   // A pick shuts the list, and what stood under it comes up where the second tap of the same finger lands.
   useGuardBehind(adding);
   const openedAt = useRef(0);

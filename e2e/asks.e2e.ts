@@ -511,6 +511,55 @@ describe("a question about one thing", () => {
   });
 });
 
+describe("a question that another device takes away", () => {
+  const onAnotherDevice = async (page: Page, w: Awaited<ReturnType<typeof world>>, trueValues: Record<string, unknown>) => {
+    await api(w.dm, "POST", `${w.id}/pages/${w.person}/properties`, { trueValues });
+    await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+  };
+  const focused = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } } }).document.activeElement.getAttribute("aria-label") ?? "");
+
+  test("leaves the focus on what would ask it again, or on what fills the field once nothing is in it", async () => {
+    const w = await world();
+    const [watch, reeds] = await Promise.all([made(w.dm, w.id, "faction", "The Harbor Watch"), made(w.dm, w.id, "faction", "The Reeds")]);
+    const factions = { kind: "field", key: "factions" };
+    await api(w.dm, "POST", `${w.id}/pages/${w.person}/properties`, { trueValues: { factions: [{ pageId: watch }] } });
+    await api(w.dm, "POST", `${w.id}/pages/${w.person}/audience`, { audience: "chosen", readers: [await accountId(w.bree)], item: factions });
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.person}`);
+    try {
+      await editorReady(page);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      const step = panel.getByRole("group", { name: valueWords.removeValueStep });
+      const gone = async (left: RegExp) => {
+        await step.waitFor({ state: "detached" });
+        await waitFor(`the focus on ${left}`, async () => left.test(await focused(page)) || null);
+      };
+
+      // One page's bin asks, and another device puts another page there.
+      await panel.getByRole("button", { name: /^Remove The Harbor Watch from Factions/ }).click();
+      await step.waitFor();
+      await onAnotherDevice(page, w, { factions: [{ pageId: reeds }] });
+      await gone(/^Remove The Reeds from Factions, shared with/);
+
+      // The list of a field that holds one page asks, and another page comes there.
+      const ask = async () => {
+        await panel.getByRole("button", { name: /^Change Location, shared with/ }).click();
+        await panel.getByRole("button", { name: /^None, which empties Location, shared with/ }).click();
+        await step.waitFor();
+      };
+      await ask();
+      await onAnotherDevice(page, w, { location: [{ pageId: await made(w.dm, w.id, "place", "The mill") }] });
+      await gone(/^Change Location, shared with/);
+
+      // It asks, and the field is emptied there.
+      await ask();
+      await onAnotherDevice(page, w, { location: null });
+      await gone(/^Add Location only you see$/);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("a question that opens under a field", () => {
   test("keeps the focus that Enter in the emptied field gave it, and goes once the field holds something else", async () => {
     const w = await world();
