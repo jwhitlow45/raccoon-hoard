@@ -724,7 +724,7 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
   const leave = <LineCancel line={line} drop={drop} />;
   const person = linked !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{linkedTo(linked.label, name)}</p>;
   return (
-    <Fold {...line} lineRef={lineRef} title={SSO_WORDS.cardTitle} value={ready ? <span style={oneLine}>{linked === null ? SSO_WORDS.notLinked : linked.label}</span> : undefined} types>
+    <Fold {...line} lineRef={lineRef} title={SSO_WORDS.cardTitle} value={ready ? (linked === null ? SSO_WORDS.notLinked : linked.label) : undefined} cuts types>
       <div style={linePart}>
         {link.sso === null && done === null ? (
           link.error === null ? (
@@ -783,9 +783,6 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
     </Fold>
   );
 }
-
-/** The name an account is linked to, which can be long and which the opened line says whole. */
-const oneLine: CSSProperties = { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 

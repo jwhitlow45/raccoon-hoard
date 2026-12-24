@@ -3,6 +3,7 @@ import { drawn, kinds } from "../lib/kinds.ts";
 import { cardPadding, color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { card } from "./Form.tsx";
 import { OpenArrow } from "./OpenButton.tsx";
+import { Words } from "./Words.tsx";
 
 /**
  * A card of lines, each of which opens its own part right under itself
@@ -20,12 +21,13 @@ export function FoldCard({ children }: { children: ReactNode }) {
  * it says at its end, before the arrow, or under the title where that would
  * leave the title little more than a word a line. `holds` is a value that
  * comes while the page is open, whose room the line has from the start, so
- * the title breaks where it did before. A part that was open once stays in
+ * the title breaks where it did before. A value that `cuts` keeps to one
+ * line, for one that can be long and stands whole in the part. A part that was open once stays in
  * the page while its line is shut, so what was typed in it is still there.
  * `types` puts the cursor in the part's first field as a tap opens it. A
  * part that shuts with the focus in it gives the focus to its line.
  */
-export function Fold({ id, label, title, mark, under, value, holds, open, toggle, types = false, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; open: boolean; toggle: () => void; types?: boolean; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
+export function Fold({ id, label, title, mark, under, value, holds, cuts = false, open, toggle, types = false, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; cuts?: boolean; open: boolean; toggle: () => void; types?: boolean; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   const ownLine = useRef<HTMLButtonElement>(null);
@@ -54,11 +56,11 @@ export function Fold({ id, label, title, mark, under, value, holds, open, toggle
           {mark}
           <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + gap.line }}>
             <span style={{ flex: `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" }}>
-              <span style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</span>
+              <Words style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</Words>
               {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
             </span>
             {(value ?? holds) !== undefined && (
-              <span style={{ flex: "0 1 auto", maxWidth: "100%", minWidth: 0, overflowWrap: "break-word", fontSize: font.body, fontWeight: weight.regular, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined }}>{value ?? holds}</span>
+              <Words style={{ flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.body, fontWeight: weight.regular, lineHeight: leading.tight, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined, ...(cuts ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {}) }}>{value ?? holds}</Words>
             )}
           </span>
           <OpenArrow open={open} />
