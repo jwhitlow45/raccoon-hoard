@@ -1068,6 +1068,16 @@ function titleFailed(sent: readonly TitleSent[], op: Op, error: unknown): readon
   return sent.flatMap((t) => (t.edit?.id !== id ? [t] : unheard ? [{ ...t, unheard }] : t.unheard ? [t] : []));
 }
 
+/**
+ * What is owed, without the refused `title` among those its own title goes
+ * over, unless a try of it may still be stored (`sent`): the refusal can
+ * come after the writes were given up, as by an archive (TWS-05).
+ */
+function owedOver<P extends CopyProps | CopyDrafts>(owed: P | null, title: string | undefined, sent: readonly TitleSent[]): P | null {
+  if (title === undefined || owed?.base?.title === undefined || sent.some((t) => t.title === title)) return owed;
+  return { ...owed, base: { title: owed.base.title.filter((t, i) => i === 0 || t !== title) } };
+}
+
 function submit(state: PageState, key: string): PageState {
   const draft = state.drafts[key];
   if (draft === undefined || draft.state !== "typing" || !mayQueue(state) || state.server === null) return state;
@@ -1624,7 +1634,8 @@ function forNow(op: Op, error: unknown): boolean {
 
 function refused(state: PageState, op: Op, error: unknown): PageState {
   if (error instanceof ApiError && error.code === "session_changed") return sessionEnded(state);
-  state = { ...state, titlesSent: titleFailed(state.titlesSent, op, error) };
+  const titlesSent = titleFailed(state.titlesSent, op, error);
+  state = { ...state, titlesSent, owed: owedOver(state.owed, titleOf(op), titlesSent), owedDrafts: owedOver(state.owedDrafts, titleOf(op), titlesSent) };
   // The copy ended or another tab holds it: its write goes with it, and says nothing (M3D-ASTRA-22).
   // Once this tab keeps no copy, its fields that waited on the write follow the page again (TYP-OPUS-10).
   if (error instanceof CopyEnded) return followed({ ...state, namesOut: null, namesOutBase: null }, op);

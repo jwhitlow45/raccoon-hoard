@@ -1233,6 +1233,28 @@ test("a title refused for good is none a later one may go over: another DM's pag
   }
 });
 
+for (const [what, submitted] of [["typed", false], ["submitted", true]] as const) {
+  test(`a title refused for good only after the campaign was archived is none that a later one ${what} before goes over: another DM's page of that very name keeps it (TWS-05)`, async () => {
+    const w = await opened();
+    try {
+      w.type("title", true);
+      w.type("title", submitted);
+      // The server refused it before the archive, and that answer comes after it.
+      w.store!.dispatch({ type: "membership", role: "dm", archived: true });
+      await w.answer("space");
+      await w.render();
+      w.kill();
+      w.rename(true);
+      assert.equal(w.stored.title, "Value 1");
+      await w.settle();
+      assert.equal(w.stored.title, "Value 1");
+      assert.deepEqual(w.places("title"), ["kept"]);
+    } finally {
+      w.end();
+    }
+  });
+}
+
 for (const key of ["title", "class"] as const) {
   for (const how of ["submitted and held for the connection", "typed and never submitted"] as const) {
     test(`a ${key} ${how} in the tab that holds the copy goes over the one a second tab stored before, as that tab takes the page over (TYP-OPUS-7)`, async () => {
