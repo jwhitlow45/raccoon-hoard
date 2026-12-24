@@ -167,7 +167,8 @@ function Label({ sign, busy, doing, cuts = false, children }: { sign?: IconName 
     return (
       <>
         <Sign name={sign} size={SIGN} busy={busy} doing={doing} />
-        <Words style={cut}>{children}</Words>
+        {/* On two lines the words of a button stand centered, which beside a sign would take the first away from it. */}
+        <Words style={{ textAlign: "start", ...cut }}>{children}</Words>
       </>
     );
   }

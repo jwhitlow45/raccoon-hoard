@@ -777,7 +777,7 @@ describe("the controls at every interface size", () => {
     });
   }
 
-  test("every button that takes a second line looks the same at it, in a layout under 320 px", async () => {
+  test("every button that takes a second line looks the same at it, and one with a sign keeps each line beside it, in a layout under 320 px", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     const looks = new Map<string, string[]>();
     try {
@@ -786,14 +786,18 @@ describe("the controls at every interface size", () => {
         await showScreen(page, server, screen);
         await lookFromAnotherTab(page, LARGE_EASY);
         const found = await page.locator("[data-kind]").evaluateAll((all) => {
-          type El = { textContent: string; querySelector(s: string): El | null; getClientRects(): ArrayLike<unknown> };
-          const w = globalThis as unknown as { document: { createRange(): { selectNodeContents(n: El): void; getClientRects(): ArrayLike<{ top: number }> } }; getComputedStyle(el: El): Record<string, string> };
+          type El = { textContent: string; previousElementSibling: El | null; querySelector(s: string): El | null; getBoundingClientRect(): { right: number } };
+          const w = globalThis as unknown as { document: { createRange(): { selectNodeContents(n: El): void; getClientRects(): ArrayLike<{ top: number; left: number }> } }; getComputedStyle(el: El): Record<string, string> };
           return (all as unknown as El[]).flatMap((el) => {
             const range = w.document.createRange();
-            range.selectNodeContents(el.querySelector("[data-words]") ?? el);
-            const lines = new Set(Array.from(range.getClientRects(), (r) => Math.round(r.top)));
+            const words = el.querySelector("[data-words]") ?? el;
+            range.selectNodeContents(words);
+            const rects = Array.from(range.getClientRects());
+            if (new Set(rects.map((r) => Math.round(r.top))).size < 2) return [];
             const s = w.getComputedStyle(el);
-            return lines.size > 1 ? [[`${s.textAlign}, ${s.paddingTop} over and ${s.paddingBottom} under`, el.textContent]] : [];
+            const sign = words.previousElementSibling?.getBoundingClientRect().right;
+            const lines = sign === undefined ? w.getComputedStyle(words).textAlign : [...new Set(rects.map((r) => `${Math.round((r.left - sign) / 1.3)} px after its sign`))].join(" and ");
+            return [[`${lines}, ${s.paddingTop} over and ${s.paddingBottom} under`, el.textContent]];
           });
         });
         for (const [as, words] of found) looks.set(as!, [...(looks.get(as!) ?? []), `${screen.name}: ${words}`]);
@@ -801,7 +805,7 @@ describe("the controls at every interface size", () => {
     } finally {
       await context.close();
     }
-    assert.deepEqual([...looks.keys()], ["center, 8px over and 8px under"], JSON.stringify([...looks]));
+    assert.deepEqual([...looks.keys()].sort(), ["8 px after its sign, 8px over and 8px under", "center, 8px over and 8px under"], JSON.stringify([...looks]));
     assert.ok([...looks.values()].flat().length >= 4, JSON.stringify([...looks]));
   });
 });
