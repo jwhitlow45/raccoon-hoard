@@ -138,9 +138,12 @@ const DOTS = [
   [18.36, 5.64, 1],
 ] as const;
 
+/** How far the first dot reaches higher than the last ones reach low, halved: down by this, the middle of all that is painted is the middle of the square, as every other sign has it. */
+const TOP_HEAVY = 0.575;
+
 function StillCircle({ size }: { size: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ flex: "0 0 auto" }}>
+    <svg width={size} height={size} viewBox={`0 ${-TOP_HEAVY} 24 24`} fill="currentColor" aria-hidden="true" style={{ flex: "0 0 auto" }}>
       {DOTS.map(([cx, cy, r]) => (
         <circle key={`${cx} ${cy}`} cx={cx} cy={cy} r={r} />
       ))}
