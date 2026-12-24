@@ -161,7 +161,9 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
       if (request.what === "check") got = { preview: await checkInvite({ ...secret, ...token }) };
       else {
         const body = { ...secret, campaignId: request.campaignId ?? "", ...token };
-        // Taken here, since this page also opens for people who aren't signed in, who have no session to name.
+        // Taken here, since this page also opens for people who aren't signed in, who have no session to name. A join that
+        // waited for the check takes it after that wait, which is safe: `pageSession()` only gives one of the account on
+        // screen's, and the server refuses that one under another account's cookie.
         got = { joined: (await screenSession().run((id) => joinCampaign(id, body))).campaignId };
       }
     } catch (error) {
