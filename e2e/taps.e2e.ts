@@ -788,6 +788,74 @@ describe("the text bar", () => {
       visualViewport.dispatchEvent(new Event("resize"));
     }, [height, offsetTop] as const);
 
+  /** What the browser does to the text or a field of the bar as it takes the focus away: nothing says what takes it. */
+  const blur = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
+
+  test("the link field opens and takes an address in a browser that names nothing the focus goes to, as an iPhone's, at 390 px", async () => {
+    const { context, page, bar, text } = await writing(PHONE, [words("Tide tables")]);
+    try {
+      await page.evaluate(() => {
+        const { addEventListener } = globalThis as unknown as { addEventListener(type: string, hear: (e: object) => void, capture: boolean): void };
+        for (const type of ["blur", "focusout"]) addEventListener(type, (e) => Object.defineProperty(e, "relatedTarget", { value: null }), true);
+      });
+      await text.press("ControlOrMeta+a");
+      await press(PHONE, bar.getByRole("button", { name: "Link", exact: true }));
+      const field = bar.getByRole("combobox", { name: "Address or page" });
+      await press(PHONE, field);
+      // Longer than the bar waits to ask where the focus went.
+      await sleep(300);
+      await page.keyboard.type("https://example.com/tides");
+      await press(PHONE, bar.getByRole("button", { name: "Save link", exact: true }));
+      await text.locator('a[href="https://example.com/tides"]', { hasText: "Tide tables" }).waitFor();
+      await waitFor("the cursor back in the text", async () => (await inText(page)) || null);
+      // The editor takes the focus once more a drawing later.
+      await sleep(100);
+      await blur(page);
+      await bar.waitFor({ state: "detached" });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the bar's link field, its address and the words it is for outlast a window that loses the focus, and a field that was left stays closed, at 390 px", async () => {
+    const { context, page, bar, text } = await writing(PHONE, [words("Tide tables")]);
+    try {
+      /** Whether the window has the focus, which Playwright's always does, and the word to the page once it has it again. */
+      const focusOn = (on: boolean) =>
+        page.evaluate((on) => {
+          const w = globalThis as unknown as { document: object; dispatchEvent(e: Event): void };
+          Object.defineProperty(w.document, "hasFocus", { configurable: true, value: () => on });
+          if (on) w.dispatchEvent(new Event("focus"));
+        }, on);
+      await text.press("ControlOrMeta+a");
+      await press(PHONE, bar.getByRole("button", { name: "Link", exact: true }));
+      const field = bar.getByRole("combobox", { name: "Address or page" });
+      await field.fill("https://example.com/ti");
+      await focusOn(false);
+      await blur(page);
+      await sleep(300);
+      assert.equal(await field.inputValue(), "https://example.com/ti");
+      await field.focus();
+      await focusOn(true);
+      await page.keyboard.type("des");
+      await press(PHONE, bar.getByRole("button", { name: "Save link", exact: true }));
+      await text.locator('a[href="https://example.com/tides"]', { hasText: "Tide tables" }).waitFor();
+
+      // The window is back, and what had the focus is not.
+      await press(PHONE, bar.getByRole("button", { name: "Link", exact: true }));
+      await field.waitFor();
+      await focusOn(false);
+      await blur(page);
+      await focusOn(true);
+      await bar.waitFor({ state: "detached" });
+      await press(PHONE, text.locator("p").first());
+      await bar.waitFor();
+      assert.equal(await field.count(), 0, "the field was left");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [SMALL, PHONE, TABLET, LAPTOP]) {
     test(`a double tap on Table makes one table and takes no row from it, and the button stays under the finger, at ${size.width} px`, async () => {
       const { context, page, bar, text } = await writing(size, [words("Kept by Mira."), words("Every barrel, by its mark.")]);
@@ -934,7 +1002,7 @@ describe("the text bar", () => {
         await press(size, text.locator("p").nth(16));
         await bar.waitFor();
         const spot = await spotOf(divider);
-        await page.evaluate(() => (globalThis as unknown as { document: { activeElement: { blur(): void } } }).document.activeElement.blur());
+        await blur(page);
         await bar.waitFor({ state: "detached" });
         await holdClock(page);
         const html = await text.innerHTML();

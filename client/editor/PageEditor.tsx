@@ -1246,7 +1246,6 @@ function EditorSurface({
   useStopWhenNotEditing(kit.adds, editable && session !== null);
   const busy = useSyncExternalStore(kit.subscribe, () => kit.adds.retrying());
   const [copied, setCopied] = useState(false);
-  const [focused, setFocused] = useState(false);
   const touchScreen = useMemo(() => typeof matchMedia !== "undefined" && matchMedia("(pointer: coarse)").matches, []);
   // What the formatting bar covers of the window. ProseMirror reads the scroll threshold and margin below each time it
   // brings the cursor into view, so their getters follow the bar as it sticks, rides above a keyboard, wraps or grows.
@@ -1417,9 +1416,6 @@ function EditorSurface({
         if (editingRef.current && transaction.docChanged && transaction.getMeta("paste") !== true && !isPlacement(transaction) && kit.adds.pending() === 0) setSaid(null);
         sessionRef.current?.edited(e.state.doc);
       },
-      onFocus: () => setFocused(true),
-      // The link field stands in the bar, which on a phone stays only while the text or the bar has the focus.
-      onBlur: ({ event }) => setFocused(event.relatedTarget instanceof Element && event.relatedTarget.closest("[role=toolbar]") !== null),
     },
     [],
   );
@@ -1570,7 +1566,7 @@ function EditorSurface({
       {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
-        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} focused={focused} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} left={() => setFocused(false)} />}
+        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
         <div role="region" aria-label="Page text" style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
           <EditorContent editor={editor} />
         </div>

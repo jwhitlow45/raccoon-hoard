@@ -32,6 +32,7 @@ import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from ".
 import { makeSecretOff } from "./secrets.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
 import type { LinkView } from "./linkView.ts";
+import { useBarFocus } from "./useBarFocus.ts";
 import { useTooltip } from "./useTooltip.tsx";
 
 /** What the link field needs to link a page as well as an address (section 5.7): the page's links, its calls, and whether a page can be made here. */
@@ -119,7 +120,7 @@ export type BarCover = { top: number; bottom: number };
  */
 export type BarSecret = { make: () => void };
 
-export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover, left }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void; left: () => void }) {
+export function FormattingBar({ editor, narrow, finger, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
   const inset = useVisualViewport(keyboardInset);
   const keyboard = useVisualViewport(keyboardHeight);
   const inView = useVisualViewport(heightInView);
@@ -145,7 +146,12 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
       secretOff: makeSecretOff(e.state),
     }),
   });
+  const focused = useBarFocus(editor, bar);
   const shown = !narrow || focused;
+  // A bar that went took the link field with it, which would come back empty with the next tap in the text.
+  useEffect(() => {
+    if (!shown) setLinkOpen(false);
+  }, [shown]);
   const showLink = linkOpen || ((state.link || state.pageLink) && state.empty);
   // The bar's rows come in over the text, where the second tap of a double tap on a link would press **Remove**.
   const linkRow = showLink ? (linkOpen ? "field" : "link") : "";
@@ -262,10 +268,6 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
           // keyboard would close and the bar go with it.
           onMouseDown={(e) => {
             if (narrow && !(e.target as Element).closest("input, select")) e.preventDefault();
-          }}
-          onBlur={(e) => {
-            const to = e.relatedTarget;
-            if (!e.currentTarget.contains(to) && !editor.view.dom.contains(to)) left();
           }}
           style={{
             ...(narrow ? { position: "fixed", left: 0, right: 0, bottom: inLayout(inset), zIndex: 20, boxSizing: "border-box", maxHeight: inLayout(inView), display: "flex", flexDirection: "column", overflowY: "auto", paddingBottom: safeArea("bottom") } : { position: "sticky", top: 0, zIndex: 5 }),
