@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { addMember, newCampaign } from "./campaigns.ts";
+import { DATABASE_URL, E2E_PORT, launchChrome, startServer, waitFor, type Server } from "./harness.ts";
+
+/**
+ * Where a form, a step and a sheet end (docs/design/ux-pass.md, section 6):
+ * in a narrow column the main step fills the line, or what the way out at
+ * its left leaves, and with more room it stands at the left, as wide as its
+ * words. What takes a whole thing away stands at the right end of its
+ * section at every width, and as wide as its words.
+ */
+
+type Size = { width: number; height: number; phone: boolean };
+const SMALL: Size = { width: 320, height: 640, phone: true };
+const PHONE: Size = { width: 390, height: 844, phone: true };
+const LAPTOP: Size = { width: 1440, height: 900, phone: false };
+
+/** The longest a display name may be, in one word, which no button of a phone has the room for. */
+const LONG = "Wolfeschlegelsteinhausenbergerdorffwelch";
+
+let server: Server;
+let browser: Browser;
+
+before(async () => {
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  await clearLoopbackLimits();
+  browser = await launchChrome();
+});
+
+after(async () => {
+  await browser?.close();
+  await server?.stop();
+});
+
+async function open(size: Size, at: string, account?: TestAccount): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, isMobile: size.phone, hasTouch: size.phone });
+  if (account !== undefined) await useSession(context, server, account);
+  const page = await context.newPage();
+  await page.goto(server.origin + at);
+  return { context, page };
+}
+
+/** The path of a new page of the DM's own campaign, with one player whose name is as long as names go. */
+async function pageToShare(dm: TestAccount): Promise<{ campaign: string; at: string }> {
+  const { id } = await newCampaign(server, dm, "Lanterns of Vel");
+  await addMember(id, (await signedUpAccount(server, { displayName: LONG })).email, "player");
+  const cookie = `hoard=${dm.cookie}`;
+  const { sessionId } = (await (await fetch(`${server.origin}/api/account`, { headers: { cookie } })).json()) as { sessionId: string };
+  const res = await fetch(`${server.origin}/api/campaigns/${id}/pages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: server.origin, cookie, [PAGE_SESSION_HEADER]: sessionId },
+    body: JSON.stringify({ type: "person", title: "Marrow" }),
+  });
+  assert.equal(res.ok, true);
+  return { campaign: `/c/${id}`, at: `/c/${id}/pages/${((await res.json()) as { page: PageAnswer }).page.id}` };
+}
+
+type Ends = { left: number; right: number; top: number };
+
+async function ends(at: Locator): Promise<Ends> {
+  await at.waitFor();
+  const { x, y, width } = (await at.boundingBox())!;
+  return { left: Math.round(x), right: Math.round(x + width), top: Math.round(y) };
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+const button = (at: Page | Locator, name: string | RegExp) => at.getByRole("button", { name, exact: true });
+
+/** The main step fills its field's line in a narrow column, and with more room starts with the field and is as wide as its words. */
+async function endsUnder(field: Locator, main: Locator, narrow: boolean): Promise<void> {
+  const [line, step] = [await ends(field), await ends(main)];
+  assert.ok(near(step.left, line.left), `the main step starts with its field: ${JSON.stringify([line, step])}`);
+  if (narrow) assert.ok(near(step.right, line.right), `and ends with it: ${JSON.stringify([line, step])}`);
+  else assert.ok(step.right < line.right - 40, `and is as wide as its words: ${JSON.stringify([line, step])}`);
+}
+
+type Watched = { places: number[]; requestAnimationFrame(run: () => void): void; document: { querySelectorAll(s: string): ArrayLike<{ textContent: string | null; getBoundingClientRect(): { x: number; width: number } }> } };
+
+/** Keeps where the sheet's Cancel stands in every frame drawn from now on, read once the frame is drawn. Runs in the page. */
+function watchCancel(): void {
+  const w = globalThis as unknown as Watched;
+  w.places = [];
+  const look = () => {
+    const cancel = Array.from(w.document.querySelectorAll("dialog button")).find((b) => b.textContent === "Cancel");
+    const box = cancel?.getBoundingClientRect();
+    if (box !== undefined && box.width > 0) w.places.push(Math.round(box.x));
+    w.requestAnimationFrame(() => setTimeout(look));
+  };
+  look();
+}
+
+describe("where a form ends", () => {
+  for (const size of [SMALL, PHONE, LAPTOP]) {
+    test(`Sign in, New campaign and Settings at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Wren" });
+      const { id } = await newCampaign(server, dm, "Lanterns of Vel");
+      // Its only DM cannot leave.
+      await addMember(id, (await signedUpAccount(server, { displayName: "Corin" })).email, "dm");
+      const out = await open(size, "/signin");
+      try {
+        // A card for one short form is a narrow column at every width.
+        await endsUnder(out.page.getByLabel("Email"), button(out.page, "Sign in"), true);
+      } finally {
+        await out.context.close();
+      }
+      const { context, page } = await open(size, "/campaigns/new", dm);
+      try {
+        await endsUnder(page.locator("#campaignName"), button(page, "Create campaign"), size.phone);
+        await page.goto(`${server.origin}/c/${id}/settings`);
+        const field = page.getByRole("textbox", { name: "Name", exact: true });
+        await endsUnder(field, button(page, "Save"), size.phone);
+        const line = await ends(field);
+        for (const name of ["Leave campaign", "Delete campaign"]) {
+          const box = await ends(button(page, name));
+          assert.ok(near(box.right, line.right) && box.left > line.left + 40, `${name} stands at the right end, as wide as its words: ${JSON.stringify([line, box])}`);
+        }
+        await button(page, "Delete campaign").click();
+        const confirm = await ends(page.getByLabel("Type the campaign's name to confirm"));
+        const [cancel, red] = [await ends(button(page, "Cancel")), await ends(button(page, "Delete for everyone"))];
+        // On a laptop the form is wide, so its step comes first, and at 320 px the two don't fit one line.
+        const before = size === LAPTOP ? red.right < cancel.left : size === PHONE ? cancel.right < red.left : cancel.top < red.top;
+        assert.ok(before && (size === SMALL || near(cancel.top, red.top)), `the order: ${JSON.stringify([cancel, red])}`);
+        if (size.phone) assert.ok(near(red.right, confirm.right) && red.left > confirm.left && cancel.left > confirm.left, `Cancel, then the red step at the right, never wider than its words: ${JSON.stringify([confirm, cancel, red])}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`the sharing sheet's Cancel and its main step keep one line and their places whatever is chosen, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Wren" });
+      const { at } = await pageToShare(dm);
+      const { context, page } = await open(size, at, dm);
+      try {
+        await page.evaluate(watchCancel);
+        await button(page, /^Who sees this page/).click();
+        const sheet = page.getByRole("dialog");
+        const main = sheet.locator('[data-kind="main"]');
+        await sheet.getByRole("checkbox").first().waitFor();
+        const read = async () => [await ends(button(sheet, "Cancel")), await ends(main)] as const;
+        const first = await read();
+        const [cancel, step] = first;
+        const heading = await ends(sheet.getByRole("heading"));
+        assert.ok(near(cancel.top, step.top), `one line: ${JSON.stringify(first)}`);
+        const seen = await page.evaluate(() => (globalThis as unknown as Watched).places);
+        assert.equal(new Set(seen).size, 1, `Cancel stands where it does from the sheet's first frame: ${seen}`);
+        assert.ok(near(cancel.left + 12, heading.left), `Cancel's letters stand on the sheet's left edge: ${JSON.stringify([heading, cancel])}`);
+        const line = await ends(sheet.locator("h2 ~ div").first());
+        assert.ok(near(step.right, line.right - 20) && step.left - cancel.right <= 8, `the main step fills the rest: ${JSON.stringify([line, first])}`);
+        for (const choose of [() => sheet.getByRole("radio").nth(1).click(), () => sheet.getByRole("checkbox").first().click()]) {
+          await choose();
+          await waitFor("a choice to share", async () => (await main.getAttribute("aria-disabled")) === null || null);
+          assert.deepEqual(await read(), first, `nothing moves with "${await main.innerText()}"`);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`Share again's main step cuts a long name with "…" rather than leave its line, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Wren" });
+      const { campaign, at } = await pageToShare(dm);
+      const { context, page } = await open(size, at, dm);
+      const share = async (choice: string, act: string) => {
+        await button(page, /^Who sees this page/).click();
+        const sheet = page.getByRole("dialog");
+        await sheet.getByRole("radio").nth(choice === "party" ? 1 : 0).click();
+        await button(sheet, act).click();
+        await sheet.waitFor({ state: "detached" });
+      };
+      try {
+        await share("party", "Share");
+        await share("dms", "Hide again");
+        await page.goto(`${server.origin}${campaign}/who-knows-what`);
+        await button(page, new RegExp(LONG)).click();
+        await button(page, /^Share again/).click();
+        const sheet = page.getByRole("dialog");
+        const main = button(sheet, `Share with ${LONG}`);
+        await main.waitFor();
+        const [cancel, step] = [await ends(button(sheet, "Cancel")), await ends(main)];
+        assert.ok(near(cancel.top, step.top) && step.left - cancel.right <= 8, `one line: ${JSON.stringify([cancel, step])}`);
+        const cut = await main.locator("[data-words]").evaluate((el) => {
+          const words = el as unknown as { scrollWidth: number; clientWidth: number };
+          return words.scrollWidth > words.clientWidth;
+        });
+        assert.equal(cut, true, "the name goes on past what shows");
+        const spare = await main.evaluate((el) => {
+          type Box = { left: number; right: number };
+          const [box, words] = [el, (el as unknown as { querySelector(s: string): object }).querySelector("[data-words]")].map((e) => (e as unknown as { getBoundingClientRect(): Box }).getBoundingClientRect()) as [Box, Box];
+          return [Math.round(words.left - box.left), Math.round(box.right - words.right)];
+        });
+        assert.ok(spare.every((px) => px >= 12), `and the room at the button's edges stays: ${spare}`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});

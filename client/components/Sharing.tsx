@@ -15,7 +15,9 @@ import { AudienceChip, chipTargetPull } from "./AudienceChip.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
 import { drawnWidth } from "./drawnWidth.ts";
+import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
+import { ShowMore } from "./OpenButton.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 
 /*
@@ -202,7 +204,7 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
           </li>
         ))}
       </ul>
-      {!all && changes.length > HISTORY_SHOWN && <Button onClick={() => setAll(true)}>Show more</Button>}
+      {!all && changes.length > HISTORY_SHOWN && <ShowMore onClick={() => setAll(true)} />}
     </>
   );
 }
@@ -223,9 +225,9 @@ export function HistoryList({ state, item = { kind: "page" }, audience }: { stat
  *
  * No choice moves a row or a button, since a Player's row under a finger
  * that aimed at another's would share with the wrong person: every Player
- * shows whatever is picked, a tap on one picks **Chosen players** too, and
- * the lines and the button hold the room of the longest a choice can
- * bring. After what does move them, the picker opening, a refusal, a
+ * shows whatever is picked, a tap on one picks **Chosen players** too, the
+ * lines hold the room of the longest a choice can bring, and the button
+ * fills what **Cancel** leaves of its line whatever it says. After what does move them, the picker opening, a refusal, a
  * Player who comes or leaves, a longer history, no press counts for a
  * moment, on the backdrop either, nor on the page behind once it has closed
  * (`useSheetGuard()`).
@@ -265,6 +267,7 @@ export function AudiencePicker({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const whyId = useId();
   const from = idsOf(shown);
   const [kind, setKind] = useState<AudienceIds["kind"]>((start ?? from).kind);
   const [picked, setPicked] = useState<readonly string[]>((start ?? from).readers);
@@ -340,7 +343,7 @@ export function AudiencePicker({
   const to: AudienceIds = { kind, readers: kind === "chosen" ? [...stillPicked].sort() : [] };
   const what = kind === "chosen" && stillPicked.length === 0 ? null : changeKind(from, to);
   const ids = listed.map((p) => p.accountId);
-  // The lines and the button hold the room of the widest names.
+  // The lines hold the room of the widest names.
   const widths = new Map(listed.map((p) => [p.accountId, drawnWidth(p.displayName)]));
   const widestFirst = [...ids].sort((a, b) => (widths.get(b) ?? 0) - (widths.get(a) ?? 0));
   const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
@@ -449,7 +452,7 @@ export function AudiencePicker({
             background: color.surface,
           }}
         >
-          <HeldRoom room={ready ? choiceRoom(from, widestFirst, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
+          <HeldRoom id={whyId} room={ready ? choiceRoom(from, widestFirst, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
             {!ready ? AUDIENCE_WORDS.loadingPlayers : (line ?? (kind === "chosen" && stillPicked.length === 0 ? AUDIENCE_WORDS.pickOne : AUDIENCE_WORDS.nothingChanged))}
           </HeldRoom>
           {ready && notYetHeld.length > 0 && (
@@ -462,14 +465,18 @@ export function AudiencePicker({
               {state.error}
             </p>
           )}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: gap.within }}>
-            <Button kind="main" disabled={what === null || !ready} aria-busy={state.busy || undefined} onClick={() => void share()} style={{ maxWidth: "100%" }}>
-              <HeldRoom inline room={ready ? [primary, ...choiceRoom(from, widestFirst, labelFor)] : [primary]} style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                {what === null ? primary : labelFor(to)}
-              </HeldRoom>
+          <Foot
+            oneLine
+            leave={
+              <Button kind="leave" onClick={onClose}>
+                Cancel
+              </Button>
+            }
+          >
+            <Button kind="main" disabled={what === null || !ready} aria-describedby={ready && what === null ? whyId : undefined} aria-busy={state.busy || undefined} onClick={() => void share()} cuts>
+              {what === null ? primary : labelFor(to)}
             </Button>
-            <Button onClick={onClose}>Cancel</Button>
-          </div>
+          </Foot>
         </div>
         {told && (
           <div style={{ position: "relative", zIndex: 1, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, borderTop: `1px solid ${color.border}`, paddingTop: gap.between, minWidth: 0 }}>

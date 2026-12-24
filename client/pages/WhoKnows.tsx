@@ -3,20 +3,24 @@ import type { Campaign } from "#shared/campaigns.ts";
 import type { PageAudience, RevealItem } from "#shared/pages.ts";
 import { PARTY, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import { Button } from "../components/Button.tsx";
+import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
-import { PageEntry } from "../components/PageEntry.tsx";
+import { MARK, PageEntry } from "../components/PageEntry.tsx";
 import { AudiencePicker, SharingNotice } from "../components/Sharing.tsx";
+import { ShowMore } from "../components/OpenButton.tsx";
+import { Words } from "../components/Words.tsx";
 import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
 import { AUDIENCE_WORDS, pickerHeading } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
+import { HANG, SIGN_INSET } from "../lib/kinds.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { itemName } from "../lib/revealWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { idsOf, Sharing, type SharingState } from "../lib/sharing.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 import { useWide } from "../lib/useWide.ts";
 import { appendEntries, itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
 import { emptyWords, entryName, entryWords, itemWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
@@ -389,15 +393,12 @@ function MemberList({ members, open, again }: { members: Members; open: (who: Kn
   );
 }
 
-/** A member's row: the whole row opens their list. */
+/** A member's row: the whole row goes to their list. */
 function RowButton({ onClick, children }: { onClick: () => void; children: string }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      style={{ boxSizing: "border-box", width: "100%", minHeight: touch, display: "flex", alignItems: "center", padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surface, color: color.text, fontFamily: "inherit", fontSize: "inherit", fontWeight: weight.strong, textAlign: "left", cursor: "pointer", overflowWrap: "anywhere", minWidth: 0 }}
-    >
-      {children}
+    <button type="button" onClick={onClick} {...goRow({ width: "100%", fontFamily: "inherit", fontWeight: weight.strong, textAlign: "left", overflowWrap: "anywhere" })}>
+      <Words style={{ flex: "1 1 0" }}>{children}</Words>
+      <GoArrow />
     </button>
   );
 }
@@ -431,7 +432,7 @@ function MemberEntries({
   const busy = shared?.busy === true;
   return (
     <>
-      <Button onClick={back} style={{ alignSelf: "flex-start" }}>
+      <Button kind="leave" sign="arrow-left" data-hangs="" onClick={back} style={{ alignSelf: "flex-start", marginLeft: -(HANG + SIGN_INSET) }}>
         {KNOWS_WORDS.allMembers}
       </Button>
       <h2 ref={heading} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere", outline: "none" }}>
@@ -461,6 +462,7 @@ function MemberEntries({
 function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, after, asking, more }: { who: KnowsWho; entries: readonly KnowsEntry[]; archived: boolean; campaignId: string; busy: boolean; shareAgain: (entry: KnowsEntry, button: HTMLElement) => void; after: string | null; asking: boolean; more: (after: string) => void }) {
   const now = entries.filter((e) => e.reads);
   const before = entries.filter((e) => !e.reads);
+  const covers = entries.some((e) => e.cover !== null);
   if (entries.length === 0) return <p style={muted}>{emptyWords(who, false)}</p>;
   return (
     <>
@@ -471,7 +473,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
         ) : (
           <ul style={list}>
             {now.map((e) => (
-              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} share={null} busy={busy} />
+              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} covers={covers} share={null} busy={busy} />
             ))}
           </ul>
         )}
@@ -481,33 +483,34 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
           <h3 style={sub}>{KNOWS_WORDS.noLonger}</h3>
           <ul style={list}>
             {before.map((e) => (
-              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} share={sharesAgain(e, who, archived) ? (button) => shareAgain(e, button) : null} busy={busy} />
+              <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} covers={covers} share={sharesAgain(e, who, archived) ? (button) => shareAgain(e, button) : null} busy={busy} />
             ))}
           </ul>
         </section>
       )}
       {after !== null && (
-        <Button aria-busy={asking || undefined} onClick={() => !asking && more(after)} style={{ alignSelf: "flex-start" }}>
+        <ShowMore edge={wordsStart(covers)} busy={asking} onClick={() => more(after)}>
           {KNOWS_WORDS.showMore}
-        </Button>
+        </ShowMore>
       )}
     </>
   );
 }
 
-/** An entry: its title, which opens the page, its line, and **Share again** where it applies. */
-function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; share: ((button: HTMLElement) => void) | null; busy: boolean }) {
+/** An entry: its title and its line, which go to the page, and **Share again** under them where it applies. */
+function EntryRow({ entry, who, campaignId, covers, share, busy }: { entry: KnowsEntry; who: KnowsWho; campaignId: string; covers: boolean; share: ((button: HTMLElement) => void) | null; busy: boolean }) {
   // A secret, a real name or a value says what it is under its page's title (docs/design/m4-audiences.md, section 5.12).
   const item = itemWords(entry);
   return (
-    <li style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
+    <li style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
       <PageEntry
         campaignId={campaignId}
         pageId={entry.pageId}
         type={entry.type}
         cover={entry.cover}
         size={AVATAR.whoKnows}
-        style={{ flex: "1 1 200px" }}
+        go="line"
+        covers={covers}
         lines={
           <>
             {item !== null && <span style={{ color: color.text }}>{item}</span>}
@@ -518,13 +521,18 @@ function EntryRow({ entry, who, campaignId, share, busy }: { entry: KnowsEntry; 
         {entry.title}
       </PageEntry>
       {share !== null && (
-        <Button aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={busy || undefined} onClick={(e) => !busy && share(e.currentTarget)}>
+        <Button aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={busy || undefined} onClick={(e) => share(e.currentTarget)} style={{ alignSelf: "flex-start", marginLeft: wordsStart(covers) - EDGE }}>
           {KNOWS_WORDS.shareAgain}
         </Button>
       )}
     </li>
   );
 }
+
+/** An entry's own edge and the room inside it. */
+const EDGE = 1 + space(3);
+/** How far in from the column's edge the entries' words start, past their covers or, in a list without one, their types' marks. */
+const wordsStart = (covers: boolean) => EDGE + (covers ? AVATAR.whoKnows : MARK) + space(3);
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 const sub: CSSProperties = { margin: 0, fontSize: font.body14, fontWeight: weight.bold, color: color.textMuted, lineHeight: leading.tight };

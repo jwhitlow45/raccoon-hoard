@@ -719,7 +719,7 @@ function PageActions({
             ))}
           </select>
           {/* The room of the longest step any type has, so no choice puts **Delete page** where **Change type** stood. */}
-          <HeldRoom room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: to === null ? color.textMuted : undefined }}>
+          <HeldRoom id="type-step" room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: to === null ? color.textMuted : undefined }}>
             {to === null ? PAGE_WORDS.typeUnchanged : stepWords(to)}
           </HeldRoom>
           {error !== null && (
@@ -728,7 +728,7 @@ function PageActions({
             </p>
           )}
       <Foot>
-        <Button kind="main" disabled={to === null || copying} aria-busy={busy || undefined} onClick={() => to !== null && void change(to)}>
+        <Button kind="main" disabled={to === null || copying} aria-describedby="type-step" aria-busy={busy || undefined} onClick={() => to !== null && void change(to)}>
           Change type
         </Button>
       </Foot>

@@ -19,7 +19,9 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * past them. Alone it stands on the edge the others would. `children` are
  * the other steps, the main one first. `far` is a Remove, which stands at
  * the right end, never beside the main step, or once a Remove asks what
- * must stay in reach meanwhile.
+ * must stay in reach meanwhile. `oneLine` is for a main step whose words
+ * change as people choose, so that none of them sends it to a line of its
+ * own. It is a `Button` that `cuts` them instead.
  */
 export function Foot(props: FootParts) {
   const line = useRef<HTMLDivElement>(null);
@@ -27,13 +29,13 @@ export function Foot(props: FootParts) {
   return <FootOn phone={phone} column={useColumn(line, phone)} line={line} {...props} />;
 }
 
-type FootParts = { over?: boolean; leave?: ReactNode; far?: ReactNode; children?: ReactNode };
+type FootParts = { over?: boolean; oneLine?: boolean; leave?: ReactNode; far?: ReactNode; children?: ReactNode };
 
 /** Whether a part has something to draw, since callers leave one out with a condition. */
 const shows = (part: ReactNode): boolean => part !== undefined && part !== null && part !== false;
 
 /** The same on a window known to be a phone's or not, in a column known to be narrow or not. */
-export function FootOn({ phone, column, line, over = false, leave, far, children }: FootParts & { phone: boolean; column: boolean; line?: Ref<HTMLDivElement> }) {
+export function FootOn({ phone, column, line, over = false, oneLine = false, leave, far, children }: FootParts & { phone: boolean; column: boolean; line?: Ref<HTMLDivElement> }) {
   const alone = !shows(children);
   const right = over || (column && shows(leave));
   const fills = over ? phone : column;
@@ -48,7 +50,7 @@ export function FootOn({ phone, column, line, over = false, leave, far, children
   );
   // What widens the main step, and nothing else, is in globals.css: a red button stays as wide as its words.
   const steps = !alone && (
-    <span key="steps" {...(fills ? { "data-main-fills": "" } : {})} style={{ display: "flex", flexWrap: "wrap", justifyContent: right ? "flex-end" : "flex-start", gap: gap.within, minWidth: 0 }}>
+    <span key="steps" {...(fills ? { "data-main-fills": "" } : {})} style={{ display: "flex", flexWrap: "wrap", justifyContent: right ? "flex-end" : "flex-start", gap: gap.within, minWidth: 0, ...(oneLine ? { flex: "1 1 0" } : {}) }}>
       {children}
     </span>
   );

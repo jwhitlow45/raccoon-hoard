@@ -13,7 +13,7 @@ import { Words } from "./Words.tsx";
 const TWO_LINES = 2 * lineHeight;
 
 /** The side of a type's mark. */
-const MARK = 8;
+export const MARK = 8;
 
 /**
  * A page in a list that says something of it, as **Trash**, **Who knows

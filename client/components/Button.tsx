@@ -32,7 +32,8 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  * its focus, and a spinner stands before its words. `doing` is what a
  * screen reader hears meanwhile, as "Saving". No state changes a button's
  * size. One whose words change says the `widest` of them, whose room it
- * then holds.
+ * then holds. One whose words hold a name of any length `cuts` them with "…"
+ * where its place is too narrow, so the name also stands in full beside it.
  */
 export function Button({
   kind = "act",
@@ -41,12 +42,13 @@ export function Button({
   disabled = false,
   type = "button",
   widest,
+  cuts = false,
   doing,
   onClick,
   style,
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; doing?: string; ref?: Ref<HTMLButtonElement> }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; cuts?: boolean; doing?: string; ref?: Ref<HTMLButtonElement> }) {
   const busy = rest["aria-busy"] === true;
   const off = disabled || rest["aria-disabled"] === true;
   const roomy = useLayoutFrom(layout.smallestPhone);
@@ -56,10 +58,10 @@ export function Button({
       {...rest}
       aria-disabled={off || undefined}
       onClick={clicks(disabled || busy, onClick)}
-      {...drawn(kinds[kind], stateOf({ off, busy, armed }), roomy ? style : { ...TAKES_LINES, ...style })}
+      {...drawn(kinds[kind], stateOf({ off, busy, armed }), { ...(cuts ? CUTS : roomy ? {} : TAKES_LINES), ...style })}
     >
       {widest === undefined ? (
-        <Label sign={sign} busy={busy} doing={doing}>
+        <Label sign={sign} busy={busy} doing={doing} cuts={cuts}>
           {children}
         </Label>
       ) : (
@@ -92,6 +94,7 @@ export function ButtonLink({ kind = "act", style, children, ...rest }: AnchorHTM
 /** One of two sets of words on the same spot. */
 const stacked: CSSProperties = { gridArea: "1 / 1", display: "inline-flex", alignItems: "center", gap: space(2) };
 
+const CUTS: CSSProperties = { minWidth: 0 };
 /** A label wider than its whole row, in a layout under a small phone's. */
 const TAKES_LINES: CSSProperties = { maxWidth: "100%", whiteSpace: "normal", paddingBlock: space(1) };
 
@@ -146,7 +149,8 @@ function StillCircle({ size }: { size: number }) {
  * anyway, the words moved by half of what it takes, so the button stays as
  * wide as it was and nothing beside it moves.
  */
-function Label({ sign, busy, doing, children }: { sign?: IconName | undefined; busy: boolean; doing?: string | undefined; children?: ReactNode }) {
+function Label({ sign, busy, doing, cuts = false, children }: { sign?: IconName | undefined; busy: boolean; doing?: string | undefined; cuts?: boolean; children?: ReactNode }) {
+  const cut: CSSProperties = cuts ? { overflow: "hidden", textOverflow: "ellipsis" } : {};
   if (sign !== undefined) {
     return (
       <>
@@ -156,15 +160,15 @@ function Label({ sign, busy, doing, children }: { sign?: IconName | undefined; b
           </span>
           {busy && <Spinner size={SIGN} doing={doing} style={{ position: "absolute", inset: 0 }} />}
         </span>
-        <Words>{children}</Words>
+        <Words style={cut}>{children}</Words>
       </>
     );
   }
-  if (!busy) return <Words>{children}</Words>;
+  if (!busy) return <Words style={cut}>{children}</Words>;
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: BESIDE, marginInline: -(TURNS + BESIDE) / 2 }}>
+    <span style={{ display: "inline-flex", alignItems: "center", gap: BESIDE, marginInline: -(TURNS + BESIDE) / 2, minWidth: 0 }}>
       <Spinner size={TURNS} doing={doing} />
-      <Words style={{ animation: `hoard-make-room ${AFTER}` }}>{children}</Words>
+      <Words style={{ ...cut, animation: `hoard-make-room ${AFTER}` }}>{children}</Words>
     </span>
   );
 }
