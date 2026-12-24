@@ -189,12 +189,25 @@ export class PageCopy<D> {
    * the record holds what it was taken up with, and a change is written
    * within 300 ms, so the status words never flash a warning. The status
    * words, the words over text a stop kept, and whether **Reload** asks for
-   * that text and the tab's deletions all read this one answer.
+   * that text and the tab's deletions all read this one answer. What the
+   * record holds instead is another question (`older()`).
    */
   state(): CopyState {
     if (this.edits() === null) return "none";
     const last = this.#closed ?? this.#last;
     return last === null || last === "ok" ? "kept" : "unkept";
+  }
+
+  /**
+   * Whether the page's record on the device holds an older text of this
+   * tab's: its last write, the closing's included, was one the device had
+   * no room for or refused, so the record holds what this tab wrote before.
+   * A record another tab took, or whose sign-in ended, may hold that tab's
+   * newer text, which the next take-up here must open (M5A1-FABLE-33).
+   */
+  older(): boolean {
+    const last = this.#closed ?? this.#last;
+    return last === "full" || last === "refused";
   }
 
   /** Whether the copy stopped for good: its sign-in ended, another tab took the page, or this tab let it go. */

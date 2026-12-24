@@ -17,7 +17,7 @@ import { loadSession, sessionGeneration, signedIn, signedOut } from "./session.t
  * and never kept, told, shown or dropped under another (M3C-ASTRA-08).
  */
 
-const entry = (text: string): Kept => ({ doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, baseRev: 3, newLinks: {}, halt: { kind: "refused", code: "campaign_archived", detail: {} }, inCopy: true });
+const entry = (text: string): Kept => ({ doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, baseRev: 3, newLinks: {}, halt: { kind: "refused", code: "campaign_archived", detail: {} }, inCopy: true, older: false });
 
 test("a kept entry is the page's, until dropped, and an editor open on the page hears of it at once", () => {
   const signIn = sessionGeneration();

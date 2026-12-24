@@ -290,8 +290,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const [stoppedKept, setStoppedKept] = useState(() => restored !== null && restored.inCopy && copyHeld(latest.id));
   // Beside the state, for a take-up that runs before the screen draws again.
   const stoppedKeptRef = useRef(stoppedKept);
-  const tellKept = (inCopy: boolean) => {
+  // Whether the copy's record holds an older text of this tab's, after a write the device refused or had no room for.
+  // Not the same as not kept: a record another tab took may hold its newer text, which a take-up must open (M5A1-FABLE-33).
+  const stoppedOlderRef = useRef(restored?.older ?? false);
+  const tellKept = (inCopy: boolean, older: boolean) => {
     stoppedKeptRef.current = inCopy;
+    stoppedOlderRef.current = older;
     setStoppedKept(inCopy);
   };
   const stoppedRef = useRef(stopped);
@@ -310,6 +314,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // The page's copy on the device (section 5.6): taken up with the page's lock, kept while this tab edits the page.
   const takenRef = useRef<TakenCopy | null>(null);
   const copyRef = useRef<PageCopy<ProseMirrorNode> | null>(null);
+  // Whether this tab let the session's copy go, to another tab or a sign-in that ended, rather than never having one.
+  const copyLetGo = useRef(false);
   // The copy's properties sent again and not yet stored, which a copy made for another body on the hold keeps.
   const replayRef = useRef<Replay | null>(null);
   /** Stops the copy following the page's properties. A copy the page closes with takes it over, until its last write. */
@@ -358,7 +364,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * answer is false. `at` is the newest read, its body and its revision
    * together. Over words the device refused to keep, `mine`, the copy holds
    * an older text at most: its title, names, fields and kept values come,
-   * and the words stay on screen to be saved (TYP-OPUS-4).
+   * and the words stay on screen to be saved (TYP-OPUS-4). A copy another
+   * tab took is not that: it may hold the other tab's newer text, which
+   * opens (M5A1-FABLE-33).
    */
   const takeUp = async (account: string, fence: Fence, at: PageRead, mine: boolean): Promise<boolean> => {
     const found = await takeUpCopy(account, latest.id, fence);
@@ -400,7 +408,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       held.lock.letGo(acquisition);
       return setMode("behind");
     }
-    const mine = replaceKept !== true && stoppedRef.current !== null && !stoppedKeptRef.current;
+    const mine = replaceKept !== true && stoppedRef.current !== null && stoppedOlderRef.current;
     if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current, mine))) return setMode("edit");
     if (!acquisition.holds() || !held.here.holds()) return;
     held.lock.letGo(acquisition);
@@ -409,6 +417,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
 
   /** This tab no longer keeps the page's copy: another tab took the page, or the epoch moved. */
   const letCopyGo = () => {
+    copyLetGo.current = copyRef.current !== null || copyLetGo.current;
     copyRef.current?.end();
     copyRef.current = null;
     store.keepCopies(null);
@@ -422,7 +431,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       const left = sessionRef.current;
       if (left !== null && !left.settled() && stoppedRef.current === null) {
         keptBase.current = left.storedRevision();
-        tellKept(left.view().copy !== "unkept");
+        // What the record holds comes with the closing of the copy, which the lock's cleanup has already taken.
+        tellKept(left.view().copy !== "unkept", stoppedOlderRef.current);
         setStopped(turnedHalt(readOnly));
       }
       setMode("read");
@@ -466,6 +476,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       const leaving = sessionRef.current;
       const copy = copyRef.current;
       copyRef.current = null;
+      // A session that never got a copy, as when the device refused the take-up, leaves whatever the record held before
+      // it, which is older than its words. One whose copy went to another tab leaves that tab's text (M5A1-FABLE-33).
+      const older = () => (copy !== null ? copy.older() : !copyLetGo.current);
       const unfollow = unfollowRef.current;
       unfollowRef.current = null;
       // **Reload** counts the text this session held unsaved until its last saves are answered, however they end, so
@@ -489,8 +502,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         // The copy's last write says whether the device holds the words typed last, or an older text (TYP-OPUS-4). With
         // no session nothing was typed since, so what was known stands. A session that never got a copy, or whose copy
         // another tab took, has none kept.
-        if (copy !== null && leaving !== null) tellKept(copy.state() !== "unkept");
-        else if (leaving?.view().copy === "unkept") tellKept(false);
+        if (copy !== null && leaving !== null) tellKept(copy.state() !== "unkept", copy.older());
+        else if (leaving?.view().copy === "unkept") tellKept(false, older());
         unfollow?.();
         return outcome;
       });
@@ -503,7 +516,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
           if (!mounted.current || outcome?.kind !== "refused") return;
           keptBase.current = leaving?.storedRevision() ?? null;
           // The copy's last write so far: its closing, which comes after this, tells what the device holds in the end.
-          tellKept(copy !== null && copy.state() !== "unkept");
+          tellKept(copy !== null && copy.state() !== "unkept", older());
           // The ref at once, not at the next render, so the check counts the stop from this moment.
           const halt = keptHalt(outcome, null);
           stoppedRef.current = halt;
@@ -530,7 +543,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       linksKept(linkView, entry.newLinks);
       keptBase.current = entry.baseRev;
       setCurrent((c) => ({ page: { ...c.page, body: entry.doc }, generation: c.generation + 1 }));
-      tellKept(entry.inCopy && copyHeld(latest.id));
+      tellKept(entry.inCopy && copyHeld(latest.id), entry.older);
       // The ref before the kept entry goes, so the check never finds the text in neither.
       stoppedRef.current = entry.halt;
       setStopped(entry.halt);
@@ -561,7 +574,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         .then(({ outcome, closed }) => {
           const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
           // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
-          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: closed && stoppedKeptRef.current }, signIn);
+          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: closed && stoppedKeptRef.current, older: stoppedOlderRef.current }, signIn);
         })
         .finally(handing);
     };
@@ -679,6 +692,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // The tab's deletions count as the tab's alone until this editor's copy closes over them.
     deletesInCopy(keepKey, signIn, false);
     copyRef.current = opened.copy;
+    copyLetGo.current = false;
     if (opened.copy !== null) {
       const copy = opened.copy;
       store.keepCopies({ sending: (req) => copy.sending(req), current: () => copy.current() });
@@ -771,7 +785,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     if (halt?.kind === "refused" && MOVED_ON.includes(halt.code)) {
       keptBase.current = sessionRef.current?.revision() ?? null;
       setStopped(halt);
-      tellKept(copyKept);
+      tellKept(copyKept, copyRef.current?.older() ?? !copyLetGo.current);
       if (halt.code === "not_found" && copyRef.current !== null) {
         // The page screen shows the page gone next, and says the unsaved changes went with it.
         if (copyHeld(latest.id)) copyForgotten(latest.id);

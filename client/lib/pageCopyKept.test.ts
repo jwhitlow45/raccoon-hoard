@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { copyKey, DeviceStore, type Guard } from "./deviceStore.ts";
+import { copyKey, DeviceStore, MAX_COPIES, type Guard } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
 
@@ -12,6 +12,9 @@ import { PageCopy } from "./pageCopy.ts";
  * the tab's deletions unless the copy holds them, and the words over that
  * text say whether it is kept on this device, so a closing whose last write
  * another tab, a gone record or a full device stopped must say not kept.
+ * Whether the record holds an older text of this tab's is a second answer
+ * (M5A1-FABLE-33): only after a write the device refused or had no room
+ * for, never after another tab took the copy, whose text it may hold.
  */
 
 const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
@@ -54,6 +57,7 @@ test("a closing whose last write landed holds the words and the deletions, and o
   words.copy.edited("Typed last.");
   assert.equal(await words.copy.close(), "ok");
   assert.equal(words.copy.state(), "kept");
+  assert.equal(words.copy.older(), false);
   assert.ok(JSON.stringify(words.store.record(BREE, PAGE)?.edits?.body).includes("Typed last."));
 
   const deletion = await opened([S1]);
@@ -77,6 +81,7 @@ test("a copy another tab took before the closing's last write holds nothing of t
     copy.edited("Typed last.");
     assert.equal(await copy.close(), "taken");
     assert.equal(copy.state(), "unkept", deleted.length > 0 ? "the deletions" : "the words");
+    assert.equal(copy.older(), false, "the record is the other tab's");
   }
 });
 
@@ -90,6 +95,7 @@ test("a copy another tab took after the closing's last write landed, before its 
   copy.edited("Typed last.");
   assert.equal(await copy.close(), "taken");
   assert.equal(copy.state(), "unkept");
+  assert.equal(copy.older(), false, "the record is the other tab's");
 });
 
 test("a copy whose record went, or whose sign-in ended, before the closing's last write holds nothing", async () => {
@@ -98,12 +104,14 @@ test("a copy whose record went, or whose sign-in ended, before the closing's las
   gone.storage.removeItem(copyKey(BREE, PAGE));
   assert.equal(await gone.copy.close(), "gone");
   assert.equal(gone.copy.state(), "unkept");
+  assert.equal(gone.copy.older(), false);
 
   const ended = await opened([S1]);
   assert.equal(await ended.copy.flush(), "ok");
   await ended.store.adopt({ stored: ended.store.epochRaw(), count: 0 }, BREE, "55555555-5555-4555-8555-555555555555", () => true);
   assert.equal(await ended.copy.close(), "ended");
   assert.equal(ended.copy.state(), "unkept");
+  assert.equal(ended.copy.older(), false);
 });
 
 test("a closing whose last write the device refused holds only older edits, though the release then answers ok", async () => {
@@ -118,7 +126,24 @@ test("a closing whose last write the device refused holds only older edits, thou
     assert.equal(await store.release(guard), "ok");
     assert.ok(JSON.stringify(store.record(BREE, PAGE)?.edits?.body).includes("Typed first."));
     assert.equal(copy.state(), "unkept", deleted.length > 0 ? "the deletions" : "the words");
+    assert.equal(copy.older(), true, "the record holds this tab's older text");
   }
+});
+
+test("a closing the device had no room for holds this tab's older text at most, as a refused one does", async () => {
+  const { store, guard, copy } = await opened();
+  copy.edited("Typed last.");
+  const some = copy.edits();
+  assert.ok(some !== null);
+  // Twenty other pages keep copies, so this page's first edits would be a 21st.
+  for (let n = 0; n < MAX_COPIES; n++) {
+    const other: Guard = { ...guard, page: `55555555-5555-4555-8555-1${String(n).padStart(11, "0")}` };
+    assert.equal((await store.claim(other)).kind, "ok");
+    assert.equal(await store.write(other, some), "ok");
+  }
+  assert.equal(await copy.close(), "full");
+  assert.equal(copy.state(), "unkept");
+  assert.equal(copy.older(), true);
 });
 
 test("a copy that ended before it closed counts nothing typed after its last write as kept, and a second close changes no answer (M5A1-ASTRA-19)", async () => {
@@ -129,6 +154,7 @@ test("a copy that ended before it closed counts nothing typed after its last wri
   copy.end();
   assert.equal(await copy.close(), "ended");
   assert.equal(copy.state(), "unkept");
+  assert.equal(copy.older(), false);
   assert.ok(!JSON.stringify(store.record(BREE, PAGE)?.edits?.body).includes("after the last write"), "nothing was written");
 
   const closed = await opened();

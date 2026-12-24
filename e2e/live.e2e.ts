@@ -411,6 +411,25 @@ async function copyTakenElsewhere(page: Page, pageId: string): Promise<void> {
   }, pageId);
 }
 
+/** Another tab that took the page's copy writes `next` into its body in place of `was`, as its editor's copy does. */
+async function otherTabWrote(page: Page, pageId: string, was: string, next: string): Promise<void> {
+  await page.evaluate(
+    ({ pageId, was, next }) => {
+      const storage = (globalThis as unknown as { localStorage: { length: number; key(i: number): string | null; getItem(key: string): string | null; setItem(key: string, value: string): void } }).localStorage;
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (!key?.startsWith("hoard.draft.") || !key.endsWith(`.${pageId}`)) continue;
+        const raw = storage.getItem(key) ?? "";
+        if (!raw.includes(was)) throw new Error("the copy holds other words");
+        storage.setItem(key, raw.split(was).join(next));
+        return;
+      }
+      throw new Error("no copy of the page on the device");
+    },
+    { pageId, was, next },
+  );
+}
+
 /** Stores the page's body with one secret in it, as the DM's save does, and answers the secret's ID. */
 async function secretStored(account: TestAccount, campaignId: string, pageId: string): Promise<string> {
   const id = randomUUID();
@@ -1041,6 +1060,41 @@ describe("a copy another tab took before the closing editor's last write", () =>
       await page.getByText("This campaign was archived while you were writing, so your last changes aren't saved.", { exact: true }).waitFor();
       assert.equal(await page.getByText("They stay on this device", { exact: false }).count(), 0);
       await page.getByRole("textbox", { name: "Page text" }).getByText("Typed before the archive.").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the next take-up opens the text the other tab wrote into the copy, not the words this tab could not keep there", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      await page.clock.install();
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      const saves = await savesHeld(page);
+      await editing(page);
+      await page.clock.pauseAt(Date.now() + 60_000);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Typed before the archive.");
+      await page.clock.runFor(400);
+      await waitFor("the copy", () => deviceHolds(page, "Typed before the archive."));
+      await copyTakenElsewhere(page, made);
+      await db.query("update campaigns set archived_at = now() where id = $1", [campaign]);
+      await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+      await waitFor("the page read only", async () => (await page.getByRole("textbox", { name: "Page text" }).getAttribute("contenteditable")) === "false", 15_000);
+      await page.clock.runFor(11_000);
+      await saves.answer(409, { error: "campaign_archived" });
+      await page.clock.runFor(1_000);
+      await page.clock.resume();
+      await sleep(ANSWER_REACHES_MS);
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Typed before the archive.").waitFor();
+      // The other tab, which holds the copy now, writes its own text into it and lets the page go with it unsent.
+      await otherTabWrote(page, made, "Typed before the archive.", "Written in the other tab.");
+      // The campaign reopened, the tab takes the page and its copy up again.
+      await db.query("update campaigns set archived_at = null where id = $1", [campaign]);
+      await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Written in the other tab.").waitFor({ timeout: 15_000 });
+      assert.equal(await page.getByRole("textbox", { name: "Page text" }).getByText("Typed before the archive.").count(), 0);
     } finally {
       await context.close();
     }
