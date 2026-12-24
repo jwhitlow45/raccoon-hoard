@@ -3,7 +3,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
 import { matchKey, TITLE_BASE_MAX, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { withoutOlder, type Typed } from "./typedEdits.ts";
+import { editsIn, takenFrom, withoutOlder, type Typed } from "./typedEdits.ts";
 
 /*
  * What this device keeps in `localStorage` for its sign-in
@@ -478,13 +478,21 @@ export function waitsOnPerson(edits: Edits): boolean {
 /**
  * Whether a page's copy, held by another hold than this page screen's,
  * lost something between two looks, `before` and `now`: its text, its
- * deletions or its properties went, or a save of it was stored. The server
- * then may hold more than a read made before (PLAY-1).
+ * deletions, a value or its names went, or a save of it was stored. The
+ * server then may hold more than a read made before (PLAY-1). What a later
+ * edit took the place of counts too, as it may have been stored first.
  */
 export function sentBetween(before: Edits | null, now: Edits | null): boolean {
   if (before === null) return false;
   const text = (edits: Edits | null) => edits !== null && (edits.pending !== null || edits.body !== null || (edits.deleted ?? []).length > 0);
-  return (text(before) && !text(now)) || (before.props !== null && (now?.props ?? null) === null) || (now !== null && now.ackRev > before.ackRev);
+  const names = (edits: Edits | null) => edits?.props?.otherNames !== undefined;
+  return (
+    (text(before) && !text(now)) ||
+    (names(before) && !names(now)) ||
+    (before.props !== null && (now?.props ?? null) === null) ||
+    Object.keys(takenFrom(editsIn(before), now)).length > 0 ||
+    (now !== null && now.ackRev > before.ackRev)
+  );
 }
 
 /** Which copies `forget()` deletes: a page's, a campaign's, or a campaign's DM pages' alone. */

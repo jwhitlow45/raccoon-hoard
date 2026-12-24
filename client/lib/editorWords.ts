@@ -28,8 +28,8 @@ export const EDITOR_WORDS = {
   editHere: "Edit here",
   movedAway: "Editing moved to another tab.",
   takeUpDropped: "This tab's sign-in changed before editing could start here.",
-  /** This device's last words were stored, and the page could not be read again to show them. */
-  takeUpBehind: "What you wrote last is saved, but it couldn't load here.",
+  /** This device sent something of the page since it was read here, and the page could not be read again. */
+  takeUpBehind: "This page couldn't load its newest changes, so you can't edit it here yet.",
   couldNotHandOver: "The other tab couldn't keep its newest changes on this device.",
   discardAndEditHere: "Discard and edit here",
   discardStep: "Edit here and lose the other tab's newest changes?",

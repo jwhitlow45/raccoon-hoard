@@ -10,9 +10,10 @@ import { bodyElements } from "../components/bodyElements.ts";
 import { PageSession } from "../editor/session.ts";
 import { ApiError } from "./api.ts";
 import { pagesTitles } from "./copyProps.ts";
+import type { Edits } from "./deviceStore.ts";
 import { duplicate, forgetAdded, NOT_COPIED_YET } from "./duplicating.ts";
 import type { ScreenSession } from "./pageSession.ts";
-import { PageStore, type PageTransport } from "./pageStore.ts";
+import { PageStore, type PageStoreDeps, type PageTransport } from "./pageStore.ts";
 import { pagesEntries, TITLE } from "./pageState.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { storeWrites, TrueValues } from "./trueValues.ts";
@@ -39,7 +40,7 @@ const properties = (body: PropertiesInput): { properties: PageProperties; links:
 
 type Write = { body: PropertiesInput; answer: () => void; fail: (error: unknown) => void };
 
-function store(overrides: Partial<PageTransport> = {}): { store: PageStore; writes: Write[]; timers: Array<{ ms: number; run: () => void }> } {
+function store(overrides: Partial<PageTransport> = {}, deps: Partial<PageStoreDeps> = {}): { store: PageStore; writes: Write[]; timers: Array<{ ms: number; run: () => void }> } {
   const writes: Write[] = [];
   const timers: Array<{ ms: number; run: () => void }> = [];
   const made = new PageStore(
@@ -66,6 +67,7 @@ function store(overrides: Partial<PageTransport> = {}): { store: PageStore; writ
       },
       signedOut: () => undefined,
       retry: () => undefined,
+      ...deps,
     },
   );
   return { store: made, writes, timers };
@@ -553,4 +555,56 @@ test("a body save after another DM hid a name and took its entry away drops the 
   assert.deepEqual(s.snapshot().server?.fields, stored.fields);
   await tick();
   assert.equal(reads, 2, "and that read asks for no other");
+});
+
+const copy = (over: Partial<Edits> = {}): Edits => ({ campaign: CAMPAIGN, title: "Saltmere", at: 0, ackRev: 1, pending: null, body: null, newLinks: {}, props: null, drafts: null, kept: [], lines: [], stuck: null, ...over }) as Edits;
+const named = (id: string) => copy({ props: { title: "Salt Mere", typed: { title: { id, at: 1 } } } });
+
+for (const [what, before, now] of [
+  ["its text", copy({ body: doc("B") as Edits["body"] }), null],
+  ["a first save of its text, with more since", copy({ body: doc("B") as Edits["body"] }), copy({ body: doc("BC") as Edits["body"], ackRev: 2 })],
+  ["its title", named("one"), null],
+  ["its title, with its text still to go", { ...named("one"), body: doc("B") as Edits["body"] }, copy({ body: doc("B") as Edits["body"] })],
+  ["its title, with a later one typed since", named("one"), named("two")],
+  ["its names", copy({ props: { otherNames: ["Mere"], title: "Salt Mere" } }), copy({ props: { title: "Salt Mere" } })],
+] as const) {
+  test(`a page is behind once ${what} left the device's copy by another hold, until a read begun after it (PLAY-1)`, async () => {
+    let kept: Edits | null = before;
+    const { store: made } = store({}, { kept: () => kept });
+    await tick();
+    assert.equal(made.behind(), false);
+    kept = now;
+    made.copiesChanged();
+    assert.equal(made.behind(), true);
+    assert.notEqual(await made.readNow(), null);
+    assert.equal(made.behind(), false);
+  });
+}
+
+test("a read that was out as the device's copy was sent may be from before it, and one that fails changes nothing (PLAY-1)", async () => {
+  let kept: Edits | null = named("one");
+  const reads: Array<{ answer: () => void; fail: () => void }> = [];
+  const { store: made } = store({ read: () => new Promise((resolve, reject) => reads.push({ answer: () => resolve(page("Saltmere")), fail: () => reject(new ApiError(0, "network", null)) })) }, { kept: () => kept });
+  await tick();
+  kept = null;
+  assert.equal(made.behind(), true);
+  reads.shift()!.answer();
+  await tick();
+  assert.equal(made.behind(), true);
+  const failed = made.readNow();
+  await tick();
+  reads.shift()!.fail();
+  assert.equal(await failed, null);
+  assert.equal(made.behind(), true);
+});
+
+test("what the screen itself holds the copy of never leaves it behind, nor does a copy that only grew (PLAY-1)", async () => {
+  let kept: Edits | null = null;
+  const { store: made } = store({}, { kept: () => kept });
+  await tick();
+  kept = named("one");
+  assert.equal(made.behind(), false);
+  made.keepCopies({ sending: () => Promise.resolve(true), current: () => Promise.resolve(true) });
+  kept = null;
+  assert.equal(made.behind(), false);
 });

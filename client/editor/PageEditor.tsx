@@ -100,7 +100,7 @@ type Mode =
   | "stolen"
   /** A take-up whose sign-in moved while it waited let the page go (M3D-SEC-12). */
   | "dropped"
-  /** This device sent words of the page that this screen could not read yet, so it lets the page go rather than edit without them. */
+  /** This device sent something of the page since this screen read it, and reading it again failed, so the screen lets the page go rather than edit without that. */
   | "behind";
 
 /** The page's lock as one run of the lock's effect holds it: `here` ends as that run's cleanup does. */
