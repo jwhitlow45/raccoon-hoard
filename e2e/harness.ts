@@ -245,8 +245,8 @@ function onEachContext(browser: Browser, ready: (context: BrowserContext) => Pro
   };
 }
 
-export async function launchChrome() {
-  const browser = await chromium.launch(CHROME_PATH ? { executablePath: CHROME_PATH, headless: process.env.E2E_HEADED !== "1" } : { channel: "chrome", headless: process.env.E2E_HEADED !== "1" });
+export async function launchChrome({ args = [] }: { args?: string[] } = {}) {
+  const browser = await chromium.launch({ ...(CHROME_PATH ? { executablePath: CHROME_PATH } : { channel: "chrome" }), headless: process.env.E2E_HEADED !== "1", args });
   console.error(`e2e browser: Chrome ${browser.version()}${CHROME_PATH ? " (E2E_CHROME_PATH)" : " (system)"}`);
   onEachContext(browser, unhurriedPresses);
   // E2E_CPU_THROTTLE=20 runs every page's CPU 20 times slower, through its DevTools session, to look for the races a slow

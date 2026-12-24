@@ -13,6 +13,7 @@ import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { ShowMore } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
 import { audienceChipWords, audienceLook } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
@@ -329,11 +330,9 @@ const TITLE_LINE = 20;
 /** A Status only the DMs read, with the lock and the color of only you, so the list never says it as if everybody knew. */
 function OnlyYourStatus({ words }: { words: string }) {
   return (
-    <span style={{ color: audience.only.text }}>
-      <span style={{ display: "inline-flex", marginRight: space(1.5), verticalAlign: "-1px" }}>
-        <Icon name={audience.only.icon} size={12} />
-      </span>
-      {words}
+    <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), color: audience.only.text }}>
+      <Icon name={audience.only.icon} size={12} />
+      <Words>{words}</Words>
       <span style={visuallyHidden}>{PAGE_WORDS.onlyYouSeeIt}</span>
     </span>
   );

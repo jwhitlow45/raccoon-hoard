@@ -2,6 +2,7 @@ import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from "react"
 import { drawn, HANG, kinds, SIGN_INSET } from "../lib/kinds.ts";
 import { space } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
+import { Words } from "./Words.tsx";
 
 /** How far an Add stands past the edge its plus is painted on. */
 const PULL = HANG + SIGN_INSET;
@@ -16,7 +17,7 @@ export function Add({ children, style, ...rest }: ButtonHTMLAttributes<HTMLButto
   return (
     <button type="button" data-hangs="" {...rest} {...drawn(kinds.add, "rest", { gap: space(1.5), marginLeft: -PULL, ...style })}>
       <Icon name="plus" size={16} />
-      {children}
+      <Words>{children}</Words>
     </button>
   );
 }

@@ -3,6 +3,7 @@ import { useTooltip } from "../editor/useTooltip.tsx";
 import { clicks, drawn, ICON_ALONE, kinds, stateOf } from "../lib/kinds.ts";
 import { touch } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
+import { Words } from "./Words.tsx";
 
 /** How much of an icon's 24 unit square is empty at its sides, for those that stand alone at the end of a line. */
 export const EMPTY: Partial<Record<IconName, number>> = { "trash-2": 3, ellipsis: 3, close: 5 };
@@ -49,7 +50,7 @@ export function IconButton({
         onClick={clicks(disabled || busy, onClick)}
         {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -look.hang - ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE : 0, ...style })}
       >
-        {asks ?? <Icon name={icon} size={ICON_ALONE} />}
+        {asks === null ? <Icon name={icon} size={ICON_ALONE} /> : <Words>{asks}</Words>}
         {children}
       </button>
       {asks === null && tooltip.tip}

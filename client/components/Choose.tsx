@@ -3,6 +3,7 @@ import { pickedByKey } from "../lib/chooseKeys.ts";
 import { kindParts } from "../lib/kindLooks.ts";
 import { drawn, KIND_COLORS, kinds, stateOf } from "../lib/kinds.ts";
 import { radius } from "../lib/theme.ts";
+import { Words } from "./Words.tsx";
 
 export type Choice<T extends string> = { value: T; label: ReactNode };
 
@@ -42,7 +43,7 @@ export function Choose<T extends string>({ value, choices, onPick, ...named }: {
           onClick={() => onPick(choice.value)}
           {...drawn(kinds.choose, stateOf({ chosen: choice.value === value }), { margin: OVER_EDGE })}
         >
-          {choice.label}
+          <Words>{choice.label}</Words>
         </button>
       ))}
     </div>

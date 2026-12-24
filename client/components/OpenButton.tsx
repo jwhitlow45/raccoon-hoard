@@ -3,6 +3,7 @@ import { clicks, drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
 import { color } from "../lib/theme.ts";
 import { Spinner } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
+import { Words } from "./Words.tsx";
 
 /** The arrow of what opens right here: down while shut, up while open. It comes last, after the words and any value or count. */
 export function OpenArrow({ open = false, size = 16, own = false }: { open?: boolean; size?: number; /** In the color of the words before it, as on an audience, rather than one step back. */ own?: boolean }) {
@@ -45,7 +46,7 @@ export function OpenButton({
       }}
       {...drawn(words ? kinds.leave : kinds.open, state, place)}
     >
-      {children}
+      <Words style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
       <OpenArrow open={open} />
     </button>
   );
@@ -60,7 +61,7 @@ export function OpenButton({
 export function ShowMore({ edge = 0, busy = false, onClick, children = "Show more" }: { edge?: number; busy?: boolean; onClick: () => void; children?: string }) {
   return (
     <button type="button" {...(edge < HANG ? { "data-hangs": "" } : {})} aria-busy={busy || undefined} onClick={clicks(busy, onClick)} {...drawn(kinds.leave, stateOf({ busy }), { alignSelf: "flex-start", marginLeft: edge - HANG })}>
-      {children}
+      <Words>{children}</Words>
       {busy ? <Spinner size={16} doing="Loading" /> : <OpenArrow />}
     </button>
   );

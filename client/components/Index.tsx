@@ -3,6 +3,7 @@ import { initials, memberCountWords } from "../lib/campaignWords.ts";
 import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, TRASH, WHO_KNOWS, type Section } from "../lib/sections.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Link } from "./Link.tsx";
+import { Words } from "./Words.tsx";
 
 /** What the index shows of its campaign. */
 export type IndexCampaign = { id: string; name: string; memberCount: number };
@@ -96,7 +97,7 @@ export function Crest({ name }: { name: string }) {
       aria-hidden="true"
       style={{ flex: "0 0 auto", width: 28, height: 28, borderRadius: 8, background: color.crest, color: color.ink, display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: weight.bold, fontSize: 12 }}
     >
-      {initials(name)}
+      <Words>{initials(name)}</Words>
     </span>
   );
 }

@@ -5,6 +5,7 @@ import { layoutBox } from "../lib/scale.ts";
 import { color, gap, space, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
+import { Words } from "./Words.tsx";
 
 /** A step of the breadcrumb, and where it goes. The last one is where you are, and goes nowhere. */
 export type Crumb = { words: string; href?: string };
@@ -55,7 +56,7 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
       {narrow && onMenu && (
         <button type="button" onClick={onMenu} aria-haspopup="dialog" {...drawn(kinds.open)}>
           <Icon name="menu" size={18} />
-          Menu
+          <Words>Menu</Words>
         </button>
       )}
       {/*

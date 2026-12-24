@@ -1,0 +1,79 @@
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AskTwiceIcon } from "./AskTwice.tsx";
+import { Add } from "./Add.tsx";
+import { AudienceChip, AudienceWord } from "./AudienceChip.tsx";
+import { Button, ButtonLink } from "./Button.tsx";
+import { Choose } from "./Choose.tsx";
+import { Checkbox, TextField } from "./Form.tsx";
+import { GoRow } from "./GoRow.tsx";
+import { IconButton } from "./IconButton.tsx";
+import { Crest } from "./Index.tsx";
+import { MarkedName } from "./MarkedName.tsx";
+import { OpenButton, ShowMore } from "./OpenButton.tsx";
+import { PageEntry } from "./PageEntry.tsx";
+
+/*
+ * Every part a control is drawn from, once in each state that can move its
+ * words or its sign, for e2e/middleLine.e2e.ts to read as painted. No page
+ * of the app shows them.
+ */
+
+const nothing = () => {};
+
+const SAMPLES: ReactNode[] = [
+  ...(["main", "act", "remove", "leave", "fillIn"] as const).flatMap((kind) => [
+    <Button kind={kind}>{kind}</Button>,
+    <Button kind={kind} disabled>{`${kind}, off`}</Button>,
+    <Button kind={kind} aria-busy>{`${kind}, busy`}</Button>,
+  ]),
+  ...(["trash-2", "log-out", "venetian-mask", "lock"] as const).flatMap((sign) => [
+    <Button kind="remove" sign={sign}>{sign}</Button>,
+    <Button kind="remove" sign={sign} armed widest={`${sign}, armed?`}>{`${sign}, armed?`}</Button>,
+    <Button kind="remove" sign={sign} aria-busy widest={`${sign}, busy?`}>{`${sign}, busy`}</Button>,
+  ]),
+  <ButtonLink href="/" kind="main">
+    A link as a button
+  </ButtonLink>,
+  <Add>Add</Add>,
+  <OpenButton open={false}>Open</OpenButton>,
+  <OpenButton open>Open, shown</OpenButton>,
+  <OpenButton open={false} words>
+    Open, words
+  </OpenButton>,
+  <ShowMore onClick={nothing} />,
+  <ShowMore busy onClick={nothing}>
+    Show more, busy
+  </ShowMore>,
+  <GoRow href="/">A row that goes</GoRow>,
+  <GoRow href="/">
+    <Crest name="Lanterns of Vel" />
+  </GoRow>,
+  ...([null, "One line under it"] as const).map((lines) => (
+    <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} lines={lines} go="row" covers={false}>
+      <MarkedName title="A name in a list" mark="dead" whole />
+    </PageEntry>
+  )),
+  <Choose label="Choose" value="one" choices={[{ value: "one", label: "Picked" }, { value: "two", label: "Not picked" }]} onPick={nothing} />,
+  <AudienceChip kind="only">Only you</AudienceChip>,
+  <AudienceChip kind="chosen">Bree</AudienceChip>,
+  <AudienceWord kind="party">The party</AudienceWord>,
+  <TextField id="typed" label="Type" error={null} defaultValue="Typed" />,
+  <Checkbox id="ticked" checked onChange={nothing}>
+    Ticked
+  </Checkbox>,
+  ...(["trash-2", "close", "ellipsis"] as const).map((icon) => <IconButton icon={icon} label={`${icon} alone`} hangs={false} />),
+  <AskTwiceIcon label="A bin that asks" of="this" onAct={nothing} keepsRoom />,
+  <IconButton icon="trash-2" label="A bin, asking" kind="remove" hangs={false} asks="Remove?" style={{ width: "auto" }} />,
+];
+
+/** Their HTML, each in a line of its own, as most stand on a page. */
+export function controlSamples(): string {
+  return renderToStaticMarkup(
+    SAMPLES.map((sample, i) => (
+      <div key={i} style={{ display: "flex" }}>
+        {sample}
+      </div>
+    )),
+  );
+}

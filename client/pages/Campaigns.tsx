@@ -6,6 +6,7 @@ import { Crest } from "../components/Index.tsx";
 import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { Link } from "../components/Link.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { Words } from "../components/Words.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, listCampaigns } from "../lib/api.ts";
 import { campaignNotice, campaignNoticeShown } from "../lib/campaignNotice.ts";
@@ -106,8 +107,8 @@ function CampaignList({ campaigns, label, narrow }: { campaigns: CampaignListing
         <li key={c.id}>
           <Link href={`/c/${c.id}`} {...goRow({ minHeight: touch + space(3), paddingInlineStart: space(3.5) })}>
             <Crest name={c.name} />
-            <span style={{ flex: 1, minWidth: 0, fontSize: font.input, fontWeight: weight.strong, ...(narrow ? { overflowWrap: "anywhere", lineHeight: leading.tight } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{c.name}</span>
-            <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(c.role)}</span>
+            <Words style={{ flex: 1, fontSize: font.input, fontWeight: weight.strong, ...(narrow ? { overflowWrap: "anywhere", lineHeight: leading.tight } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{c.name}</Words>
+            <Words style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(c.role)}</Words>
             <GoArrow />
           </Link>
         </li>

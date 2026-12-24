@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer, type Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import type { Browser, Page } from "playwright-core";
+import { runnerImport } from "vite";
+import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { DATABASE_URL, E2E_PORT, launchChrome, ROOT, startServer, type Server } from "./harness.ts";
+import { offTheLine, paintedPage, PAINTED_ARGS, readPainted } from "./paint.ts";
+
+/**
+ * The words, the sign, the spinner and the check of one control stand on one
+ * middle line (docs/design/ux-pass.md, section 6), read from the pixels the
+ * browser paints. Every part a control is drawn from is read in every state
+ * that can move them (client/components/controlSamples.tsx), at the sizes
+ * people read at, and then every control of the app's screens, since a place
+ * can give one letters or lines of its own.
+ */
+
+let served: HttpServer;
+let origin: string;
+let browser: Browser;
+let server: Server;
+let dm: TestAccount;
+/** The path of each screen, by its name. */
+let screens: Record<string, string>;
+
+/** Draws the page `zoom` times as large and reads each control inside `root`. */
+async function offTheLineIn(page: Page, root: string, where: string, zoom: number, least: number): Promise<string[]> {
+  await page.evaluate(async (by) => {
+    const { document } = globalThis as unknown as { document: { documentElement: { style: { zoom: string } }; fonts: { ready: Promise<unknown> } } };
+    document.documentElement.style.zoom = String(by);
+    await document.fonts.ready;
+  }, zoom);
+  // A spinner waits 300 ms before it shows.
+  await page.waitForTimeout(600);
+  const painted = await readPainted(page, root);
+  assert.ok(painted.filter((c) => c.words !== null).length >= least, `${where}: read the words of ${painted.length} controls`);
+  return offTheLine(painted, `${where}, ${zoom * 100}%`);
+}
+
+before(async () => {
+  // As client/components/componentTesting.ts loads one, whose types of React's this suite's TypeScript project has no use for.
+  const { module } = await runnerImport<{ controlSamples(): string }>(path.join(ROOT, "client/components/controlSamples.tsx"), { configFile: false, root: ROOT, logLevel: "error" });
+  const page = `<!doctype html><html lang="en"><head><link rel="stylesheet" href="/globals.css"></head><body><main style="display:flex;flex-wrap:wrap;gap:16px;padding:16px;align-items:flex-start">${module.controlSamples()}</main></body></html>`;
+  const css = await readFile(path.join(ROOT, "client/globals.css"));
+  served = createServer((req, res) => {
+    const asked = req.url ?? "/";
+    if (/^\/fonts\/[\w-]+\.woff2$/.test(asked)) return void readFile(path.join(ROOT, "public", asked)).then((font) => res.writeHead(200, { "content-type": "font/woff2" }).end(font));
+    res.writeHead(200, { "content-type": asked === "/globals.css" ? "text/css" : "text/html; charset=utf-8" }).end(asked === "/globals.css" ? css : page);
+  });
+  await new Promise<void>((resolve) => served.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${(served.address() as AddressInfo).port}`;
+  browser = await launchChrome({ args: PAINTED_ARGS });
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  await clearLoopbackLimits();
+  dm = await signedUpAccount(server, { displayName: "Wren" });
+  const bree = await signedUpAccount(server, { email: newAddress("bree"), displayName: "Bree" });
+  await newCampaign(server, dm, longCampaignName());
+  const campaign = (await newCampaign(server, dm, "Lanterns of Vel")).id;
+  await addMember(campaign, bree.email, "player");
+  const { sessionId } = (await (await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${dm.cookie}` } })).json()) as { sessionId: string };
+  const ask = async <T>(method: string, at: string, body?: unknown): Promise<T> => {
+    const res = await fetch(`${server.origin}/api/campaigns/${campaign}${at}`, {
+      method,
+      headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: sessionId },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    assert.ok(res.ok, `${method} ${at} answered ${res.status}`);
+    // A page moved to the trash is answered without a body.
+    return (res.status === 204 ? undefined : await res.json()) as T;
+  };
+  const made = async (type: string, title: string) => (await ask<{ page: PageAnswer }>("POST", "/pages", { type, title })).page;
+  const marrow = await made("person", "Marrow, who keeps the ferry");
+  await ask("POST", `/pages/${marrow.id}/properties`, { fields: { status: "dead" } });
+  await ask("DELETE", `/pages/${(await made("lore", "The drowned bells")).id}`);
+  screens = {
+    "Your campaigns": "/campaigns",
+    Account: "/account",
+    Members: `/c/${campaign}/members`,
+    Settings: `/c/${campaign}/settings`,
+    "a list": `/c/${campaign}/people`,
+    "a page": `/c/${campaign}/pages/${marrow.id}`,
+    "New page": `/c/${campaign}/pages/new`,
+    Trash: `/c/${campaign}/trash`,
+  };
+});
+
+after(async () => {
+  await browser?.close();
+  await server?.stop();
+  await new Promise((resolve) => (served ? served.close(resolve) : resolve(undefined)));
+});
+
+describe("the middle line of a control", () => {
+  for (const zoom of [1, 1.3, 2]) {
+    test(`words and signs stand on it in every kind and state at ${zoom * 100}%`, async () => {
+      const page = await browser.newPage({ viewport: null });
+      try {
+        await paintedPage(page, { width: 1280, height: 900 });
+        await page.goto(origin);
+        assert.deepEqual(await offTheLineIn(page, "main", "the parts", zoom, 30), []);
+      } finally {
+        await page.close();
+      }
+    });
+  }
+
+  for (const width of [1440, 390]) {
+    test(`and so they do on the app's screens, ${width} px wide`, async () => {
+      const context = await browser.newContext({ viewport: null });
+      const wrong: string[] = [];
+      try {
+        await useSession(context, server, dm);
+        for (const [name, path] of Object.entries(screens)) {
+          // Not on a phone, whose layout goes by the width a larger page would no longer have.
+          for (const zoom of width === 1440 ? [1, 2] : [1]) {
+            const page = await context.newPage();
+            // At 200% a window holds half as much, so it is drawn twice as wide.
+            await paintedPage(page, { width: width * zoom, height: 900 });
+            await page.goto(server.origin + path);
+            await page.locator("main").first().waitFor();
+            await page.waitForLoadState("networkidle");
+            wrong.push(...(await offTheLineIn(page, "body", `${name}, ${width} px`, zoom, 1)));
+            await page.close();
+          }
+        }
+      } finally {
+        await context.close();
+      }
+      assert.deepEqual(wrong, []);
+    });
+  }
+});

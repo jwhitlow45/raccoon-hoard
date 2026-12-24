@@ -24,6 +24,7 @@ import { ItemChips, ItemNotice, RevealPicker, useItemReveals } from "../componen
 import { useTrueValues } from "../components/TrueValues.tsx";
 import { AudienceChip } from "../components/AudienceChip.tsx";
 import { Foot } from "../components/Foot.tsx";
+import { Words } from "../components/Words.tsx";
 import { useLook } from "../lib/look.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
@@ -425,12 +426,12 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         {/* A word, since the path above already goes to the type's list. */}
         <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
-          {PAGE_TYPES[page.type].label}
+          <Words>{PAGE_TYPES[page.type].label}</Words>
         </span>
         {status !== null && (
           // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
           <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
-            {status}
+            <Words>{status}</Words>
             {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
           </span>
         )}

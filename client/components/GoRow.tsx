@@ -3,6 +3,7 @@ import { drawn, kinds } from "../lib/kinds.ts";
 import { color, gap, space } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
+import { Words } from "./Words.tsx";
 
 /** The arrow of what goes elsewhere, the last thing in its row. */
 export function GoArrow() {
@@ -26,7 +27,7 @@ export function goRow(style: CSSProperties = {}): ReturnType<typeof drawn> {
 export function GoRow({ children, style, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; children: ReactNode; style?: CSSProperties }) {
   return (
     <Link {...rest} {...goRow(style)}>
-      <span style={{ flex: "1 1 0", minWidth: 0 }}>{children}</span>
+      <Words style={{ flex: "1 1 0" }}>{children}</Words>
       <GoArrow />
     </Link>
   );

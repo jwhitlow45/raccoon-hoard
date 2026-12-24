@@ -1,5 +1,6 @@
 import { audience, type Audience, color, radius, space, touch, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
+import { Words } from "./Words.tsx";
 
 /** A chip's height. */
 const CHIP = 28;
@@ -38,7 +39,7 @@ export function AudienceChip({ kind, children }: { kind: Audience; children: str
       }}
     >
       <Icon name={look.icon} size={12} />
-      <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children}</span>
+      <Words style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
     </span>
   );
 }
@@ -49,7 +50,7 @@ export function AudienceWord({ kind, children }: { kind: Audience; children: str
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minWidth: 0, color: kind === "party" ? color.textMuted : look.text, fontWeight: weight.strong }}>
       <Icon name={look.icon} size={12} />
-      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{children}</span>
+      <Words style={{ overflowWrap: "anywhere" }}>{children}</Words>
     </span>
   );
 }

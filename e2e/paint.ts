@@ -1,0 +1,228 @@
+import type { Page } from "playwright-core";
+import sharp from "sharp";
+
+/**
+ * Where a control's words and signs stand up and down, as painted
+ * (docs/design/ux-pass.md, section 6).
+ *
+ * The page can't tell. A range around letters gives their line's box, whose
+ * height comes from the font's own numbers rounded to whole pixels, and a
+ * picture's box holds air. So this reads pixels, two for each CSS px.
+ *
+ * Every letter is an H first, so that words have a flat top and a flat foot
+ * to read: the height of capitals is what the eye takes for the middle of a
+ * word. And every control stands on a whole pixel first. The browser rounds
+ * a box, its words and its sign each by itself, so on a fraction, which
+ * comes from what stands above, the same control is a pixel off in one place
+ * and not in the next, whatever its look.
+ *
+ * The browser must draw two pixels for each CSS px by itself, since one told
+ * to by Playwright rounds to whole CSS px, twice as far as a phone does:
+ * launch it with `PAINTED_ARGS`, and open its page with `paintedPage`.
+ *
+ * It is the last thing to do with a page, whose words are gone.
+ *
+ * The shape of raccoon-vtt's e2e/helpers/paint.ts at commit 48e724ab, whose
+ * controls stand on a page of samples, while these are found on any page.
+ */
+
+export type Painted = {
+  /** The control's words before they were letters H. */
+  name: string;
+  /** Its kind (client/lib/kindLooks.ts), or what else has words beside a sign, such as a chip. */
+  kind: string;
+  /** The middle of its box, of all its words together, and of each set of them, in px on the screen. */
+  box: number;
+  words: number | null;
+  each: number[];
+  /** The room over the words and under them, to the box. */
+  over: number;
+  under: number;
+  signs: { name: string; middle: number }[];
+  /** What it shows outside its words (client/components/Words.tsx): the further lines of a row, or, where nothing is in words, text that no rule can stand on the line. */
+  loose: string;
+};
+
+export const PAINTED_ARGS = ["--force-device-scale-factor=2"];
+
+/** How far a sign may stand from the middle of its words. */
+const ON_ONE_LINE = 0.5;
+/** How far the room over the words may differ from the room under them. */
+const SAME_ROOM = 1;
+
+type Rect = { x: number; y: number; width: number; height: number };
+type Part = { control: number; what: "words" | "sign"; name: string; rect: Rect };
+type Found = { controls: { name: string; kind: string; rect: Rect; loose: string }[]; parts: Part[]; height: number; width: number; pixels: number };
+
+type El = {
+  textContent: string | null;
+  innerText: string;
+  style: { position: string; top: string };
+  offsetHeight: number;
+  value?: string;
+  nodeValue: string | null;
+  parentElement: El | null;
+  dataset: Record<string, string | undefined>;
+  tagName: string;
+  getAttribute(name: string): string | null;
+  closest(selector: string): El | null;
+  matches(selector: string): boolean;
+  checkVisibility(how: { visibilityProperty: boolean }): boolean;
+  getBoundingClientRect(): Rect;
+  querySelectorAll(selector: string): Iterable<El>;
+};
+type Dom = {
+  scrollY: number;
+  innerWidth: number;
+  devicePixelRatio: number;
+  document: { documentElement: { scrollHeight: number }; querySelectorAll(selector: string): Iterable<El>; createTreeWalker(root: El, show: number): { nextNode(): El | null } };
+  getComputedStyle(el: El): { position: string };
+};
+
+/** A window of this size whose pixels the browser itself draws two to a CSS px. */
+export async function paintedPage(page: Page, size: { width: number; height: number }): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 0, mobile: false });
+}
+
+function find([root, EDGE]: [string, number]): Found {
+  const dom = globalThis as unknown as Dom;
+  const rectOf = (el: El): Rect => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x, y: y + dom.scrollY, width, height };
+  };
+  const seen = (el: El) => el.checkVisibility({ visibilityProperty: true });
+  // A password's dots stand where the browser puts them.
+  const FIELD = 'input:not([type="radio"], [type="checkbox"], [type="file"], [type="password"])';
+  const all = [...dom.document.querySelectorAll(root)].flatMap((under) => [...under.querySelectorAll(`[data-kind], ${FIELD}, label:has(> span > input[type="checkbox"]), :has(> svg):has(> [data-words]):not([data-kind], [data-kind] *)`)]).filter((el) => seen(el) && rectOf(el).height > 1);
+  // A link in a sentence is part of its line, and what only a screen reader hears stands nowhere.
+  const loose = all.map((el) => {
+    if (el.matches('[data-kind="goLink"], label') || ![...el.querySelectorAll("svg")].some(seen)) return "";
+    const texts = dom.document.createTreeWalker(el, 4);
+    let found = "";
+    for (let t = texts.nextNode(); t; t = texts.nextNode()) if (t.parentElement !== null && !t.parentElement.closest("[data-words], [role=tooltip]") && seen(t.parentElement) && rectOf(t.parentElement).width > 1) found += t.nodeValue ?? "";
+    return found.trim();
+  });
+  const names = all.map((el) => (el.getAttribute("aria-label") ?? el.innerText).replace(/\s+/g, " ").trim());
+  for (const el of all) {
+    for (const words of el.querySelectorAll("[data-words]")) {
+      const texts = dom.document.createTreeWalker(words, 4);
+      for (let t = texts.nextNode(); t; t = texts.nextNode()) t.nodeValue = (t.nodeValue ?? "").replace(/\S/g, "H");
+    }
+    // A field's words are the browser's, with no box of their own to ask for.
+    if (el.matches(FIELD) && el.getAttribute("type") !== "date") el.value = "HHH";
+  }
+  for (const el of all) {
+    if (!["static", "relative"].includes(dom.getComputedStyle(el).position)) continue;
+    const { y, height } = rectOf(el);
+    const zoom = height / el.offsetHeight;
+    el.style.position = "relative";
+    el.style.top = `${(Math.round(y) - y) / zoom}px`;
+  }
+  const parts: Part[] = [];
+  all.forEach((el, control) => {
+    for (const words of el.querySelectorAll("[data-words]")) if (seen(words)) parts.push({ control, what: "words", name: "words", rect: rectOf(words) });
+    if (el.matches(FIELD)) {
+      // Inside its edge, which is ink too, and past its round corners.
+      const { x, y, width, height } = rectOf(el);
+      parts.push({ control, what: "words", name: "words", rect: { x: x + 2 * EDGE, y: y + EDGE, width: width - 4 * EDGE, height: height - 2 * EDGE } });
+    }
+    // A spinner turns about the middle of its box, and what it paints is nowhere the same for long.
+    for (const sign of el.querySelectorAll("svg")) if (seen(sign)) parts.push({ control, what: "sign", name: sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign) });
+  });
+  return { controls: all.map((el, i) => ({ name: names[i]!, kind: el.dataset.kind ?? (el.tagName === "LABEL" ? "checkbox" : el.tagName === "INPUT" ? "type" : "words beside a sign"), rect: rectOf(el), loose: loose[i]! })), parts, height: dom.document.documentElement.scrollHeight, width: dom.innerWidth, pixels: dom.devicePixelRatio };
+}
+
+/** A field's border, its ring's inner line at 200% and a pixel to spare. */
+const FIELD_EDGE = 6;
+const PER_PX = 2;
+/** As much of the page as one picture takes: Chrome draws no more than 16384 px at once. */
+const SLICE = 4000;
+/** Less of the ink's own color than this is the shade of an edge or a fill, not a stroke. */
+const FAINT = 0.12;
+
+/** The first and the last painted row of a part, in the picture's px, to the share of a pixel its edge covers. */
+function inkOf(raw: Buffer, width: number, height: number, from: { left: number; top: number; right: number; bottom: number }): { top: number; bottom: number } | null {
+  const at = (x: number, y: number) => {
+    const i = (y * width + x) * 3;
+    return [raw[i]!, raw[i + 1]!, raw[i + 2]!] as const;
+  };
+  const left = Math.max(0, from.left);
+  const right = Math.min(width, from.right);
+  const top = Math.max(0, from.top);
+  const bottom = Math.min(height, from.bottom);
+  const counts = new Map<string, number>();
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) counts.set(at(x, y).join(), (counts.get(at(x, y).join()) ?? 0) + 1);
+  const ground = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0].split(",").map(Number);
+  if (!ground) return null;
+  const rows = Array.from({ length: bottom - top }, (_, r) => {
+    let most = 0;
+    for (let x = left; x < right; x++) most = Math.max(most, Math.hypot(...at(x, top + r).map((c, i) => c - ground[i]!)));
+    return most;
+  });
+  const full = Math.max(...rows);
+  if (full < 20) return null;
+  const share = rows.map((r) => r / full);
+  const first = share.findIndex((s) => s > FAINT);
+  const last = share.findLastIndex((s) => s > FAINT);
+  return { top: top + first + 1 - share[first]!, bottom: top + last + share[last]! };
+}
+
+/** Every control inside `root`, as painted. */
+export async function readPainted(page: Page, root = "body"): Promise<Painted[]> {
+  const { controls, parts, height, width, pixels } = await page.evaluate(find, [root, FIELD_EDGE] as [string, number]);
+  if (pixels !== PER_PX) throw new Error(`the browser draws ${pixels} pixels for each CSS px, not ${PER_PX}`);
+  const ink = new Map<Part, { top: number; bottom: number }>();
+  // Slices overlap by more than the highest control, so each part is whole in one of them.
+  for (let y = 0; y < height; y += SLICE - 400) {
+    const { data, info } = await sharp(await page.screenshot({ fullPage: true, clip: { x: 0, y, width, height: Math.min(SLICE, height - y) } })).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    for (const part of parts) {
+      const { rect } = part;
+      if (part.name === "spinner") ink.set(part, { top: rect.y, bottom: rect.y + rect.height });
+      if (ink.has(part) || rect.y - 2 < y || rect.y + rect.height + 2 > y + info.height / PER_PX) continue;
+      const found = inkOf(data, info.width, info.height, {
+        left: Math.floor(rect.x * PER_PX),
+        right: Math.ceil((rect.x + rect.width) * PER_PX),
+        top: Math.floor((rect.y - 1 - y) * PER_PX),
+        bottom: Math.ceil((rect.y + rect.height + 1 - y) * PER_PX),
+      });
+      if (found) ink.set(part, { top: found.top / PER_PX + y, bottom: found.bottom / PER_PX + y });
+    }
+  }
+  return controls.map(({ name, kind, rect, loose }, i) => {
+    const mine = parts.filter((p) => p.control === i && ink.has(p));
+    const words = mine.filter((p) => p.what === "words").map((p) => ink.get(p)!);
+    const top = Math.min(...words.map((w) => w.top));
+    const bottom = Math.max(...words.map((w) => w.bottom));
+    return {
+      name,
+      kind,
+      box: rect.y + rect.height / 2,
+      words: words.length ? (top + bottom) / 2 : null,
+      each: words.map((w) => (w.top + w.bottom) / 2),
+      over: top - rect.y,
+      under: rect.y + rect.height - bottom,
+      signs: mine.filter((p) => p.what === "sign").map((p) => ({ name: p.name, middle: (ink.get(p)!.top + ink.get(p)!.bottom) / 2 })),
+      loose,
+    };
+  });
+}
+
+/**
+ * What stands off the middle line, in words. A sign alone is held to its
+ * box. In a row of several lines each sign belongs to one of them, as a
+ * mark to the name, or to the row as a whole, as the arrow at its end does.
+ */
+export function offTheLine(painted: readonly Painted[], where: string): string[] {
+  return painted.flatMap(({ name, kind, box, words, each, over, under, signs, loose }) => {
+    const row = loose !== "" && words !== null;
+    const lines = row ? [...each, box] : [words ?? box];
+    const off = (middle: number) => Math.min(...lines.map((line) => Math.abs(middle - line)));
+    const at = `${where}: ${kind} "${name}"`;
+    return [
+      ...(loose === "" || row ? [] : [`${at} shows "${loose}" outside its words`]),
+      ...(words !== null && !row && Math.abs(over - under) > SAME_ROOM ? [`${at} has ${over.toFixed(2)} px over its words and ${under.toFixed(2)} under`] : []),
+      ...signs.filter((sign) => off(sign.middle) > ON_ONE_LINE).map((sign) => `${at}: its ${sign.name} stands ${off(sign.middle).toFixed(2)} px off the middle of its ${words === null ? "box" : "words"}`),
+    ];
+  });
+}

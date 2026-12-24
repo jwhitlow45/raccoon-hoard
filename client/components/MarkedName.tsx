@@ -20,7 +20,7 @@ export function MarkedName({ title, mark, whole = false, style }: { title: strin
   const cut: CSSProperties = whole ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minWidth: 0, maxWidth: "100%", ...style }}>
-      <span aria-hidden={mark === null ? undefined : true} style={{ minWidth: 0, ...cut, textDecoration: mark === "dead" || mark === "destroyed" ? "line-through" : undefined }}>
+      <span aria-hidden={mark === null ? undefined : true} data-words="" style={{ minWidth: 0, ...cut, textDecoration: mark === "dead" || mark === "destroyed" ? "line-through" : undefined }}>
         {title}
       </span>
       {mark !== null && (

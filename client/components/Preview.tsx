@@ -45,7 +45,7 @@ export function PreviewBanner({ as }: { as: PreviewAs }) {
       <span aria-hidden="true" style={{ flex: "0 0 auto", display: "inline-flex", color: color.crest }}>
         <Icon name="eye" size={18} />
       </span>
-      <p role="status" style={{ margin: 0, flex: "1 1 220px", minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+      <p role="status" data-words="" style={{ margin: 0, flex: "1 1 220px", minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
         {bannerWords(as)}
       </p>
       <Button kind="main" onClick={() => endPreview()} style={{ flex: "0 0 auto", whiteSpace: "nowrap" }}>

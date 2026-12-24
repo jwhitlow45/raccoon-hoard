@@ -150,7 +150,7 @@ export function AccountMenu({ account }: { account: Account }) {
     <>
       <OpenButton ref={button} open={open} controls={id} onClick={toggle} aria-label={`Account: ${account.displayName}`} style={{ flexShrink: narrowest ? 0 : FIRST_TO_SHRINK, minWidth: touch, maxWidth: "40%", gap: space(1.5) }}>
         {/* The name gives up its room to the path, and on the narrowest phones its first letter stands for it. */}
-        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{narrowest ? [...account.displayName][0] : account.displayName}</span>
+        {narrowest ? [...account.displayName][0] : account.displayName}
       </OpenButton>
       {open &&
         place &&

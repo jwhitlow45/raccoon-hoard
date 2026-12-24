@@ -6,6 +6,7 @@ import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 import { Held } from "./Held.tsx";
 import { visuallyHidden } from "./Index.tsx";
+import { Words } from "./Words.tsx";
 
 /**
  * The pieces every account form shares (docs/design/m1-accounts.md,
@@ -190,7 +191,9 @@ export function Checkbox({ id, checked, onChange, children }: { id: string; chec
           style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "pointer", fontSize: font.input }}
         />
       </span>
-      <span style={{ minWidth: 0, paddingTop: (touch - 21) / 2, lineHeight: leading.body, ...breaksAnywhere }}>{children}</span>
+      <span style={{ minWidth: 0, paddingTop: (touch - 21) / 2, display: "grid", lineHeight: leading.body, ...breaksAnywhere }}>
+        <Words>{children}</Words>
+      </span>
     </label>
   );
 }

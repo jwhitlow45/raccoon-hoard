@@ -5,6 +5,7 @@ import { layout, space } from "../lib/theme.ts";
 import { working, WORKING_AFTER_MS } from "../lib/working.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
+import { Words } from "./Words.tsx";
 
 /** What a tap on a button does: the main step of its area, something else now, taking something away, going without changing anything, or typing into the field above. */
 export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
@@ -80,8 +81,12 @@ export function Button({
 }
 
 /** A link to one of the app's own paths, drawn as a button: a main step that is a page of its own, or a way on that leaves this one. */
-export function ButtonLink({ kind = "act", style, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; kind?: "main" | "act" }) {
-  return <Link {...rest} {...drawn(kinds[kind], "rest", style)} />;
+export function ButtonLink({ kind = "act", style, children, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; kind?: "main" | "act" }) {
+  return (
+    <Link {...rest} {...drawn(kinds[kind], "rest", style)}>
+      <Words>{children}</Words>
+    </Link>
+  );
 }
 
 /** One of two sets of words on the same spot. */
@@ -151,15 +156,15 @@ function Label({ sign, busy, doing, children }: { sign?: IconName | undefined; b
           </span>
           {busy && <Spinner size={SIGN} doing={doing} style={{ position: "absolute", inset: 0 }} />}
         </span>
-        {children}
+        <Words>{children}</Words>
       </>
     );
   }
-  if (!busy) return children;
+  if (!busy) return <Words>{children}</Words>;
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: BESIDE, marginInline: -(TURNS + BESIDE) / 2 }}>
       <Spinner size={TURNS} doing={doing} />
-      <span style={{ animation: `hoard-make-room ${AFTER}` }}>{children}</span>
+      <Words style={{ animation: `hoard-make-room ${AFTER}` }}>{children}</Words>
     </span>
   );
 }

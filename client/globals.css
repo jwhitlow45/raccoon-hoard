@@ -171,6 +171,20 @@ a:hover {
   box-shadow: var(--kind-press-shadow) !important;
 }
 
+/* The words of a control (components/Words.tsx) stand with the middle of
+   their capitals in the middle of its box, and so on one line with the sign
+   or the switch beside them. A line of text alone does not: the browser
+   centers the line's box, whose room over and under the letters it rounds to
+   whole pixels. So the box is trimmed to the capitals, and half of what that
+   takes off goes back on either side, which leaves every line as high as it
+   was. RaccoonVTT has the same rule. */
+@supports (text-box: trim-both cap alphabetic) {
+  [data-words] {
+    text-box: trim-both cap alphabetic;
+    padding-block: calc((1lh - 1cap) / 2);
+  }
+}
+
 /* In a narrow column the main step is as wide as the way out leaves
    (components/Foot.tsx). A red button never is: a wide one looks like the
    thing to press. */

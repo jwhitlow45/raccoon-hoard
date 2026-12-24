@@ -14,6 +14,7 @@ import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
+import { Words } from "../components/Words.tsx";
 import { linkProblemWords } from "../lib/editorWords.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
@@ -404,7 +405,7 @@ function TableButton({ label, kind, disabled, onClick }: { label: string; kind: 
       {...drawn(kind === "add" ? kinds.add : kinds.removeQuiet, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
     >
       <Icon name={TABLE_SIGNS[kind]} size={16} />
-      {label}
+      <Words>{label}</Words>
     </button>
   );
 }

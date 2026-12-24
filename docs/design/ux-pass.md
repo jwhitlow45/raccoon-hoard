@@ -268,6 +268,13 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   start, so it keeps its width. Where a long name meets the narrowest phone,
   its words end in dots before the room at the edges gives way, and the check
   never shrinks.
+- **The sign, the words and what turns stand on one middle line,** the
+  middle of the capitals, at most half a pixel off, with the same room over
+  the words as under them. A line of text alone lands beside it at some
+  sizes, so the words of a control and of a chip go into `Words`, and one
+  rule in `client/globals.css` trims them to their capitals. A row of several
+  lines puts each sign on the line it belongs to. `e2e/middleLine.e2e.ts`
+  reads it from the painted pixels, in every kind and on the app's screens.
 - **A link is a real link,** so it opens in a new tab when asked to, also
   where a whole row taps.
 

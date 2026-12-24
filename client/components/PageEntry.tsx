@@ -7,6 +7,7 @@ import { color, font, gap, leading, lineHeight, space, touch, weight } from "../
 import { CoverAvatar } from "./coverAvatar.ts";
 import { GoArrow, goRow } from "./GoRow.tsx";
 import { Link } from "./Link.tsx";
+import { Words } from "./Words.tsx";
 
 /** The height of the name and one line under it, a little less than the target, which holds it in its middle. */
 const TWO_LINES = 2 * lineHeight;
@@ -50,7 +51,7 @@ export function PageEntry({ campaignId, pageId, type, cover, size, children, lin
       </span>
       <span style={{ flex: "1 1 0", minWidth: 0, minHeight: covers ? TWO_LINES : undefined, display: "flex", flexDirection: "column", justifyContent: "center" }}>
         <span id={`${id}-name`} style={{ display: "flex", alignItems: go === undefined ? "center" : "baseline", columnGap: gap.within, minWidth: 0, flexWrap: go === undefined ? "nowrap" : "wrap" }}>
-          <span style={{ minWidth: 0, fontWeight: weight.strong, ...(go === undefined ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : { fontSize: font.input, lineHeight: `${lineHeight}px`, overflowWrap: "anywhere" }) }}>{children}</span>
+          <Words style={{ fontWeight: weight.strong, ...(go === undefined ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : { fontSize: font.input, lineHeight: `${lineHeight}px`, overflowWrap: "anywhere" }) }}>{children}</Words>
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[type].label}</span>
         </span>
         {lines !== null && (

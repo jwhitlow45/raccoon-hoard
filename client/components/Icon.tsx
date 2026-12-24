@@ -41,6 +41,9 @@ function shapes(list: readonly Shape[]): ReactNode {
   );
 }
 
+/** A drawing whose square leaves half a unit more room over it than under it, moved to the middle, where the words beside it stand. Its path data stay Lucide's. */
+const lifted = (drawing: ReactNode): ReactNode => <g transform="translate(0 -0.5)">{drawing}</g>;
+
 const PATHS: Record<IconName, ReactNode> = {
   lock: (
     <>
@@ -62,7 +65,7 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   // The Status marks (docs/design/m3-pages.md, section 5.8): Dead, Destroyed and Missing, each beside its words.
-  skull: shapes(MARK_SHAPES.dead),
+  skull: lifted(shapes(MARK_SHAPES.dead)),
   "shield-off": shapes(MARK_SHAPES.destroyed),
   "circle-question-mark": shapes(MARK_SHAPES.missing),
   // The page's menu, Page actions.
@@ -101,12 +104,12 @@ const PATHS: Record<IconName, ReactNode> = {
       <circle cx="12" cy="7" r="4" />
     </>
   ),
-  "venetian-mask": (
+  "venetian-mask": lifted(
     <>
       <path d="M18 11c-1.5 0-2.5.5-3 2" />
       <path d="M4 6a2 2 0 0 0-2 2v4a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V8a2 2 0 0 0-2-2h-3a8 8 0 0 0-5 2 8 8 0 0 0-5-2z" />
       <path d="M6 11c1.5 0 2.5.5 3 2" />
-    </>
+    </>,
   ),
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   "chevron-up": <path d="m18 15-6-6-6 6" />,
