@@ -74,6 +74,18 @@ describe("the queue of reader cleanups", () => {
     assert.deepEqual(lines, []);
   });
 
+  test("a cleanup stands in the queue once whatever the case of its IDs, since a route's campaign comes from its path as sent", async () => {
+    const { pool, calls } = scripted({});
+    const cleanups = new ReaderCleanups({ pool, log: logs().log, pauseMs: 0 });
+    // The first call starts at once, so the three below meet a queue that holds them.
+    cleanups.after("c0", ["z"]);
+    cleanups.after("C1", ["A"]);
+    cleanups.after("c1", ["a"]);
+    cleanups.hurry("c1", "A");
+    await cleanups.drained();
+    assert.equal(calls.length, 2);
+  });
+
   test("a cleanup moved to the front while its call runs is called once after it, not twice", async () => {
     const { pool, calls } = scripted({ "c1 a": [more(), ended(1)], "c2 b": [ended(1)] });
     const cleanups = new ReaderCleanups({ pool, log: logs().log, pauseMs: 0 });

@@ -57,7 +57,8 @@ type Cleanup = { campaignId: string; accountId: string; stalls: number };
 /** What one call answered: the rows it took out, and whether the cleanup is still open. */
 type Answer = { taken: number; leftOpen: boolean };
 
-const keyOf = (c: Cleanup) => `${c.campaignId} ${c.accountId}`;
+/** A cleanup's place in the queue. Both IDs lowered, since a route's campaign comes from its path in whatever case it was sent. */
+const keyOf = (c: Pick<Cleanup, "campaignId" | "accountId">) => `${c.campaignId.toLowerCase()} ${c.accountId.toLowerCase()}`;
 
 export class ReaderCleanups {
   readonly #pool: pg.Pool;
