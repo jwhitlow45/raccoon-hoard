@@ -46,6 +46,9 @@ test("a field's letters draw at 16 px or more at every size where a finger may t
 
 const CLIENT = fileURLToPath(new URL("..", import.meta.url));
 
+/** The names the browser and the editor's libraries measure by in the screen's pixels: an element's or a line's rectangle, the pointer, and the window. */
+const MEASURED = /\bgetBoundingClientRect\b|\bgetClientRects\b|\b(?:boundingC|c)lientRect\b|\bcoordsAtPos\b|\b(?:client|page|offset|screen)[XY]\b|\bvisualViewport\b|\bdocumentElement\.client(?:Width|Height)\b/;
+
 /**
  * What measures the window, the pointer or a rectangle without the scale:
  * by CSS, by the window's size, or by an element's own.
@@ -55,7 +58,7 @@ const RAW: ReadonlyArray<{ what: string; found: RegExp }> = [
   { what: "a safe area", found: /env\(/ },
   { what: "the window's width in a media query", found: /\((?:width|height) [<>]=? ?(?:\d+(?:\.\d+)?px|\$\{)|\((?:min|max)-(?:width|height):/ },
   { what: "the window's size", found: /\binner(?:Width|Height)\b/ },
-  { what: "a rectangle, the pointer's place or the window's size in the screen's pixels", found: /\bgetBoundingClientRect\b|\bclient[XY]\b|\bvisualViewport\b|\bdocumentElement\.client(?:Width|Height)\b/ },
+  { what: "a rectangle, the pointer's place or the window's size in the screen's pixels", found: MEASURED },
   { what: "a container's units, which Safari scales twice", found: /\bcontainerType\b|\d\s?cq(?:w|h|i|b|min|max)\b/ },
   { what: "a part of the app drawn outside its root", found: /createPortal\([\s\S]*?document\.body,?\s*\)/ },
 ];
@@ -128,11 +131,13 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
     { why: "divided for the room it leaves, and whole for how far the page scrolls", uses: ["const height = el.getBoundingClientRect().height;"] },
   ],
   "editor/pageLinks.ts": [
+    { why: "where the menu of pages opens, which divides as it is placed", uses: ["const rect = latest.clientRect?.();"] },
     {
       why: "the link's edges, which the preview's card divides as it is placed",
       uses: ["const at = () => element.getBoundingClientRect();", "previews.enter(pageId, link.getBoundingClientRect())", "previews.enter(pageId, link.getBoundingClientRect(), true)"],
     },
   ],
+  "editor/slash.ts": [{ why: "where the menu of blocks opens, which divides as it is placed", uses: ["const rect = props.clientRect?.();"] }],
   "editor/plugins.ts": [
     { why: "the editor finds what is there on the screen", uses: ["view.posAtCoords({ left: event.clientX, top: event.clientY })", "view.posAtCoords({ left: event.clientX, top: event.clientY })"] },
   ],
@@ -157,6 +162,22 @@ test("nothing in the app measures the window, the pointer or a rectangle past th
     files.flatMap((f) => pastTheScale(f.split(path.sep).join("/"), readFileSync(path.join(CLIENT, f), "utf8"))),
     [],
   );
+});
+
+test("each name for a rectangle or the pointer's place is caught, and a layout's own numbers are not", () => {
+  for (const use of [
+    "el.getBoundingClientRect().top",
+    "range.getClientRects()[0]",
+    "props.clientRect?.()",
+    "entry.boundingClientRect.width",
+    "view.coordsAtPos(at).left",
+    ...["client", "page", "offset", "screen"].flatMap((from) => [`e.${from}X`, `e.${from}Y`]),
+    "visualViewport.height",
+    "document.documentElement.clientWidth",
+  ]) {
+    assert.equal(pastTheScale("components/Home.tsx", `const at = ${use};\n`).length, 1, use);
+  }
+  assert.deepEqual(pastTheScale("components/Home.tsx", "const wide = el.clientWidth + el.offsetWidth + el.scrollTop;\n"), []);
 });
 
 test("an exception allows its one use, and neither a second beside it nor the same words elsewhere", () => {
