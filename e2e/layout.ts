@@ -62,15 +62,17 @@ export function sidewaysOverflow(): string[] {
     const r = el.getBoundingClientRect();
     return r.width > 0 || r.height > 0;
   };
-  const scale = Number(w.getComputedStyle(doc.querySelectorAll("#root")[0]!).getPropertyValue("--hoard-ui")) || 1;
+  const root = doc.querySelectorAll("#root")[0];
+  const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
   /** How far a control without a box reaches past the letters or the drawing that stand on its column's edge. */
   const HANGS = 16;
-  /** What `el` holds past its end once the controls that hang past it are left out. */
+  /** What `el` holds past its end once the controls that hang past it are left out. What lies over its own border, as a picked choice's ring does, is still inside it. */
   const heldPast = (el: El) => {
-    const over = el.scrollWidth - el.clientWidth;
+    // `scrollWidth` starts inside the border.
+    const border = Number.parseFloat(w.getComputedStyle(el).borderRightWidth) || 0;
+    const over = el.scrollWidth - el.clientWidth - border;
     if (over > HANGS + 1) return over;
-    // What it holds is counted from inside its border.
-    const end = el.getBoundingClientRect().right - Number.parseFloat(w.getComputedStyle(el).borderRightWidth) * scale;
+    const end = el.getBoundingClientRect().right;
     const hanging = Array.from(el.querySelectorAll("[data-hangs]")).map((h) => (h.getBoundingClientRect().right - end) / scale);
     return hanging.some((past) => Math.abs(past - over) <= 2) ? 0 : over;
   };
@@ -164,7 +166,8 @@ export function hiddenRoom(): string[] {
 export function smallTargets(rows?: LowerRows): string[] {
   const w = globalThis as unknown as Win;
   const problems: string[] = [];
-  const scale = Number(w.getComputedStyle(w.document.querySelectorAll("#root")[0]!).getPropertyValue("--hoard-ui")) || 1;
+  const root = w.document.querySelectorAll("#root")[0];
+  const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
   for (const el of Array.from(w.document.querySelectorAll("a[href], button, input, select, textarea, [role=button], [role=tab]"))) {
     const style = w.getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden" || el.closest("[hidden]")) continue;
@@ -218,7 +221,6 @@ export function crumbProblems(): string[] {
   type Node = {
     tagName: string;
     textContent: string | null;
-    scrollWidth: number;
     previousElementSibling: Node | null;
     style: Record<string, string>;
     getBoundingClientRect(): Rect;
@@ -227,11 +229,18 @@ export function crumbProblems(): string[] {
     append(node: Node): void;
     remove(): void;
   };
-  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node }; getComputedStyle(el: Node): Style; matchMedia(query: string): { matches: boolean } };
+  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node; createRange(): { selectNodeContents(node: Node): void; getBoundingClientRect(): Rect } }; getComputedStyle(el: Node): Style; matchMedia(query: string): { matches: boolean } };
   const problems: string[] = [];
-  const scale = Number((w.getComputedStyle(w.document.querySelectorAll("#root")[0]!) as Style).getPropertyValue("--hoard-ui")) || 1;
+  const root = w.document.querySelectorAll("#root")[0];
+  const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
   const phone = w.matchMedia(`(width < ${640 * scale}px)`).matches;
-  const widthOf = (el: Node) => el.getBoundingClientRect().width / scale;
+  const widthOf = (el: { getBoundingClientRect(): Rect }) => el.getBoundingClientRect().width / scale;
+  /** All that a box holds, also where it is cut. `scrollWidth` would say it in whole pixels, up to 2 px more than there is in Safari. */
+  const heldWidth = (el: Node) => {
+    const held = w.document.createRange();
+    held.selectNodeContents(el);
+    return widthOf(held);
+  };
   const hidden = '[aria-hidden="true"]';
   for (const nav of Array.from(w.document.querySelectorAll('nav[aria-label="Breadcrumb"]'))) {
     const probe = w.document.createElement("span");
@@ -250,12 +259,13 @@ export function crumbProblems(): string[] {
       const words = [item, ...Array.from(item.querySelectorAll("*"))].find((el) => el.getAttribute("aria-hidden") !== "true" && w.getComputedStyle(el).textOverflow === "ellipsis");
       if (!words) continue;
       const separators = Array.from(words.querySelectorAll(hidden));
-      // What is not its words: the separators, and what a finger hits past a step that goes somewhere.
-      const { paddingLeft, paddingRight } = w.getComputedStyle(words);
-      const around = separators.reduce((sum, el) => sum + widthOf(el), 0) + Number.parseFloat(paddingLeft) + Number.parseFloat(paddingRight);
+      const between = separators.reduce((sum, el) => sum + widthOf(el), 0);
       const text = separators.reduce((t, el) => t.replace(el.textContent ?? "", ""), words.textContent ?? "").trim();
+      // What a finger hits past a step that goes somewhere is none of its words.
+      const { paddingLeft, paddingRight } = w.getComputedStyle(words);
+      const around = between + Number.parseFloat(paddingLeft) + Number.parseFloat(paddingRight);
       const drawn = widthOf(words) - around;
-      const whole = words.scrollWidth - around;
+      const whole = heldWidth(words) - between;
       const least = [...text].length > 3 ? Math.min(threeCh, whole) : whole;
       if (drawn + 1 < least) problems.push(`the breadcrumb "${text.slice(0, 20)}" is ${Math.round(drawn)} px, under its least of ${Math.round(least)} px`);
       // The room a step's 44 px target needs is none that it could give.

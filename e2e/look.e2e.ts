@@ -707,7 +707,9 @@ describe("the controls at every interface size", () => {
         const away = Math.min(...beside.map((b) => Math.max(b.y - (at.y + at.height), at.y - (b.y + b.height)) / (scale / 100)));
         const seen = JSON.stringify({ under, away, step: now, finger: at });
         assert.ok(now.y >= 0 && now.y < at.y, `the step came up: ${seen}`);
-        assert.ok(away > 3.6 && (Math.abs(away - 4) < 0.4 || Math.abs(under - 16) < 0.6), seen);
+        // Safari scrolls by whole pixels, so there it can stand up to one further away.
+        const rounds = (page.context().browser()!.browserType().name() === "webkit" ? 1 : 0) / (scale / 100);
+        assert.ok(away > 3.6 && (away < 4.4 + rounds || Math.abs(under - 16) < 0.6), seen);
       } finally {
         await context.close();
       }
