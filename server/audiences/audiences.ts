@@ -236,11 +236,14 @@ const DMS_ALONE: AudienceIds = { kind: "dms", readers: [] };
 
 /**
  * Whether anyone but the DMs reads the page: its audience under the row
- * lock the caller holds. A name only the DMs read changes no one's access.
+ * lock the caller holds, as its current Players leave it, so a chosen list
+ * that names only somebody whose cleanup has not reached it reads as the
+ * DMs' (rule 10, LEAVE-SOL-03). A name only the DMs read changes no one's
+ * access.
  */
 async function readBeyondDms(tx: Queryable, campaignId: string, pageId: string): Promise<boolean> {
-  const { rows } = await tx.query<{ audience: Audience }>("select p.audience from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
-  return rows[0] !== undefined && rows[0].audience !== "dms";
+  const { rows } = await tx.query<{ audience: Audience; readers: string[] }>("select p.audience, p.readers from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  return rows[0] !== undefined && (await shownAudience(tx, campaignId, rows[0])).kind !== "dms";
 }
 
 /**

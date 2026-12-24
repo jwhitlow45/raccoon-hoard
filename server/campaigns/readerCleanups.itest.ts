@@ -809,6 +809,28 @@ describe("every answer reads a list through the current Players while a cleanup 
     assert.deepEqual(answer.secrets.find((s) => s.id === secret)?.readers, yew);
   });
 
+  test("Use an alias and Remove alias on a page whose one reader's cleanup has not reached it record no history, since only the DMs read the page", async () => {
+    const [dm, l] = [await member(), await member()];
+    const c = await campaign([
+      [dm, "dm"],
+      [l, "player"],
+    ]);
+    const page = (await owner.query<{ id: string }>(
+      `insert into pages (id, campaign_id, type, title, title_keys, audience, readers, created_by, body, text_bytes)
+       values (gen_random_uuid(), $1, 'person', 'Mira Vell', '{mira,vell}', 'chosen', $3, $2, $4, 0) returning id`,
+      [c, dm.id, [l.id], DOC],
+    )).rows[0]!.id;
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    assert.equal((await call("DELETE", `/api/campaigns/${c}/members/${l.id}`, dm, {}, paused)).statusCode, 204);
+    await cutOff(c, l.id, { pages: [page] });
+    const props = (body: unknown) => call("POST", `/api/campaigns/${c}/pages/${page}/properties`, dm, body);
+    for (const alias of ["The Harbormaster", null]) {
+      const res = await props({ alias });
+      assert.equal(res.statusCode, 200, res.body);
+    }
+    assert.equal((await owner.query("select 1 from reveals where page_id = $1", [page])).rowCount, 0, "no history");
+  });
+
   test("Remove alias records the real name's reveal from the readers the DM read, without a name its cleanup has not reached", async () => {
     const [dm, l, y] = [await member(), await member(), await member()];
     const c = await campaign([
