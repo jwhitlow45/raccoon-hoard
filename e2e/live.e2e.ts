@@ -441,22 +441,23 @@ async function copyTakenElsewhere(page: Page, pageId: string): Promise<void> {
   }, pageId);
 }
 
-/** Another tab that took the page's copy writes `next` into its body in place of `was`, as its editor's copy does. */
+/** Another tab that took the page's copy writes `next` into its body in place of `was`, under a new stamp, as its editor's copy does. */
 async function otherTabWrote(page: Page, pageId: string, was: string, next: string): Promise<void> {
   await page.evaluate(
-    ({ pageId, was, next }) => {
+    ({ pageId, was, next, stamp }) => {
       const storage = (globalThis as unknown as { localStorage: { length: number; key(i: number): string | null; getItem(key: string): string | null; setItem(key: string, value: string): void } }).localStorage;
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
         if (!key?.startsWith("hoard.draft.") || !key.endsWith(`.${pageId}`)) continue;
         const raw = storage.getItem(key) ?? "";
         if (!raw.includes(was)) throw new Error("the copy holds other words");
-        storage.setItem(key, raw.split(was).join(next));
+        const record = JSON.parse(raw.split(was).join(next)) as { edits: object };
+        storage.setItem(key, JSON.stringify({ ...record, edits: { ...record.edits, stamp } }));
         return;
       }
       throw new Error("no copy of the page on the device");
     },
-    { pageId, was, next },
+    { pageId, was, next, stamp: randomUUID() },
   );
 }
 
