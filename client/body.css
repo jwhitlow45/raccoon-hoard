@@ -324,7 +324,7 @@
 [data-reads] ul[data-type="taskList"] li[data-checked] > label::after {
   width: 14px;
   height: 14px;
-  border: 1px solid #686670;
+  border: 1px solid #6d6b75;
   border-radius: 3px;
   background: none;
 }

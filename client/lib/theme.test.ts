@@ -39,6 +39,18 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
     for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(color.dangerText, over(color.dangerTint, ground)) >= 4.5, `dangerText on the tint over ${name}: ${contrast(color.dangerText, over(color.dangerTint, ground)).toFixed(2)}`);
   });
 
+  test("a reader's box shows its edge at 3:1 on the page, a card and a table's header, still dimmer than the box a tap changes", () => {
+    const css = read("../body.css");
+    const colorIn = (rule: string, property: string) => css.match(new RegExp(`${rule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{[^}]*${property}: [^;]*(#[0-9a-f]{6});`))![1]!;
+    const reads = colorIn('[data-reads] ul[data-type="taskList"] li[data-checked] > label::after', "border");
+    const taps = colorIn(':is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label::after', "border");
+    const header = colorIn(":is(.hoard-editor, .hoard-body) th", "background");
+    for (const [name, ground] of Object.entries({ page: color.bg, card: color.surface, header })) {
+      assert.ok(contrast(reads, ground) >= 3, `on the ${name}: ${contrast(reads, ground).toFixed(2)}`);
+      assert.ok(contrast(reads, ground) < contrast(taps, ground), `dimmer on the ${name}`);
+    }
+  });
+
   test("ink reads on crest yellow, the primary button", () => {
     assert.ok(contrast(color.ink, color.crest) >= 4.5);
   });
