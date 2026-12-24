@@ -1193,6 +1193,14 @@ The app follows the classic principles of Saltzer and Schroeder:
   [model test](../client/lib/pageState.prop.test.ts),
   [server tests](../server/http/pages.itest.ts),
   [browser tests](../e2e/pages.e2e.ts)).
+  Every other request that acts for the signed-in account names its session
+  the same way: the changes of the account and its sign-ins, a new campaign,
+  joining one, and every change of a campaign, its members and its invites.
+  One test walks every route the app registers that can write, and fails for
+  one that is neither held to its page's session nor on a short list with
+  the reason it needs none, such as signing in or an emailed link
+  ([tests](../server/http/csrf.itest.ts),
+  [in a browser](../e2e/campaignSettings.e2e.ts)).
 - A row the caller cannot read answers `404` with the same body as a
   missing one, and no constraint error may depend on a row the caller
   cannot read. A campaign the account is not a member of, one that does not

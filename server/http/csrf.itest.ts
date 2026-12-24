@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
-import type { FastifyInstance, InjectOptions } from "fastify";
+import type { FastifyInstance, InjectOptions, RouteOptions } from "fastify";
 import pg from "pg";
 import { sha256 } from "#core/server/tokens.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
@@ -14,6 +14,7 @@ import { seedInvite } from "../campaigns/fixtures.ts";
 import { DEVELOPMENT_ORIGIN, loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { startOidcProvider } from "../fixtures/oidcProvider.ts";
+import { keysOf, withRoutes } from "../fixtures/routes.ts";
 import { finishTrip, linkIdentity, ssoConfig, tripTo } from "../fixtures/ssoTrips.ts";
 import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, mailSettled, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
@@ -25,6 +26,13 @@ import { LogCapture } from "../testing.ts";
  * CSRF), sign-in and sign-up included, so another site
  * cannot sign a visitor in to an account it controls. Each refused request
  * carries a body that would have acted, and changes nothing.
+ *
+ * Each of them, and each route that writes pages, is also held to the
+ * session its page was opened under, so a tab left open never acts for the
+ * account signed in since (docs/design/m6-players.md, D-261223-615 and
+ * D-261223-619), or is on `NOT_BOUND` with its reason. The routes come from
+ * the apps as they register them, so one added anywhere fails here until it
+ * is placed.
  */
 
 const PASSWORD = "otter-lantern-maple-harbor-kettle";
@@ -38,19 +46,31 @@ let mailApp: FastifyInstance;
 /** A server with a sign-in provider, for the routes only such a server has. */
 let ssoApp: FastifyInstance;
 let sso: Awaited<ReturnType<typeof startOidcProvider>>;
+/** Every route of the three servers, as each registered them. */
+const registered: RouteOptions[] = [];
 const hasher = new TestHasher();
+
+/** A server the tests call, with its routes added to `registered`. One after another, since each listens for its own app. */
+async function built(build: () => Promise<FastifyInstance>): Promise<FastifyInstance> {
+  const { app, routes } = await withRoutes(build);
+  registered.push(...routes);
+  return app;
+}
+
+/** A server with neither email nor a sign-in provider. */
+const plainServer = () => buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
 
 before(async () => {
   db = await scratchDatabase();
   pool = testPool({ connectionString: db.url });
   owner = ownerPool(db.url);
   await prepareTestDatabase(db.url);
-  app = await buildApp({ config: loadConfig({ NODE_ENV: "development", DATABASE_URL: db.url, DATABASE_APP_ROLE: TEST_APP_ROLE }), pool, log: new LogCapture(), dist: null, hasher });
+  app = await built(plainServer);
   const transport = new FakeTransport();
   transport.auto = true;
-  mailApp = await buildApp({ config: emailConfig(db.url), pool, log: new LogCapture(), dist: null, hasher, transport });
+  mailApp = await built(() => buildApp({ config: emailConfig(db.url), pool, log: new LogCapture(), dist: null, hasher, transport }));
   sso = await startOidcProvider();
-  ssoApp = await buildApp({ config: ssoConfig(db.url, sso.provider), pool, log: new LogCapture(), dist: null, hasher });
+  ssoApp = await built(() => buildApp({ config: ssoConfig(db.url, sso.provider), pool, log: new LogCapture(), dist: null, hasher }));
 });
 
 after(async () => {
@@ -66,6 +86,9 @@ after(async () => {
 /** A route, and a request that would act if it got through, made fresh for each try: its body, and a device's cookie when it needs a session. `bound` has it name that session too, as the Account page does. */
 type Attempt = { body: unknown; cookie?: string; bound?: true; url?: string; trip?: string };
 type Route = { method: "POST" | "DELETE"; url: string; body: () => Promise<Attempt | Record<string, unknown>>; email?: true; sso?: true; what?: string };
+
+const keyOf = (route: Pick<Route, "method" | "url">) => `${route.method} ${route.url}`;
+const nameOf = (route: Route) => (route.what === undefined ? keyOf(route) : `${keyOf(route)}, ${route.what}`);
 
 const newAddress = () => `csrf-${randomUUID().slice(0, 8)}@example.com`;
 
@@ -135,7 +158,7 @@ const ROUTES: Route[] = [
       return { email, password: PASSWORD };
     },
   },
-  { method: "POST", url: "/api/sso/start", sso: true, body: async () => ({ kind: "sign_in" }) },
+  { method: "POST", url: "/api/sso/start", what: "to sign in", sso: true, body: async () => ({ kind: "sign_in" }) },
   {
     method: "POST",
     url: "/api/sso/finish",
@@ -221,6 +244,7 @@ const ROUTES: Route[] = [
     url: "/api/sign-up/invite",
     body: async () => ({ invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token, email: `csrf-${randomUUID().slice(0, 8)}@example.com`, displayName: "Cross Site", password: PASSWORD }),
   },
+  { method: "DELETE", url: "/api/session", body: async () => ({ body: undefined, cookie: (await devices()).cookie }) },
   { method: "POST", url: "/api/account/name", body: async () => ({ body: { displayName: "Cross Site" }, cookie: (await devices()).cookie, bound: true }) },
   { method: "POST", url: "/api/account/look", body: async () => ({ body: { scale: 115, easyFont: true }, cookie: (await devices()).cookie, bound: true }) },
   { method: "POST", url: "/api/account/password", body: async () => ({ body: { password: PASSWORD, newPassword: "harbor-kettle-otter-lantern-maple" }, cookie: (await devices()).cookie, bound: true }) },
@@ -358,6 +382,15 @@ const ROUTES: Route[] = [
     },
   },
   {
+    method: "DELETE",
+    url: "/api/campaigns/:id/held-seats/:departureId",
+    body: async () => {
+      const { cookie, campaignId } = await dmOfCampaign();
+      const { rows } = await owner.query<{ id: string }>("insert into page_owner_departures (id, campaign_id, account_id) values ($1, $2, $3) returning id", [randomUUID(), campaignId, (await member()).id]);
+      return { body: undefined, cookie, bound: true, url: `/api/campaigns/${campaignId}/held-seats/${rows[0]!.id}` };
+    },
+  },
+  {
     method: "POST",
     url: "/api/campaigns/:id/leave",
     what: "handing the campaign on",
@@ -417,6 +450,60 @@ const ROUTES: Route[] = [
   },
 ];
 
+const SIGNS_IN = "it signs in or up, before there is an account to act for";
+const BY_LINK = "it acts by the link it carries, for the account that link was sent to, whoever is signed in";
+const CHECKS = "it reads what an invite or an emailed link is, and changes nothing";
+const SIGNS_OUT = "it signs out whoever is signed in on the device, which is what a person who presses it there wants";
+const TRIP = "a trip to the sign-in provider is held to the session that began it, by the server's own record of the trip";
+
+/**
+ * Every request above that names no page's session, with why it needs none.
+ * Any other that lacks one would act for whoever is signed in by the time
+ * a tab left open sends it.
+ */
+const NOT_BOUND = new Map<string, string>([
+  ["POST /api/sign-in", SIGNS_IN],
+  ["POST /api/sign-up", SIGNS_IN],
+  ["POST /api/sign-up, from a campaign invite", SIGNS_IN],
+  ["POST /api/sign-up/finish", SIGNS_IN],
+  ["POST /api/sign-up/finish, from a campaign invite", SIGNS_IN],
+  ["POST /api/sign-up/invite", SIGNS_IN],
+  ["POST /api/sign-up/invite, from a campaign invite", SIGNS_IN],
+  ["POST /api/sso/start, to sign in", SIGNS_IN],
+  ["DELETE /api/session", SIGNS_OUT],
+  ["POST /api/sign-up-invites/check", CHECKS],
+  ["POST /api/campaign-invites/check", CHECKS],
+  ["POST /api/email-links/check", CHECKS],
+  ["POST /api/password/forgot", "it sends a link to the address it carries, for somebody who can't sign in"],
+  ["POST /api/password/reset", BY_LINK],
+  ["POST /api/email/confirm", BY_LINK],
+  ["POST /api/email/confirm, with an email change link", BY_LINK],
+  ["POST /api/sso/finish", TRIP],
+  ["POST /api/sso/finish, confirming a change", TRIP],
+  ["POST /api/sso/answer, linking", TRIP],
+  ["POST /api/sso/answer, making an account", TRIP],
+  ["POST /api/sso/answer, cancelling", TRIP],
+]);
+
+/** The routes that write a campaign's pages, each with a body it takes. */
+const CAMPAIGN = randomUUID();
+const PAGE = randomUUID();
+const PAGE_WRITES: Array<{ method: "POST" | "DELETE"; url: string; body?: unknown }> = [
+  { method: "POST", url: "/api/campaigns/:id/pages", body: { type: "person", title: "Left open" } },
+  { method: "POST", url: "/api/campaigns/:id/pages/match", body: { q: "Left" } },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/duplicate", body: {} },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/body", body: { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [{ type: "paragraph" }] }, newLinks: {} } },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/properties", body: { title: "Left open" } },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/cover", body: { cover: null } },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/type", body: { type: "place" } },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/audience", body: { audience: "party" } },
+  { method: "DELETE", url: "/api/campaigns/:id/pages/:pageId" },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/restore", body: {} },
+  { method: "DELETE", url: "/api/campaigns/:id/trash/:pageId" },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/images", body: Buffer.from("not a picture") },
+  { method: "POST", url: "/api/campaigns/:id/pages/:pageId/images/fetch", body: { url: "https://example.com/left-open.png" } },
+];
+
 async function accountOf(cookie: string): Promise<string> {
   const { rows } = await pool.query<{ user_id: string }>("select user_id from auth_sessions where token_hash = $1", [sha256(cookie)]);
   return rows[0]!.user_id;
@@ -454,7 +541,8 @@ function refused(own: string): Array<[string, Record<string, string>]> {
  * accounts, their addresses, names, passwords, epochs and confirmations,
  * invite uses, email links, made, spent or deleted, and campaigns, their
  * names and whether they are archived, their members and their invites,
- * with each one's code, uses and revocation, and linked identities and
+ * with each one's code, uses and revocation, the seats held for those who
+ * left, and linked identities and
  * trips to the sign-in provider. Read once the mail queue has
  * run whatever a request queued, as the owner, whom row-level security
  * does not bind.
@@ -471,6 +559,7 @@ async function counts(): Promise<Record<string, unknown>> {
        (select string_agg(id::text || name || coalesce(archived_at::text, '-'), ',' order by id) from campaigns) as campaigns,
        (select string_agg(campaign_id::text || account_id::text || role, ',' order by campaign_id, account_id) from campaign_members) as members,
        (select string_agg(id::text || coalesce(encode(code_hash, 'hex'), '-') || uses || coalesce(revoked_at::text, '-'), ',' order by id) from campaign_invites) as invites,
+       (select string_agg(id::text || coalesce(freed_at::text, '-'), ',' order by id) from page_owner_departures) as departures,
        (select string_agg(issuer || subject || user_id || label, ',' order by issuer, subject) from sso_identities) as identities,
        (select string_agg(encode(token_hash, 'hex') || kind || coalesce(subject, '-'), ',' order by token_hash) from sso_flows) as trips,
        (select string_agg(encode(token_hash, 'hex') || change, ',' order by token_hash) from sso_proofs) as proofs`,
@@ -482,7 +571,7 @@ for (const route of ROUTES) {
   // A route only a server with email has is tried on one, at its own origin.
   const own = route.email ? EMAIL_ORIGIN : DEVELOPMENT_ORIGIN;
   const on = () => (route.email ? mailApp : route.sso ? ssoApp : app);
-  describe(`${route.method} ${route.url}${route.what ? `, ${route.what}` : ""}`, () => {
+  describe(nameOf(route), () => {
     for (const [what, headers] of refused(own)) {
       test(`refuses ${what}, changing nothing`, async () => {
         const request = await attempt(route, headers);
@@ -512,9 +601,11 @@ for (const route of ROUTES) {
       if (!route.url.endsWith("/check")) assert.notDeepEqual(await counts(), before, "the same request from the app's own page acts");
     });
 
-    test("a request that acts for the page's session answers 409 to a page read under another one, or that names none, changing nothing", async (t) => {
+    if (NOT_BOUND.has(nameOf(route))) return;
+
+    test("answers 409 to a page opened under another session, and to one that names none, changing nothing", async () => {
       const request = await attempt(route, { "sec-fetch-site": "same-origin" });
-      if (!(PAGE_SESSION_HEADER in request.headers!)) return t.skip("not held to a page's session");
+      assert.ok(PAGE_SESSION_HEADER in request.headers!, "it names its page's session, or is on NOT_BOUND with why it needs none");
       const { [PAGE_SESSION_HEADER]: _own, ...unnamed } = request.headers!;
       // The tab was left open on one account's page, and the device has signed in to another since.
       const left = await sessionIdOf((await devices()).cookie);
@@ -533,3 +624,66 @@ for (const route of ROUTES) {
     });
   });
 }
+
+/** Every route that can change something, of those an app registered. */
+const writes = (routes: readonly RouteOptions[]) => keysOf(routes).filter((key) => !/^(GET|HEAD) /.test(key));
+
+/** The routes that can change something and stand in neither table above. */
+function unplaced(routes: readonly RouteOptions[]): string[] {
+  const placed = new Set([...ROUTES, ...PAGE_WRITES].map(keyOf));
+  return writes(routes).filter((key) => !placed.has(key));
+}
+
+describe("every route that writes", () => {
+  test("is in one of the two tables, so it is held to its page's session or says why not, and neither table names a route that is gone", () => {
+    assert.deepEqual(unplaced(registered), []);
+    const known = new Set(writes(registered));
+    for (const route of [...ROUTES, ...PAGE_WRITES]) assert.ok(known.has(keyOf(route)), `${keyOf(route)} is registered`);
+    const rows = new Set(ROUTES.map(nameOf));
+    for (const [name, why] of NOT_BOUND) assert.ok(rows.has(name) && why.length > 20, `${name} is a row above, with its reason`);
+  });
+
+  test("fails here until it is placed, wherever it is added", async () => {
+    const { app: more, routes } = await withRoutes(plainServer, (fastify) => {
+      void fastify.register(async (r) => {
+        r.post("/api/account/new-thing", async () => ({}));
+        r.put("/api/campaigns/:id/new-thing", async () => ({}));
+      });
+    });
+    await more.close();
+    assert.deepEqual(unplaced(routes), ["POST /api/account/new-thing", "PUT /api/campaigns/:id/new-thing"]);
+  });
+
+  for (const route of PAGE_WRITES) {
+    test(`${keyOf(route)} answers 409 to a page opened under another session, and to one that names none, before it looks for the campaign`, async () => {
+      const [left, now] = [(await devices()).cookie, (await devices()).cookie];
+      const send = async (named: Record<string, string>) => {
+        const image = Buffer.isBuffer(route.body);
+        const headers = { "sec-fetch-site": "same-origin", cookie: `hoard=${now}`, ...(route.body === undefined ? {} : { "content-type": image ? "image/png" : "application/json" }), ...named };
+        const url = route.url.replace(":id", CAMPAIGN).replace(":pageId", PAGE);
+        const res = await app.inject({ method: route.method, url, remoteAddress: freshIp(), headers, ...(route.body === undefined ? {} : { payload: image ? (route.body as Buffer) : JSON.stringify(route.body) }) });
+        return [res.statusCode, res.json()];
+      };
+      assert.deepEqual(await send(await pageSession(pool, left)), [409, { error: "session_changed" }]);
+      assert.deepEqual(await send({}), [409, { error: "session_changed" }]);
+      assert.deepEqual(await send(await pageSession(pool, now)), [404, { error: "not_found" }], "under its own it gets as far as the campaign, which is made up");
+    });
+  }
+});
+
+describe("the Account page's two lists", () => {
+  for (const [url, on] of [
+    ["/api/sessions", () => app],
+    ["/api/account/sso", () => ssoApp],
+  ] as const) {
+    test(`GET ${url} answers 409 to a page opened under another session, and to one that names none, and shows it nothing`, async () => {
+      const [left, now] = [(await devices()).cookie, (await devices()).cookie];
+      const read = (named: Record<string, string>) => on().inject({ url, remoteAddress: freshIp(), headers: { cookie: `hoard=${now}`, ...named } });
+      for (const named of [await pageSession(pool, left), {}]) {
+        const res = await read(named);
+        assert.deepEqual([res.statusCode, res.json()], [409, { error: "session_changed" }]);
+      }
+      assert.equal((await read(await pageSession(pool, now))).statusCode, 200);
+    });
+  }
+});
