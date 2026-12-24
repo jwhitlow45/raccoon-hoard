@@ -69,6 +69,7 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
           )}
           <Foot
             over
+            small
             leave={
               <Button kind="leave" onClick={onClose}>
                 Done

@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { DATABASE_URL, E2E_PORT, launchChrome, startServer, waitFor, type Server } from "./harness.ts";
+import { DATABASE_URL, E2E_PORT, launchChrome, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { doubleLetters } from "./layout.ts";
 
 /**
@@ -103,6 +103,18 @@ function watchCancel(): void {
   look();
 }
 
+/** The same for how wide the sheet's main step is, which is read as the frame begins, since what a measure changes is drawn a frame later. Runs in the page. */
+function watchMain(): void {
+  const w = globalThis as unknown as Watched;
+  w.places = [];
+  const look = () => {
+    const width = w.document.querySelectorAll('dialog[open] [data-kind="main"]')[0]?.getBoundingClientRect().width ?? 0;
+    if (width > 0) w.places.push(Math.round(width));
+    w.requestAnimationFrame(look);
+  };
+  look();
+}
+
 describe("where a form ends", () => {
   test("on a tablet the sharing sheet's main step stands at the right end, as wide as its words, and Cancel keeps the left end whatever is chosen", async () => {
     const dm = await signedUpAccount(server, { displayName: "Wren" });
@@ -130,6 +142,48 @@ describe("where a form ends", () => {
       await context.close();
     }
   });
+
+  // Under a tablet's layout and over a narrow column: as wide as a phone held sideways or a small split view, and a pixel to
+  // each side of where the sheet's own column stops being narrow.
+  for (const { what, narrowTo, opens } of [
+    {
+      what: "the sharing sheet's",
+      narrowTo: 522,
+      opens: async (page: Page) => {
+        await button(page, /^Who sees this page/).click();
+        await page.getByRole("dialog").getByRole("checkbox").first().waitFor();
+      },
+    },
+    {
+      what: "a cover's",
+      narrowTo: 512,
+      opens: async (page: Page) => {
+        await button(page, "Page actions").click();
+        await page.getByRole("button", { name: "Add a cover…", exact: true }).click();
+        await button(page.getByRole("dialog"), "Choose a picture").waitFor();
+      },
+    },
+  ]) {
+    test(`${what} main step keeps the width it has in the sheet's first frame, from ${narrowTo - 30} to 639 px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Wren" });
+      const { at } = await pageToShare(dm);
+      for (const width of [narrowTo - 30, narrowTo, narrowTo + 1, 600, 639]) {
+        const { context, page } = await open({ width, height: 900, phone: true }, at, dm);
+        try {
+          await button(page, "Page actions").waitFor();
+          await page.evaluate(watchMain);
+          await opens(page);
+          await sleep(300);
+          const widths = [...new Set(await page.evaluate(() => (globalThis as unknown as Watched).places))];
+          assert.equal(widths.length, 1, `at ${width} px: ${widths}`);
+          const line = await page.locator("dialog [data-main-fills]").count();
+          assert.equal(line, width <= narrowTo ? 1 : 0, `at ${width} px`);
+        } finally {
+          await context.close();
+        }
+      }
+    });
+  }
 
   // Phones wide enough for both buttons of a conflict on one line, on which the main step would reach to the red one.
   for (const width of [412, 430]) {

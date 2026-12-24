@@ -164,6 +164,7 @@ export function ReloadQuestion({ question, busy, answer, stay }: { question: Uns
         </p>
         <Foot
           over
+          small
           leave={
             <Button kind="leave" onClick={() => ref.current?.close()}>
               {stay}

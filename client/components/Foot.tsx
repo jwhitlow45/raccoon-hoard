@@ -1,6 +1,7 @@
 import { useRef, type CSSProperties, type ReactNode, type Ref } from "react";
 import { HANG } from "../lib/kinds.ts";
-import { gap } from "../lib/theme.ts";
+import { useLayoutFrom } from "../lib/scale.ts";
+import { gap, layout, space } from "../lib/theme.ts";
 import { useColumn } from "../lib/useColumn.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 
@@ -23,14 +24,17 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * meanwhile. `oneLine` is for a main step whose words change as people
  * choose, so that none of them sends it to a line of its own or moves the
  * way out, which stands at the line's other end. It is a `Button` that
- * `cuts` them instead, and fills a narrow column on a laptop too. `small`
- * says that the box it stands in over the page is no wider than a narrow
- * column, which nothing can measure before that opens.
+ * `cuts` them instead, and fills a narrow column on a laptop too.
+ *
+ * Nothing can measure a sheet before it opens, so it shows by a guess
+ * first: that it spans the window, `edge` px in from its sides, or, with
+ * `small`, that its box is no wider than a narrow column.
  */
-export function Foot({ small = false, ...parts }: FootParts & { small?: boolean }) {
+export function Foot({ small = false, edge = space(4), ...parts }: FootParts & { small?: boolean; edge?: number }) {
   const line = useRef<HTMLDivElement>(null);
   const phone = useNarrow();
-  return <FootOn phone={phone} column={useColumn(line, phone || small)} line={line} {...parts} />;
+  const spansWide = useLayoutFrom(layout.narrowColumn + 2 * edge + 1);
+  return <FootOn phone={phone} column={useColumn(line, small || (parts.over ? !spansWide : phone))} line={line} {...parts} />;
 }
 
 type FootParts = { over?: boolean; oneLine?: boolean; leave?: ReactNode; far?: ReactNode; children?: ReactNode };
