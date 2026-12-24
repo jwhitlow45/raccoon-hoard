@@ -49,8 +49,9 @@ function onlyDmRefusal(campaigns: OnlyDmCampaign[]): HttpError {
  * The name and the look ask for no password, so their requests name the
  * session of the page that sent them, as a page's do
  * (docs/design/m3-pages.md, D-261202-34). Without it a tab left open would
- * change whichever account signed in here since. The other changes are
- * safe without: what proves who is there is never another account's.
+ * change whichever account signed in here since. The other changes go by
+ * the proof they ask for, which stops that tab too, but for a password
+ * that both accounts have.
  */
 export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
