@@ -327,10 +327,12 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **A step ends at the right,** Cancel and then Main, where a thumb is: over
   the page, and in every column up to 480 px wide, as a phone's page, a
   laptop's side panel and the card of a page before sign-in are. In such a
-  column Main fills what Cancel leaves. Only a form of a page with more room
-  ends at the left, Main and then Cancel, under its fields. `Foot` knows all
-  of it. Any other button is as wide as its words, a red one always, since a
-  wide red one looks like the thing to press.
+  column Main fills what Cancel leaves. Where Main's words change with what
+  is chosen, as in the sharing sheet, Cancel stands at the line's left end at
+  every width, so no words of Main move it. Only a form of a page with more
+  room ends at the left, Main and then Cancel, under its fields. `Foot` knows
+  all of it. Any other button is as wide as its words, a red one always,
+  since a wide red one looks like the thing to press.
 - **What takes a whole thing away stands at the right end** of the last
   section of its page, with what is lost at its left (`LostLine.tsx`). Where
   those words need the width it stands under them, at the right end still.
@@ -338,8 +340,8 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   that one was tapped. In a row or a menu what takes something away is the
   last thing at the right too, never beside a Main, so nobody looks for it in
   two places. Under a Main that fills its line it has a line of its own.
-  **Delete page** and **Remove cover** stand there as well, and
-  act at once, since the words that answer bring **Undo**.
+  **Delete page** and **Remove cover** stand there as well, and act at once,
+  since the words that answer bring **Undo**.
 - **An Add stands where what it adds will appear,** on the same left edge:
   its words 8 px under other words, and 16 px under something with a target
   of its own. Two Adds of one place share a line.

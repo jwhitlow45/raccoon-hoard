@@ -171,7 +171,7 @@ describe("GoRow", () => {
 });
 
 describe("Foot", () => {
-  const foot = (props: { phone?: boolean; column?: boolean; over?: boolean; far?: string }) => {
+  const foot = (props: { phone?: boolean; column?: boolean; over?: boolean; oneLine?: boolean; far?: string }) => {
     const markup = html(FootOn, { phone: false, column: false, ...props, leave: createElement("i", null, "Cancel"), children: createElement("b", null, "Save") });
     return { markup, order: [...markup.matchAll(/<(?:i|b)>(\w+)</g)].map((m) => m[1]), line: tags(markup, "div")[0]!.style };
   };
@@ -197,13 +197,14 @@ describe("Foot", () => {
   });
 
   test("in a narrow column, and over a phone's page, the main step fills what the way out leaves, whose letters stand on the edge", () => {
-    for (const props of [{ over: true, phone: true, column: true }, { phone: true, column: true }, { column: true }]) {
+    for (const props of [{ over: true, phone: true, column: true }, { phone: true, column: true }, { column: true }, { over: true, oneLine: true, column: true }]) {
       const { markup } = foot(props);
       assert.match(markup, /margin-left:-12px/);
       assert.match(markup, /<span data-main-fills=""[^>]*justify-content:flex-end/);
     }
-    // A dialog over a laptop's page is as narrow, and its button stays as wide as its words, as in a wide form.
-    for (const props of [{ over: true }, { over: true, column: true }, { phone: true }, {}]) assert.doesNotMatch(foot(props).markup, /data-main-fills/);
+    // A dialog over a laptop's page is as narrow, and its button stays as wide as its words, as in a wide form and on a
+    // phone held sideways.
+    for (const props of [{ over: true }, { over: true, column: true }, { over: true, phone: true }, { over: true, oneLine: true }, { phone: true }, {}]) assert.doesNotMatch(foot(props).markup, /data-main-fills/);
     // Without a way out nothing says which end, and what isn't a main step starts where the words do.
     const alone = html(FootOn, { phone: true, column: true, children: createElement("b", null, "Restore") });
     assert.match(alone, /data-main-fills=""[^>]*justify-content:flex-start/);
@@ -219,6 +220,13 @@ describe("Foot", () => {
       ['[data-main-fills]:has(> [data-kind="main"]) ~ [data-far]', "flex: 1 0 100%;"],
     ]);
     assert.match(foot({ column: true, far: "Delete" }).markup, /<span data-main-fills="".*<\/span><span data-far=""[^>]*justify-content:flex-end[^>]*>Delete/);
+  });
+
+  test("where the main step's words change, the way out keeps the other end of the line, however wide it is", () => {
+    const { order, line, markup } = foot({ over: true, oneLine: true });
+    assert.deepEqual(order, ["Cancel", "Save"]);
+    assert.equal(line["justify-content"], "flex-end");
+    assert.match(markup, /margin-left:-12px[^>]*><i>Cancel.*justify-content:flex-end[^>]*flex:1 1 0/);
   });
 
   test("a way out alone has its letters on the edge the others would stand on", () => {

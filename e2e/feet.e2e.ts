@@ -109,6 +109,32 @@ function doubleLetters(): void {
 }
 
 describe("where a form ends", () => {
+  test("on a tablet the sharing sheet's main step stands at the right end, as wide as its words, and Cancel keeps the left end whatever is chosen", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Wren" });
+    const { at } = await pageToShare(dm);
+    const { context, page } = await open({ width: 768, height: 1024, phone: true }, at, dm);
+    try {
+      await button(page, /^Who sees this page/).click();
+      const sheet = page.getByRole("dialog");
+      const main = sheet.locator('[data-kind="main"]');
+      await sheet.getByRole("checkbox").first().waitFor();
+      const line = await ends(sheet.locator("h2 ~ div").first());
+      const cancel = await ends(button(sheet, "Cancel"));
+      const wide = new Set<number>();
+      for (const choose of [() => sheet.getByRole("radio").nth(1).click(), () => sheet.getByRole("checkbox").first().click()]) {
+        await choose();
+        await waitFor("a choice to share", async () => (await main.getAttribute("aria-disabled")) === null || null);
+        const step = await ends(main);
+        assert.deepEqual(await ends(button(sheet, "Cancel")), cancel);
+        assert.ok(near(step.top, cancel.top) && near(step.right, line.right - 20) && step.left > cancel.right + 40, `${await main.innerText()}: ${JSON.stringify([line, cancel, step])}`);
+        wide.add(step.right - step.left);
+      }
+      assert.equal(wide.size, 2, "each as wide as its own words");
+    } finally {
+      await context.close();
+    }
+  });
+
   // Phones wide enough for both buttons of a conflict on one line, on which the main step would reach to the red one.
   for (const width of [412, 430]) {
     test(`a red button stands under a main step that fills its line, at the right end, at ${width} px`, async () => {

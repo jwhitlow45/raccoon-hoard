@@ -466,6 +466,7 @@ export function AudiencePicker({
             </p>
           )}
           <Foot
+            over
             oneLine
             leave={
               <Button kind="leave" onClick={onClose}>

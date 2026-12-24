@@ -10,19 +10,20 @@ import { useNarrow } from "../lib/useNarrow.ts";
  *
  * In a column up to `layout.narrowColumn` wide, as a phone's is, and over
  * the page at any width, it ends at the right, with the way out first and
- * the main step last, where a thumb is. The main step then fills what the
- * way out leaves, but not in a dialog of a laptop. A form of a page with
- * more room ends at the left, under its fields, with the main step first
- * and the way out after it.
+ * the main step last, where a thumb is. In a column that narrow the main
+ * step fills what the way out leaves, but not in a dialog of a laptop. A
+ * form of a page with more room ends at the left, under its fields, with
+ * the main step first and the way out after it.
  *
  * `leave` is the way out, words without a box, whose target reaches 12 px
  * past them. Alone it stands on the edge the others would. `children` are
  * the other steps, the main one first. `far` is a Remove, which stands at
  * the right end, never beside the main step, so on a line of its own where
  * that one fills the line, or once a Remove asks what must stay in reach
- * meanwhile. `oneLine` is for a main step whose words
- * change as people choose, so that none of them sends it to a line of its
- * own. It is a `Button` that `cuts` them instead.
+ * meanwhile. `oneLine` is for a main step whose words change as people
+ * choose, so that none of them sends it to a line of its own or moves the
+ * way out, which stands at the line's other end. It is a `Button` that
+ * `cuts` them instead, and fills a narrow column on a laptop too.
  */
 export function Foot(props: FootParts) {
   const line = useRef<HTMLDivElement>(null);
@@ -39,11 +40,11 @@ const shows = (part: ReactNode): boolean => part !== undefined && part !== null 
 export function FootOn({ phone, column, line, over = false, oneLine = false, leave, far, children }: FootParts & { phone: boolean; column: boolean; line?: Ref<HTMLDivElement> }) {
   const alone = !shows(children);
   const right = over || (column && shows(leave));
-  const fills = over ? phone : column;
+  const fills = column && (!over || phone || oneLine);
   // The ends of the way out that can stand on the content's edge. At the left it is the right one once the line is full, and
   // the left one where a narrow line sends it under the main step, whose edge its letters then keep.
   const beside = !right && !alone;
-  const hangs: CSSProperties = beside ? { marginInline: -HANG } : right ? (alone ? { marginRight: -HANG } : fills ? { marginLeft: -HANG } : {}) : { marginLeft: -HANG };
+  const hangs: CSSProperties = beside ? { marginInline: -HANG } : right ? (alone ? { marginRight: -HANG } : fills || oneLine ? { marginLeft: -HANG } : {}) : { marginLeft: -HANG };
   const out = shows(leave) && (
     <span key="leave" data-hangs="" data-wraps="" style={{ display: "flex", minWidth: 0, ...hangs }}>
       {leave}
