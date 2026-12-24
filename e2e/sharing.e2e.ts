@@ -196,6 +196,20 @@ async function middleOf(control: Locator): Promise<{ x: number; y: number }> {
 const remember = "You can hide it again, but anyone who read it will remember.";
 const mayRemember = "Anyone who already read it may remember it.";
 
+/** Where the lines of each of these words begin and end, in a place that shows each once. */
+function linesOf(within: Locator, words: string[]): Promise<{ top: number; bottom: number }[]> {
+  return Promise.all(
+    words.map((one) =>
+      within.getByText(one, { exact: true }).evaluate((el) => {
+        const range = (globalThis as unknown as { document: { createRange(): { selectNodeContents(n: unknown): void; getBoundingClientRect(): { top: number; bottom: number } } } }).document.createRange();
+        range.selectNodeContents(el);
+        const { top, bottom } = range.getBoundingClientRect();
+        return { top, bottom };
+      }),
+    ),
+  );
+}
+
 describe("sharing a page, end to end", () => {
   for (const size of SIZES) {
     test(`a DM shares a page with the party and chosen players, a Player reads it read only, the DM hides it again and undoes that, and reads its history, at ${size.width} px`, async () => {
@@ -288,9 +302,11 @@ describe("sharing a page, end to end", () => {
       const title = longTitle(`Mira Vell ${size.width}`);
       const mira = await newPage(w.dm, w.id, "character", title);
       const docks = await newPage(w.dm, w.id, "place", "The Docks");
-      const reeds = await newPage(w.dm, w.id, "faction", "Reed Runners");
+      // Nobody shares it, so a player reads its name with no link, on more than one line.
+      const REEDS = "The Reed Runners of the Drowned Bells and the Lantern Road beyond Saltmere";
+      const reeds = await newPage(w.dm, w.id, "faction", REEDS);
       const at = (id: string) => `/api/campaigns/${w.id}/pages/${id}`;
-      for (const id of [mira.id, docks.id, reeds.id]) assert.equal((await api(w.dm, "POST", `${at(id)}/audience`, { audience: "party" })).status, 200);
+      for (const id of [mira.id, docks.id]) assert.equal((await api(w.dm, "POST", `${at(id)}/audience`, { audience: "party" })).status, 200);
       const fields = { status: "alive", class: "Rogue 5", played_by: "Corin", location: [{ pageId: docks.id }], factions: [{ pageId: reeds.id }] };
       const set = await api(w.dm, "POST", `${at(mira.id)}/properties`, { fields, otherNames: ["Harbormaster", "The Quiet One"], otherNamesBase: [] });
       assert.equal(set.status, 200, await set.clone().text());
@@ -305,10 +321,15 @@ describe("sharing a page, end to end", () => {
           assert.equal(await facts.count(), 0);
           for (const words of ["Status", "Class and level", "Played by", "Location", "Factions"]) await panel.getByText(words, { exact: true }).waitFor();
           await panel.getByRole("link", { name: "The Docks" }).waitFor();
+          const words = await linesOf(panel, ["Class and level", "Rogue 5", "Factions", REEDS, "Other names"]);
+          assert.ok(words[3]!.bottom - words[3]!.top > 30, "the faction's name takes two lines");
+          const under = words[1]!.top - words[0]!.bottom;
+          assert.ok(Math.abs(words[3]!.top - words[2]!.bottom - under) <= 1, `Factions stands ${words[3]!.top - words[2]!.bottom} px over its value, as Class and level does its own, ${under} px`);
+          assert.ok(words[4]!.top - words[3]!.bottom >= 24, "and the next group a section below it");
           return await layoutOk(page, size, "facts");
         }
         assert.deepEqual(await facts.getByRole("term").allTextContents(), ["Class and level", "Played by", "Location", "Factions"]);
-        assert.deepEqual(await facts.getByRole("definition").allTextContents(), ["Rogue 5", "Corin", "The Docks", "Reed Runners"]);
+        assert.deepEqual(await facts.getByRole("definition").allTextContents(), ["Rogue 5", "Corin", "The Docks", REEDS]);
         assert.equal(await page.getByText("Alive", { exact: true }).count(), 1, "the Status stands under the title alone");
         for (const words of ["Details", "Location", "Other names"]) assert.equal(await panel.getByText(words, { exact: true }).count(), 0, words);
         const top = async (target: Locator) => (await target.boundingBox())!.y;

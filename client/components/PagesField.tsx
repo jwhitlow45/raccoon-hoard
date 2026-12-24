@@ -44,7 +44,8 @@ function PageName({ entry: { target, text }, campaignId }: { entry: PagesEntry; 
           <MarkedName title={target.title} mark={markOf(target.type, target.status)} />
         </Link>
       ) : (
-        <span style={{ overflowWrap: "anywhere" }}>{text}</span>
+        // The room its list takes back above and below the names, held by padding, since a name with no link to it can take two lines.
+        <span style={{ paddingBlock: -linkTargetPull, lineHeight: leading.body, overflowWrap: "anywhere" }}>{text}</span>
       )}
     </span>
   );
