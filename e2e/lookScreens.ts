@@ -27,7 +27,8 @@ export const providerSettings = (provider: OidcProvider): Record<string, string>
   // Each screen has a client address of its own (`screenAccount()`).
   TRUST_CF_CONNECTING_IP: "1",
 });
-const PROVIDER_NAME = "The Lantern Guild's Shared Sign-in Porch";
+/** About as long as a provider's name may be. */
+export const PROVIDER_NAME = "The Lantern Guild's Shared Sign-in Porch";
 
 /** An account linked at the provider, and the person there. */
 type Linked = { account: TestAccount; person: Person };

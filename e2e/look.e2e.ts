@@ -7,7 +7,7 @@ import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets, checkTitle, type LowerRows } from "./layout.ts";
-import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
+import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -696,6 +696,36 @@ test("a 320 px phone at 130% shows whole what a new page is named, who sees it, 
   } finally {
     await context.close();
   }
+});
+
+/** The three screens the provider's button is part of, on a server that has none, at the narrowest layout there is. */
+describe("without a sign-in provider", () => {
+  before(async () => {
+    await server.stop();
+    server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { TRUST_CF_CONNECTING_IP: "1" } });
+  });
+
+  test("Sign in, Sign up and Account lay out on a 320 px phone at 130%", async () => {
+    const [phone] = SIZES;
+    const { context, page } = await openContext(phone!);
+    const problems: string[] = [];
+    try {
+      const screens = lookScreens(world).filter((s) => ["sign-in", "sign-up", "account"].includes(s.name));
+      assert.equal(screens.length, 3);
+      for (const screen of screens) {
+        await screenAccount(context, server, world, screen);
+        await showScreen(page, server, screen);
+        await lookFromAnotherTab(page, LARGE_EASY);
+        assert.equal((await drawnLook(page)).zoom, "1.3");
+        assert.equal(await page.getByText(PROVIDER_NAME).count(), 0, `${screen.name} offers no provider`);
+        for (const problem of await layoutProblems(page, phone!, "")) problems.push(`${screen.name}: ${problem}`);
+        await shots.take(page, `look-${screen.name}-no-provider-320-130`);
+      }
+    } finally {
+      await context.close();
+    }
+    assert.deepEqual(problems, []);
+  });
 });
 
 test("no page logged an error of its own, a refusal by its policy included", () => {
