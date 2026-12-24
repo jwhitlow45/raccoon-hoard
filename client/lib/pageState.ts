@@ -320,7 +320,7 @@ export type PageEvent =
   | { type: "sendProps"; input: CopyProps; ask: number; names?: boolean; again?: boolean }
   /** Edits typed in another tab, which the page's copy brought: what this screen holds of those keys from before them goes. */
   | { type: "supersede"; by: Typed }
-  /** Edits another tab took out of the page's copy, stored or gone over by a later one: they and any before them leave this screen too, which reads the page again. */
+  /** Edits another tab took out of the page's copy, stored or gone over by a later one: they and any before them leave this screen too, which reads the page again when it held one. */
   | { type: "takenOut"; edits: Typed }
   | { type: "sendValues"; body: PropertiesInput; ask: number }
   | { type: "sendReveal"; ask: number }
@@ -730,6 +730,13 @@ function without(state: PageState, goes: Goes): PageState {
   return { ...state, drafts, held: withoutSets(trim(state.held), goes), queue: trim(state.queue), owed, owedDrafts };
 }
 
+/** Whether this screen holds an edit `goes` names that is not out: in a field, waiting, or owed. */
+function holdsTyped(state: PageState, goes: Goes): boolean {
+  const drafts = Object.entries(state.drafts).some(([key, draft]) => draft.state !== "saved" && goes(key, draft.edit));
+  const typed = [state.owed?.typed, state.owedDrafts?.typed, ...[...state.queue, ...state.held].map(typedOf)];
+  return drafts || typed.some((held) => Object.entries(held ?? {}).some(([key, edit]) => goes(key, edit)));
+}
+
 /** `ops` without the writes of this screen's own whose edit `goes` names. */
 function withoutSets(ops: readonly Op[], goes: Goes): readonly Op[] {
   return ops.filter((op) => op.kind !== "set" || !goes(op.key, op.edit));
@@ -920,6 +927,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     }
     case "takenOut": {
       const goes = upTo(event.edits);
+      if (!holdsTyped(state, goes)) return state;
       const next = without(state, goes);
       return reducePage({ ...next, queue: withoutSets(next.queue, goes) }, { type: "read" });
     }

@@ -8,7 +8,7 @@ import { asText, namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, 
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
-import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Typed } from "./typedEdits.ts";
+import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Edits, type Typed } from "./typedEdits.ts";
 
 /*
  * A page's properties in its copy on the device (docs/design/m3-pages.md,
@@ -21,7 +21,7 @@ import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, u
  */
 
 /** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
-export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: Typed) => void) => void; written?: () => ReadonlySet<string> };
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: Typed) => void) => void; written?: () => Edits };
 
 /** What a copy taken up again held of the properties: the values submitted, and the drafts. */
 export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; titles?: Record<string, string> | null };
@@ -223,7 +223,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   });
   const stop = () => {
     stopped = true;
-    store.leftInCopy(copy.written?.() ?? new Set());
+    store.leftInCopy(copy.written?.() ?? []);
     stopStore();
     stopReplay();
     stopSuperseded();

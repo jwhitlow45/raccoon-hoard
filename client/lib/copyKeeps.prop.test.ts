@@ -579,12 +579,12 @@ class World {
     }
   }
 
-  /** Types into a field, new words or, with `same`, those last typed there, unless some are kept apart, which nothing would tell from these. */
+  /** Types into a field, new words or, with `same`, those last typed there, unless some are kept apart or had to go, which nothing would tell from these. */
   type(key: "title" | "class", submit: boolean, same = false): string | null {
     const state = this.#state();
     if (state === null) return null;
     const before = same ? this.#lastWords.get(key) : undefined;
-    const again = before !== undefined && !this.record.kept.some((k) => k.value === before);
+    const again = before !== undefined && !this.record.kept.some((k) => k.value === before) && !this.tabs.some((tab) => tab.mustGo.has(before));
     if (again) this.#repeated.add(before);
     const value = again ? before : this.#word("Value");
     this.#lastWords.set(key, value);
@@ -1417,3 +1417,25 @@ for (const by of ["that very value", "a later one"] as const) {
     }
   });
 }
+
+test("a field waiting behind a save, gone over by a second tab before the next value is typed here, never goes: only that next one does", async () => {
+  const w = await opened();
+  try {
+    const [first] = w.tabs;
+    w.addName();
+    const older = w.type("class", true);
+    w.switchTab();
+    w.open();
+    await w.answer("ok");
+    await w.render();
+    w.type("class", true);
+    w.switchTab();
+    const newest = w.type("class", true);
+    await w.render();
+    for (let i = 0; i < 4; i++) await w.answer("ok", first);
+    assert.equal(w.stored.class, newest);
+    assert.ok(!w.writes.some((body) => body.fields?.class === older));
+  } finally {
+    w.end();
+  }
+});

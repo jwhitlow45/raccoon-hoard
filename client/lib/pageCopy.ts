@@ -7,7 +7,7 @@ import { EDITOR_WORDS } from "./editorWords.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { editsIn, takenFrom, upTo, withoutTyped, type Typed } from "./typedEdits.ts";
+import { editsIn, takenFrom, upTo, withoutTyped, type Edits as TypedEdits, type Typed } from "./typedEdits.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -93,7 +93,7 @@ export type CopyStart<D> = {
 };
 
 /** What one copy hands the next on the same hold of the page. */
-export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[]; titles?: Record<string, string> | null; written?: ReadonlySet<string> };
+export type Carried = { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[]; titles?: Record<string, string> | null; written?: TypedEdits };
 
 export class PageCopy<D> {
   readonly #deps: PageCopyDeps<D>;
@@ -108,8 +108,8 @@ export class PageCopy<D> {
   /** The titles of the pages fields in `#props`, by key, as text (B5-OPUS-16). */
   #titles: Record<string, string> | null = null;
   #drafts: CopyDrafts | null = null;
-  /** The edits of the title and the fields this hold left in the page's record, by ID, and who hears of those another tab took out of it. */
-  #written: ReadonlySet<string>;
+  /** The edits of the title and the fields this hold left in the page's record, and who hears of those another tab took out of it. */
+  #written: TypedEdits;
   #takenOut: ((edits: Typed) => void) | null = null;
   #kept: KeptField[];
   #lines: string[];
@@ -383,8 +383,8 @@ export class PageCopy<D> {
     this.#takenOut = heard;
   }
 
-  /** The edits of the title and the fields this hold left in the page's record, by ID, for the store's next hold to find what was taken out meanwhile. */
-  written(): ReadonlySet<string> {
+  /** The edits of the title and the fields this hold left in the page's record, for the store's next hold to find what was taken out meanwhile. */
+  written(): TypedEdits {
     return this.#written;
   }
 
@@ -396,7 +396,7 @@ export class PageCopy<D> {
     let taken: Typed = {};
     let edits: Edits | null = null;
     const result = await this.#deps.store.write(this.#deps.guard, (stored) => {
-      taken = takenFrom({ props: this.#props, drafts: this.#drafts }, this.#written, stored);
+      taken = takenFrom(this.#written, stored);
       ({ props: this.#props, drafts: this.#drafts } = withoutTyped({ props: this.#props, drafts: this.#drafts }, upTo(taken)));
       edits = this.edits();
       return edits;
