@@ -277,9 +277,9 @@ function watchEpoch(): void {
 
 /**
  * The ID of the session this tab loaded under, while that sign-in lasts:
- * page requests name it, so one queued under it is refused once another
- * tab's sign-in replaced it, even as the same account. Null after a
- * sign-in in this tab, whose answer names no session.
+ * requests that act for the account name it, so one queued under it is
+ * refused once another tab's sign-in replaced it, even as the same account.
+ * Null after a sign-in in this tab, whose answer names no session.
  */
 export function loadedSessionId(): string | null {
   return loaded?.generation === generation ? loaded.sessionId : null;

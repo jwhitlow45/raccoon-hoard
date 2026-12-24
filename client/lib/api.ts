@@ -112,7 +112,7 @@ export async function getSignedIn(): Promise<{ account: Account; sessionId: stri
   }
 }
 
-/** The signed-in account's ID and the ID of the session the cookie names, which page requests carry (D-261202-34). */
+/** The signed-in account's ID and the ID of the session the cookie names, which every request that acts for the account carries (D-261202-34, D-261223-619). */
 export async function getSessionBinding(): Promise<{ accountId: string; sessionId: string }> {
   const { account, sessionId } = await request<{ account: Account; sessionId: string }>("GET", "/api/account");
   return { accountId: account.id, sessionId };

@@ -11,8 +11,8 @@ import { loadedSessionId, onSignInMoved, sessionGeneration, sessionIdsFrom, sess
  * in this tab, the cookie's at its first page screen. Each page screen
  * takes it once, as it starts (`screenSession()`), and names it on every
  * request it makes. Once the server refuses it, this tab's sign-in is taken
- * over, and every page screen and the campaign around them stop until a
- * reload (M3B-SEC-12).
+ * over, and every page screen, the campaign around them, Your campaigns, New
+ * campaign, the Account page and Join stop until a reload (M3B-SEC-12).
  */
 
 let kept: { generation: number; sessionId: string } | null = null;
@@ -40,7 +40,7 @@ export function onTakenOver(listener: () => void): () => void {
   return () => takenOverListeners.delete(listener);
 }
 
-/** Whether another sign-in took over this tab's: a page request named its session and the server refused it. */
+/** Whether another sign-in took over this tab's: a request named its session and the server refused it. */
 export function signInTakenOver(): boolean {
   return takenOver === sessionGeneration();
 }
@@ -90,7 +90,7 @@ export function pageSession(): Promise<string> {
 // A sign-in in this tab adopts its epoch under the session this binding asks for, so the two never differ (docs/design/m3-pages.md, section 5.6).
 sessionIdsFrom(pageSession);
 
-// Another tab's sign-in replaced this tab's epoch: this tab's sign-in is taken over, as a refused page request would say (D-261202-34).
+// Another tab's sign-in replaced this tab's epoch: this tab's sign-in is taken over, as a refused request would say (D-261202-34).
 onSignInMoved(() => tookOver(sessionGeneration()));
 
 function isSessionChanged(err: unknown): boolean {

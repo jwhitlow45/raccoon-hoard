@@ -247,7 +247,7 @@ function OpenLast() {
  * archived. The campaign is asked for again on each move and when the tab
  * is shown again (section 5.5), so a removal shows at the next tap and the
  * index's counts follow each new page. A page's section and breadcrumb are
- * its type's and its title once it loads. Once a page request is refused
+ * its type's and its title once it loads. Once a request is refused
  * because another sign-in took this tab's over, the whole campaign stops:
  * its name, index and counts go with the page, since they were read as the
  * account before, and it says so with **Reload** (D-261202-34, M3B-SEC-12).

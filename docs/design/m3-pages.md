@@ -1178,7 +1178,7 @@ The page words, beside ux-pass.md's glossary and milestone 2's:
 | Code | Status | When |
 | --- | --- | --- |
 | `read_only` | 403 | A Viewer at a route that writes pages |
-| `session_changed` | 409 | A page route whose `x-hoard-session` header is not the ID of the session its cookie names, as after another sign-in in another tab (D-261202-34) |
+| `session_changed` | 409 | A bound route whose `x-hoard-session` header is not the ID of the session its cookie names, as after another sign-in in another tab: every page route (D-261202-34), and every other that acts for the signed-in account (D-261223-615 and D-261223-619 of [m6-players.md](m6-players.md#15-decisions)) |
 | `page_limit` | 409 | A new DM page past `PAGES_PER_CAMPAIGN` or a new only-me page past `PAGES_PER_PLAYER`, with `max` and `cap` |
 | `page_changed` | 409 | A body save from an older revision, with `bodyRev` |
 | `title_changed` | 409 | A title from a device's copy whose `base` names neither the title the page holds now nor is that title itself (D-261223-47) |
