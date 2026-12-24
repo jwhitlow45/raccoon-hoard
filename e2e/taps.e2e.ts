@@ -805,6 +805,41 @@ describe("a sheet", () => {
     }
   });
 
+  for (const size of [PHONE, LAPTOP]) {
+    test(`Choose a picture opens the file picker at once for somebody who goes to it by keys, in Add an image and in the cover's sheet, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        let picking = 0;
+        page.on("filechooser", () => picking++);
+        const choose = page.getByRole("button", { name: "Choose a picture", exact: true });
+        const goes = async (opener: Locator) => {
+          const before = picking;
+          await opener.focus();
+          await page.keyboard.press("Enter");
+          await choose.waitFor();
+          await choose.focus();
+          // Away and back, which says that they mean this button. No time has passed since it came up.
+          await page.keyboard.press("Tab");
+          await page.keyboard.press("Shift+Tab");
+          await page.keyboard.press("Enter");
+          await waitFor("the file picker", async () => picking === before + 1 || null);
+        };
+        await holdClock(page);
+        await goes(page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Image", exact: true }));
+        await pastDoubleTap(page);
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await choose.waitFor({ state: "hidden" });
+        await pastDoubleTap(page);
+        await page.getByRole("button", { name: "Page actions" }).click();
+        await goes(page.getByRole("button", { name: "Add a cover", exact: true }));
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("Enter held on a button is one press, wherever it sends the focus, on a wide window", async () => {
     const w = await table();
     const made = await newPage(w.dm, w.id, "lore", "Ledger");

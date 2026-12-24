@@ -42,6 +42,8 @@ function useMoves(): { guard: Guard; moved: () => void; presses: SteeredPresses 
   const moved = useCallback(() => moves.moved(LIST, performance.now()), [moves]);
   const onClickCapture = useCallback(
     (e: MouseEvent) => {
+      // A script's click is no press: a button that counted makes one itself, as on the hidden field that opens the file picker.
+      if (!e.isTrusted) return;
       // Asked of every press, since Enter in a row's menu may hand the focus back to the list, where Enter again is its twin.
       const steered = presses.press(e.detail);
       if (steered || !pressedOn(e.currentTarget, e.target) || !moves.refuses(LIST, e.timeStamp)) return;
@@ -177,6 +179,7 @@ const behindPresses = new SteeredPresses();
 let listening = false;
 
 function refuseBehind(e: globalThis.MouseEvent): void {
+  if (!e.isTrusted) return;
   // As in a list, Tab or an arrow since the last press says that the person went to what they press now.
   const steered = e.type === "click" && behindPresses.press(e.detail);
   if (steered || !behind.refuses(WINDOW, e.timeStamp)) return;
