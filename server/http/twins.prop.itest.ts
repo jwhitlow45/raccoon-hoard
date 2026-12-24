@@ -18,6 +18,7 @@ import {
   seeded,
   sweep,
   TWIN_ROUTES,
+  twinClock,
   TwinRun,
   VIEWERS,
   VIEWER_LABELS,
@@ -536,6 +537,23 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     await assert.rejects(run.drain(device, "writes", c.campaign), /the same status/);
     await a.app.inject({ method: "GET", url: "/api/config", remoteAddress: c.viewer.reads.ip, headers: { cookie: `hoard=${c.viewer.reads.session!.token}` } });
     await assert.rejects(run.drain(c.viewer.reads, "requests", c.campaign), /the same status/);
+  });
+
+  test("on a slow machine, no window ends inside a step or a drain, so each device has left what its steps did not spend", async () => {
+    const { c, run } = await ready();
+    // 10 seconds between any two reads of the clock. A step reads it more than once in each twin, so five steps would
+    // outlast a window, and so would a drain. Held, five steps and the drain after them are one minute.
+    let now = Date.now();
+    await twinClock.from(
+      () => (now += 10_000),
+      async () => {
+        const device = c.viewer.writes[0]!;
+        for (let i = 0; i < 5; i++) await run.call("POST /api/campaigns/:id/pages/:pageId/type", `${page(c, "bree1")}/type`, device, { type: "person" });
+        assert.equal(await run.drain(device, "writes", c.campaign), 115, "120 writes less the steps'");
+        for (let i = 0; i < 5; i++) await run.call("GET /api/campaigns/:id", `/api/campaigns/${c.campaign}`, c.viewer.reads);
+        assert.equal(await run.drain(c.viewer.reads, "requests", c.campaign), 595, "600 requests less the steps'");
+      },
+    );
   });
 
   test("a slow limit spent in one twin alone fails the next step", async () => {

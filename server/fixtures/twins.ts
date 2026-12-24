@@ -1769,6 +1769,50 @@ export function canariesFor(worlds: readonly SeedWorld[], reader: Reader): Canar
 
 // The twins' databases and apps.
 
+/**
+ * The one clock both twins' apps read for the limits they keep in memory.
+ * Those count in windows of a minute, and a run may last longer than one
+ * on a slow machine. A window that ends while a drain counts would start
+ * the count again, and one that ends in twin A a request before twin B
+ * would leave them apart by one. So the clock stands still for each step
+ * and each whole drain, and no window opens or ends in one twin alone.
+ * Between them it is the system's. The databases keep their own clocks.
+ */
+class TwinClock {
+  #source: () => number = Date.now;
+  #held: number | null = null;
+
+  /** Makes it `Date.now`, which `PageWrites` and others keep from when an app is built, so before either twin's is. */
+  install(): void {
+    Date.now = this.#read;
+  }
+
+  readonly #read = (): number => this.#held ?? this.#source();
+
+  /** Runs `work` in one moment. */
+  async hold<T>(work: () => Promise<T>): Promise<T> {
+    this.#held = this.#source();
+    try {
+      return await work();
+    } finally {
+      this.#held = null;
+    }
+  }
+
+  /** Runs `work` with `source` for the system's clock, for the harness's own tests. */
+  async from<T>(source: () => number, work: () => Promise<T>): Promise<T> {
+    const system = this.#source;
+    this.#source = source;
+    try {
+      return await work();
+    } finally {
+      this.#source = system;
+    }
+  }
+}
+
+export const twinClock = new TwinClock();
+
 /** One twin: its scratch database, an owner's pool to seed it, the app's own pool, and an app that logs to a capture. */
 export type Twin = { url: string; owner: pg.Pool; pool: pg.Pool; app: FastifyInstance; log: LogCapture; imageDir: string; egress: Egress | null; drop: () => Promise<void> };
 
@@ -1782,6 +1826,7 @@ export type TwinEgress = { strictProxy: string; publicProxy: string; ca: string 
  * both twins, so both fetch the same bytes.
  */
 export async function openTwin(opts: { egress?: TwinEgress } = {}): Promise<Twin> {
+  twinClock.install();
   const db = await scratchDatabase();
   const imageDir = mkdtempSync(join(tmpdir(), "hoard-twin-images-"));
   let owner: pg.Pool | undefined;
@@ -1874,9 +1919,9 @@ export type Answer = Pick<Res, "statusCode" | "headers" | "body"> & Partial<Pick
  * twin's own clock before its request and after both answers, so a time
  * outside every window, a purge time not exactly 30 days on from one, a
  * time that moved in one twin alone or to another step, and two times of
- * one step in another order all fail. Retry-After counts seconds left of a
- * window each app opened at its own first request, so it may differ by
- * one.
+ * one step in another order all fail. Both apps read one clock, held still
+ * for the step (`TwinClock`), but a slow limit's Retry-After counts seconds
+ * left of a window in each twin's own database, so it may differ by one.
  */
 export class TwinRun {
   readonly covered = new Set<TwinRoute>();
@@ -1926,10 +1971,12 @@ export class TwinRun {
     const raw = body instanceof Upload ? body : null;
     const payload = body === undefined || raw ? undefined : JSON.stringify(body);
     this.#used.add(device);
-    const [a, b] = await Promise.all([
-      this.#a.app.inject(raw ? upload(path, device, raw) : request(method, path, device, payload)),
-      this.#b.app.inject(raw ? upload(this.#toB(path), device, raw) : request(method, this.#toB(path), device, payload && this.#toB(payload))),
-    ]);
+    const [a, b] = await twinClock.hold(() =>
+      Promise.all([
+        this.#a.app.inject(raw ? upload(path, device, raw) : request(method, path, device, payload)),
+        this.#b.app.inject(raw ? upload(this.#toB(path), device, raw) : request(method, this.#toB(path), device, payload && this.#toB(payload))),
+      ]),
+    );
     const ends = await Promise.all([clock(this.#a.owner), clock(this.#b.owner)]);
     this.#windows[0].push([starts[0], ends[0]]);
     this.#windows[1].push([starts[1], ends[1]]);
@@ -1955,7 +2002,7 @@ export class TwinRun {
    */
   async outside(path: string, device: Device): Promise<void> {
     this.#used.add(device);
-    const [a, b] = await Promise.all([this.#a.app.inject(request("GET", path, device)), this.#b.app.inject(request("GET", path, device))]);
+    const [a, b] = await twinClock.hold(() => Promise.all([this.#a.app.inject(request("GET", path, device)), this.#b.app.inject(request("GET", path, device))]));
     this.#clean(`${this.#label}: GET ${path}`, a, "text");
     this.#clean(`${this.#label}: GET ${path}`, b, "text");
   }
@@ -2112,14 +2159,17 @@ export class TwinRun {
     // A previewing device's writes met `400 previewing` before they could spend `page:writes`, so its drains go without
     // the header, and both twins must then have the same left.
     const bare: Device = { session: device.session, ip: device.ip };
-    for (let n = 0; n <= most; n++) {
-      const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, bare, body)), this.#b.app.inject(request(method, path, bare, body))]);
-      const where = `${this.#label}: ${kind} left on a device, request ${n}`;
-      assert.ok(a.statusCode !== 500 && b.statusCode !== 500, `${where}: no answer is a server error`);
-      this.#same(where, a, b);
-      if (a.statusCode === 429) return n;
-    }
-    assert.fail(`${this.#label}: ${kind} never ran out`);
+    // The most there can be is one window's worth, since no window ends while the clock is held.
+    return twinClock.hold(async () => {
+      for (let n = 0; n <= most; n++) {
+        const [a, b] = await Promise.all([this.#a.app.inject(request(method, path, bare, body)), this.#b.app.inject(request(method, path, bare, body))]);
+        const where = `${this.#label}: ${kind} left on a device, request ${n}`;
+        assert.ok(a.statusCode !== 500 && b.statusCode !== 500, `${where}: no answer is a server error`);
+        this.#same(where, a, b);
+        if (a.statusCode === 429) return n;
+      }
+      assert.fail(`${this.#label}: ${kind} never ran out`);
+    });
   }
 
   /**
