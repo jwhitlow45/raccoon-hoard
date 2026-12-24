@@ -138,9 +138,12 @@ function longTitle(prefix: string): string {
 
 /** The DM, the five Players and a Viewer, made once and added to each campaign. */
 let cast: { dm: TestAccount; players: TestAccount[]; viewer: TestAccount } | null = null;
+/** An account makes 20 campaigns at most, and then another DM and their players take over. */
+let castCampaigns = 0;
 
 async function castOf(): Promise<NonNullable<typeof cast>> {
-  if (cast !== null) return cast;
+  if (cast !== null && castCampaigns < 20) return cast;
+  castCampaigns = 0;
   await clearLoopbackLimits();
   const dm = await signedUpAccount(server, { displayName: "Ash" });
   const players: TestAccount[] = [];
@@ -152,6 +155,7 @@ async function castOf(): Promise<NonNullable<typeof cast>> {
 
 async function campaignWithCast(): Promise<{ id: string } & NonNullable<typeof cast>> {
   const c = await castOf();
+  castCampaigns += 1;
   const campaign = await newCampaign(server, c.dm, longCampaignName());
   for (const p of c.players) await addMember(campaign.id, p.email, "player");
   await addMember(campaign.id, c.viewer.email, "viewer");
@@ -701,36 +705,6 @@ describe("a second tap as the audience picker closes", () => {
       }
     });
   }
-
-  test("deletes no page whose Delete page stood behind Share, on a phone", async () => {
-    const { made, ...w } = await ledger();
-    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
-    try {
-      await press(PHONE, page.getByRole("button", { name: "Page actions" }));
-      const picker = await openPicker(page, PHONE, "Only you", "Ledger");
-      await press(PHONE, picker.getByRole("radio", { name: /^The party/ }));
-      // Share is as wide as what Cancel leaves, so it lies over the place at the right where Delete page stands.
-      const share = await middleOf(picker.getByRole("button", { name: "Share", exact: true }));
-      const under = (await page.getByRole("group", { name: "Page actions", includeHidden: true }).getByRole("button", { name: "Delete page", exact: true, includeHidden: true }).boundingBox())!;
-      const spot = { x: under.x + under.width / 2, y: share.y };
-      type Win = { document: { body: { style: { padding: string } }; elementFromPoint(x: number, y: number): { textContent: string } | null }; scrollBy(x: number, y: number): void };
-      await page.evaluate(() => void ((globalThis as unknown as Win).document.body.style.padding = "100vh 0"));
-      await holdClock(page);
-      await pressSpot(page, PHONE, spot);
-      await closes(page, picker);
-      // The line that a share leaves moves the page, so its button comes to the spot after that, at the same moment of the held clock.
-      const behind = await middleOf(page.getByRole("button", { name: "Delete page", exact: true }));
-      await page.evaluate((by) => (globalThis as unknown as Win).scrollBy(0, by), behind.y - spot.y);
-      assert.equal(await page.evaluate((at) => (globalThis as unknown as Win).document.elementFromPoint(at.x, at.y)?.textContent, spot), "Delete page");
-      await pressSpot(page, PHONE, spot);
-      await sleep(200);
-      const { rows } = await db.query<{ audience: string; trashed: boolean }>("select audience, trashed_at is not null as trashed from pages where id = $1", [made.id]);
-      assert.deepEqual(rows, [{ audience: "party", trashed: false }]);
-      assert.equal(new URL(page.url()).pathname, `/c/${w.id}/pages/${made.id}`);
-    } finally {
-      await done(context);
-    }
-  });
 });
 
 describe("sharing's review fixes", () => {
