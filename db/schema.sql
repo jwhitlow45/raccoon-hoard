@@ -543,8 +543,8 @@ create table if not exists page_secrets (
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
 );
--- hoard_forget_reader() finds a departing Player's lists by campaign, and only a list with readers can hold one, so
--- each member's removal or role change reads its campaign's few chosen rows rather than every campaign's.
+-- hoard_clean_readers() finds a departing Player's lists by campaign, and only a list with readers can hold one, so
+-- each call of a member's cleanup reads its campaign's few chosen rows rather than every campaign's.
 create index if not exists page_secrets_readers on page_secrets (campaign_id) where cardinality(readers) > 0;
 -- With the index above, every secret of a campaign by campaign, which hoard_secrets_capped() counts at each insert and
 -- hoard_secrets_within_cap() once a write's deletions are done. Two
@@ -626,7 +626,7 @@ create table if not exists secret_order_changes (
 -- for the DMs, `reader` null, and one for each Player a deleted secret shared with them by name was read by, each
 -- moved to their newest such deletion. A deleted secret the party read moves the page's own time instead, since every
 -- reader of the page read it. A page holds one row for its DMs and one for each Player at most, each counted 64 bytes,
--- and a Player leaves every row with their reader list (hoard_forget_reader()). Despite its name it keeps a deleted
+-- and a Player leaves every row with their reader list (hoard_clean_readers()). Despite its name it keeps a deleted
 -- field value's readers the same way, a value only some read that Remove deletes (the As built of milestone 4c's
 -- commit 4's review fixes, M4C4-OPUS-5). Change type writes none, since it moves the page's own time for every reader,
 -- and no deletion is refused for the stamps it adds (their round 2). The name stays, since a rename would move every
@@ -1661,10 +1661,10 @@ begin
     raise exception 'hoard_check_readers() runs only as the trigger on pages, page_secrets and page_true_values'
       using errcode = 'insufficient_privilege';
   end if;
-  -- A list that is the stored one less the ID hoard_forget_reader() is taking out, in the same campaign, adds no one
-  -- and, since the stored list passed this check, holds each ID once still, so it passes with no query. A leave
-  -- rewrites up to 50,000 secrets' lists and every page's and true value's that names the member, and the queries
-  -- below cost over half its time (LEAVE-AT-CAPS). The setting only names which ID to try: a session that sets it
+  -- A list that is the stored one less the ID hoard_clean_readers() is taking out, in the same campaign, adds no one
+  -- and, since the stored list passed this check, holds each ID once still, so it passes with no query. Each call of a
+  -- cleanup rewrites up to 2,000 lists, and the queries below cost over half of a leave's time when one transaction
+  -- rewrote them all (LEAVE-AT-CAPS). The setting only names which ID to try: a session that sets it
   -- itself can pass this way only a removal, which the full check passes too, and one that is no ID takes the full
   -- check rather than an error, the cast waiting in its own `if` for the test.
   forgetting := current_setting('hoard.forgetting', true);
@@ -1704,9 +1704,11 @@ drop trigger if exists page_true_values_readers_players on page_true_values;
 create trigger page_true_values_readers_players before insert or update of readers, campaign_id on page_true_values
   for each row execute function hoard_check_readers();
 
--- A campaign holds at most 50,000 secrets, those of its pages in the trash included (D-261223-22, LEAVE-AT-CAPS), so a
--- member's leave, removal or deletion, which rewrites every reader list that names them in one transaction, ends well
--- inside the pool's 30 seconds (docs/design/m4-audiences.md, section 7). Two bounds hold it (D-261223-43). This
+-- A campaign holds at most 50,000 secrets, those of its pages in the trash included (D-261223-22, LEAVE-AT-CAPS). It
+-- was set so that a member's leave, removal or deletion, which rewrote every reader list naming them in one
+-- transaction, ended well inside the pool's 30 seconds. A leave now takes 2,000 rows a transaction (D-261223-44), so
+-- the cap bounds how long a cleanup stays open instead: its secrets take about 25 of the queue's calls, so a rejoin
+-- waits seconds (docs/design/m4-audiences.md, section 7). Two bounds hold it (D-261223-43). This
 -- trigger is the database's, against any writer: after each insert into page_secrets it counts each campaign the
 -- statement added to, under that campaign's secrets lock held to the transaction's end, and refuses past 50,100, the
 -- cap and one page's 100 secrets. A save inserts before it deletes, so a save that swaps secrets at the cap passes

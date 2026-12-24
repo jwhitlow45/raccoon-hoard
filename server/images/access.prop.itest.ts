@@ -207,7 +207,7 @@ function writesBudget(m: Model, actor: number, budgetOwner: number | null): bool
   return canWrite(m, actor) && (budgetOwner === null ? m.roles[actor] === "dm" : budgetOwner === actor);
 }
 
-/** What hoard_forget_reader() does when an account stops being a Player: out of every list, an emptied `chosen` back to `dms`. */
+/** What a cleanup's calls of hoard_clean_readers() do when an account stops being a Player: out of every list, an emptied `chosen` back to `dms`. */
 function forget(m: Model, account: number): void {
   for (const p of m.pages) {
     if (!p.readers.includes(account)) continue;
