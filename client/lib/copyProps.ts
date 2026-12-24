@@ -207,10 +207,10 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
         return;
       }
     }
-    const props = mergeProps(replay.input(), unsentProperties(state));
+    const { props, drafts } = store.stillOurs({ props: mergeProps(replay.input(), unsentProperties(state)), drafts: unsentDrafts(state) });
     copy.props(props);
     copy.titles?.(pagesTitles(store, props, taken.titles ?? null));
-    copy.drafts(unsentDrafts(state));
+    copy.drafts(drafts);
   };
   const stopStore = store.subscribe(follow);
   const stopReplay = replay.listen(follow);

@@ -9,7 +9,7 @@ import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } 
 import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
-import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
+import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -207,11 +207,16 @@ export class PageStore {
     return false;
   }
 
-  /** The last edit of each key another tab of this device took out of the page's copy: neither it nor any before it goes from here. */
+  /** The last edit of each key another tab of this device took out of the page's copy: neither it nor any before it goes from here, or into the copy again. */
   #gone: Typed = {};
 
   #isGone(typed: Typed): boolean {
     return Object.entries(typed).some(([key, edit]) => upTo(this.#gone)(key, edit));
+  }
+
+  /** `held` without what another tab took out of the copy, which a write of this screen's own may still be out with. */
+  stillOurs<H extends Held>(held: H): H {
+    return withoutTyped(held, upTo(this.#gone));
   }
 
   /** Another tab of this device took `edits` out of the page's copy this tab keeps: stored, or gone over by a later one. */

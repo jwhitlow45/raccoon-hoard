@@ -1439,3 +1439,50 @@ test("a field waiting behind a save, gone over by a second tab before the next v
     w.end();
   }
 });
+
+test("a field still on its way from this tab, stored by a second tab meanwhile, does not come into the copy again as this tab takes the page back", async () => {
+  const w = await opened();
+  try {
+    w.type("class", true);
+    w.switchTab();
+    w.open();
+    await w.answer("ok");
+    await w.render();
+    await w.editHere();
+    await w.render();
+    for (let i = 0; i < 2; i++) await w.answer("ok");
+    assert.equal(w.stored.class, "Value 1");
+    w.switchTab();
+    await w.editHere();
+    await w.render();
+    assert.equal(w.requests.length, 1);
+    assert.deepEqual([w.record.props, w.record.drafts], [null, null]);
+  } finally {
+    w.end();
+  }
+});
+
+test("a field waiting in a tab without the copy goes no more once that tab takes the page over from one that typed a later value", async () => {
+  const w = await opened();
+  try {
+    const [holder] = w.tabs;
+    w.switchTab();
+    w.open();
+    await w.answer("ok");
+    await w.render();
+    // A name's write is out, so the field waits behind it.
+    w.addName();
+    const older = w.type("class", true);
+    w.switchTab();
+    const later = w.type("class", true);
+    await w.answer("network", holder);
+    w.switchTab();
+    await w.editHere();
+    await w.render();
+    for (let i = 0; i < 4; i++) await w.answer("ok");
+    assert.equal(w.stored.class, later);
+    assert.ok(!w.writes.some((body) => body.fields?.class === older));
+  } finally {
+    w.end();
+  }
+});
