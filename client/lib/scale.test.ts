@@ -47,33 +47,125 @@ test("a field's letters draw at 16 px or more at every size where a finger may t
 const CLIENT = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * What measures the window without the scale, and where each may stand
- * all the same: scale.ts, which divides by it, and the few whose number
- * never becomes a length inside the root.
+ * What measures the window, the pointer or a rectangle without the scale:
+ * by CSS, by the window's size, or by an element's own.
  */
-const RAW: ReadonlyArray<{ what: string; found: RegExp; but: Readonly<Record<string, string>> }> = [
-  {
-    what: "a share of the window as a CSS length",
-    found: /(?:\d|\})[dsl]?v(?:w|h|min|max|i|b)\b/,
-    but: { "lib/scale.ts": "divides them", "lib/imageAddress.ts": "an image's `sizes`, a hint for the browser's choice of file", "lib/coverView.ts": "an image's `sizes`" },
-  },
-  { what: "a safe area", found: /env\(/, but: { "lib/scale.ts": "divides them" } },
-  { what: "the window's width in a media query", found: /\((?:width|height) [<>]=? ?(?:\d+(?:\.\d+)?px|\$\{)|\((?:min|max)-(?:width|height):/, but: { "lib/scale.ts": "scales them", "lib/imageAddress.ts": "an image's `sizes`", "lib/coverView.ts": "an image's `sizes`" } },
-  {
-    what: "the window's size",
-    found: /\binner(?:Width|Height)\b/,
-    but: { "lib/scale.ts": "divides them", "components/AccountMenu.tsx": "whether the width changed", "editor/FormattingBar.tsx": "the keyboard's height, which divides where it is drawn" },
-  },
-  { what: "a container's units, which Safari scales twice", found: /\bcontainerType\b|\d\s?cq(?:w|h|i|b|min|max)\b/, but: {} },
-  { what: "a part of the app drawn outside its root", found: /createPortal\([\s\S]*?document\.body,?\s*\)/, but: { "components/AccountMenu.tsx": "in the root, and in the body only where there is none" } },
+const RAW: ReadonlyArray<{ what: string; found: RegExp }> = [
+  { what: "a share of the window as a CSS length", found: /(?:\d|\})[dsl]?v(?:w|h|min|max|i|b)\b/ },
+  { what: "a safe area", found: /env\(/ },
+  { what: "the window's width in a media query", found: /\((?:width|height) [<>]=? ?(?:\d+(?:\.\d+)?px|\$\{)|\((?:min|max)-(?:width|height):/ },
+  { what: "the window's size", found: /\binner(?:Width|Height)\b/ },
+  { what: "a rectangle, the pointer's place or the window's size in the screen's pixels", found: /\bgetBoundingClientRect\b|\bclient[XY]\b|\bvisualViewport\b|\bdocumentElement\.client(?:Width|Height)\b/ },
+  { what: "a container's units, which Safari scales twice", found: /\bcontainerType\b|\d\s?cq(?:w|h|i|b|min|max)\b/ },
+  { what: "a part of the app drawn outside its root", found: /createPortal\([\s\S]*?document\.body,?\s*\)/ },
 ];
 
-test("nothing in the app measures the window past the scale", () => {
+/**
+ * Each use that may stand all the same, by its file and its own words: what
+ * divides by the scale there and then, and the few whose number never
+ * becomes a length inside the root. An entry allows one use, so a second in
+ * the same words needs one of its own, and one whose use is gone allows
+ * nothing.
+ */
+const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly string[] }>>> = {
+  "lib/scale.ts": [
+    {
+      why: "divides them",
+      uses: ["{ width: inLayout(innerWidth), height: inLayout(innerHeight) }", "calc(${percent}vw / var(", "calc(${percent}dvh / var(", "calc(${percent}vh / var(", "calc(env(safe-area-inset-${side}, 0px) / var("],
+    },
+    { why: "scales it", uses: ["(width >= ${Math.round(px * scale * 100) / 100}px)"] },
+  ],
+  "lib/look.ts": [{ why: "measures whether this browser scales at all", uses: ["probe.getBoundingClientRect().width"] }],
+  "lib/imageAddress.ts": [{ why: "an image's `sizes`, a hint for the browser's choice of file", uses: ["`(max-width: 800px) 100vw, ${"] }],
+  "lib/coverView.ts": [
+    {
+      why: "an image's `sizes`",
+      uses: [
+        "`(max-width: 639px) calc((100vw - 32px) * ${k}), (max-width: 1023px) calc((100vw - 328px) * ${k}), (max-width: ${layout.textWidth + 635}px) calc((100vw - 636px) * ${k}), ${",
+        "`(max-width: ${COVER_WIDE_FROM - 1}px) ${",
+        "`(max-width: 1023px) calc(100vw - 32px), ${",
+        "`(max-width: ${natural + 31}px) calc(100vw - 32px)`",
+        "`${narrow}, (max-width: 1023px) ${",
+      ],
+    },
+  ],
+  "turnstileFrame.ts": [{ why: "the check's own frame, which the page around it scales", uses: ["widgetSize(document.documentElement.clientWidth)"] }],
+  "components/AccountMenu.tsx": [
+    { why: "divided as it is placed", uses: ["const box = button.current?.getBoundingClientRect();", "inLayout(document.documentElement.clientWidth - box.right)"] },
+    { why: "whether the width changed", uses: ["let width = window.innerWidth;", "if (window.innerWidth === width) return;", "width = window.innerWidth;"] },
+    { why: "in the root, and in the body only where there is none", uses: ["document.getElementById(\"root\") ?? document.body,"] },
+  ],
+  "components/CoverSheet.tsx": [
+    {
+      why: "whether a press landed on the backdrop, all of it on the screen",
+      uses: ["clientX: number; clientY: number", "const box = e.currentTarget.getBoundingClientRect();", "e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom"],
+    },
+    { why: "a point as a share of the picture", uses: ["const box = drawn.current?.getBoundingClientRect();", "pressedPoint(box, { x: e.clientX, y: e.clientY }, picked)"] },
+  ],
+  "components/Header.tsx": [{ why: "divided there", uses: ["inLayout(hereRef.current?.firstElementChild?.getBoundingClientRect().width ?? 0)"] }],
+  "components/LookSettings.tsx": [{ why: "how far the page scrolls, which the window counts", uses: ["window.scrollBy(0, control.getBoundingClientRect().top - top)", "top: control.getBoundingClientRect().top"] }],
+  "components/MenuSheet.tsx": [
+    {
+      why: "a pull, and its share of the sheet",
+      uses: ["pullCloses(p.dx, e.timeStamp - p.at, e.currentTarget.getBoundingClientRect().width)", "x: e.clientX, y: e.clientY", "const dx = e.clientX - p.x;", "swipeIntent(dx, e.clientY - p.y)", "pullOffset(dx) / dialog.getBoundingClientRect().width"],
+    },
+  ],
+  "components/rowsInPlace.ts": [{ why: "whether a row moved, beside where it was", uses: ["const screen = el.getBoundingClientRect().top;"] }],
+  "editor/AddImage.tsx": [
+    { why: "whether a press landed on the backdrop, all of it on the screen", uses: ["const box = e.currentTarget.getBoundingClientRect();", "e.clientY < box.top || e.clientY > box.bottom || e.clientX < box.left || e.clientX > box.right"] },
+  ],
+  "editor/FormattingBar.tsx": [
+    {
+      why: "the keyboard's height, which divides where it is drawn",
+      uses: [
+        "typeof visualViewport === \"undefined\" ? null : visualViewport",
+        "typeof visualViewport === \"undefined\" ? null : visualViewport",
+        "const vv = visualViewport;",
+        "Math.round(innerHeight - (vv.height + vv.offsetTop))",
+        "Math.round(innerHeight - vv.height)",
+      ],
+    },
+    { why: "divided for the room it leaves, and whole for how far the page scrolls", uses: ["const height = el.getBoundingClientRect().height;"] },
+  ],
+  "editor/pageLinks.ts": [
+    {
+      why: "the link's edges, which the preview's card divides as it is placed",
+      uses: ["const at = () => element.getBoundingClientRect();", "previews.enter(pageId, link.getBoundingClientRect())", "previews.enter(pageId, link.getBoundingClientRect(), true)"],
+    },
+  ],
+  "editor/plugins.ts": [
+    { why: "the editor finds what is there on the screen", uses: ["view.posAtCoords({ left: event.clientX, top: event.clientY })", "view.posAtCoords({ left: event.clientX, top: event.clientY })"] },
+  ],
+};
+
+/** The uses in one file's code that nothing allows, each with its line. A comment's words don't count, nor does a rectangle handed straight to `layoutBox()`. */
+function pastTheScale(file: string, source: string): string[] {
+  let code = source.replace(/\/\*[\s\S]*?\*\/|(?<=^|\s)\/\/.*$/gm, "").replace(/\blayoutBox\([\w.]+\.getBoundingClientRect\(\)\)/g, "");
+  for (const use of (MAY[file] ?? []).flatMap((e) => e.uses)) code = code.replace(use, () => "");
+  return RAW.flatMap(({ what, found }) =>
+    Array.from(code.matchAll(new RegExp(found, "g")), (m) => {
+      const line = code.slice(code.lastIndexOf("\n", m.index) + 1, code.indexOf("\n", m.index + m[0].length) >>> 0).trim();
+      return `${file}: ${what}: ${line}`;
+    }),
+  );
+}
+
+test("nothing in the app measures the window, the pointer or a rectangle past the scale", () => {
   const files = readdirSync(CLIENT, { recursive: true, encoding: "utf8" }).filter((f) => /\.(?:tsx?|css)$/.test(f) && !f.includes(".test."));
   assert.ok(files.length > 100, "the scan found the client");
-  const read = new Map(files.map((f) => [f.split(path.sep).join("/"), readFileSync(path.join(CLIENT, f), "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "")]));
-  for (const { what, found, but } of RAW) {
-    const holding = [...read].filter(([, source]) => found.test(source)).map(([file]) => file);
-    assert.deepEqual(holding.sort(), Object.keys(but).sort(), what);
-  }
+  assert.deepEqual(
+    files.flatMap((f) => pastTheScale(f.split(path.sep).join("/"), readFileSync(path.join(CLIENT, f), "utf8"))),
+    [],
+  );
+});
+
+test("an exception allows its one use, and neither a second beside it nor the same words elsewhere", () => {
+  const use = "const screen = el.getBoundingClientRect().top;";
+  assert.deepEqual(pastTheScale("components/rowsInPlace.ts", `${use}\n`), []);
+  assert.equal(pastTheScale("components/rowsInPlace.ts", `${use}\n${use}\n`).length, 1);
+  assert.equal(pastTheScale("components/rowsInPlace.ts", `${use}\nconst left = el.getBoundingClientRect().left;\n`).length, 1);
+  assert.equal(pastTheScale("components/Home.tsx", `${use}\n`).length, 1);
+  assert.deepEqual(pastTheScale("components/rowsInPlace.ts", ""), [], "one that is gone fails nothing");
+  assert.deepEqual(pastTheScale("components/Home.tsx", "const a = 1; // not visualViewport\n/* nor 100vw */\n"), [], "nor does a comment");
+  assert.deepEqual(pastTheScale("components/Home.tsx", "const at = layoutBox(el.getBoundingClientRect());\n"), [], "nor what scale.ts divides");
 });
