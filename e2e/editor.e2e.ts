@@ -1837,8 +1837,8 @@ describe("text kept across a change of access", () => {
       await region.getByRole("heading", { level: 1, name: "Saltmere of the Drowned Bells" }).waitFor();
       await region.getByRole("listitem").filter({ hasText: /^nested$/ }).waitFor();
       const heard = await region.ariaSnapshot();
-      assert.match(heard, /listitem: "?Done: done/);
-      assert.match(heard, /listitem: "?Not done: to do/);
+      assert.match(heard, /listitem:\n\s+- text: "Done:"\n\s+- paragraph: done\n/);
+      assert.match(heard, /listitem:\n\s+- text: "Not done:"\n\s+- paragraph: to do\n/);
       assert.equal(await region.getByRole("checkbox").count(), 0, "nothing here can be ticked");
       await region.getByRole("columnheader", { name: "Owes" }).waitFor();
       await region.getByRole("cell", { name: "Mira Vell" }).waitFor();
@@ -1866,7 +1866,7 @@ describe("text kept across a change of access", () => {
       await page.getByText("The editor couldn't load, so this page shows read only. Reload to edit it.").waitFor();
       await region.getByRole("heading", { level: 2, name: "Only blocks" }).waitFor();
       await region.getByRole("listitem").filter({ hasText: /^Listed$/ }).waitFor();
-      assert.match(await region.ariaSnapshot(), /listitem: "?Done: Checked/);
+      assert.match(await region.ariaSnapshot(), /listitem:\n\s+- text: "Done:"\n\s+- paragraph: Checked\n/);
       await region.getByText("Quoted").waitFor();
       await region.getByRole("cell", { name: "Celled" }).waitFor();
       assert.deepEqual(await violations(page), []);
@@ -2015,7 +2015,8 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
         style += ` || ${["content", "width", "height", "borderTopWidth", "borderTopColor", "backgroundColor"].map((name) => box[name]).join(" | ")}`;
       }
       const b = node.getBoundingClientRect();
-      const box = [b.x - origin.x, b.y - origin.y, b.width, b.height].map((n) => Math.round(n));
+      // What is drawn nowhere, as the checkbox of a list somebody only reads, has no place to compare.
+      const box = look.display === "none" ? [0, 0, 0, 0] : [b.x - origin.x, b.y - origin.y, b.width, b.height].map((n) => Math.round(n));
       return { tag, attrs, style, box, children: Array.from(node.childNodes).flatMap((child) => visit(child) ?? []) };
     };
     return { width: Math.round(origin.width), height: Math.round(origin.height), tree: Array.from(root.childNodes).flatMap((child) => visit(child) ?? []) };
@@ -2210,8 +2211,8 @@ describe("a checklist somebody only reads", () => {
       const reader = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       const region = reader.getByRole("region", { name: "Page text" });
       const read = async () => {
-        await region.getByText("Pick a song").waitFor();
-        assert.match(await region.ariaSnapshot(), /listitem: "?Done: Draw the board"?\n\s+- listitem: "?Not done: Pick a song/);
+        await region.getByText("Pick a song", { exact: true }).waitFor();
+        assert.match(await region.ariaSnapshot(), /listitem:\n\s+- text: "Done:"\n\s+- paragraph: Draw the board\n\s+- listitem:\n\s+- text: "Not done:"\n\s+- paragraph: Pick a song/);
         assert.equal(await reader.getByRole("checkbox").count(), 0);
         for (const i of [0, 1]) assert.deepEqual(await look(reader, i, "::after"), { content: '""', backgroundColor: "rgba(0, 0, 0, 0)", borderTopWidth: "1px", borderTopColor: "rgb(118, 116, 127)" });
         assert.equal((await look(reader, 0, "::before")).backgroundColor, "rgb(167, 165, 173)");
