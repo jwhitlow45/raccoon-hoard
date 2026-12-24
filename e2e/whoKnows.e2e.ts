@@ -648,8 +648,19 @@ describe("Who knows what, refused and gated", () => {
       const more = page.getByRole("button", { name: "Show more", exact: true });
       await more.waitFor();
       assert.equal(await entries.count(), 100);
-      await press(PHONE, more);
+      await more.tap({ trial: true });
+      const { x, y, width, height } = (await more.boundingBox())!;
+      const spot = [x + width / 2, y + height / 2] as const;
+      const at = page.url();
+      await holdClock(page);
+      await page.touchscreen.tap(...spot);
       await entries.nth(199).waitFor();
+      // A second tap there lands on an entry it brought.
+      await page.touchscreen.tap(...spot);
+      await page.waitForTimeout(300);
+      assert.equal(page.url(), at);
+      await pastDoubleTap(page);
+      await page.clock.resume();
       assert.equal(await entries.count(), 200);
       // The page the next request's cursor names goes for good.
       const href = (await entries.nth(199).getByRole("link").getAttribute("href")) ?? "";

@@ -7,7 +7,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
 import { startEgressStub, type EgressStub } from "../server/fixtures/egressStub.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -1158,6 +1158,30 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
       await done(context);
     }
   });
+
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a second tap where Undo comes up after Remove cover leaves the cover away, at ${size.width} px`, async () => {
+      const { dm, campaignId, pageId, picture } = await pageWithPicture();
+      await setCover(dm, campaignId, pageId, { image: picture.id, x: 0.5, y: 0.5, description: "" });
+      const { context, page } = await open(size, `/c/${campaignId}/pages/${pageId}`, dm);
+      try {
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        const remove = (await coverMenu(page, size)).getByRole("button", { name: "Remove cover" });
+        const undo = page.getByRole("button", { name: "Undo", exact: true }).and(page.getByRole("status").getByRole("button"));
+        await holdClock(page);
+        await press(size, remove);
+        await undo.waitFor();
+        await press(size, undo);
+        await sleep(300);
+        assert.equal(await undo.isVisible(), true, "Undo still stands");
+        await pastDoubleTap(page);
+        await press(size, undo);
+        await page.getByRole("status").filter({ hasText: "Cover is back." }).waitFor();
+      } finally {
+        await done(context);
+      }
+    });
+  }
 
   test("Undo pressed while the read after Remove cover is out waits for that read, so once the cover is back no read takes it away again, nor the focus on it (M4C3-ASTRA-12's rule)", async () => {
     const { dm, campaignId, pageId, picture } = await pageWithPicture();

@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { renewedHandle } from "../client/editor/sharedHandles.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -312,9 +312,15 @@ describe("secrets in a DM's page", () => {
         await press(size, spyFrame.getByRole("button", { name: "Delete secret", exact: true }));
         await spyFrame.getByText("Delete this secret? Its reveal history goes with it.", { exact: true }).waitFor();
         await layoutOk(page, size, "delete-secret-step");
+        await holdClock(page);
         await press(size, spyFrame.getByRole("group", { name: "Delete this secret? Its reveal history goes with it." }).getByRole("button", { name: "Delete secret", exact: true }));
         const deleted = page.getByRole("status").filter({ hasText: "Secret deleted." });
-        await deleted.getByRole("button", { name: "Undo", exact: true }).waitFor();
+        // The second tap of a double tap, on the Undo that has just come up.
+        await press(size, deleted.getByRole("button", { name: "Undo", exact: true }));
+        await sleep(200);
+        assert.equal(await deleted.isVisible(), true, "it undoes nothing");
+        await pastDoubleTap(page);
+        await page.clock.resume();
         assert.equal(await page.getByText("The harbormaster is a spy.").count(), 0);
         await layoutOk(page, size, "secret-deleted");
         await saved(page);

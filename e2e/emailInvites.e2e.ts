@@ -7,7 +7,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, devMails, emailedAccount, linkInMail, newAddress, PASSWORD, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, ROOT, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -289,6 +289,31 @@ describe("on a server with email", () => {
       assert.equal(await emailStatus(page), "Enter an email address, such as bree@example.com.");
       assert.equal(devMails(MAIL_DIR).length, mailed);
       assert.equal(asked, 0, "the page checks the address before it asks the server");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a double tap on Send invite sends one, and says so rather than that the emptied field is no address", async () => {
+    const campaign = await newCampaign(server, dm, "The Twice-Tapped Road");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/members`, { account: dm });
+    try {
+      let sends = 0;
+      page.on("request", (r) => void (r.method() === "POST" && r.url().endsWith("/invites/email") && sends++));
+      const form = page.getByRole("form", { name: "Send by email" });
+      const to = newAddress("twice");
+      await form.getByLabel("Email", { exact: true }).fill(to);
+      const send = form.getByRole("button", { name: "Send invite" });
+      await holdClock(page);
+      await send.tap();
+      await form.getByText(`Invite sent to ${to}.`).waitFor();
+      await send.tap();
+      await sleep(300);
+      assert.equal(await emailStatus(page), `Invite sent to ${to}.`);
+      assert.equal(sends, 1);
+      await pastDoubleTap(page);
+      await send.tap();
+      await page.locator("#invite-email-error").waitFor();
     } finally {
       await context.close();
     }

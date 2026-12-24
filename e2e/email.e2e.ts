@@ -8,7 +8,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
 import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -278,9 +278,16 @@ describe("flows end to end", () => {
     const sent = devMails(MAIL_DIR).length;
     try {
       await home.page.getByText(`Your email address isn't confirmed yet. We'll send a link to ${account.email}.`).waitFor();
+      let asked = 0;
+      home.page.on("request", (r) => void (r.method() === "POST" && asked++));
+      await holdClock(home.page);
       await home.page.getByRole("button", { name: "Send link" }).tap();
       await home.page.getByText("Check your email for the link.").waitFor();
+      // The second tap of a double tap, which would send another link.
+      await home.page.getByRole("button", { name: "Send link" }).tap();
       const link = await nextLink(account.email, "/confirm", sent);
+      assert.equal(asked, 1);
+      await home.page.clock.resume();
       await home.page.goto(server.origin + link);
       await home.page.getByRole("heading", { name: "Confirm email" }).waitFor();
       assert.equal(new URL(home.page.url()).hash, "");
