@@ -793,6 +793,17 @@ const FAILED = ["again", "again", "again", "reload", "other tab", "wait"];
 const IDLE = ["begin", "begin", "begin", "begin", "reload", "other tab", "wait"];
 /** Forward from the page that Back went to is the same trip's return. */
 const FORWARD = ["forward", "forward"];
+/** Back from the provider, a wait of exactly the trip's 10 minutes, Forward to its return, and a new trip. */
+const FORWARD_AT_TEN_MINUTES = [
+  { pick: 0, ms: 1 },
+  { pick: 77, ms: 1 },
+  { pick: 6, ms: 245_854 },
+  { pick: 42, ms: 354_146 },
+  { pick: 52, ms: 1 },
+  { pick: 0, ms: 1 },
+  { pick: 0, ms: 1 },
+  { pick: 0, ms: 1 },
+].map((step) => ({ ...step, line: "up" as const, refusal: null, person: { label: "bree", email: "bree@example.com", linked: false } }));
 test("whatever is lost, repeated or reloaded, the page asks only what the server asks and keeps an unspent invite", async () => {
   const step = fc.record({
     pick: fc.nat(99),
@@ -851,8 +862,9 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
         else if (s.do === "another") await leave(trip.useAnotherPerson());
         else if (s.do === "again") await leave(trip.tryAgain());
         else if (s.do === "forward") {
-          loading();
+          // Taken before the load, which drops a trip of 10 minutes though its return still comes.
           const state = open;
+          loading();
           open = null;
           if (state === null) continue;
           trip = await back(state);
@@ -880,6 +892,6 @@ test("whatever is lost, repeated or reloaded, the page asks only what the server
         if (away === null) assert.equal(store.has(KEY), view.status === "asking" || open !== null || (stored && s.do === "wait"), "NOTHING-LEFT");
       }
     }),
-    { numRuns: 300 },
+    { numRuns: 300, examples: [[FORWARD_AT_TEN_MINUTES]] },
   );
 });
