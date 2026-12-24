@@ -319,12 +319,12 @@ type Entry = {
   // The words last sent while their answer is missing. A change with no words leaves none: a late copy of it stores
   // no words, so a newer form read once nothing waits must not count as words waiting against it.
   open: Form | null;
-  // The words of the sends of the entry still with no answer, any of which may be stored. They count as maybe stored
-  // until an answer or a read shows the entry at a revision none of those sends can land on, a revision above the
-  // highest they named, and the copy's words still go whenever they differ from one of them: a change back after a
-  // send with no answer, sent and lost in its turn, must not count as stored. One text, whether another differed from
-  // it and that revision are enough to tell, so an identical resend adds nothing and the store's bound holds.
-  unanswered: { text: string; several: boolean; rev: number } | null;
+  // The highest revision named by the sends of the entry that carried words and still have no answer, any of which
+  // may be stored. Their words count as maybe stored until an answer or a read shows the entry above it, where none
+  // of them can land, and the copy's words still go meanwhile: a change back after a send with no answer, sent and
+  // lost in its turn, must not count as stored. Their words are not kept, which costs now and then a save that
+  // changes nothing or one more kept copy, and keeps the store's bound.
+  unanswered: { rev: number } | null;
   // The copy's words when an answer ended the text. They do not go again for the sends with no answer alone until
   // the person saves, so a `400` or a refusing state cannot send them without end.
   heldBack: string | null;
@@ -446,18 +446,18 @@ class Device {
     return c.text !== e.base.text || (e.open !== null && c.text !== e.open.text) || this.doubt(e, c) || later;
   }
 
-  /** Whether a send with no answer that may still land carried words other than the copy's. */
+  /** Whether a send with words and no answer may still land. */
   inDoubt(e: Entry, c: Form | null = e.final): boolean {
-    return c !== null && e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== c.text);
+    return c !== null && e.unanswered !== null;
   }
 
-  /** Whether the copy's words differ from words a send with no answer may have stored, and so still go. */
+  /** Whether the copy's words still go because a send with no answer may still land, unless they are held back. */
   doubt(e: Entry, c: Form | null = e.final): boolean {
     return this.inDoubt(e, c) && (c!.text !== e.heldBack || MUTATE === "ended-words-sent-again");
   }
 
   /**
-   * Whether the doubt's settling change waits: the copy shows words an answer ended, which do not go again by
+   * Whether the doubt's settling change waits: the copy shows held-back words, which do not go again by
    * themselves, so an empty change goes at the revision held, as a share in doubt is settled. Stored, it raises the
    * revision, so no late send lands. A `409` shows the newer form. Either answer shows a revision above every send
    * with no answer. Taken out: the copy may show words a late send replaced until a `log` comes. None goes once a
@@ -529,11 +529,8 @@ class Device {
       e.open =
         req.text === undefined && MUTATE !== "empty-change-leaves-words" ? null : { text: req.text ?? e.base!.text, audience: req.audience ?? e.base!.audience };
       if (req.text !== undefined && MUTATE !== "lost-change-back-stored") {
-        if (e.unanswered === null) e.unanswered = { text: req.text, several: false, rev: req.rev };
-        else {
-          if (e.unanswered.text !== req.text) e.unanswered.several = true;
-          e.unanswered.rev = Math.max(e.unanswered.rev, req.rev);
-        }
+        if (e.unanswered === null) e.unanswered = { rev: req.rev };
+        else e.unanswered.rev = Math.max(e.unanswered.rev, req.rev);
         // A form read before the send, above the revision it named, shows as well as one read after that it cannot land.
         if (e.newest !== null) this.passedBy(e, e.newest.rev);
       }
@@ -783,9 +780,9 @@ class Device {
    * this order.
    */
   endWords(e: Entry, why: "refusal" | "conflict" | "deletion refused" | "deleted", words: string, held: string | null, after: string | null) {
-    // 1. A send with no answer that carried other words puts the form the device holds in doubt. A `409` shows the
+    // 1. A send with words and no answer that may still land puts the form the device holds in doubt. A `409` shows the
     //    form stored after every such send, so there is none. It is judged before the answer ends any of them.
-    const other = why !== "conflict" && e.unanswered !== null && (e.unanswered.several || e.unanswered.text !== words);
+    const other = why !== "conflict" && e.unanswered !== null;
     // 2. Words an earlier answer ended, which the copy shows since, are not kept again. Taken out: every retry of a
     //    hide sent alone keeps them once more.
     const already = words === e.heldBack && MUTATE !== "ended-words-sent-again";
@@ -851,7 +848,7 @@ class Device {
     }
     // Only a revision above the one they named, or the entry deleted, ends them. An unknown code may have stored the
     // answered send's words too, and a refusal of one copy of a send says nothing of an earlier copy still on its way,
-    // which one text and "several" cannot tell apart. They end after the answer is read, so a change back that waits on
+    // which a revision alone cannot tell apart. They end after the answer is read, so a change back that waits on
     // them counts as typed text for it: a `409` keeps it or sends it again. Taken out: any answer ends them all.
     if (MUTATE === "any-answer-ends-unanswered" || a.kind === "deleted") e.unanswered = null;
     else if ("rev" in a) this.passedBy(e, a.rev);
@@ -2606,7 +2603,7 @@ const fixed: [string, () => Result][] = [
         w.step();
         w.resolve("answer");
         w.step();
-        w.send();
+        if (!w.send()) w.check("hide at the held revision after a co-DM's slower share: the hide never went");
         w.resolve("answer");
         w.step();
         w.landB(0);
@@ -2661,7 +2658,7 @@ const fixed: [string, () => Result][] = [
         w.refuseNext = "nothing";
         w.resolve("answer");
         w.step();
-        w.aAct("e1", "edit", "T1");
+        if (!w.aAct("e1", "edit", "T1")) w.check("deletion lands after its refusal: the entry stayed gone after the refusal");
         w.send();
         w.resolve("answer");
         w.step();
@@ -2696,7 +2693,7 @@ const fixed: [string, () => Result][] = [
         w.refuseNext = "nothing";
         w.resolve("answer");
         w.step();
-        w.aAct("e1", "edit", "T1");
+        if (!w.aAct("e1", "edit", "T1")) w.check("deletion lands after its refusal, a change out at the tap: the entry stayed gone after the refusal");
         w.send();
         w.resolve("answer");
         w.step();
@@ -3140,7 +3137,7 @@ const fixed: [string, () => Result][] = [
         } else w.resolve("unknown", "before");
         w.step();
         if (w.send() && w.dev.flight!.req.kind === "change" && (w.dev.flight!.req as { text?: string }).text !== undefined)
-          w.check(`fable 93, ${how}: the ended words went again by themselves`);
+          w.check(`fable 93, ${how}: the held-back words went again by themselves`);
         w.drain();
       });
     },
@@ -3516,7 +3513,7 @@ const fixed: [string, () => Result][] = [
         w.refuseNext = "nothing";
         w.resolve("answer");
         w.step();
-        w.send();
+        if (!w.send()) w.check("guard while the settling change is out: no settling change went");
         w.bAct("e1", "widen", { fresh: true });
         w.deliverLogs();
         w.aAct("e1", "edit", "A5");
