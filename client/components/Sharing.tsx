@@ -468,6 +468,8 @@ export function AudiencePicker({
           <Foot
             over
             oneLine
+            // From 1,024 px it hangs under its box as a picker, `PICKER_WIDTH` wide.
+            small={wide}
             leave={
               <Button kind="leave" onClick={onClose}>
                 Cancel

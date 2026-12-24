@@ -26,6 +26,7 @@ import { inLayout, safeArea, useScale } from "../lib/scale.ts";
 import { color, font, gap, leading, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
+import { watchSize } from "../lib/watchSize.ts";
 import { DOING } from "../lib/working.ts";
 import { SAVES_ITSELF } from "../live/reload.ts";
 import { AddImage } from "./AddImage.tsx";
@@ -179,9 +180,8 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       coverRef.current(narrow ? { top: 0, bottom: height } : { top: height, bottom: 0 });
     };
     measure();
-    const watch = new ResizeObserver(measure);
-    watch.observe(el);
-    return () => watch.disconnect();
+    // On a phone the page's room at its end grows with the bar.
+    return watchSize(el, measure);
   }, [shown, narrow, scale]);
   useEffect(() => () => coverRef.current({ top: 0, bottom: 0 }), []);
   // Whether the last press was on the bar, whose buttons then keep their place, rather than in the text.

@@ -57,6 +57,7 @@ import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { useWide } from "../lib/useWide.ts";
+import { watchSize } from "../lib/watchSize.ts";
 import { DOING } from "../lib/working.ts";
 
 /**
@@ -554,19 +555,14 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
     const box = ref.current;
     if (!box) return;
     let width = box.offsetWidth;
-    let frame = 0;
-    const resized = new ResizeObserver(() => {
+    const unwatch = watchSize(box, () => {
       if (box.offsetWidth === width) return;
       width = box.offsetWidth;
-      // In the next frame, since a height changed while the browser tells of sizes is an error that it logs: it can tell of that one no more.
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(fit);
+      fit();
     });
-    resized.observe(box);
     document.fonts.addEventListener("loadingdone", fit);
     return () => {
-      resized.disconnect();
-      cancelAnimationFrame(frame);
+      unwatch();
       document.fonts.removeEventListener("loadingdone", fit);
     };
   }, [fit]);

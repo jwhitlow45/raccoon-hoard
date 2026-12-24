@@ -70,6 +70,34 @@ after(async () => {
 // For the requests a test makes itself, all of them from this one address.
 beforeEach(clearLoopbackLimits);
 
+/**
+ * Makes an error of every size that the page changes while the browser
+ * tells it of sizes, with who changed what. The browser says so by itself
+ * only where a box around the one it told of changed, and only if
+ * something watches that box just then, and it never names either. Runs in
+ * the page before its own scripts.
+ */
+function hearSizes(): void {
+  type El = { offsetWidth?: number; offsetHeight?: number; outerHTML: string };
+  type Seen = ReadonlyArray<{ target: El }>;
+  const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<El> }; ResizeObserver: new (run: (seen: Seen, self: unknown) => void) => object };
+  const sizes = () => new Map(Array.from(w.document.querySelectorAll("*"), (el) => [el, `${el.offsetWidth} by ${el.offsetHeight}`]));
+  const named = (el: El) => el.outerHTML.slice(0, el.outerHTML.indexOf(">") + 1);
+  w.ResizeObserver = class extends w.ResizeObserver {
+    constructor(run: (seen: Seen, self: unknown) => void) {
+      super((seen, self) => {
+        const before = sizes();
+        run(seen, self);
+        // Once what the callback left to be done at once is done too, such as a draw.
+        queueMicrotask(() => {
+          const changed = [...sizes()].find(([el, size]) => (before.get(el) ?? size) !== size);
+          if (changed) console.error(`Told of the size of ${named(seen[0]!.target)}, the page changed ${named(changed[0])} from ${before.get(changed[0])} to ${changed[1]}`);
+        });
+      });
+    }
+  };
+}
+
 async function openContext(size: Pick<Size, "width" | "height" | "phone">): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
   // A size that a page changes while the browser tells of sizes is an error of the page's own. Safari tells Playwright of it, and Chrome only the page.
@@ -78,6 +106,7 @@ async function openContext(size: Pick<Size, "width" | "height" | "phone">): Prom
       if (message?.startsWith("ResizeObserver loop")) console.error(message);
     });
   });
+  await context.addInitScript(hearSizes);
   const page = await context.newPage();
   const watch = new ConsoleWatch();
   watch.attach(page);

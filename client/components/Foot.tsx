@@ -23,12 +23,14 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * meanwhile. `oneLine` is for a main step whose words change as people
  * choose, so that none of them sends it to a line of its own or moves the
  * way out, which stands at the line's other end. It is a `Button` that
- * `cuts` them instead, and fills a narrow column on a laptop too.
+ * `cuts` them instead, and fills a narrow column on a laptop too. `small`
+ * says that the box it stands in over the page is no wider than a narrow
+ * column, which nothing can measure before that opens.
  */
-export function Foot(props: FootParts) {
+export function Foot({ small = false, ...parts }: FootParts & { small?: boolean }) {
   const line = useRef<HTMLDivElement>(null);
   const phone = useNarrow();
-  return <FootOn phone={phone} column={useColumn(line, phone)} line={line} {...props} />;
+  return <FootOn phone={phone} column={useColumn(line, phone || small)} line={line} {...parts} />;
 }
 
 type FootParts = { over?: boolean; oneLine?: boolean; leave?: ReactNode; far?: ReactNode; children?: ReactNode };
