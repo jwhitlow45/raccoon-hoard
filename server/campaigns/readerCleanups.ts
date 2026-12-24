@@ -111,6 +111,9 @@ export class ReaderCleanups {
 
   #start(): void {
     if (this.#running || this.#closed) return;
+    // The loop keeps the context of the request that started it, whose `{ done }` (server/auth/tx.ts, POOL-BUSY) its
+    // commits can then mark. That changes no answer, so it stays: `after()` runs once the request's own work committed,
+    // and the request `hurry()` serves answers `429 busy` without taking another connection.
     this.#running = this.#loop().finally(() => {
       this.#running = null;
       if (this.#queue.size > 0) this.#start();
