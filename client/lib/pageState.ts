@@ -265,6 +265,8 @@ export type PageState = {
    */
   titleOver: string;
   titlesSent: readonly TitleSent[];
+  /** The last title of this screen's the server stored, which a later one of the device's goes over, typed in another tab before it read this one (TYP-OPUS-7). */
+  titleStored: { title: string; edit: Edit | undefined } | null;
   /** Whether this tab keeps the page's copy on the device, so a write that meets no answer waits rather than being refused. */
   keeps: boolean;
   /** Writes wait for a read of the current epoch, after a change of membership. */
@@ -419,6 +421,7 @@ export function initialPage(membership: Membership): PageState {
     owedDrafts: null,
     titleOver: "",
     titlesSent: [],
+    titleStored: null,
     keeps: false,
     paused: false,
     notice: null,
@@ -1126,7 +1129,7 @@ function oweNames(state: PageState): PageState {
 
 /** Nothing is owed any more, as the copy it was kept in goes too: the words are no longer this reader's to see. */
 function forgetOwed(state: PageState): PageState {
-  return { ...state, owed: null, owedDrafts: null, namesWait: null, titleOver: "", titlesSent: [] };
+  return { ...state, owed: null, owedDrafts: null, namesWait: null, titleOver: "", titlesSent: [], titleStored: null };
 }
 
 /** The refusals the page's own lines say, and that may pass: a write that met one waits in the copy for the page to take writes again. */
@@ -1304,7 +1307,8 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
     next = { ...next, namesMerged: false, ...(next.names === null ? {} : { namesBase: stored }), owed: namesStored(next.owed, state.namesOut, stored) };
   }
   // The page holds this screen's title now, which one typed on since goes over.
-  if (titleOf(op) !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [] };
+  const title = titleOf(op);
+  if (title !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [], titleStored: { title, edit: titleEdit(op) } };
   for (const key of submittedAs(next, op)) {
     const draft = next.drafts[key];
     // The draft goes once its own write is answered, kept as typed while it says what the server stores. A field
@@ -1508,7 +1512,7 @@ function readAnswered(state: PageState, op: Op, page: Page): PageState {
  * may now be another account's (M3B-ASTRA-18, M3B-SEC-11).
  */
 function sessionEnded(state: PageState): PageState {
-  return { ...state, sessionChanged: true, ended: true, queue: [], sent: [], held: [], owed: null, owedDrafts: null, titleOver: "", titlesSent: [], server: null, drafts: {}, nameDraft: null, names: null, namesOut: null, namesOutBase: null, namesUnsure: false, notice: null, checks: [], readError: null, typeError: null, namesError: null, error: null };
+  return { ...state, sessionChanged: true, ended: true, queue: [], sent: [], held: [], owed: null, owedDrafts: null, titleOver: "", titlesSent: [], titleStored: null, server: null, drafts: {}, nameDraft: null, names: null, namesOut: null, namesOutBase: null, namesUnsure: false, notice: null, checks: [], readError: null, typeError: null, namesError: null, error: null };
 }
 
 /** A refusal that means the page or the campaign moved on, so the page is read again. */

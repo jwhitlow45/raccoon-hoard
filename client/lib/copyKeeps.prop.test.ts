@@ -845,6 +845,9 @@ async function step(w: World, ev: Ev): Promise<void> {
     case "switch":
       w.switchTab();
       w.open();
+      // A tab shown again reads its page and sends what it held (`usePageStore()`).
+      w.store?.resend();
+      w.store?.dispatch({ type: "read" });
       break;
     case "editHere":
       await w.editHere();
@@ -1232,18 +1235,17 @@ test("a title refused for good is none a later one may go over: another DM's pag
 
 for (const key of ["title", "class"] as const) {
   for (const how of ["submitted and held for the connection", "typed and never submitted"] as const) {
-    test(`a ${key} ${how} in a second tab, which held the copy, goes over the one this tab stored before, as this tab takes the page back (TYP-OPUS-7)`, async () => {
+    test(`a ${key} ${how} in the tab that holds the copy goes over the one a second tab stored before, as that tab takes the page over (TYP-OPUS-7)`, async () => {
       const w = await opened();
       try {
-        w.type(key, true);
-        await w.answer("ok");
-        await w.render();
         w.switchTab();
         w.open();
         await w.answer("ok");
         await w.render();
-        await w.editHere();
+        w.type(key, true);
+        await w.answer("ok");
         await w.render();
+        w.switchTab();
         const later = w.type(key, how.startsWith("submitted"));
         if (how.startsWith("submitted")) await w.answer("network");
         else {

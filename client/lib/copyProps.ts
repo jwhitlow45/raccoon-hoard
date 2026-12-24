@@ -1,5 +1,5 @@
 import { ApiError } from "./api.ts";
-import { editsChanging, KEPT_TEXT_MAX, keptValue, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
+import { editsChanging, KEPT_TEXT_MAX, keptValue, withTitle, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames, keptTitle, titleRefusal } from "./pageCopy.ts";
 import { pageWideFields } from "#shared/pages.ts";
@@ -185,7 +185,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const names = carried === undefined ? (taken.props?.otherNames ?? null) : null;
   const own: CopyReplay = { ...taken, props: taken.props === null ? null : withoutKeys(taken.props, [OTHER_NAMES]) };
   const left = carried === undefined ? newest(store, own) : own;
-  const { props: input, drafts } = carried === undefined ? withTitleDraft(store, left) : own;
+  const { props: input, drafts } = carried === undefined ? overStored(store, withTitleDraft(store, left)) : own;
   if (carried === undefined) showWaiting(store, input, left.drafts?.fields?.[TITLE]);
   const replay = carried ?? new Replay(input, names !== null);
   // On the base the copy kept with them, so a list another device changed since merges rather than goes over it (M4-NAMES-BASE).
@@ -341,6 +341,14 @@ function withTitleDraft(store: PageStore, taken: CopyReplay): Pick<CopyReplay, "
   const edit = drafts.typed?.[TITLE];
   const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(base === undefined ? {} : { base }), ...(edit === undefined ? {} : { typed: { [TITLE]: edit } }) };
   return { props: mergeProps(props, title), drafts: draftsWithout(drafts, [TITLE]) };
+}
+
+/** What a copy held, its title going over the one this screen stored before it was typed, too: another tab may have typed it before it read that one. */
+function overStored(store: PageStore, taken: Pick<CopyReplay, "props" | "drafts">): Pick<CopyReplay, "props" | "drafts"> {
+  const { props } = taken;
+  const before = store.snapshot().titleStored;
+  if (before === null || props?.base?.title === undefined || !later(props.typed?.[TITLE], before.edit)) return taken;
+  return { ...taken, props: { ...props, base: { title: withTitle(props.base.title, before.title) } } };
 }
 
 /**
