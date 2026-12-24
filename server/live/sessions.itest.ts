@@ -98,6 +98,8 @@ function pausing(inner: pg.Pool): pg.Pool {
             return async (...args: unknown[]) => {
               const [text, values] = args as [string, unknown[] | undefined];
               const pause = pauseRead;
+              // This test's own, taken with its pause: read after the query below, it could be the next test's.
+              const testEnds = lettingGo;
               if (!pause || typeof text !== "string" || !text.includes("from auth_sessions where id = $3") || values?.[2] !== pause.session) {
                 return (c.query as (...a: unknown[]) => unknown).apply(c, args);
               }
@@ -111,12 +113,12 @@ function pausing(inner: pg.Pool): pg.Pool {
               }
               if (held && !pause.afterQuery) {
                 pause.reached();
-                await Promise.race([pause.resume, lettingGo]);
+                await Promise.race([pause.resume, testEnds]);
               }
               const answer = await (c.query as (...a: unknown[]) => unknown).apply(c, args);
               if (held && pause.afterQuery) {
                 pause.reached();
-                await Promise.race([pause.resume, lettingGo]);
+                await Promise.race([pause.resume, testEnds]);
               }
               return answer;
             };
