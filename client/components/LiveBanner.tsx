@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from "react";
+import { KEEPS_BAR } from "../editor/useBarFocus.ts";
 import type { PressView, Unsaved } from "../live/reload.ts";
 import { useReloadPress } from "../live/tabReload.ts";
 import type { LiveView } from "../live/useLive.ts";
@@ -122,6 +123,7 @@ function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: b
   return (
     <dialog
       {...guard}
+      {...KEEPS_BAR}
       ref={ref}
       aria-labelledby={words}
       data-hoard-sheet=""

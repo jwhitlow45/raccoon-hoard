@@ -753,6 +753,34 @@ describe("Reload after a new version's 4005", () => {
     }
   });
 
+  test("a press while the phone's bar holds a link's address asks, and Keep editing gives the address back where it was typed", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(PHONE);
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      await page.getByRole("textbox", { name: "Page text" }).tap();
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await bar.getByRole("button", { name: "Link", exact: true }).tap();
+      const address = page.getByPlaceholder("https://");
+      await address.fill("example.com/vault");
+      stand.latest()!.close({ code: CLOSE.version });
+      // As Safari presses a button: it takes no focus, which stays in the address.
+      await banner(page).getByRole("button", { name: "Reload" }).evaluate((b) => (b as unknown as { click(): void }).click());
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      // Past the moment the bar waits before it asks where the focus went.
+      await sleep(500);
+      assert.equal(await bar.count(), 1, "the bar stays under the question");
+      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      await sleep(500);
+      assert.equal(await address.inputValue(), "example.com/vault");
+      assert.equal(stand.hellos(), 1, "no reload");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the banner and its question lay out on a phone at 85 and 130 percent, in both fonts", async () => {
     const { context, page, stand, campaign, dm } = await updatingPage(PHONE);
     try {
