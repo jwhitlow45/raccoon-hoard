@@ -115,16 +115,17 @@
   text-wrap: balance;
 }
 
+/* 26, 22 and 19 px beside the text's 17, and as much larger than it where the floor above draws it larger. */
 :is(.hoard-editor, .hoard-body) h1 {
-  font-size: 26px;
+  font-size: calc(26em / 17);
 }
 
 :is(.hoard-editor, .hoard-body) h2 {
-  font-size: 22px;
+  font-size: calc(22em / 17);
 }
 
 :is(.hoard-editor, .hoard-body) h3 {
-  font-size: 19px;
+  font-size: calc(19em / 17);
 }
 
 :is(.hoard-editor, .hoard-body) ul,

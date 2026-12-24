@@ -428,6 +428,22 @@ describe("the account's look", () => {
     }
   });
 
+  test("a page's headings stay as much larger than its text where 85% leaves the text at 16 px", async () => {
+    const { context, page } = await openContext(PHONE);
+    try {
+      const written = lookScreens(world).find((s) => s.name === "page")!;
+      await screenAccount(context, server, world, written);
+      await showScreen(page, server, written);
+      await lookFromAnotherTab(page, { scale: 85, easyFont: false });
+      const letters = (of: string) => page.locator(`.hoard-editor ${of}`).first().evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(el: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));
+      const [heading, text] = [await letters("h2"), await letters("p")];
+      assert.ok(text * 0.85 >= 16 && text * 0.85 <= 16.2, `the text draws at ${text * 0.85} px`);
+      assert.ok(Math.abs(heading / text - 22 / 17) < 0.01, `${heading} px over ${text} px`);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the pick shows in forced colors, which keep edges and drop every ground and shadow", async () => {
     const account = await signedUpAccount(server);
     await setLook(server, account, { scale: 115, easyFont: true });
