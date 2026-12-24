@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
@@ -55,6 +55,16 @@ const hasher = new TestHasher();
 let pauseRead: { session: string; at?: number; afterQuery?: boolean; fail?: boolean; reached: () => void; resume: Promise<void> } | null = null;
 /** Per session, the transactions that read it while a pause named it and have since ended. */
 const readsEnded = new Map<string, number>();
+/**
+ * Lets go of every read a pause still holds once its test ends. A test that
+ * fails before it resumes a pause would otherwise keep that read's client
+ * out of the pool for good, and `pool.end()` after the file would wait on
+ * it without end.
+ */
+let letGo: () => void = () => undefined;
+let lettingGo = new Promise<void>((resolve) => (letGo = resolve));
+/** Every connection the app's server took, so those a failed test left open end with it. */
+const connections = new Set<Socket>();
 
 /**
  * The app's pool, whose clients hold a named session's read, the upgrade's
@@ -101,12 +111,12 @@ function pausing(inner: pg.Pool): pg.Pool {
               }
               if (held && !pause.afterQuery) {
                 pause.reached();
-                await pause.resume;
+                await Promise.race([pause.resume, lettingGo]);
               }
               const answer = await (c.query as (...a: unknown[]) => unknown).apply(c, args);
               if (held && pause.afterQuery) {
                 pause.reached();
-                await pause.resume;
+                await Promise.race([pause.resume, lettingGo]);
               }
               return answer;
             };
@@ -125,18 +135,30 @@ before(async () => {
   transport = new FakeTransport();
   transport.auto = true;
   app = await buildApp({ config: liveConfig(db.url, { DEV_MAIL_DIR: "unused-with-a-test-transport" }), pool: pausing(pool), log, dist: null, hasher, transport });
+  app.server.on("connection", (c: Socket) => {
+    connections.add(c);
+    c.once("close", () => connections.delete(c));
+  });
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
 });
 
 after(async () => {
+  for (const c of connections) c.destroy();
   await app?.close();
   await pool?.end();
   await owner?.end();
   await db?.drop();
 });
 
+// A test that failed midway leaves nothing for the next one, or for the file's end: its pause and the reads it
+// holds, and every connection still open, sockets included, whose seats and HTTP class the next test counts.
 afterEach(async () => {
+  pauseRead = null;
+  letGo();
+  lettingGo = new Promise<void>((resolve) => (letGo = resolve));
+  for (const c of connections) c.destroy();
+  await until("every connection ended", () => connections.size === 0);
   await mailSettled(app);
 });
 
@@ -315,7 +337,7 @@ describe("a session that ends closes its sockets right after its commit", () => 
     let resume!: () => void;
     pauseRead = { session: p.session.id, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     const upgrade = refusedUpgrade({ port, campaign, cookie: p.session.cookie, headers: { "cf-connecting-ip": freshIp() } });
-    await atRead;
+    await within(atRead, "the paused read");
     assert.equal(liveOf(app).registry.sessionCount(p.session.id), 1, "the seat is taken before the last read");
     assert.equal(await call("DELETE", "/api/session", p.session), 204);
     resume();
@@ -336,7 +358,7 @@ describe("a session that ends closes its sockets right after its commit", () => 
     let resume!: () => void;
     pauseRead = { session: p.session.id, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     const upgrade = refusedUpgrade({ port, campaign, cookie: p.session.cookie, headers: { "cf-connecting-ip": freshIp() } });
-    await atRead;
+    await within(atRead, "the paused read");
     // Made as the owner, so no change of membership is announced: the last read alone must find it.
     await owner.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [campaign, p.account]);
     resume();
@@ -374,7 +396,7 @@ describe("a password change gives the session a new token, and the old one's soc
     let resume!: () => void;
     pauseRead = { session: p.session.id, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     const upgrade = refusedUpgrade({ port, campaign, cookie: p.session.cookie, headers: { "cf-connecting-ip": freshIp() } });
-    await atRead;
+    await within(atRead, "the paused read");
     // As the owner, so no hook ends the seat: the last read alone must see the new token.
     await owner.query("update auth_sessions set token_hash = $2 where id = $1", [p.session.id, Buffer.alloc(32, 7)]);
     resume();
@@ -493,7 +515,7 @@ describe("a change of membership reads the named members again", () => {
     pauseRead = { session: player.session.id, at: 1, afterQuery: true, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     const role = (to: string) => call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm.session, { role: to });
     assert.equal(await role("viewer"), 200);
-    await atRead;
+    await within(atRead, "the paused read");
     assert.equal(await role("player"), 200);
     // Out of order, the second recheck would read and apply now: give it the time to.
     await until("a second recheck's read", () => (readsEnded.get(player.session.id) ?? 0) >= 1, 300).catch(() => undefined);
@@ -522,7 +544,7 @@ describe("a change of membership reads the named members again", () => {
     // The upgrade's last read runs, reading `player`, and its answer is held while the role changes and its recheck applies.
     pauseRead = { session: player.session.id, afterQuery: true, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     const opening = socket(player.session, campaign);
-    await atRead;
+    await within(atRead, "the paused read");
     const ended = readsEnded.get(player.session.id) ?? 0;
     assert.equal(await call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm.session, { role: "viewer" }), 200);
     await until("the recheck's read", () => (readsEnded.get(player.session.id) ?? 0) > ended);
@@ -639,7 +661,7 @@ describe("a seat goes with its connection, however the upgrade ends", () => {
     pauseRead = { session: p.session.id, at: 1, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     // On a connection that closes after its answer, so the next test finds the HTTP class empty.
     const asked = plain("GET", campaign, p.session, false);
-    await atRead;
+    await within(atRead, "the paused read");
     assert.equal(await call("DELETE", "/api/session", p.session), 204);
     resume();
     const { status, agent } = await asked;
