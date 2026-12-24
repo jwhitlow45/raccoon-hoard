@@ -10,6 +10,7 @@ import { copyKey, DeviceStore, EPOCH_KEY, keyParts, parseRecord, type Edits, typ
 import { holdsAsync, MemoryStorage, ModelClock, QueueLock, settle, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
 import { COPY_WRITE_MS, PageCopy, type Carried } from "./pageCopy.ts";
+import { PageStore } from "./pageStore.ts";
 
 /*
  * The device copies' model test (docs/design/m3-pages.md, section 5.6,
@@ -21,7 +22,9 @@ import { COPY_WRITE_MS, PageCopy, type Carried } from "./pageCopy.ts";
  * time passing, each save's answer arriving, lost before or after the
  * server stored it, or failing, the connection, **Edit here**'s handoff,
  * a tab frozen and resumed, **Discard and edit here** from a frozen
- * holder, a reload, the editor loading another body on the same hold
+ * holder, a reload, a reload whose page is read before the editor's code
+ * is here, so that anything can come between the two (PLAY-1), the editor
+ * loading another body on the same hold
  * (shown again, or **Use the newer page**), a background send, sign-out
  * from either tab, a sign-in
  * as the same account or another, a sign-out while the holder's copy
@@ -32,6 +35,9 @@ import { COPY_WRITE_MS, PageCopy, type Carried } from "./pageCopy.ts";
  *
  * - **Saved is never lost**: while the tab that edits shows Saved, the
  *   server stores its body.
+ * - **Own words are no one else's**: an editor starts on the page as this
+ *   device last stored it, so a save of its never meets one of its own as
+ *   a change from somewhere else (PLAY-1).
  * - **One epoch**: no copy is written, and no save sent, under an epoch
  *   other than the one its writer started under.
  * - **One holder**: a copy is written only by the tab whose token holds
@@ -168,6 +174,10 @@ class Tab {
   account: string | null = null;
   frozen = false;
   editor: Editor | null = null;
+  /** The page's screen, which read the page while the editor's code was still on its way. */
+  screen: PageStore | null = null;
+  /** Whether someone other than this device's copies stored a body since that read, as another device or a save that lands late. */
+  otherMeanwhile = false;
   /** What happens to this tab once it resumes: another tab took its lock meanwhile. */
   stolen = false;
   /** Signals from other tabs that wait while this tab is frozen. */
@@ -197,8 +207,10 @@ class Tab {
   }
 
   /** The tab loads, or loads again: it adopts the cookie's session under a ticket, and opens the page when it may. */
-  async start(): Promise<void> {
+  async start(slow = false): Promise<void> {
     this.end();
+    this.screen?.end();
+    this.screen = null;
     this.editor = null;
     this.account = null;
     this.session = null;
@@ -210,7 +222,38 @@ class Tab {
     }
     this.account = cookie.account;
     this.session = cookie.session;
-    await this.open();
+    if (slow && this.account === BREE) await this.#show();
+    else await this.open();
+  }
+
+  /** The page's screen opens and reads the page, with no editor yet. */
+  async #show(): Promise<void> {
+    const { world } = this;
+    this.otherMeanwhile = false;
+    const refused = () => Promise.reject(new ApiError(400, "invalid_body", null));
+    this.screen = new PageStore(
+      { role: "player", archived: false },
+      {
+        transport: { read: async () => world.server.read(this.session), write: refused, retype: refused, saveBody: refused },
+        generation: () => 0,
+        schedule: () => () => undefined,
+        signedOut: () => undefined,
+        retry: () => undefined,
+        kept: () => world.store.record(BREE, PAGE)?.edits ?? null,
+      },
+    );
+    await settle();
+  }
+
+  /** The page the editor opens on: the one its screen read, read again when this device sent something of it since, as PageEditor.tsx asks. */
+  async #page(): Promise<Page> {
+    const { screen } = this;
+    this.screen = null;
+    const shown = screen?.snapshot().server ?? null;
+    const page = screen === null || shown === null ? this.world.server.read(this.session) : screen.behind() ? await screen.readNow() : shown;
+    screen?.end();
+    if (page === null) throw new ApiError(0, "network", null);
+    return page;
   }
 
   /**
@@ -222,15 +265,27 @@ class Tab {
     const { world } = this;
     if (this.account !== BREE || world.lock !== null || this.frozen) return;
     const epoch = this.keeper.mine();
-    let page: Page;
-    try {
-      page = world.server.read(this.session);
-    } catch {
-      return;
-    }
-    if (epoch === null) return;
     const acquisition: Acquisition = { tab: this };
-    world.lock = acquisition;
+    let page: Page;
+    const { otherMeanwhile } = this;
+    this.otherMeanwhile = false;
+    if (this.screen === null) {
+      try {
+        page = world.server.read(this.session);
+      } catch {
+        return;
+      }
+      if (epoch === null) return;
+      world.lock = acquisition;
+    } else {
+      world.lock = acquisition;
+      const read = epoch === null ? null : await this.#page().catch(() => null);
+      if (epoch === null || read === null) {
+        if (world.lock === acquisition) world.lock = null;
+        return;
+      }
+      page = read;
+    }
     const guard: Guard = { account: BREE, page: PAGE, epoch, token: uuid() };
     world.writers.set(guard.token, epoch);
     world.claims.add(guard.token);
@@ -242,6 +297,7 @@ class Tab {
       return;
     }
     this.editor = this.#editor(guard, page, taken.edits, undefined);
+    this.editor.otherSince = otherMeanwhile;
   }
 
   /** An editor of the page on `guard`'s hold, from the body read, a copy taken up or what an editor before it carried. */
@@ -370,6 +426,7 @@ class Tab {
       // A save sent before its editor ended still lands while the session stands, as after a sign-out the server
       // refused: to another tab's editor that is a save from elsewhere, as another device's is.
       if (this.world.server.lastSave === req.saveId) for (const tab of this.world.tabs) if (tab !== this && tab.editor !== null) tab.editor.otherSince = true;
+      if (editor.ended) for (const tab of this.world.tabs) tab.otherMeanwhile = true;
       outcome = fate === "ok" ? { kind: "saved", bodyRev: answer.bodyRev } : fate === "lost_after" ? { kind: "temporary", why: "network", retryAfter: null } : { kind: "temporary", why: "server", retryAfter: null };
     } catch (err) {
       outcome = outcomeOf(err);
@@ -396,6 +453,8 @@ type Step =
   | { kind: "resume"; tab: number }
   | { kind: "steal"; to: number }
   | { kind: "reload"; tab: number }
+  | { kind: "reload_slow"; tab: number }
+  | { kind: "editor_here"; tab: number }
   | { kind: "body_reload"; tab: number; useNewer: boolean }
   | { kind: "send"; tab: number }
   | { kind: "sign_out"; tab: number }
@@ -425,6 +484,8 @@ const STEP: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: TAB.map((tab): Step => ({ kind: "resume", tab })) },
   { weight: 1, arbitrary: TAB.map((to): Step => ({ kind: "steal", to })) },
   { weight: 2, arbitrary: TAB.map((tab): Step => ({ kind: "reload", tab })) },
+  { weight: 2, arbitrary: TAB.map((tab): Step => ({ kind: "reload_slow", tab })) },
+  { weight: 2, arbitrary: TAB.map((tab): Step => ({ kind: "editor_here", tab })) },
   { weight: 1, arbitrary: fc.record({ tab: TAB, useNewer: fc.boolean() }).map((s): Step => ({ kind: "body_reload", ...s })) },
   { weight: 2, arbitrary: TAB.map((tab): Step => ({ kind: "send", tab })) },
   { weight: 1, arbitrary: TAB.map((tab): Step => ({ kind: "sign_out", tab })) },
@@ -450,7 +511,7 @@ function makeWorld(): World {
     server: new Server(),
     storage,
     // The lock answers at a later turn, as a browser's does, so whatever a test does meanwhile can come first.
-    store: new DeviceStore({ storage: () => storage, lock: new QueueLock({ later: true }).lock, mark: testMark }),
+    store: new DeviceStore({ storage: () => storage, lock: new QueueLock({ later: true }).lock, mark: testMark, changed: () => world.tabs.forEach((tab) => tab.screen?.copiesChanged()) }),
     clock: new ModelClock(),
     tabs: [],
     lock: null,
@@ -566,7 +627,7 @@ async function sendFrom(world: World, tab: Tab, gate: Promise<void> | null = nul
   }
 }
 
-async function run(steps: readonly Step[]): Promise<void> {
+async function run(steps: readonly Step[], after: (world: World) => void = () => undefined): Promise<void> {
   const world = makeWorld();
   const { server, storage, clock, tabs } = world;
   server.signIn(BREE);
@@ -627,12 +688,18 @@ async function run(steps: readonly Step[]): Promise<void> {
         await to.open();
         break;
       }
-      case "reload": {
+      case "reload":
+      case "reload_slow": {
         const tab = tabs[s.tab];
         if (tab === undefined || tab.frozen) break;
         // The browser lets a closed tab's lock go and runs none of its timers.
         tab.end();
-        await tab.start();
+        await tab.start(s.kind === "reload_slow");
+        break;
+      }
+      case "editor_here": {
+        const tab = tabs[s.tab];
+        if (tab !== undefined && tab.screen !== null) await tab.open();
         break;
       }
       case "body_reload":
@@ -778,7 +845,10 @@ async function run(steps: readonly Step[]): Promise<void> {
         server.rev += 1;
         server.body = s.text;
         server.lastSave = `other-${server.rev}`;
-        for (const tab of tabs) if (tab.editor) tab.editor.otherSince = true;
+        for (const tab of tabs) {
+          tab.otherMeanwhile = true;
+          if (tab.editor) tab.editor.otherSince = true;
+        }
         break;
       case "full":
         storage.full = s.on;
@@ -803,6 +873,7 @@ async function run(steps: readonly Step[]): Promise<void> {
   await settle();
   check(world);
   assert.equal(world.violation, null);
+  after(world);
 }
 
 function check(world: World): void {
@@ -845,6 +916,19 @@ test("two tabs' copies across handoffs, frozen tabs, reloads, background sends, 
 test("a frozen holder whose lock another tab took writes nothing when it resumes, its queued copy write included (OPUS-29)", async () => {
   await run([{ kind: "edit", tab: 0, text: "Mira" }, { kind: "freeze", tab: 0 }, { kind: "steal", to: 1 }, { kind: "edit", tab: 1, text: "Saltmere" }, { kind: "wait", ms: 400 }, { kind: "resume", tab: 0 }, { kind: "wait", ms: 400 }]);
 });
+
+for (const [how, between] of [
+  ["sent by its own tab", [{ kind: "send", tab: 0 }]],
+  ["sent by another tab", [{ kind: "send", tab: 1 }]],
+  ["on its way from its own tab as the editor asks for the page", [{ kind: "send_begin", tab: 0 }, { kind: "editor_here", tab: 0 }, { kind: "send_end" }]],
+] as const) {
+  test(`a page reloaded in the middle of writing, its kept words ${how} before the editor's code is here, opens on those words as saved, and writing on meets no change from somewhere else (PLAY-1)`, async () => {
+    await run([{ kind: "edit", tab: 0, text: "Mira" }, { kind: "wait", ms: 400 }, { kind: "reload_slow", tab: 0 }, ...between, { kind: "editor_here", tab: 0 }, { kind: "edit", tab: 0, text: "Mira Vell" }, { kind: "wait", ms: 1_200 }, { kind: "answer", tab: 0, fate: "ok" }], (world) => {
+      assert.equal(world.server.body, "Mira Vell");
+      assert.equal(world.tabs[0]!.editor!.auto.status(), "saved");
+    });
+  });
+}
 
 test("after Clear-Site-Data, which no tab hears of, an editor's next copy write finds no epoch and writes nothing", async () => {
   await run([{ kind: "edit", tab: 0, text: "Mira" }, { kind: "wait", ms: 400 }, { kind: "clear_site_data" }, { kind: "edit", tab: 0, text: "Saltmere" }, { kind: "wait", ms: 400 }]);
