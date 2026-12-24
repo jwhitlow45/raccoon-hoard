@@ -225,8 +225,9 @@ export class TrueValues {
 /**
  * A refused write in words: an alias too long for a page that mentions
  * the page, or no room to change the links to it (D-261206-47), each
- * naming the limit and never the page that met it, another hide running
- * in the campaign, a removal the free-disk floor stopped, a value's text
+ * naming the limit and never the page that met it, a server too busy to
+ * save it, another hide in the campaign among the causes (WAITING-OPUS-7),
+ * a removal the free-disk floor stopped, a value's text
  * the server refused, in the words the page-wide field's own check gives
  * it with the field's limit, and the page's own words for the rest,
  * milestone 3's for too many in an hour among them. `body` is the write
