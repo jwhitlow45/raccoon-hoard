@@ -8,13 +8,14 @@ import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { SessionStore } from "../auth/sessions.ts";
-import { withTx } from "../auth/tx.ts";
+import { withTx, type Queryable } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { insertAccount, freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { seedInvite } from "./fixtures.ts";
 import { lockForDeletion } from "./membership.ts";
 import { CLEANUP_BATCH, ReaderCleanups, readerCleanupsOf } from "./readerCleanups.ts";
+import { projectWhoKnows, WHO_KNOWS_SQL } from "../pages/project.ts";
 import { withScope } from "./scope.ts";
 
 /*
@@ -742,6 +743,35 @@ describe("every answer reads a list through the current Players while a cleanup 
     assert.deepEqual((await owner.query("select item, secret_id, from_audience, from_readers, to_audience, to_readers from reveals where page_id = $1 order by seq", [page])).rows, [
       { item: "secret", secret_id: both, from_audience: "chosen", from_readers: [y.id], to_audience: "dms", to_readers: [] },
     ]);
+  });
+
+  test("Who knows what for a Player whose leave commits just before the list is read answers not_a_player, never the lists its cleanup has not reached", async () => {
+    const [dm, l, y] = [await member("Ash"), await member("Lark"), await member("Yew")];
+    const c = await campaign([
+      [dm, "dm"],
+      [l, "player"],
+      [y, "player"],
+    ]);
+    const page = (await owner.query<{ id: string }>(
+      `insert into pages (id, campaign_id, type, title, title_keys, audience, readers, created_by, body, text_bytes)
+       values (gen_random_uuid(), $1, 'person', 'Mira Vell', '{mira,vell}', 'chosen', $3, $2, $4, 0) returning id`,
+      [c, dm.id, [l.id, y.id].sort(), DOC],
+    )).rows[0]!.id;
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    // The DM's request, with the leave and a cleanup cut off committed on other connections just before the list's statement.
+    const answer = await withScope(pool, { account: dm.id, campaign: c }, (tx) => {
+      const racing: Queryable = {
+        async query(text, values) {
+          if (text === WHO_KNOWS_SQL) {
+            assert.equal((await call("POST", `/api/campaigns/${c}/leave`, l, {}, paused)).statusCode, 204);
+            await cutOff(c, l.id, { pages: [page] });
+          }
+          return tx.query(text, values);
+        },
+      };
+      return projectWhoKnows(racing, c, l.id);
+    });
+    assert.equal(answer, "not_a_player");
   });
 
   test("a DM reads a list without a Player who became a DM or a Viewer, whose cleanup has not reached it", async () => {

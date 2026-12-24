@@ -732,18 +732,17 @@ const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party'
  *
  * A change to the party counts for every Player, those who joined later
  * included, since they read the page now (section 5.5). The member must be
- * a Player of the campaign now, else `"not_a_player"`. The cursor's place
- * is read in the same statement, so the next request starts after it as it
- * stands then, and `"no_cursor"` answers a cursor that names no entry of
- * the member's list.
+ * a Player of the campaign now, else `"not_a_player"`, read in the same
+ * statement as the list: a leave committed between two statements would
+ * let the list read the lists a cleanup has not reached yet as theirs
+ * (LEAVE-SOL-02). The cursor's place is read in the same statement too, so
+ * the next request starts after it as it stands then, and `"no_cursor"`
+ * answers a cursor that names no entry of the member's list.
  */
 export async function projectWhoKnows(q: Queryable, campaignId: string, member: string | null, after?: string): Promise<KnowsEntriesAnswer | "no_cursor" | "not_a_player"> {
-  if (member !== null) {
-    const { rowCount } = await q.query("select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2 and m.role = 'player'", [campaignId, member]);
-    if (rowCount !== 1) return "not_a_player";
-  }
-  const { rows } = await q.query<
+  const { rows: answered } = await q.query<
     {
+      player: boolean;
       id: string;
       entry: string;
       item: RevealItemKind;
@@ -766,6 +765,9 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     // The cursor's own row comes back first when it still places, so a page after it reads one more.
     KNOWS_PAGE_SIZE + (after === undefined ? 1 : 2),
   ]);
+  if (answered[0]?.player !== true) return "not_a_player";
+  // A Player with nothing listed comes back as the one row that carries the check, with no entry.
+  const rows = answered[0].entry === null ? [] : answered;
   if (after !== undefined) {
     if (rows[0]?.entry !== after) return "no_cursor";
     rows.shift();
@@ -917,22 +919,29 @@ export const WHO_KNOWS_SQL = `with hist as (
         where $3::text is null
            or (c.entry is not null and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.entry >= c.entry)))))
         order by s.part, s.sort_at desc, s.entry
-        limit $4)
-select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
-       case when si.id is not null then json_build_object('kind', ${SHOWN_KIND("si")}, 'readers', ${READERS_JSON("si")})
-            when vi.id is not null then json_build_object('kind', ${SHOWN_KIND("vi")}, 'readers', ${READERS_JSON("vi")}) end as item_audience,
-       si.body as secret_body, ${COVER_COLUMNS}
-  from shown s
-  -- Each row's page and item by its key, one lookup for each row sent. The offset keeps each a lookup: a join planned on
-  -- the policies' estimate read the campaign's pages again for every row.
-  cross join lateral (select p.* from pages p where p.campaign_id = $1 and p.id = s.page_id offset 0) p
-  left join lateral (select si.* from page_secrets si where s.item = 'secret' and si.campaign_id = $1 and si.page_id = s.page_id and si.id = s.secret_id offset 0) si on true
-  left join lateral (select vi.* from page_true_values vi
-                      where s.item in ('title', 'field') and vi.campaign_id = $1 and vi.page_id = s.page_id
-                        and vi.part = case when s.item = 'title' then 'title' else s.ikey end
-                     offset 0) vi on true
-  ${COVER("p")}
- order by s.part, s.sort_at desc, s.entry`;
+        limit $4),
+     -- Whether the member is a Player now, in this statement, which a list of no Player never reaches.
+     who as materialized (
+       select $2::uuid is null or exists (select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2::uuid and m.role = 'player') as player)
+select w.player, x.*
+  from who w
+  left join lateral (
+    select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
+           case when si.id is not null then json_build_object('kind', ${SHOWN_KIND("si")}, 'readers', ${READERS_JSON("si")})
+                when vi.id is not null then json_build_object('kind', ${SHOWN_KIND("vi")}, 'readers', ${READERS_JSON("vi")}) end as item_audience,
+           si.body as secret_body, ${COVER_COLUMNS}, s.part, s.sort_at
+      from shown s
+      -- Each row's page and item by its key, one lookup for each row sent. The offset keeps each a lookup: a join planned
+      -- on the policies' estimate read the campaign's pages again for every row.
+      cross join lateral (select p.* from pages p where p.campaign_id = $1 and p.id = s.page_id offset 0) p
+      left join lateral (select si.* from page_secrets si where s.item = 'secret' and si.campaign_id = $1 and si.page_id = s.page_id and si.id = s.secret_id offset 0) si on true
+      left join lateral (select vi.* from page_true_values vi
+                          where s.item in ('title', 'field') and vi.campaign_id = $1 and vi.page_id = s.page_id
+                            and vi.part = case when s.item = 'title' then 'title' else s.ikey end
+                         offset 0) vi on true
+      ${COVER("p")}
+     where w.player) x on true
+ order by x.part, x.sort_at desc, x.entry`;
 
 /**
  * How many only-me pages the account owns in the campaign, the trash
