@@ -11,7 +11,7 @@ import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
-import { onTakenOver, screenSession, type ScreenSession } from "./pageSession.ts";
+import { onTakenOver, screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
 import { accountId, onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
@@ -1155,11 +1155,12 @@ export function closeStore(key: string, store: PageStore): void {
   store.close();
   // A name typed as the names locked, which closing could not add, waits for the page's next screen in this tab, and
   // the closing store lets go of it, so no later answer of its adds it (M3D-ASTRA-35). Closing is a step of the store,
-  // which lets the name go first if its sign-in or epoch ended, so one held under them never gets here.
+  // which lets the name go first if its sign-in or epoch ended, so one held under them never gets here. A sign-in
+  // taken over ends no fence, so its names were cleared and none is held again here (M5A1-ASTRA-23).
   const draft = store.snapshot().nameDraft;
   const fence = store.heldFence();
   if (draft?.held === true && !draft.submitted) {
-    if (fence !== null) heldNames.set(key, { value: draft.value, fence });
+    if (fence !== null && !signInTakenOver()) heldNames.set(key, { value: draft.value, fence });
     store.dispatch({ type: "dropName" });
   }
   if (store.snapshot().ended || !writing(store.snapshot())) return;

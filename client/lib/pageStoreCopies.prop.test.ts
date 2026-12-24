@@ -18,6 +18,7 @@ import type { Typed } from "./typedEdits.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 import { signOutDevice } from "./signOut.ts";
 import { device } from "./device.ts";
+import { screenSession, signInTakenOver } from "./pageSession.ts";
 import { fenceNow, type Fence } from "./fence.ts";
 import { Hold } from "./hold.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
@@ -2392,5 +2393,33 @@ test("a copy's title draft taken up goes with what its own screen showed, never 
     followProps(m.store, copy.hooks(), { props: null, drafts: { fields: { title: "Birch" }, base: OVER_CORIN, ...(saw ? { sawAlias: true } : {}) } });
     for (let i = 0; i < 3; i++) await flush();
     assert.deepEqual(m.writes.at(-1), { title: "Birch", base: OVER_CORIN, ...(saw ? { sawAlias: true } : {}) });
+  }
+});
+
+// Last in the file, since a sign-in taken over stays so for every later test of this run.
+test("a name held as another sign-in takes this tab's over is kept for no later screen, whether the takeover comes after the screen closed or before (M5A1-ASTRA-23)", async () => {
+  const real = globalThis.fetch;
+  // The cookie names an account the screen never showed, so the session's ask is refused as session_changed.
+  globalThis.fetch = ((input: RequestInfo | URL) =>
+    String(input) === "/api/account"
+      ? Promise.resolve(new Response(JSON.stringify({ account: { id: BREE_ID }, sessionId: "s1" }), { status: 200, headers: { "content-type": "application/json" } }))
+      : Promise.reject(new TypeError("no answer here"))) as typeof fetch;
+  try {
+    const { m: closedFirst } = await heldAsh();
+    const { m: closedAfter } = await heldAsh();
+    const first = `0:${crypto.randomUUID()}:${PAGE_ID}`;
+    closeStore(first, closedFirst.store);
+    assert.equal(heldNameWaiting(first), "Ash");
+    await screenSession()
+      .bind()
+      .catch(() => undefined);
+    assert.equal(signInTakenOver(), true);
+    assert.equal(heldNameWaiting(first), null, "cleared as the takeover came");
+    assert.equal(heldNameOf(closedAfter.store.snapshot()), "Ash", "still on the open screen, which the takeover stops");
+    const second = `0:${crypto.randomUUID()}:${PAGE_ID}`;
+    closeStore(second, closedAfter.store);
+    assert.equal(heldNameWaiting(second), null, "and a screen closed since holds none again");
+  } finally {
+    globalThis.fetch = real;
   }
 });
