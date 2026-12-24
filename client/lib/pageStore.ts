@@ -6,10 +6,10 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts"
 import { device, useWaitingNames } from "./device.ts";
 import type { CopyProps } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
-import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, unsentDrafts, unsentProperties, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
-import { keysOf, latestOf, newEdit, upTo, withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
+import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, type Edit, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -219,6 +219,25 @@ export class PageStore {
     this.#gone = latestOf(this.#gone, edits);
     this.dispatch({ type: "takenOut", edits });
     this.#settleWaiters();
+  }
+
+  /** The edits this store's last hold of the page left in its copy, by ID. */
+  #left: ReadonlySet<string> = new Set();
+
+  /** The page's copy, which holds the edits `left` by ID, goes to another hold, or to none. */
+  leftInCopy(left: ReadonlySet<string>): void {
+    this.#left = left;
+  }
+
+  /**
+   * The page's copy is this tab's again and holds the edits `there`. One
+   * this screen left in it and still shows, as a value the server refused,
+   * was taken out meanwhile when it is not among them.
+   */
+  copyTaken(there: Held): void {
+    const gone = takenFrom({ props: unsentProperties(this.#state), drafts: unsentDrafts(this.#state) }, this.#left, there);
+    this.#left = new Set();
+    if (Object.keys(gone).length > 0) this.takenOut(gone);
   }
 
   /** The edit made now, each keystroke's its own. */

@@ -102,7 +102,7 @@ export function draftsWithout(drafts: CopyDrafts, keys: readonly string[]): Copy
 }
 
 /** What a copy holds of the title and the fields: the values submitted, and the text as typed. */
-type Held = { props: CopyProps | null; drafts?: CopyDrafts | null };
+export type Held = { props: CopyProps | null; drafts?: CopyDrafts | null };
 
 /** `held` without the values and texts whose edit `goes` names, the same object when it names none. */
 export function withoutTyped<H extends Held>(held: H, goes: (key: string, edit: Edit | undefined) => boolean): H {
@@ -121,6 +121,17 @@ export function withoutOlder<H extends Held>(held: H, by: Typed): H {
 /** The edits `held` holds, submitted or as typed, by ID. */
 export function editsIn(held: Held | null): ReadonlySet<string> {
   return new Set([held?.props?.typed, held?.drafts?.typed].flatMap((typed) => Object.values(typed ?? {}).map((edit) => edit.id)));
+}
+
+/**
+ * What another tab took out of the page's record: the last edit of each key
+ * `held` holds of those `left` there, by ID, which are not `there` any more.
+ * Each was stored, or a later one went over it.
+ */
+export function takenFrom(held: Held, left: ReadonlySet<string>, there: Held | null): Typed {
+  const now = editsIn(there);
+  const taken = (typed: Typed | undefined): Typed => Object.fromEntries(Object.entries(typed ?? {}).filter(([, { id }]) => left.has(id) && !now.has(id)));
+  return latestOf(taken(held.props?.typed), taken(held.drafts?.typed));
 }
 
 /** Whether `edit` is `by`'s edit of its key or one from before it, for `withoutTyped()`: what another tab took out of a copy takes those with it. */

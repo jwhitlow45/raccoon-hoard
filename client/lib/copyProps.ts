@@ -21,7 +21,7 @@ import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, u
  */
 
 /** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
-export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: Typed) => void) => void };
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: Typed) => void) => void; written?: () => ReadonlySet<string> };
 
 /** What a copy taken up again held of the properties: the values submitted, and the drafts. */
 export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; titles?: Record<string, string> | null };
@@ -223,6 +223,7 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   });
   const stop = () => {
     stopped = true;
+    store.leftInCopy(copy.written?.() ?? new Set());
     stopStore();
     stopReplay();
     stopSuperseded();
@@ -317,9 +318,11 @@ export function namesKept(state: PageState, why: string): KeptField[] {
  * before goes, as when another tab wrote them (TYP-OPUS-7).
  */
 function newest(store: PageStore, taken: CopyReplay): CopyReplay {
-  const state = store.snapshot();
   const { props, drafts } = taken;
   for (const typed of [props?.typed, drafts?.typed]) editsRead(typed);
+  // What this screen left in the copy at its last hold and is there no more was stored, or gone over, meanwhile.
+  store.copyTaken(taken);
+  const state = store.snapshot();
   const left = withoutTyped(taken, (key, edit) => later(state.typed[key], edit) || later(props?.typed?.[key], edit) || onItsWay(state, key, edit));
   store.dispatch({ type: "supersede", by: latestOf(left.props?.typed, left.drafts?.typed) });
   return left;

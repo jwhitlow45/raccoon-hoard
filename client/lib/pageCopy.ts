@@ -7,7 +7,7 @@ import { EDITOR_WORDS } from "./editorWords.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { editsIn, latestOf, upTo, withoutTyped, type Typed } from "./typedEdits.ts";
+import { editsIn, takenFrom, upTo, withoutTyped, type Typed } from "./typedEdits.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -383,6 +383,11 @@ export class PageCopy<D> {
     this.#takenOut = heard;
   }
 
+  /** The edits of the title and the fields this hold left in the page's record, by ID, for the store's next hold to find what was taken out meanwhile. */
+  written(): ReadonlySet<string> {
+    return this.#written;
+  }
+
   /** Writes the copy now, as a handoff or a page that closes needs, answering what the device said. */
   async flush(): Promise<WriteResult> {
     this.#cancel?.();
@@ -391,9 +396,7 @@ export class PageCopy<D> {
     let taken: Typed = {};
     let edits: Edits | null = null;
     const result = await this.#deps.store.write(this.#deps.guard, (stored) => {
-      const there = editsIn(stored);
-      const gone = (typed: Typed | undefined): Typed => Object.fromEntries(Object.entries(typed ?? {}).filter(([, { id }]) => this.#written.has(id) && !there.has(id)));
-      taken = latestOf(gone(this.#props?.typed), gone(this.#drafts?.typed));
+      taken = takenFrom({ props: this.#props, drafts: this.#drafts }, this.#written, stored);
       ({ props: this.#props, drafts: this.#drafts } = withoutTyped({ props: this.#props, drafts: this.#drafts }, upTo(taken)));
       edits = this.edits();
       return edits;

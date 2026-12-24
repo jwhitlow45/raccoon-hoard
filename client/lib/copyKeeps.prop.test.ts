@@ -1383,3 +1383,37 @@ for (const key of ["title", "class"] as const) {
     });
   }
 }
+
+for (const by of ["that very value", "a later one"] as const) {
+  test(`a field the server refused here leaves this screen as it takes the page back, once a second tab stored ${by}: it never goes again over what came since`, async () => {
+    const w = await opened();
+    try {
+      w.type("class", true);
+      await w.answer("no_class");
+      await w.answer("ok");
+      await w.render();
+      w.switchTab();
+      w.open();
+      await w.answer("ok");
+      await w.render();
+      await w.editHere();
+      await w.render();
+      if (by === "a later one") w.type("class", true);
+      else w.store!.dispatch({ type: "submit", key: "class" });
+      for (let i = 0; i < 3; i++) await w.answer("ok");
+      const [stored, sent] = [w.stored.class, w.writes.length];
+      assert.notEqual(stored, "");
+      w.switchTab();
+      await w.editHere();
+      await w.render();
+      assert.equal(w.store!.snapshot().drafts.class, undefined);
+      assert.deepEqual([w.record.props, w.record.drafts], [null, null]);
+      w.leave();
+      await w.settle();
+      assert.equal(w.stored.class, stored);
+      assert.equal(w.writes.length, sent);
+    } finally {
+      w.end();
+    }
+  });
+}
