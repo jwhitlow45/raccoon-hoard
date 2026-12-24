@@ -1,4 +1,4 @@
-import { useEffect, useRef, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref, type RefObject, type SelectHTMLAttributes } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref, type RefObject, type SelectHTMLAttributes } from "react";
 import { clicks, drawn, MENU_SIGN, menuLines, stateOf } from "../lib/kinds.ts";
 import { screenWidth } from "../lib/scale.ts";
 import { color, gap, leading, radius, space, touch } from "../lib/theme.ts";
@@ -6,7 +6,7 @@ import { Sign } from "./Button.tsx";
 import { selectStyle } from "./Field.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
-import { useMenuGuard } from "./rowsInPlace.ts";
+import { underSheet, useMenuGuard, useUnderSheet } from "./rowsInPlace.ts";
 import { Words } from "./Words.tsx";
 
 /*
@@ -38,17 +38,40 @@ export const UNDER_BUTTON = space(1.5);
  * A menu under the `button` that opens it, over the page, so nothing moves
  * as it opens. It stands right after the button in a box of their own that
  * is `position: relative`, which keeps it next in the tab order, on that
- * box's right edge or on its left one.
+ * box's right edge or on its left one. `itself` is for one that no press
+ * opened just now (`useMenuOpen()`).
  */
-export function Menu({ id, label, edge = "right", button, close, children }: { id: string; label: string; edge?: "left" | "right"; button: RefObject<HTMLElement | null>; close: () => void; children: ReactNode }) {
+export function Menu({ id, label, edge = "right", button, itself = false, close, children }: { id: string; label: string; edge?: "left" | "right"; button: RefObject<HTMLElement | null>; itself?: boolean; close: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
-  const guard = useMenuGuard(true, box);
+  const guard = useMenuGuard(true, box, itself);
   useClosesOutside(true, box, button, close);
   return (
     <div ref={box} {...guard} id={id} role="group" aria-label={label} data-opens-over="" style={{ ...menuBox, top: `calc(100% + ${UNDER_BUTTON}px)`, [edge]: 0 }}>
       {children}
     </div>
   );
+}
+
+/**
+ * Whether a menu is open whose actions may be refused after a tap beside it
+ * closed it. Each of the `refusals` then opens it again as it comes, with
+ * its words under the line they are about, rather than going unsaid. Never
+ * under a sheet, where nobody would see it: it waits until that closes.
+ * `itself` says that the menu came up so, at a moment that nobody chose.
+ */
+export function useMenuOpen(refusals: readonly (string | null)[]): { open: boolean; itself: boolean; setOpen: (open: boolean) => void } {
+  const [open, setOpen] = useState<"pressed" | "refused" | null>(null);
+  const covered = useUnderSheet();
+  const heard = useRef<readonly (string | null)[]>([]);
+  const unsaid = useRef(false);
+  useLayoutEffect(() => {
+    if (refusals.some((words, i) => words !== null && words !== heard.current[i])) unsaid.current = true;
+    heard.current = refusals;
+    if (!unsaid.current || covered) return;
+    unsaid.current = false;
+    if (refusals.some((words) => words !== null)) setOpen((was) => was ?? "refused");
+  });
+  return { open: open !== null, itself: open === "refused", setOpen: (opens) => setOpen(opens ? "pressed" : null) };
 }
 
 type CloseWatcherLike = { onclose: (() => void) | null; destroy: () => void };
@@ -58,7 +81,8 @@ type CloseWatcherLike = { onclose: (() => void) | null; destroy: () => void };
  * the `button` that opened it, on a press anywhere else, as the focus goes
  * somewhere else, and on the browser's Back. An Android phone's Back closes
  * it and stays on the page, as it does with the app's sheets, where the
- * browser has a CloseWatcher. Anywhere else Back leaves the page.
+ * browser has a CloseWatcher. Anywhere else Back leaves the page. Under a
+ * sheet Escape is the sheet's.
  */
 export function useClosesOutside(open: boolean, box: RefObject<HTMLElement | null>, button: RefObject<HTMLElement | null>, close: () => void): void {
   const latest = useRef(close);
@@ -74,7 +98,7 @@ export function useClosesOutside(open: boolean, box: RefObject<HTMLElement | nul
       button.current?.focus();
     };
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.defaultPrevented || underSheet()) return;
       // Handled, so the CloseWatcher does not answer the same key again.
       e.preventDefault();
       back();

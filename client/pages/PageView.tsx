@@ -11,7 +11,7 @@ import { Icon } from "../components/Icon.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
-import { Menu, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords } from "../components/Menu.tsx";
+import { Menu, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords, useMenuOpen } from "../components/Menu.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
@@ -126,7 +126,6 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // The page's uploads name the same session as its reads and writes, and a tab that previews adds no image (docs/design/m4b-images.md, section 5.8).
   const fetches = useImageFetch();
   const uploads = useMemo(() => (session === null || preview ? null : imageCalls(session, campaignId, pageId, fetches)), [session, preview, campaignId, pageId, fetches]);
-  const [menuOpen, setMenuOpen] = useState(false);
   // **Restore** for a page in the trash, and whether the editor's own line already says the page went there (section 5.10).
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -149,12 +148,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // copy busy and its refusal, and offers no second copy (hoard-m4-build6's OPUS-5).
   const copying = useCopying(campaignId, pageId);
   const [copyError, setCopyError] = useState<string | null>(null);
-  // A tap beside the menu closes it while its request is still out, so a refusal opens it again, with the words beside
-  // the line they are about, rather than going unsaid.
-  const refused = copyError ?? state?.typeError ?? null;
-  useEffect(() => {
-    if (refused !== null) setMenuOpen(true);
-  }, [refused]);
+  const { open: menuOpen, itself: menuCameItself, setOpen: setMenuOpen } = useMenuOpen([copyError, state?.typeError ?? null]);
   const page = state === null ? null : shownPage(state);
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
@@ -395,7 +389,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           <div style={{ position: "relative", flex: "0 0 auto" }}>
             <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
             {menuOpen && (
-              <Menu id="page-actions" label="Page actions" button={actionsButton} close={() => setMenuOpen(false)}>
+              <Menu id="page-actions" label="Page actions" button={actionsButton} itself={menuCameItself} close={() => setMenuOpen(false)}>
                 {canEdit && session !== null ? (
                   <PageActions
                     page={page}

@@ -317,6 +317,9 @@ arrow at the end. One line in it sets apart what takes something away.
 - It closes on Escape, which gives the focus back, on a tap beside it, as the
   focus leaves it, and on an Android phone's Back, which then stays on the
   page. A browser without `CloseWatcher` leaves the page, as from anywhere.
+- A refusal that comes once it was closed opens it again, with the words
+  under their line, and never while a sheet is open (`useMenuOpen()`). It
+  comes at a moment nobody chose, so its lines wait half a second as well.
 - It is plain buttons and links and no `role="menu"`, which would take the
   arrow keys and leave Tab out.
 

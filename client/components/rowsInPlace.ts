@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefCallback, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefCallback, type RefObject } from "react";
 import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
 import { inLayout, layoutBox } from "../lib/scale.ts";
 
@@ -142,6 +142,26 @@ export function usePressGuard(rows: readonly string[], hangs = false): PlacedGua
   return { ...guard, ref };
 }
 
+/** How many sheets and dialogs stand over the page, and who hears when that changes. */
+let sheets = 0;
+const hearSheets = new Set<() => void>();
+
+function countSheets(by: number): void {
+  sheets += by;
+  for (const hear of [...hearSheets]) hear();
+}
+
+const watchSheets = (hear: () => void) => {
+  hearSheets.add(hear);
+  return () => void hearSheets.delete(hear);
+};
+
+/** Whether a sheet or a dialog stands over the page now. */
+export const underSheet = (): boolean => sheets > 0;
+
+/** The same for what draws by it. Each of them has a guard of its own, which counts it (`useSheetGuard()`). */
+export const useUnderSheet = (): boolean => useSyncExternalStore(watchSheets, underSheet);
+
 /**
  * The guard of a sheet or a dialog over the page, as the props of its
  * `<dialog>`. It comes up under the finger that opened it, so for a moment
@@ -166,6 +186,8 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
     if (!open) return;
     moved();
     presses.cameUp();
+    countSheets(1);
+    return () => countSheets(-1);
   }, [open, moved]);
   useHeightMoves(open, content, moved);
   return guard;
@@ -174,13 +196,19 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
 /**
  * The guard of a menu that hangs over the page beside its button, as the
  * props of its box. A menu comes up clear of the finger that opened it, so
- * its lines count at once. Only a line that opens or shuts a step, a list
+ * its lines count at once. One that a refusal opens (`itself`) comes up
+ * while the finger may be on its way to what it covers, so its lines wait
+ * for a moment. After that only a line that opens or shuts a step, a list
  * that has loaded and a refusal that comes or goes move the lines under
  * them, and each changes the height of `box`. What lies behind isn't
  * guarded as it closes, since a press on the page is what closes it.
  */
-export function useMenuGuard(open: boolean, box: RefObject<HTMLElement | null>): Guard {
+export function useMenuGuard(open: boolean, box: RefObject<HTMLElement | null>, itself = false): Guard {
   const { guard, moved } = useMoves();
+  // Before the browser draws the menu, so no press comes between.
+  useLayoutEffect(() => {
+    if (open && itself) moved();
+  }, [open, itself, moved]);
   useHeightMoves(open, box, moved);
   return guard;
 }

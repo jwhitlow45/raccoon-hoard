@@ -4,7 +4,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
+import { DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -169,25 +169,101 @@ describe("the page's menu", () => {
     }
   });
 
-  test("a refusal that comes once the menu was closed opens it again, with the words under their line", async () => {
+  /** Holds the answers of a route until `answer()`, which refuses every one of them. */
+  async function refuses(page: Page, route: string): Promise<{ asked: () => Promise<true>; answer: () => void }> {
+    let answer = (): void => undefined;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    let sent = 0;
+    await page.route(route, async (one) => {
+      sent++;
+      await answered;
+      await one.fulfill({ status: 507, contentType: "application/json", body: JSON.stringify({ error: "storage_full" }) });
+    });
+    return { asked: () => waitFor(`a request to ${route}`, () => sent > 0 || null), answer };
+  }
+
+  const pickPlace = async (page: Page, menu: Locator) => {
+    await menu.getByLabel("Change type", { exact: true }).selectOption("place");
+    await menu.getByRole("button", { name: "Change type", exact: true }).click();
+  };
+
+  test("a refusal that comes once the menu was closed opens it again, each action's for itself, with the words under their line", async () => {
     const { context, page, menu, actions } = await openPage(LAPTOP, "Reeve Finch");
     try {
-      let answer = (): void => undefined;
-      const asked = new Promise<void>((resolve) => (answer = resolve));
-      let sent = 0;
-      await page.route("**/duplicate", async (route) => {
-        sent++;
-        await asked;
-        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "busy" }) });
-      });
+      const title = page.getByRole("textbox", { name: "Title" });
+      const kept = () => title.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el);
+      const copy = await refuses(page, "**/duplicate");
       await actions.click();
       await menu.getByRole("button", { name: "Duplicate", exact: true }).click();
-      await waitFor("the copy asked for", () => sent === 1 || null);
-      await page.getByRole("textbox", { name: "Title" }).click();
+      await copy.asked();
+      await title.click();
       await menu.waitFor({ state: "detached" });
-      answer();
+      copy.answer();
       await menu.getByRole("status").waitFor();
-      assert.equal(await page.getByRole("textbox", { name: "Title" }).evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el), true, "and leaves the focus where it is");
+      assert.equal(await kept(), true, "and leaves the focus where it is");
+
+      // The copy's refusal still stands under its line as the type's comes.
+      const type = await refuses(page, "**/type");
+      await pickPlace(page, menu);
+      await type.asked();
+      await title.click();
+      await menu.waitFor({ state: "detached" });
+      type.answer();
+      await menu.waitFor();
+      assert.equal(await menu.getByRole("status").count(), 2);
+      assert.equal(await kept(), true);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a refusal that comes under a sheet waits until the sheet closes, whose Escape it leaves alone", async () => {
+    const { context, page, menu, actions } = await openPage(LAPTOP, "Sable Finch");
+    try {
+      const copy = await refuses(page, "**/duplicate");
+      await actions.click();
+      await menu.getByRole("button", { name: "Duplicate", exact: true }).click();
+      await copy.asked();
+      await page.getByRole("button", { name: /^Who sees this page/ }).click();
+      const sheet = page.getByRole("dialog");
+      await sheet.waitFor();
+      const refused = page.waitForResponse("**/duplicate");
+      copy.answer();
+      await refused;
+      await sleep(300);
+      assert.equal(await menu.count(), 0);
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "hidden" });
+      await menu.getByRole("status").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a tap where Delete page comes up as a refusal opens the menu deletes nothing", async () => {
+    const { context, page, menu, actions } = await openPage(PHONE, "Rook Finch");
+    try {
+      const copy = await refuses(page, "**/duplicate");
+      const deleted: string[] = [];
+      page.on("request", (r) => void (r.method() === "DELETE" && deleted.push(r.url())));
+      await actions.tap();
+      await menu.getByRole("button", { name: "Duplicate", exact: true }).tap();
+      await copy.asked();
+      await page.getByRole("textbox", { name: "Title" }).tap();
+      await menu.waitFor({ state: "detached" });
+      await holdClock(page);
+      copy.answer();
+      await menu.getByRole("status").waitFor();
+      const remove = menu.getByRole("button", { name: "Delete page", exact: true });
+      const box = (await remove.boundingBox())!;
+      const tap = () => page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await tap();
+      await sleep(300);
+      assert.deepEqual(deleted, []);
+      assert.equal(await remove.isVisible(), true, "the menu stays open");
+      await pastDoubleTap(page);
+      await tap();
+      await waitFor("the page on its way to the trash", () => deleted.length === 1 || null);
     } finally {
       await context.close();
     }
