@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { BodyJson } from "#shared/editor/check.ts";
+import { copyKey, DeviceStore, type Guard } from "./deviceStore.ts";
+import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
+import { PageCopy } from "./pageCopy.ts";
+
+/*
+ * Whether the device holds what a page's copy keeps as the page closes
+ * (H-M5A1-11): only a last write that landed, with a release that found the
+ * copy still this tab's. **Reload** asks for the text a stop kept and for
+ * the tab's deletions unless the copy holds them, and the words over that
+ * text say whether it is kept on this device, so a closing whose last write
+ * another tab, a gone record or a full device stopped must say not kept.
+ */
+
+const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
+const CAMPAIGN = "33333333-3333-4333-8333-333333333333";
+const PAGE = "55555555-5555-4555-8555-000000000001";
+const SESSION = "44444444-4444-4444-8444-444444444444";
+const S1 = "11111111-1111-4111-8111-111111111111";
+
+const asBody = (text: string): BodyJson => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+
+/** A page taken with its lock, its copy claimed, and the copy's changes written only by a flush or the closing. */
+async function opened(deleted: string[] = []): Promise<{ storage: MemoryStorage; store: DeviceStore; guard: Guard; copy: PageCopy<string> }> {
+  const storage = new MemoryStorage();
+  const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+  const adopted = await store.adopt({ stored: store.epochRaw(), count: 0 }, BREE, SESSION, () => true);
+  assert.equal(adopted.kind, "adopted");
+  const guard: Guard = { account: BREE, page: PAGE, epoch: adopted.kind === "adopted" ? adopted.epoch : "", token: "this-tab" };
+  assert.equal((await store.claim(guard)).kind, "ok");
+  const copy = new PageCopy<string>(
+    {
+      store,
+      guard,
+      campaign: CAMPAIGN,
+      title: () => "Saltmere",
+      same: (a, b) => a === b,
+      json: asBody,
+      deleted: () => deleted,
+      schedule: () => () => undefined,
+      now: () => 0,
+      stopped: () => undefined,
+      changed: () => undefined,
+    },
+    { ackRev: 1, ackDoc: "Stored.", pending: null, pendingDoc: null, latest: null, edits: null },
+  );
+  return { storage, store, guard, copy };
+}
+
+test("a closing whose last write landed holds the words and the deletions, and one with nothing to keep holds nothing to ask for", async () => {
+  const words = await opened();
+  words.copy.edited("Typed last.");
+  assert.equal(await words.copy.close(), "ok");
+  assert.equal(words.copy.state(), "kept");
+  assert.ok(JSON.stringify(words.store.record(BREE, PAGE)?.edits?.body).includes("Typed last."));
+
+  const deletion = await opened([S1]);
+  assert.equal(await deletion.copy.close(), "ok");
+  assert.equal(deletion.copy.state(), "kept");
+  assert.deepEqual(deletion.store.record(BREE, PAGE)?.edits?.deleted, [S1]);
+
+  const nothing = await opened();
+  assert.equal(await nothing.copy.close(), "ok");
+  assert.equal(nothing.copy.state(), "none");
+});
+
+test("a copy another tab took before the closing's last write holds nothing of this tab's, its words or its deletions, though its earlier write landed", async () => {
+  for (const deleted of [[], [S1]]) {
+    const { store, guard, copy } = await opened(deleted);
+    copy.edited("Typed first.");
+    assert.equal(await copy.flush(), "ok");
+    assert.equal(copy.state(), "kept");
+    // Another tab takes the page and its copy, as Edit here does, before this tab's closing writes.
+    assert.equal((await store.claim({ ...guard, token: "other-tab" })).kind, "ok");
+    copy.edited("Typed last.");
+    assert.equal(await copy.close(), "taken");
+    assert.equal(copy.state(), "unkept", deleted.length > 0 ? "the deletions" : "the words");
+  }
+});
+
+test("a copy another tab took after the closing's last write landed, before its release, counts as not kept, erring toward asking", async () => {
+  const { store, guard, copy } = await opened([S1]);
+  const release = store.release.bind(store);
+  store.release = async (g) => {
+    assert.equal((await store.claim({ ...guard, token: "other-tab" })).kind, "ok");
+    return release(g);
+  };
+  copy.edited("Typed last.");
+  assert.equal(await copy.close(), "taken");
+  assert.equal(copy.state(), "unkept");
+});
+
+test("a copy whose record went, or whose sign-in ended, before the closing's last write holds nothing", async () => {
+  const gone = await opened([S1]);
+  assert.equal(await gone.copy.flush(), "ok");
+  gone.storage.removeItem(copyKey(BREE, PAGE));
+  assert.equal(await gone.copy.close(), "gone");
+  assert.equal(gone.copy.state(), "unkept");
+
+  const ended = await opened([S1]);
+  assert.equal(await ended.copy.flush(), "ok");
+  await ended.store.adopt({ stored: ended.store.epochRaw(), count: 0 }, BREE, "55555555-5555-4555-8555-555555555555", () => true);
+  assert.equal(await ended.copy.close(), "ended");
+  assert.equal(ended.copy.state(), "unkept");
+});
+
+test("a closing whose last write the device refused holds only older edits, though the release then answers ok", async () => {
+  for (const deleted of [[], [S1]]) {
+    const { storage, store, guard, copy } = await opened(deleted);
+    copy.edited("Typed first.");
+    assert.equal(await copy.flush(), "ok");
+    storage.full = true;
+    copy.edited("Typed last.");
+    assert.equal(await copy.close(), "refused");
+    // The release found the older edits in the record and left them, so its own answer was ok.
+    assert.equal(await store.release(guard), "ok");
+    assert.ok(JSON.stringify(store.record(BREE, PAGE)?.edits?.body).includes("Typed first."));
+    assert.equal(copy.state(), "unkept", deleted.length > 0 ? "the deletions" : "the words");
+  }
+});

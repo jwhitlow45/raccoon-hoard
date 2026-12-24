@@ -286,7 +286,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // again too, and shows read only, so the line that says why stays over the text that wasn't saved. Whether the
   // device keeps that text too decides the line's words.
   const [stopped, setStopped] = useState<Halt | null>(restored?.halt ?? null);
-  const [stoppedKept, setStoppedKept] = useState(() => restored === null || (restored.inCopy && copyHeld(latest.id)));
+  // Not kept until a copy's write that landed says so, so **Reload** asks for text no write kept (H-M5A1-11).
+  const [stoppedKept, setStoppedKept] = useState(() => restored !== null && restored.inCopy && copyHeld(latest.id));
   // Beside the state, for a take-up that runs before the screen draws again.
   const stoppedKeptRef = useRef(stoppedKept);
   const tellKept = (inCopy: boolean) => {
@@ -481,11 +482,13 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
           store.holdUnsent();
           await copy.close();
           store.keepCopies(null);
-          // Its last write holds the tab's deletions and a save whose answer was lost too, unless the device refused it.
+          // Its last write holds the tab's deletions and a save whose answer was lost too, once that write landed and
+          // the release found the copy still this tab's.
           deletesInCopy(keepKey, signIn, copy.state() !== "unkept");
         }
         // The copy's last write says whether the device holds the words typed last, or an older text (TYP-OPUS-4). With
-        // no session nothing was typed since, so what was known stands. A session that never got a copy has none kept.
+        // no session nothing was typed since, so what was known stands. A session that never got a copy, or whose copy
+        // another tab took, has none kept.
         if (copy !== null && leaving !== null) tellKept(copy.state() !== "unkept");
         else if (leaving?.view().copy === "unkept") tellKept(false);
         unfollow?.();
@@ -499,6 +502,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         .then((outcome) => {
           if (!mounted.current || outcome?.kind !== "refused") return;
           keptBase.current = leaving?.storedRevision() ?? null;
+          // The copy's last write so far: its closing, which comes after this, tells what the device holds in the end.
           tellKept(copy !== null && copy.state() !== "unkept");
           // The ref at once, not at the next render, so the check counts the stop from this moment.
           const halt = keptHalt(outcome, null);

@@ -29,7 +29,7 @@ import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type C
 /** A change is in the copy within this long. */
 export const COPY_WRITE_MS = 300;
 
-/** Where the page's copy stands, for the status words: nothing to keep, kept, or refused by the device. */
+/** Where the page's copy stands, for the status words: nothing to keep, kept, or not kept by the device. */
 export type CopyState = "none" | "kept" | "unkept";
 
 export type PageCopyDeps<D> = {
@@ -119,6 +119,8 @@ export class PageCopy<D> {
   #at: number | null;
   #cancel: (() => void) | null = null;
   #last: WriteResult | null = null;
+  /** The closing's answer: its last write's when the device did not take that write, or else the release's. */
+  #closed: WriteResult | null = null;
   #ended = false;
 
   constructor(deps: PageCopyDeps<D>, start: CopyStart<D>) {
@@ -177,10 +179,22 @@ export class PageCopy<D> {
     return edits;
   }
 
-  /** Where the copy stands: nothing unacknowledged, kept, or refused by the device (full, or a write it refused). */
+  /**
+   * Where the copy stands: nothing unacknowledged, kept, or not kept. Only a
+   * write that landed keeps. One the device refused, or that found the copy
+   * taken by another tab, its record gone or its sign-in ended, keeps
+   * nothing this tab has since. Once the copy closed, its last write must
+   * have landed and the release must not have found the copy taken or its
+   * sign-in ended (H-M5A1-11). Before its first write it counts as kept:
+   * the record holds what it was taken up with, and a change is written
+   * within 300 ms, so the status words never flash a warning. The status
+   * words, the words over text a stop kept, and whether **Reload** asks for
+   * that text and the tab's deletions all read this one answer.
+   */
   state(): CopyState {
     if (this.edits() === null) return "none";
-    return this.#last === "full" || this.#last === "refused" ? "unkept" : "kept";
+    const last = this.#closed ?? this.#last;
+    return last === null || last === "ok" ? "kept" : "unkept";
   }
 
   /** Whether the copy stopped for good: its sign-in ended, another tab took the page, or this tab let it go. */
@@ -423,12 +437,20 @@ export class PageCopy<D> {
     if (this.#cancel !== null) void this.flush();
   }
 
-  /** The page closes with this tab's last writes answered: the copy is written a last time, then the page is let go. */
+  /**
+   * The page closes with this tab's last writes answered: the copy is
+   * written a last time, then the page is let go. It answers the last
+   * write's answer when the device did not take that write, or else the
+   * release's. A release after a write the device refused still answers
+   * `ok`, since it finds the older edits in the record and leaves them.
+   */
   async close(): Promise<WriteResult> {
-    const result = await this.flush();
-    if (this.#ended) return result;
+    const written = await this.flush();
+    if (this.#ended) return written;
     this.end();
-    return this.#deps.store.release(this.#deps.guard);
+    const released = await this.#deps.store.release(this.#deps.guard);
+    this.#closed = written === "ok" ? released : written;
+    return this.#closed;
   }
 
   /** **Discard my changes**: the copy goes, and with it the edits this tab kept. */
