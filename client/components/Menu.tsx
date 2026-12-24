@@ -62,13 +62,15 @@ export function Menu({ id, label, edge = "right", button, itself = false, close,
  */
 export function useMenuOpen(refusals: readonly (string | null)[]): { open: boolean; itself: boolean; setOpen: (open: boolean) => void } {
   const [open, setOpen] = useState<"pressed" | "refused" | null>(null);
-  const covered = useUnderSheet();
+  // Draws again as a sheet closes, for the refusal that waited.
+  useUnderSheet();
   const heard = useRef<readonly (string | null)[]>([]);
   const unsaid = useRef(false);
   useLayoutEffect(() => {
     if (refusals.some((words, i) => words !== null && words !== heard.current[i])) unsaid.current = true;
     heard.current = refusals;
-    if (!unsaid.current || covered) return;
+    // Read now, since a sheet asked for in this same draw is counted only once it is drawn.
+    if (!unsaid.current || underSheet()) return;
     unsaid.current = false;
     if (refusals.some((words) => words !== null)) setOpen((was) => was ?? "refused");
   });
