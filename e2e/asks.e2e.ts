@@ -216,10 +216,11 @@ async function nothingDone(page: Page, size: Size, screen: string, least: (strin
     const asksInAStep = (await opener.getAttribute("aria-expanded")) !== null;
     const isOpen = async () => (asksInAStep ? (await opener.getAttribute("aria-expanded")) === "true" : /\?$/.test((await opener.innerText()).trim()));
     const shut = async () => {
-      if (!(await isOpen())) return;
-      if (asksInAStep) await opener.press("Enter");
-      else await page.keyboard.press("Escape");
-      await waitFor(`${where} at rest`, async () => !(await isOpen()) || null);
+      if (await isOpen()) {
+        if (asksInAStep) await opener.press("Enter");
+        else await page.keyboard.press("Escape");
+        await waitFor(`${where} at rest`, async () => !(await isOpen()) || null);
+      }
       // What the step moved as it went takes no tap for a moment, as a double tap's second.
       await page.waitForTimeout(600);
     };
