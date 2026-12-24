@@ -426,6 +426,15 @@ Try again in a moment.", and the log writes `request deadlocked` at warn
 with `code: "40P01"`. Report that line as a bug, with the request lines
 around it.
 
+When every database connection is in use and none comes free within 5
+seconds, a request that has committed nothing yet is answered "The
+server is busy. Try again in a moment.", and the log writes `no database
+connection free` at warn. Now and then under a burst it means nothing.
+Many in a row mean the database is slow or the server's 10 connections
+are too few for its load. A request whose first transaction already
+committed is answered as a failure, with `request failed`, rather than
+asked to try again, since trying again would repeat what it did.
+
 ## Pages
 
 Every page belongs to those who write it: a DM's pages are changed by

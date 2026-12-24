@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type pg from "pg";
 
 /*
@@ -35,6 +36,8 @@ export type TxOptions = {
    * a known refusal rather than an unbounded wait.
    */
   checkoutMs?: number;
+  /** Set for a transaction begun read only, whose commit leaves no work behind to count (POOL-BUSY). */
+  readsOnly?: boolean;
 };
 
 // The after-commit callbacks of each open transaction, by its client, so a
@@ -53,6 +56,29 @@ export function afterCommit(tx: Queryable, fn: (known: boolean) => void): void {
   const list = callbacks.get(tx);
   if (!list) throw new Error("afterCommit needs a transaction from withTx");
   list.push(fn);
+}
+
+/**
+ * Per request, whether any of its work may have committed (POOL-BUSY). A
+ * request whose later wait for a connection runs out must not be told to
+ * try again, since its first transaction already stands.
+ */
+const requestWork = new AsyncLocalStorage<{ done: boolean }>();
+
+/** Runs `fn` as one request, whose commits workDoneInRequest() then reports. server/app.ts wraps every request. */
+export function asOneRequest<T>(fn: () => T): T {
+  return requestWork.run({ done: false }, fn);
+}
+
+/** Marks the running request's work as committed: a transaction's commit, or a write outside one. */
+export function noteWorkDone(): void {
+  const work = requestWork.getStore();
+  if (work) work.done = true;
+}
+
+/** Whether the running request has committed work, or may have. False outside a request. */
+export function workDoneInRequest(): boolean {
+  return requestWork.getStore()?.done === true;
 }
 
 /** Whether `q` is a client inside a withTx transaction, rather than a pool or a bare client. */
@@ -81,6 +107,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
     const result = await fn(client);
     committing = true;
     await client.query("commit");
+    if (!opts.readsOnly) noteWorkDone();
     callbacks.delete(client);
     runAll(after, true);
     return result;
@@ -89,6 +116,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
     if (committing) {
       // The connection's transaction state is unknown, so the pool must not hand it to anyone else.
       broken = true;
+      if (!opts.readsOnly) noteWorkDone();
       runAll(after, false);
       throw new CommitOutcomeUnknown(err);
     }

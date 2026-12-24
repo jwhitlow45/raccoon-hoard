@@ -1,6 +1,7 @@
 import { createHash, createHmac, hkdfSync, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
+import { noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
 import { ownerConnection, type Config } from "./config.ts";
 import { RESTORE_UNFINISHED, restoreMarks } from "./restore.ts";
 import { schemaKey, schemaRunCurrent, schemaRunText } from "./schemaRun.ts";
@@ -336,10 +337,75 @@ const POOL_LIMITS: pg.PoolConfig = {
   query_timeout: 30_000,
 };
 
+/**
+ * No database connection came within the pool's wait (POOL-BUSY): every one
+ * was in use, or a new one's login took too long. `afterWork` says whether
+ * the request had already committed work, which trying again would repeat.
+ */
+export class PoolBusy extends Error {
+  readonly afterWork: boolean;
+  constructor(afterWork: boolean, cause: Error) {
+    super("no database connection free", { cause });
+    this.name = "PoolBusy";
+    this.afterWork = afterWork;
+  }
+}
+
+/**
+ * pg's words for a checkout that ran out of time, which carry no code: the
+ * first from a wait for an idle connection, the second from a new
+ * connection's login.
+ */
+const POOL_WAITS = new Set(["timeout exceeded when trying to connect", "Connection terminated due to connection timeout"]);
+
+/**
+ * A statement sent outside a transaction that may change rows. A `with` may
+ * only read, and counts anyway. A `select` that writes through a definer
+ * function counts as none: only the jobs send one, and no request's answer
+ * waits on them.
+ */
+const WRITES = /^\s*(insert|update|delete|merge|with)\b/i;
+
+type ConnectCallback = (err: Error | undefined, client: pg.PoolClient | undefined, done: (release?: unknown) => void) => void;
+
+/**
+ * The pool's two waits for a connection become PoolBusy, which server/app.ts
+ * answers `429 busy` while the request has committed nothing. A write the
+ * pool runs outside a transaction counts as the request's work, as a commit
+ * does (server/auth/tx.ts). A query's own 30 seconds is no wait for a
+ * connection, and its error stays as it is.
+ */
+export function guardPoolWaits(p: pg.Pool): pg.Pool {
+  // Unbound, and called with `this`, so a test's `Object.create(pool)` that
+  // replaces connect() still has pg's query() take its connection there.
+  const connect = p.connect as (this: pg.Pool, callback?: ConnectCallback) => Promise<pg.PoolClient> | undefined;
+  const query = p.query as (this: pg.Pool, ...args: unknown[]) => unknown;
+  const busy = (err: Error): Error => (POOL_WAITS.has(err.message) ? new PoolBusy(workDoneInRequest(), err) : err);
+  Object.assign(p, {
+    // pg's own query() takes its connection through this, with a callback.
+    connect(this: pg.Pool, callback?: ConnectCallback) {
+      return callback
+        ? connect.call(this, (err, client, done) => callback(err ? busy(err) : err, client, done))
+        : connect.call(this)!.catch((err: unknown) => {
+            throw err instanceof Error ? busy(err) : err;
+          });
+    },
+    query(this: pg.Pool, ...args: unknown[]) {
+      const result = query.apply(this, args);
+      const sql = typeof args[0] === "string" ? args[0] : (args[0] as { text?: unknown } | null | undefined)?.text;
+      if (result instanceof Promise && typeof sql === "string" && WRITES.test(sql)) {
+        result.then(noteWorkDone, () => undefined);
+      }
+      return result;
+    },
+  });
+  return p;
+}
+
 /** The app's runtime pool, as the app's own role. */
 export function getPool(settings: DatabaseSettings, log: PoolErrorLog = logToStderr): pg.Pool {
   if (!pool) {
-    pool = new pg.Pool({ ...appPoolConfig(settings), ...POOL_LIMITS });
+    pool = guardPoolWaits(new pg.Pool({ ...appPoolConfig(settings), ...POOL_LIMITS }));
     watchPoolErrors(pool, log);
   }
   return pool;

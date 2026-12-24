@@ -12,9 +12,10 @@ import { addressHmac, addressKey } from "./auth/addressKey.ts";
 import { HttpError, sendHttpError } from "./auth/http.ts";
 import { registerRequestLimits, RequestLimited, SlowLimits } from "./auth/ratelimit.ts";
 import { assertCookieSettings, cookieSettings, SessionStore } from "./auth/sessions.ts";
+import { asOneRequest } from "./auth/tx.ts";
 import { pruneCampaignInvites } from "./campaigns/invites.ts";
 import { hasEmail, type Config } from "./config.ts";
-import { checkAppRole } from "./db.ts";
+import { checkAppRole, PoolBusy } from "./db.ts";
 import { FreeDisk, type MeasureDisk } from "./disk.ts";
 import { createEgress, type PublicWay } from "./egress.ts";
 import { registerAccountRoutes } from "./http/account.ts";
@@ -203,6 +204,12 @@ export async function buildApp({
   });
   app.server.headersTimeout = 96_000;
 
+  // Each request runs in a context of its own that records whether any of
+  // its work committed, so a later wait for a database connection that runs
+  // out asks the client to try again only before then (POOL-BUSY). The first
+  // hook, so every hook and route after it runs inside.
+  app.addHook("onRequest", (_req, _reply, done) => asOneRequest(done));
+
   // Every failure is answered with a bare code, never the error's message,
   // which can hold a database address or anything else a library put in
   // it. A client's own mistake keeps its status, and a route's own refusal
@@ -224,6 +231,15 @@ export async function buildApp({
     // order, so it is logged, by its code alone.
     if (err instanceof BusyError || deadlocked(err)) {
       if (!(err instanceof BusyError)) req.log.warn({ code: DEADLOCK }, "request deadlocked");
+      return reply.code(429).header("retry-after", "2").send({ error: "busy" satisfies ApiErrorCode });
+    }
+    // No database connection came within the pool's wait. Before the request
+    // committed any work, trying again is safe, so it answers as the hashing
+    // queue does, with a line at warn. After, its work stands, and an answer
+    // that asks for it again would repeat it, so it fails as anything else
+    // does (POOL-BUSY).
+    if (err instanceof PoolBusy && !err.afterWork) {
+      req.log.warn("no database connection free");
       return reply.code(429).header("retry-after", "2").send({ error: "busy" satisfies ApiErrorCode });
     }
     const status = clientErrorStatus(err);

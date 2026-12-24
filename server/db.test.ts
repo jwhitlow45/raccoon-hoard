@@ -7,7 +7,8 @@ import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DEVELOPMENT_SECRET_KEY } from "./config.ts";
 import pg from "pg";
-import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, HARMLESS_SETTINGS, PINNED_SETTINGS, prepareDatabase, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
+import { asOneRequest, noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
+import { APP_ROLE_CHECK, appPoolConfig, appRolePassword, BOOT_QUERY_MS, checkAppRole, guardPoolWaits, HARMLESS_SETTINGS, PINNED_SETTINGS, PoolBusy, prepareDatabase, runSchema, runSchemaOn, SCHEMA_QUERY_MS, scramVerifier, startupOptions } from "./db.ts";
 import { schemaKey } from "./schemaRun.ts";
 
 /** An owner's connection that answers the version check as `version`, finds the run's lock free and records every other query. */
@@ -101,15 +102,19 @@ describe("runSchema", () => {
   });
 });
 
-/** A server that takes a Postgres login and then answers nothing, as a database that went silent. */
-async function silentPostgres(): Promise<{ url: string; close: () => Promise<void> }> {
+/**
+ * A server that takes a Postgres login and then answers nothing, as a
+ * database that went silent, or with `login: false` one that answers not
+ * even the login.
+ */
+async function silentPostgres({ login = true } = {}): Promise<{ url: string; close: () => Promise<void> }> {
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on("error", () => undefined);
     // AuthenticationOk, then ReadyForQuery, in answer to the startup message: the login is through, and no query
     // after it gets an answer.
-    socket.once("data", () => socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49])));
+    if (login) socket.once("data", () => socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49])));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
@@ -166,6 +171,101 @@ describe("the boot's limits (BOOT-DEADLINES)", () => {
       else await runSchemaOn(pool, "hoard_app");
       assert.deepEqual(released, [fails ? true : undefined], String(fails));
     }
+  });
+});
+
+describe("a wait for a database connection that runs out (POOL-BUSY)", () => {
+  test("a checkout that waits past the pool's limit for a connection in use, and a new connection whose login takes too long, are each PoolBusy, through connect() and query()", async () => {
+    const silent = await silentPostgres();
+    const mute = await silentPostgres({ login: false });
+    // Long enough for the held connection's own login on a busy machine.
+    const full = guardPoolWaits(new pg.Pool({ connectionString: silent.url, max: 1, connectionTimeoutMillis: 1_000 }));
+    const slow = guardPoolWaits(new pg.Pool({ connectionString: mute.url, connectionTimeoutMillis: 100 }));
+    full.on("error", () => undefined);
+    slow.on("error", () => undefined);
+    let held: pg.PoolClient | undefined;
+    try {
+      held = await full.connect();
+      for (const [pool, words] of [
+        [full, "timeout exceeded when trying to connect"],
+        [slow, "Connection terminated due to connection timeout"],
+      ] as const) {
+        for (const wait of [() => pool.connect(), () => pool.query("select 1")]) {
+          await assert.rejects(wait(), (err: unknown) => err instanceof PoolBusy && err.afterWork === false && (err.cause as Error).message === words, words);
+        }
+      }
+    } finally {
+      // A pool's end() waits for every connection it lent, so the held one goes back first, whatever failed.
+      held?.release(true);
+      await Promise.all([full.end(), slow.end()]);
+      await Promise.all([silent.close(), mute.close()]);
+    }
+  });
+
+  test("a query that runs out of its own time on a connection it has is no wait for a connection, and stays as it is", async () => {
+    const silent = await silentPostgres();
+    const pool = guardPoolWaits(new pg.Pool({ connectionString: silent.url, connectionTimeoutMillis: 1_000, query_timeout: 100 }));
+    pool.on("error", () => undefined);
+    try {
+      await assert.rejects(pool.query("select 1"), (err: unknown) => !(err instanceof PoolBusy) && (err as Error).message === "Query read timeout");
+    } finally {
+      await pool.end();
+      await silent.close();
+    }
+  });
+
+  test("a copy made with Object.create() whose connect() a test replaces still has query() take its connection there", async () => {
+    const pool = guardPoolWaits(new pg.Pool({ connectionString: "postgres://hoard@127.0.0.1:1/hoard", connectionTimeoutMillis: 1_000 }));
+    let taken = 0;
+    const hooked = Object.create(pool) as pg.Pool;
+    hooked.connect = ((callback: (err: Error) => void) => {
+      taken += 1;
+      callback(new Error("held by the test"));
+    }) as unknown as pg.Pool["connect"];
+    try {
+      await assert.rejects(hooked.query("select 1"), /held by the test/);
+      assert.equal(taken, 1);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test("says whether the request had committed work when the wait ran out, and a write the pool runs outside a transaction is work, a read none", async () => {
+    const fake = {
+      connect: () => Promise.reject(new Error("timeout exceeded when trying to connect")),
+      query: async () => ({ rows: [] }),
+    };
+    const pool = guardPoolWaits(fake as unknown as pg.Pool);
+    const afterWork = async () => {
+      const err = await pool.connect().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      assert.ok(err instanceof PoolBusy);
+      return err.afterWork;
+    };
+    assert.equal(await afterWork(), false, "outside a request");
+    await asOneRequest(async () => {
+      assert.equal(await afterWork(), false, "nothing committed yet");
+      await pool.query("select 1");
+      await pool.query({ text: "  select 2" });
+      assert.equal(workDoneInRequest(), false, "a read is no work");
+      assert.equal(await afterWork(), false);
+      await pool.query("update auth_sessions set last_seen_at = now()");
+      assert.equal(workDoneInRequest(), true, "a write is");
+      assert.equal(await afterWork(), true);
+    });
+    for (const write of ["insert into x values (1)", "\n  delete from x", "with gone as (delete from x returning 1) select 1", "MERGE into x using y on true when matched then do nothing"]) {
+      await asOneRequest(async () => {
+        await pool.query({ text: write });
+        assert.equal(workDoneInRequest(), true, write);
+      });
+    }
+    await asOneRequest(async () => {
+      assert.equal(workDoneInRequest(), false, "each request starts with none");
+      noteWorkDone();
+      assert.equal(await afterWork(), true);
+    });
   });
 });
 

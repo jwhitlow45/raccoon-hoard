@@ -9,7 +9,7 @@ import { nameKeys } from "#shared/pages.ts";
 import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
-import { appPoolConfig, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
+import { appPoolConfig, guardPoolWaits, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
 import type { OutgoingMail } from "./mail/transport.ts";
 import { TEST_APP_ROLE } from "./testing.ts";
@@ -134,16 +134,16 @@ export function testSettings(databaseUrl: string): DatabaseSettings {
 }
 
 /**
- * A pool for a test as the app's own role, through appPoolConfig() as the
- * server's runtime pool is, with the listener above, so every integration
- * test runs as the app does, under row-level security. `connectionString`
- * is the owner's URL of the test database, whose credentials the app
- * role's replace. Every integration test makes its pools here or with
- * ownerPool().
+ * A pool for a test as the app's own role, through appPoolConfig() and
+ * guardPoolWaits() as the server's runtime pool is, with the listener
+ * above, so every integration test runs as the app does, under row-level
+ * security. `connectionString` is the owner's URL of the test database,
+ * whose credentials the app role's replace. Every integration test makes
+ * its pools here or with ownerPool().
  */
 export function testPool(config: pg.PoolConfig & { connectionString: string }): pg.Pool {
   const { connectionString, ...rest } = config;
-  const pool = new pg.Pool({ ...appPoolConfig(testSettings(connectionString)), ...rest });
+  const pool = guardPoolWaits(new pg.Pool({ ...appPoolConfig(testSettings(connectionString)), ...rest }));
   pool.on("error", ignoreTerminated);
   return pool;
 }

@@ -63,7 +63,7 @@ export async function withReadOnlyScope<T>(pool: pg.Pool, scope: Scope, fn: (tx:
         readOnly.delete(tx);
       }
     },
-    opts,
+    { ...opts, readsOnly: true },
   );
 }
 
