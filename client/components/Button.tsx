@@ -19,12 +19,12 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  * nothing, such as **Cancel**: words without a box, which `Foot` puts in
  * their place. `fillIn` types a ready value into the field above it: a flat
  * patch without an edge, since nothing is sent or saved. Every other button
- * is an `act`. Labels never wrap: a label that does not fit gets a shorter
- * word, never a second line (rule 11). Only where a larger interface size
- * lays a small phone out under 320 px, which a word like "password" fills
- * half of, does a label wider than its whole row take one. `sign` is an icon
- * before the label that says what the tap does, one meaning to each
- * (Icon.tsx, `SignName`).
+ * is an `act`. Labels never wrap at the app's own letters: a label that does
+ * not fit gets a shorter word, never a second line (rule 11). Only where a
+ * larger interface size lays a small phone out under 320 px, which a word
+ * like "password" fills half of, does a label wider than its whole row take
+ * one. `sign` is an icon before the label that says what the tap does, one
+ * meaning to each (Icon.tsx, `SignName`).
  *
  * `disabled` takes no tap and has no color. The keyboard still reaches it,
  * so words beside it that say what is missing can be its description. While
@@ -154,7 +154,7 @@ function StillCircle({ size }: { size: number }) {
  * wide as it was and nothing beside it moves.
  */
 function Label({ sign, busy, doing, cuts = false, children }: { sign?: IconName | undefined; busy: boolean; doing?: string | undefined; cuts?: boolean; children?: ReactNode }) {
-  const cut: CSSProperties = cuts ? { overflow: "hidden", textOverflow: "ellipsis" } : {};
+  const cut: CSSProperties = cuts ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {};
   if (sign !== undefined) {
     return (
       <>

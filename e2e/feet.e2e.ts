@@ -93,7 +93,46 @@ function watchCancel(): void {
   look();
 }
 
+/** Draws every word of the page twice as large, as a reader's own letters may be, and leaves what is measured in pixels as it is. Runs in the page. */
+function doubleLetters(): void {
+  type El = { style: { fontSize: string; lineHeight: string } };
+  type Win = { document: { querySelectorAll(s: string): ArrayLike<El> }; getComputedStyle(el: El): { fontSize: string; lineHeight: string } };
+  const w = globalThis as unknown as Win;
+  const all = Array.from(w.document.querySelectorAll("body *")).map((el) => ({ el, now: w.getComputedStyle(el) }));
+  const twice = (px: string) => `${Number.parseFloat(px) * 2}px`;
+  const sizes = all.map(({ el, now }) => ({ el, letters: twice(now.fontSize), line: now.lineHeight.endsWith("px") ? twice(now.lineHeight) : now.lineHeight }));
+  for (const { el, letters, line } of sizes) {
+    el.style.fontSize = letters;
+    el.style.lineHeight = line;
+  }
+}
+
 describe("where a form ends", () => {
+  test("a long red step breaks its words inside its place at 320 px and letters twice as large", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Wren" });
+    const { id } = await newCampaign(server, dm, "Lanterns of Vel");
+    const { context, page } = await open(SMALL, `/c/${id}/settings`, dm);
+    try {
+      const opener = button(page, "Delete campaign");
+      await opener.click();
+      const step = page.getByRole("group").filter({ has: button(page, "Delete for everyone") });
+      const red = button(step, "Delete for everyone");
+      const once = (await red.boundingBox())!.height;
+      await page.evaluate(doubleLetters);
+      const place = await ends(step);
+      for (const [name, at] of [["Delete for everyone", red], ["Cancel", button(step, "Cancel")], ["Delete campaign", opener]] as const) {
+        const box = await ends(at);
+        assert.ok(name === "Delete campaign" || (box.left >= place.left - 12 && box.right <= place.right), `${name} stands inside its step: ${JSON.stringify([place, box])}`);
+        assert.ok(box.left >= 0 && box.right <= SMALL.width, `${name} stands inside the window: ${JSON.stringify(box)}`);
+        const over = await at.evaluate((el) => (el as unknown as { scrollWidth: number; clientWidth: number }).scrollWidth - (el as unknown as { clientWidth: number }).clientWidth);
+        assert.ok(over <= 0, `${name}'s words stand inside it, not ${over} px past it`);
+      }
+      assert.ok((await red.boundingBox())!.height > once * 1.5, "in two lines");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [SMALL, PHONE, LAPTOP]) {
     test(`Sign in, New campaign and Settings at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Wren" });

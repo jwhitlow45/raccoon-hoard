@@ -13,7 +13,9 @@ export function LostLine({ lost, children }: { lost: ReactNode; children: ReactN
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between }}>
       <p style={{ ...muted, ...breaksAnywhere, flex: "1 1 240px", minWidth: 0 }}>{lost}</p>
-      <span style={{ display: "flex", marginLeft: "auto" }}>{children}</span>
+      <span data-wraps="" style={{ display: "flex", marginLeft: "auto", minWidth: 0 }}>
+        {children}
+      </span>
     </div>
   );
 }

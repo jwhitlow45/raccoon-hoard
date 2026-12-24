@@ -185,6 +185,16 @@ a:hover {
   }
 }
 
+/* Where forms, steps and red buttons end (components/Foot.tsx and
+   LostLine.tsx), a button too long for a whole line, as a reader's larger
+   letters make it, breaks its words inside its box. The lines around it wrap
+   first, so at the app's own letters none does. !important, since the
+   button's own white-space is inline. */
+[data-wraps] > button {
+  max-width: 100%;
+  white-space: normal !important;
+}
+
 /* In a narrow column the main step is as wide as the way out leaves
    (components/Foot.tsx). A red button never is: a wide one looks like the
    thing to press. !important, since the button's own width is inline. */
