@@ -402,6 +402,15 @@ const REFUSES_COPIES = `
   };
 `;
 
+/** A device whose copies' writes throw while the test says it is out of room, as e2e/copies.e2e.ts has it. */
+const REFUSES_WHEN_FULL = `
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (String(key).startsWith("hoard.draft.") && globalThis.deviceIsFull) throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+`;
+
 /** Whether a copy kept on this device holds `words`. */
 async function deviceHolds(page: Page, words: string): Promise<boolean> {
   return page.evaluate((words) => {
@@ -1196,6 +1205,63 @@ describe("a copy another tab took before the closing editor's last write", () =>
       await context.close();
     }
   });
+
+  for (const otherWrote of [true, false]) {
+    test(
+      otherWrote
+        ? "a take-up after a closing the device refused opens the text another tab wrote into the copy since, not this tab's words (M5A1-ASTRA-20)"
+        : "a take-up after a closing the device refused keeps this tab's words over the copy's older text, which no tab wrote since",
+      async () => {
+        const { context, page, stand, campaign, made } = await updatingPage();
+        try {
+          await page.addInitScript(REFUSES_WHEN_FULL);
+          await page.clock.install();
+          await go(page, `/c/${campaign}/pages/${made}`);
+          await waitFor("the first socket", () => stand.hellos() >= 1);
+          const saves = await savesHeld(page);
+          await editing(page);
+          await page.clock.pauseAt(Date.now() + 60_000);
+          const text = page.getByRole("textbox", { name: "Page text" });
+          await text.click();
+          await page.keyboard.insertText("Kept before.");
+          await page.clock.runFor(400);
+          await waitFor("the copy", () => deviceHolds(page, "Kept before."));
+          // The device runs out of room, so the copy's next writes, the closing's last one included, are refused.
+          await page.evaluate(() => void ((globalThis as unknown as { deviceIsFull: boolean }).deviceIsFull = true));
+          await page.keyboard.insertText(" And more.");
+          await page.clock.runFor(400);
+          await db.query("update campaigns set archived_at = now() where id = $1", [campaign]);
+          await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+          await waitFor("the page read only", async () => (await text.getAttribute("contenteditable")) === "false", 15_000);
+          await page.clock.runFor(11_000);
+          await saves.answer(409, { error: "campaign_archived" });
+          await page.clock.runFor(1_000);
+          await page.clock.resume();
+          await sleep(ANSWER_REACHES_MS);
+          await text.getByText("Kept before. And more.").waitFor();
+          assert.equal(await deviceHolds(page, "And more."), false, "the device kept only the older text");
+          await page.evaluate(() => void ((globalThis as unknown as { deviceIsFull: boolean }).deviceIsFull = false));
+          // Room again: another tab takes the page, writes its own text into the copy, and lets the page go with it unsent.
+          if (otherWrote) {
+            await copyTakenElsewhere(page, made);
+            await otherTabWrote(page, made, "Kept before.", "Written in the other tab.");
+          }
+          await db.query("update campaigns set archived_at = null where id = $1", [campaign]);
+          await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+          if (otherWrote) {
+            await text.getByText("Written in the other tab.").waitFor({ timeout: 15_000 });
+            assert.equal(await text.getByText("And more.").count(), 0);
+          } else {
+            // The take-up leaves the copy's older body out, and the copy then holds the words on screen.
+            await waitFor("the words in the copy", () => deviceHolds(page, "Kept before. And more."), 15_000);
+            assert.equal((await text.innerText()).trim(), "Kept before. And more.");
+          }
+        } finally {
+          await context.close();
+        }
+      },
+    );
+  }
 });
 
 describe("Reload where another sign-in stopped the screen", () => {
