@@ -162,6 +162,8 @@ export function PagesField({
   // The question goes with the focus in it when another device changes the field, and what would ask again takes it.
   useLayoutEffect(() => (asking === null ? undefined : outcomeReplacesControl), [asking]);
   useOutcomeFocus(asks && !single ? bin : opener, asking === null && !adding && named.length > 0);
+  // The pages found stand over **None** and come up under a finger as more or fewer of them do.
+  const noneGuard = usePressGuard(["none"]);
   // A pick shuts the list, and what stood under it comes up where the second tap of the same finger lands.
   useGuardBehind(adding);
   const openedAt = useRef(0);
@@ -347,14 +349,16 @@ export function PagesField({
             <div style={{ width: "100%", padding: space(1), boxSizing: "border-box", borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
               <PageMenuList menu={menu} audience={audience} types={field.types} label={field.label} id={`${id}-pages`} pick={choose} create={make} />
               {single && named.length > 0 && (
-                <div style={{ marginTop: gap.line, borderTop: `1px solid ${color.border}` }}>
+                <div {...noneGuard} style={{ marginTop: gap.line, borderTop: `1px solid ${color.border}` }}>
                   <button
                     type="button"
                     aria-label={`None, which empties ${field.label}`}
                     aria-disabled={busy || undefined}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
-                      if (busy || !menu.take(menu.turn())) return;
+                      if (busy) return;
+                      // A page chosen a moment ago, which still waits for its answer, is none now.
+                      menu.drop();
                       if (!asks) return send([]);
                       // Its step stands under the field's own line, and takes the focus.
                       setAdding(false);

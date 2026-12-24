@@ -649,6 +649,47 @@ describe("a page", () => {
     });
   }
 
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a tap where None comes up as fewer pages are found leaves the field as it is, at ${size.width} px`, async () => {
+      const w = await table();
+      const [docks] = [await newPage(w.dm, w.id, "place", "The Docks"), await newPage(w.dm, w.id, "place", "Saltmere"), await newPage(w.dm, w.id, "place", "The Reeds"), await newPage(w.dm, w.id, "place", "Old Mill")];
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { location: [{ pageId: docks.id }] } });
+      const { context, page, asked } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const panel = page.getByRole("complementary", { name: "Properties" });
+        await press(size, panel.getByRole("button", { name: "Change Location", exact: true }));
+        const options = panel.getByRole("listbox", { name: "Location" }).getByRole("option");
+        await options.nth(3).waitFor();
+        const none = panel.getByRole("button", { name: "None, which empties Location", exact: true });
+        const was = await spotOf(none);
+        let answer = (): void => undefined;
+        await page.route("**/pages/match", async (one) => {
+          await new Promise<void>((resolve) => (answer = resolve));
+          await one.continue();
+        });
+        const looked = page.waitForRequest("**/pages/match");
+        await panel.getByRole("combobox").fill("Saltmere");
+        await looked;
+        await holdClock(page);
+        answer();
+        await options.nth(2).waitFor({ state: "detached" });
+        const spot = await spotOf(none);
+        assert.ok(spot.y < was.y, "None came up");
+        const sent = () => asked.filter((r) => r.endsWith("/properties")).length;
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.equal(sent(), 0);
+        assert.equal(await none.isVisible(), true);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await waitFor("a tap that counts", () => sent() === 1 || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a tap where Reveal… the real name stood, just after Remove alias opened its step there, shows no one the real name, on a phone", async () => {
     const w = await table();
     const made = await newPage(w.dm, w.id, "person", "Mira Vell");
