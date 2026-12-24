@@ -311,20 +311,44 @@ async function goWithin(page: Page, to: string): Promise<void> {
   }, to);
 }
 
-/** Text typed into the open page whose save is held, after a `4005`, as the page's next read finds it in the trash. */
-async function trashedUnderTyping(page: Page, stand: ReturnType<typeof standIn>, dm: TestAccount, made: string): Promise<Awaited<ReturnType<typeof savesHeld>>> {
+/**
+ * Text typed into the open page, after a `4005`, as the page's next read
+ * finds it in the trash, on a tab whose clock was installed before it
+ * loaded. The clock is held from the typing on, as e2e/copies.e2e.ts holds
+ * it, so the copy, where the device keeps one, takes the words, and no
+ * save goes before the read: a save out holds the read back. The clock is
+ * still held, and any save the closing editor sends is held by the route.
+ */
+async function trashedUnderTyping(page: Page, stand: ReturnType<typeof standIn>, dm: TestAccount, made: string, copyKept: boolean): Promise<Awaited<ReturnType<typeof savesHeld>>> {
   const saves = await savesHeld(page);
   await editing(page);
-  await page.getByRole("textbox", { name: "Page text" }).click();
-  await page.keyboard.insertText("Typed before the trash.");
-  await waitFor("the save held", () => saves.held() >= 1);
+  // Before the clock is held, so no timer of the socket's fires in the jump: after `4005` it has none.
   stand.latest()!.close({ code: CLOSE.version });
   await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await page.getByRole("textbox", { name: "Page text" }).click();
+  await page.keyboard.insertText("Typed before the trash.");
+  await page.clock.runFor(400);
+  if (copyKept) await waitFor("the copy", () => deviceHolds(page, "Typed before the trash."));
+  assert.equal(saves.held(), 0, "no save went yet");
   await db.query("update pages set trashed_at = now(), trashed_by = (select id from users where email = $2) where id = $1", [made, dm.email]);
   // The tab shown again reads the open page again.
   await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
   await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
   return saves;
+}
+
+/**
+ * Runs the tab's clock past the closing editor's 10 seconds for its last
+ * save, so its closing ends with no answer, neither stored nor refused,
+ * then answers whatever save went with `status`, and lets the clock run.
+ */
+async function closingUnanswered(page: Page, saves: Awaited<ReturnType<typeof savesHeld>>, status: number): Promise<void> {
+  await page.clock.runFor(11_000);
+  await saves.answer(status, {});
+  await page.clock.runFor(1_000);
+  await page.clock.resume();
+  await sleep(ANSWER_REACHES_MS);
 }
 
 /** Long enough for an answer just given to reach the closing editor, a task or two later. */
@@ -459,12 +483,12 @@ describe("Reload after a new version's 4005", () => {
   test("a press asks while a page that turned read only under typing shows the text its last save failed to store, with no refusal", async () => {
     const { context, page, stand, campaign, made, dm } = await updatingPage();
     try {
+      await page.clock.install();
       await go(page, `/c/${campaign}/pages/${made}`);
       await waitFor("the first socket", () => stand.hellos() >= 1);
-      const saves = await trashedUnderTyping(page, stand, dm, made);
-      // A server error is no refusal: the editor that stays on screen keeps the text stopped all the same.
-      await saves.answer(503, {});
-      await sleep(ANSWER_REACHES_MS);
+      const saves = await trashedUnderTyping(page, stand, dm, made, true);
+      // An answer that never came is no refusal: the editor that stays on screen keeps the text stopped all the same.
+      await closingUnanswered(page, saves, 503);
       await banner(page).getByRole("button", { name: "Reload" }).click();
       await reloadQuestion(page).waitFor({ timeout: 10_000 });
       await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
@@ -481,13 +505,13 @@ describe("Reload after a new version's 4005", () => {
       const { context, page, stand, campaign, made, dm } = await updatingPage();
       try {
         if (refuses) await page.addInitScript(REFUSES_COPIES);
+        await page.clock.install();
         await go(page, `/c/${campaign}/pages/${made}`);
         await waitFor("the first socket", () => stand.hellos() >= 1);
-        const saves = await trashedUnderTyping(page, stand, dm, made);
+        const saves = await trashedUnderTyping(page, stand, dm, made, !refuses);
         await goWithin(page, `/c/${campaign}`);
         await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
-        await saves.answer(503, {});
-        await sleep(ANSWER_REACHES_MS);
+        await closingUnanswered(page, saves, 503);
         assert.equal(await deviceHolds(page, "Typed before the trash."), !refuses);
         const watch = reloadWatch(page);
         await banner(page).getByRole("button", { name: "Reload" }).click();
@@ -515,7 +539,11 @@ describe("Reload after a new version's 4005", () => {
       await waitFor("the first socket", () => stand.hellos() >= 1);
       const saves = await savesHeld(page);
       await editing(page);
-      // The device's storage is held from here on, as by another tab's long write, so the page's copy never closes.
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Waiting for the device.");
+      // The copy records a save as it goes, so the device's storage is taken only once the save is out.
+      await waitFor("the save held", () => saves.held() >= 1);
+      // From here on it is held, as by another tab's long write, so the page's copy never closes.
       await page.evaluate(() => {
         const w = globalThis as unknown as { navigator: { locks: { request(name: string, take: () => Promise<void>): Promise<void> } }; storageHeld?: boolean };
         void w.navigator.locks.request("hoard.storage", () => {
@@ -524,9 +552,6 @@ describe("Reload after a new version's 4005", () => {
         });
       });
       await waitFor("the storage held", () => page.evaluate(() => (globalThis as unknown as { storageHeld?: boolean }).storageHeld === true));
-      await page.getByRole("textbox", { name: "Page text" }).click();
-      await page.keyboard.insertText("Waiting for the device.");
-      await waitFor("the save held", () => saves.held() >= 1);
       stand.latest()!.close({ code: CLOSE.version });
       await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
       await goWithin(page, `/c/${campaign}`);
