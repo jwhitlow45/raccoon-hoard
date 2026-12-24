@@ -53,13 +53,9 @@ const SAMPLES: ReactNode[] = [
     <Crest name="Lanterns of Vel" />
   </GoRow>,
   ...([null, "One line under it"] as const).map((lines) => (
-    <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} lines={lines} go="row" covers={false}>
-      <MarkedName title="A name in a list" mark="dead" whole />
-    </PageEntry>
+    <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} title="A name in a list" mark="dead" lines={lines} go="row" covers={false} />
   )),
-  <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} lines={null} covers={false}>
-    Marrow, who keeps the ferry
-  </PageEntry>,
+  <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} title="Marrow, who keeps the ferry" lines={null} covers={false} />,
   <MarkedName title="Old Marrow" mark="missing" />,
   <Choose label="Choose" value="one" choices={[{ value: "one", label: "Picked" }, { value: "two", label: "Not picked" }]} onPick={nothing} />,
   <AudienceChip kind="only">Only you</AudienceChip>,

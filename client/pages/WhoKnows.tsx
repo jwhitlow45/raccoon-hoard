@@ -512,6 +512,7 @@ function EntryRow({ entry, who, campaignId, covers, share, busy }: { entry: Know
         type={entry.type}
         cover={entry.cover}
         size={AVATAR.whoKnows}
+        title={entry.title}
         go="line"
         covers={covers}
         lines={
@@ -520,9 +521,7 @@ function EntryRow({ entry, who, campaignId, covers, share, busy }: { entry: Know
             <span>{entryWords(entry, who)}</span>
           </>
         }
-      >
-        {entry.title}
-      </PageEntry>
+      />
       {share !== null && (
         <Button aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={busy || undefined} onClick={(e) => share(e.currentTarget)} style={{ alignSelf: "flex-start", marginLeft: wordsStart(covers) - EDGE }}>
           {KNOWS_WORDS.shareAgain}

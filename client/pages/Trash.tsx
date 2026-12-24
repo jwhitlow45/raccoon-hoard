@@ -179,9 +179,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
         <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
           {listed.rows.map((row) => (
             <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
-              <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers}>
-                {row.title}
-              </PageEntry>
+              <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} title={row.title} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers} />
               {acts && (
                 // On a line of their own, since the arrow ends the title's, and one at each end.
                 <Foot

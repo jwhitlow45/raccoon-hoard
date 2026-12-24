@@ -61,6 +61,11 @@ test("words drawn nowhere never give a page or a sheet room to scroll to", async
   assert.deepEqual(await problems(`<div><p style="height:1500px;margin:0">A long page</p>${hidden}</div>`), []);
 });
 
+test("words that hold a box of words are told, since what follows would lie over their second line", async () => {
+  assert.deepEqual(await problems(`<span data-words="">Mira <b>Vell</b></span>`), []);
+  assert.deepEqual(await problems(`<span data-words=""><span data-words="">Mira Vell</span></span>`), ['the words "Mira Vell" stand in other words']);
+});
+
 test("a step of the path at its least is no room to give, however far a finger hits past its words", async () => {
   const path = async (step: number) => {
     const context = await browser.newContext({ viewport: { width: 768, height: 400 } });

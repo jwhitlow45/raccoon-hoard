@@ -1,13 +1,13 @@
 import { useId, type CSSProperties, type ReactNode } from "react";
 import type { ListCover } from "#shared/pages.ts";
-import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { PAGE_TYPES, type PageType, type StatusMark } from "#shared/pageTypes.ts";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { pagePath } from "../lib/router.ts";
 import { color, font, gap, leading, lineHeight, space, touch, weight } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { GoArrow, goRow } from "./GoRow.tsx";
 import { Link } from "./Link.tsx";
-import { Words } from "./Words.tsx";
+import { MarkedName } from "./MarkedName.tsx";
 
 /** The height of the name and one line under it, a little less than the target, which holds it in its middle. */
 const TWO_LINES = 2 * lineHeight;
@@ -18,8 +18,9 @@ export const MARK = 8;
 /**
  * A page in a list that says something of it, as **Trash**, **Who knows
  * what** and **Linked from** do: its cover, or its type's mark in the
- * cover's slot (docs/design/m4b-covers.md, section 5.3), its name and
- * type, and under the name the list's own lines. The whole entry is the
+ * cover's slot (docs/design/m4b-covers.md, section 5.3), its name, with
+ * its Status mark in a list that shows them, and its type, and under the
+ * name the list's own lines. The whole entry is the
  * link, so the lines can stand close under the name and the target is
  * still 44 px tall. A screen reader hears the name and the type as the
  * link's name, and the lines as its description. With no lines, `null`, the
@@ -31,7 +32,7 @@ export const MARK = 8;
  * no room beside, and a list in which no page has a cover says so with
  * `covers`, so its marks take a mark's room and not a cover's.
  */
-export function PageEntry({ campaignId, pageId, type, cover, size, children, lines, go, covers = true, style }: { campaignId: string; pageId: string; type: PageType; cover: ListCover | null; size: number; children: ReactNode; lines: ReactNode | null; go?: "row" | "line"; covers?: boolean; style?: CSSProperties }) {
+export function PageEntry({ campaignId, pageId, type, cover, size, title, mark = null, lines, go, covers = true, style }: { campaignId: string; pageId: string; type: PageType; cover: ListCover | null; size: number; title: string; mark?: StatusMark | null; lines: ReactNode | null; go?: "row" | "line"; covers?: boolean; style?: CSSProperties }) {
   const id = useId();
   const slot = covers ? size : MARK;
   const between = go === undefined ? gap.within : space(3);
@@ -51,7 +52,7 @@ export function PageEntry({ campaignId, pageId, type, cover, size, children, lin
       </span>
       <span style={{ flex: "1 1 0", minWidth: 0, minHeight: covers ? TWO_LINES : undefined, display: "flex", flexDirection: "column", justifyContent: "center" }}>
         <span id={`${id}-name`} style={{ display: "flex", alignItems: go === undefined ? "center" : "baseline", columnGap: gap.within, minWidth: 0, flexWrap: go === undefined ? "nowrap" : "wrap" }}>
-          <Words style={{ fontWeight: weight.strong, ...(go === undefined ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : { fontSize: font.input, lineHeight: `${lineHeight}px`, overflowWrap: "anywhere" }) }}>{children}</Words>
+          <MarkedName title={title} mark={mark} whole={go !== undefined} style={{ fontWeight: weight.strong, ...(go === undefined ? {} : { fontSize: font.input, lineHeight: `${lineHeight}px` }) }} />
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[type].label}</span>
         </span>
         {lines !== null && (

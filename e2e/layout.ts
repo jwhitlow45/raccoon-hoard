@@ -319,10 +319,16 @@ async function settled(page: Page): Promise<void> {
   });
 }
 
-/** What scrolls and shouldn't: anything sideways, and what only hidden words make room for. */
+/** Words that hold a box of words (client/components/Words.tsx), whose lines after the first would lie under what comes next. */
+export function wordsInWords(): string[] {
+  const w = globalThis as unknown as Win;
+  return Array.from(w.document.querySelectorAll("[data-words] [data-words]"), (el) => `the words "${(el.textContent ?? "").slice(0, 40)}" stand in other words`);
+}
+
+/** What stands past its place: anything sideways, what only hidden words make room to scroll to, and words in words. */
 export async function checkSideways(page: Page): Promise<string[]> {
   await settled(page);
-  return [...(await page.evaluate(sidewaysOverflow)), ...(await page.evaluate(hiddenRoom))];
+  return [...(await page.evaluate(sidewaysOverflow)), ...(await page.evaluate(hiddenRoom)), ...(await page.evaluate(wordsInWords))];
 }
 
 export function checkTargets(page: Page, rows?: LowerRows): Promise<string[]> {

@@ -6,7 +6,6 @@ import { LinkedFromReads, sentenceParts, sourcesOf } from "../lib/linkedFrom.ts"
 import { LINK_WORDS, linkedFromEmptyWords, linkedFromHeading, morePagesWords } from "../lib/linkWords.ts";
 import { markOf } from "../lib/pageWords.ts";
 import { color, gap, leading, weight } from "../lib/theme.ts";
-import { MarkedName } from "./MarkedName.tsx";
 import { PageEntry } from "./PageEntry.tsx";
 
 /**
@@ -55,12 +54,12 @@ export function LinkedFrom({ pageId, calls, heading, writesPages }: { pageId: st
               type={source.row.type}
               cover={source.row.cover}
               size={AVATAR.linkedFrom}
+              title={source.title}
+              mark={markOf(source.row.type, source.row.status)}
               go="row"
               covers={covers}
               lines={source.sentences.length === 0 ? null : source.sentences.map((row, i) => <Sentence key={i} row={row} />)}
-            >
-              <MarkedName title={source.title} mark={markOf(source.row.type, source.row.status)} whole />
-            </PageEntry>
+            />
           </li>
         ))}
       </ul>

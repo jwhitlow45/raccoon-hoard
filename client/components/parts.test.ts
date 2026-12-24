@@ -376,7 +376,7 @@ describe("ShowMore", () => {
 });
 
 describe("a page in a list", () => {
-  const entry = { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, children: "Sabine Korr", lines: "Held by the ferry" } as const;
+  const entry = { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, title: "Sabine Korr", lines: "Held by the ferry" } as const;
 
   test("that goes somewhere ends in an arrow, as a card or as a line of one", () => {
     for (const go of ["row", "line"] as const) {
@@ -390,7 +390,7 @@ describe("a page in a list", () => {
   });
 
   test("a mark with no line under its name stands in the row's middle, as the name does", () => {
-    const mark = (lines: string | null) => tags(html(PageEntry, { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, go: "row", covers: false, lines, children: "Mira Vell" }), "span")[0]!.style;
+    const mark = (lines: string | null) => tags(html(PageEntry, { campaignId: "c", pageId: "p", type: "person", cover: null, size: 28, go: "row", covers: false, lines, title: "Mira Vell" }), "span")[0]!.style;
     assert.equal(mark(null)["align-self"], "center");
     assert.deepEqual([mark("Location: Saltmere")["align-self"], mark("Location: Saltmere")["margin-top"]], ["flex-start", "6px"], "level with the name's own line of 20 px");
   });
