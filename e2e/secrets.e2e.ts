@@ -368,7 +368,7 @@ describe("secrets in a DM's page", () => {
         await editorReady(page);
         assert.equal(await page.getByRole("group", { name: /^Secret: / }).count(), 100);
         await press(size, page.getByRole("button", { name: "Add a secret", exact: true }));
-        await page.getByText("This page holds 100 secrets, the most a page may hold.", { exact: true }).waitFor();
+        await page.getByRole("status").filter({ hasText: /^This page holds 100 secrets, the most a page may hold\.$/ }).waitFor();
         assert.equal(await page.getByRole("group", { name: /^Secret: / }).count(), 100);
         await layoutOk(page, size, "secrets-full");
 

@@ -149,7 +149,7 @@ describe("the only DM's Delete account", () => {
       const leave = page.getByRole("region", { name: "Leave campaign" });
       await press(PHONE, leave.getByRole("button", { name: "Leave campaign" }));
       await leave.getByText("You're the only DM. Pick who runs it next.").waitFor();
-      await leave.getByLabel("Who runs it next").selectOption({ label: "Corin" });
+      await leave.getByLabel("Who runs it next", { exact: true }).selectOption({ label: "Corin" });
       await press(PHONE, leave.getByRole("button", { name: "Make DM and leave" }));
       await page.waitForURL(`${server.origin}/campaigns`);
       await page.getByText("You left Lanterns of Vel.").waitFor();

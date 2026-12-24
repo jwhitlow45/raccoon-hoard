@@ -241,7 +241,8 @@ describe("the trash, end to end", () => {
       await page.getByText("Deleted pages stay here for 30 days, then they're deleted for good.").waitFor();
       const row = page.getByRole("listitem").filter({ hasText: "Saltmere Ruins" });
       await row.getByText(/^Gone for good on /).waitFor();
-      const [when, purged] = await row.getByText(/^Deleted /).allTextContents();
+      const when = await row.getByText(/^Deleted /).textContent();
+      const purged = await row.getByText(/^Gone for good on /).textContent();
       assert.match(when ?? "", ROW);
       assert.match(purged ?? "", PURGED);
       await layoutOk(page, PHONE, "trash");

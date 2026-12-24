@@ -1487,6 +1487,8 @@ describe("narrow screens", () => {
         await press(size, page.getByRole("button", { name: "Cancel" }));
 
         // Add an image: a sheet from the bottom below 1,024 px, a row under the bar from it.
+        // On a phone the bar comes with the cursor.
+        if (size.phone) await editorOf(page).getByText("The harbor.").tap();
         await press(size, page.getByRole("button", { name: "Image", exact: true }));
         const add = size.width < 1024 ? page.getByRole("dialog", { name: "Add an image" }) : page.getByRole("group", { name: "Add an image" });
         const choose = add.getByRole("button", { name: "Choose a picture" });

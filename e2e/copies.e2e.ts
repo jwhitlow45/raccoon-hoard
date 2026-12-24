@@ -200,7 +200,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await editorOf(page).tap();
       await context.setOffline(true);
       await page.keyboard.type("Written offline.");
@@ -226,7 +226,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       let held: { saveId: string; abort: () => Promise<void> } | null = null;
       await page.route("**/body", async (route) => {
         // The server stores it, and its answer never reaches the tab.
@@ -263,7 +263,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).tap();
       await page.keyboard.type("Not yet saved.");
@@ -296,7 +296,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).tap();
       await page.keyboard.type("Not yet saved.");
@@ -326,7 +326,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.type("Kept for Bree.");
@@ -341,7 +341,7 @@ describe("unsaved edits kept on the device", () => {
       await waitFor("the copy deleted", async () => (await kept(page)).copies.length === 0 || null);
       // Again, and this time another account signs in on this device.
       await page.goto(`${server.origin}/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.press("End");
@@ -365,7 +365,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.type("About to go.");
@@ -385,7 +385,7 @@ describe("unsaved edits kept on the device", () => {
       // A second page's copy goes when its read answers 404 too.
       const second = await newPage(dm, campaign.id, "lore", "Gone too");
       await page.goto(`${server.origin}/c/${campaign.id}/pages/${second.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.type("Also gone.");
@@ -407,7 +407,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.type("Kept here.");
@@ -436,7 +436,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, player);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).tap();
       await page.keyboard.type("Before the change.");
@@ -863,7 +863,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await context.setOffline(true);
       await editorOf(page).tap();
       await page.keyboard.type("Mine, written offline.");
@@ -903,7 +903,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, dm, full);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await editorOf(page).tap();
       await context.setOffline(true);
       await page.keyboard.type("Only in this tab.");
@@ -923,7 +923,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await first.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await second.getByText("This page is open for editing in another tab.").waitFor();
       // Saves fail in the holder, so only the copy carries what it typed, and Edit here comes at once after the typing,
@@ -951,7 +951,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       let release = () => {};
       const held = new Promise<void>((resolve) => (release = resolve));
       let reached = () => {};
@@ -993,7 +993,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(PHONE, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await context.setOffline(true);
       const panel = page.getByRole("complementary", { name: "Properties" });
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
@@ -1040,7 +1040,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await context.setOffline(true);
       await editorOf(page).click();
       await page.keyboard.type("Mine, offline.");
@@ -1060,7 +1060,7 @@ describe("unsaved edits kept on the device", () => {
       await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
       await page.reload();
       await editorOf(page).getByText("Theirs. And more.").waitFor();
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await sleep(500);
       assert.equal(await editorOf(page).getByText("Mine, offline.").count(), 0);
       assert.equal(await page.getByRole("link", { name: /not saved/ }).count(), 0, "no header line");
@@ -1078,7 +1078,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "From another device." }] }] };
       await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
       await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
@@ -1104,7 +1104,7 @@ describe("unsaved edits kept on the device", () => {
       const context = await newContext(LAPTOP, dm);
       try {
         const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await context.setOffline(true);
         await editorOf(page).click();
         await page.keyboard.type("Sent on the second try.");
@@ -1137,7 +1137,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await first.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await context.setOffline(true);
       await editorOf(first).click();
       await first.keyboard.type("Sent in the background.");
@@ -1182,7 +1182,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.type("Bree's words.");
@@ -1200,7 +1200,7 @@ describe("unsaved edits kept on the device", () => {
       });
       await signInHere(page, other);
       await page.getByRole("button", { name: "Account: Esk" }).waitFor();
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       assert.equal(refused, 1);
       await editorOf(page).click();
       await page.keyboard.type("Esk's words.");
@@ -1265,7 +1265,7 @@ describe("unsaved edits kept on the device", () => {
       const context = await newContext(LAPTOP, dm, why === "the 21st page" ? undefined : refuses);
       try {
         const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         if (why === "the 21st page") {
           await adopted(page);
           // Twenty pages' copies that wait on the person, so no background send takes them away.
@@ -1433,7 +1433,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await addField(page, "Class and level");
       await page.getByLabel("Class and level", { exact: true }).click();
       await page.keyboard.type("Fighter 3");
@@ -1493,7 +1493,7 @@ describe("unsaved edits kept on the device", () => {
       await signInHere(page, corin);
       await page.getByRole("button", { name: "Account: Corin" }).waitFor();
       await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await savesFail(page);
       await editorOf(page).click();
       await page.keyboard.type("Corin's unsaved.");
@@ -1586,7 +1586,7 @@ describe("unsaved edits kept on the device", () => {
       const context = await newContext(LAPTOP, dm, why === "the 21st page" ? undefined : refuses);
       try {
         const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-        await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         if (why === "the 21st page") {
           await adopted(page);
           for (let i = 0; i < 20; i++) await seedCopy(page, `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`, campaign.id, { props: { title: `Page ${i + 1}` }, stuck: "conflict" });
@@ -1648,7 +1648,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await second.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await first.getByText("This page is open for editing in another tab.").waitFor();
       // The first tab's read of the page, after it gets the page with Edit here, waits.
@@ -1667,7 +1667,7 @@ describe("unsaved edits kept on the device", () => {
       // Meanwhile the second tab takes the page back and edits.
       await second.getByRole("button", { name: "Edit here" }).click();
       await first.getByText("Editing moved to another tab.").waitFor();
-      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await second.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await editorOf(second).click();
       await second.keyboard.type("Second's words.");
       release();
@@ -1692,7 +1692,7 @@ describe("unsaved edits kept on the device", () => {
     const context = await newContext(LAPTOP, dm);
     try {
       const second = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await second.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const first = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await first.getByText("This page is open for editing in another tab.").waitFor();
       // Each of the first tab's reads of the page, after it gets the page with Edit here, waits until released.
@@ -1715,7 +1715,7 @@ describe("unsaved edits kept on the device", () => {
       // The second tab takes the page back, and the first takes it again: another hold of the same lock.
       await second.getByRole("button", { name: "Edit here" }).click();
       await first.getByText("Editing moved to another tab.").waitFor();
-      await second.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await second.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await first.getByRole("button", { name: "Edit here" }).click();
       await second.getByText("Editing moved to another tab.").waitFor();
       // The first take-up's read answers while the newer one's waits: the first take-up's hold ended for good.
@@ -1723,9 +1723,9 @@ describe("unsaved edits kept on the device", () => {
       await out[1];
       await sleep(500);
       assert.equal(await editorOf(first).getAttribute("contenteditable"), "false", "nothing edits before the newer take-up's read");
-      assert.equal(await first.getByRole("button", { name: "Bold", exact: true }).count(), 0);
+      assert.equal(await first.getByRole("button", { name: "Add text", exact: true }).count(), 0);
       gates[1]?.();
-      await first.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await first.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await first.unrouteAll({ behavior: "wait" });
       await editorOf(first).click();
       await first.keyboard.type("Taken back.");
@@ -1783,7 +1783,7 @@ describe("unsaved edits kept on the device", () => {
       assert.equal((await kept(asker)).records, 0, "nothing was taken up under the new mark");
       // Edit here again starts a take-up of its own, under the new mark.
       await asker.getByRole("button", { name: "Edit here" }).click();
-      await asker.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await asker.getByRole("button", { name: "Add text", exact: true }).waitFor();
     } finally {
       await context.close();
     }
@@ -1837,7 +1837,7 @@ describe("unsaved edits kept on the device", () => {
       assert.equal(await editorOf(page).getAttribute("contenteditable"), "false");
       assert.equal((await kept(page)).records, 0, "nothing was taken up under the new mark");
       await page.getByRole("button", { name: "Edit here" }).click();
-      await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
     } finally {
       await context.close();
     }
@@ -1901,7 +1901,7 @@ describe("unsaved edits kept on the device", () => {
     try {
       // Another tab holds the page, and this one shows it read only, its names free.
       const other = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await other.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await other.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await page.getByText("This page is open for editing in another tab.").waitFor();
       const properties = `${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/properties`;
@@ -1961,7 +1961,7 @@ describe("unsaved edits kept on the device", () => {
       assert.equal((await kept(page)).epoch, false, "this tab adopted nothing");
       // Another tab opens the page under the same session, adopts the epoch, and holds the page.
       const other = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
-      await other.getByRole("button", { name: "Bold", exact: true }).waitFor();
+      await other.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await adopted(other);
       await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
       await page.getByText("This page is open for editing in another tab.").waitFor();

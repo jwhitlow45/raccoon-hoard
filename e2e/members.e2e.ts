@@ -309,7 +309,7 @@ describe("Leave campaign, end to end", () => {
       const card = page.getByRole("region", { name: "Leave campaign" });
       await card.getByRole("button", { name: "Leave campaign" }).tap();
       await card.getByText("You're the only DM. Pick who runs it next.").waitFor();
-      const heir = card.getByLabel("Who runs it next");
+      const heir = card.getByLabel("Who runs it next", { exact: true });
       assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       await card.getByRole("button", { name: "Make DM and leave" }).tap();
       await card.locator("#leaveHeir-error").getByText("Pick who runs it next.").waitFor();
@@ -358,7 +358,7 @@ describe("Leave campaign, end to end", () => {
       await card.getByRole("button", { name: "Leave", exact: true }).tap();
       assert.equal((await refused).status(), 409);
       await card.getByText("You're the only DM. Pick who runs it next.").waitFor();
-      await card.getByLabel("Who runs it next").waitFor();
+      await card.getByLabel("Who runs it next", { exact: true }).waitFor();
       assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       assert.equal(page.url(), `${server.origin}/c/${campaign.id}/settings`);
       assert.equal((await roles(campaign.id)).Bree, "dm");
@@ -388,17 +388,17 @@ describe("Leave campaign, end to end", () => {
       assert.equal((await refused).status(), 409);
       await card.getByText("You're the only DM. Pick who runs it next.").waitFor();
       assert.equal(await focusedText(page), "You're the only DM. Pick who runs it next.");
-      assert.equal(await card.getByLabel("Who runs it next").count(), 0);
+      assert.equal(await card.getByLabel("Who runs it next", { exact: true }).count(), 0);
       await card.getByText("Something went wrong. Try again in a moment.").waitFor();
 
       // The reads recover: Try again shows the picker, whose question replaces the refusal's words and takes the focus.
       await page.unroute(members);
       await card.getByRole("button", { name: "Try again" }).tap();
-      await card.getByLabel("Who runs it next").waitFor();
+      await card.getByLabel("Who runs it next", { exact: true }).waitFor();
       assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
       await card.getByText("Something went wrong. Try again in a moment.").waitFor({ state: "detached" });
       assert.equal(await card.getByText("You're the only DM. Pick who runs it next.").count(), 1);
-      await card.getByLabel("Who runs it next").selectOption({ label: "Corin" });
+      await card.getByLabel("Who runs it next", { exact: true }).selectOption({ label: "Corin" });
       await card.getByRole("button", { name: "Make DM and leave" }).tap();
       await page.waitForURL(`${server.origin}/campaigns`);
       assert.deepEqual(await roles(campaign.id), { Corin: "dm" });
@@ -424,7 +424,7 @@ describe("Leave campaign, end to end", () => {
       await card.getByRole("button", { name: "Try again" }).tap();
       await card.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
       assert.equal(await focusedText(page), "Leave The Long Road? You lose access at once.");
-      assert.equal(await card.getByLabel("Who runs it next").count(), 0);
+      assert.equal(await card.getByLabel("Who runs it next", { exact: true }).count(), 0);
     } finally {
       await context.close();
     }
@@ -453,13 +453,13 @@ describe("Leave campaign, end to end", () => {
       assert.equal((await refused).status(), 409);
       await card.getByText("You're the only DM. Pick who runs it next.").waitFor();
       assert.equal(await focusedText(page), "You're the only DM. Pick who runs it next.");
-      assert.equal(await card.getByLabel("Who runs it next").count(), 0);
+      assert.equal(await card.getByLabel("Who runs it next", { exact: true }).count(), 0);
 
       await page.unroute(members);
       await card.getByRole("button", { name: "Try again" }).tap();
-      await card.getByLabel("Who runs it next").waitFor();
+      await card.getByLabel("Who runs it next", { exact: true }).waitFor();
       assert.match((await focusedText(page)) ?? "", /^Leave .+\? You're the only DM\. Pick who runs it next\.$/);
-      assert.deepEqual(await card.getByLabel("Who runs it next").locator("option:not([disabled])").allTextContents(), ["Corin", "Dana"]);
+      assert.deepEqual(await card.getByLabel("Who runs it next", { exact: true }).locator("option:not([disabled])").allTextContents(), ["Corin", "Dana"]);
       assert.equal((await roles(campaign.id)).Bree, "dm");
     } finally {
       await context.close();
@@ -490,7 +490,7 @@ describe("Leave campaign, end to end", () => {
       await page.unroute(members);
       await card.getByRole("button", { name: "Try again" }).tap();
       await card.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
-      assert.deepEqual(await card.getByLabel("Who runs it next").locator("option:not([disabled])").allTextContents(), ["Corin"]);
+      assert.deepEqual(await card.getByLabel("Who runs it next", { exact: true }).locator("option:not([disabled])").allTextContents(), ["Corin"]);
     } finally {
       await context.close();
     }
@@ -513,7 +513,7 @@ describe("Leave campaign, end to end", () => {
       await card.getByText(only).waitFor();
       assert.equal(await focusedText(page), only);
       assert.equal(await card.getByRole("button").count(), 0);
-      assert.equal(await card.getByLabel("Who runs it next").count(), 0);
+      assert.equal(await card.getByLabel("Who runs it next", { exact: true }).count(), 0);
       assert.deepEqual(await roles(campaign.id), { Bree: "dm" });
     } finally {
       await context.close();
