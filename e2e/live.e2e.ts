@@ -491,7 +491,7 @@ describe("Reload after a new version's 4005", () => {
       await go(page, `/c/${campaign.id}/pages/${made}`);
       await waitFor("the first socket", () => stand.hellos() >= 1);
       await page.getByRole("button", { name: "Page actions" }).click();
-      await page.getByRole("button", { name: "Preview as…" }).click();
+      await page.getByRole("button", { name: "Preview as" }).click();
       await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: "Preview as Bree", exact: true }).click();
       const previewBanner = page.getByRole("region", { name: "Preview" });
       await previewBanner.waitFor();
@@ -1466,7 +1466,7 @@ describe("the question after tries that never opened", () => {
       await go(page, `/c/${campaign.id}/pages/${made}`);
       await waitFor("the real server's welcome", () => welcomes >= 1);
       await page.getByRole("button", { name: "Page actions" }).click();
-      await page.getByRole("button", { name: "Preview as…" }).click();
+      await page.getByRole("button", { name: "Preview as" }).click();
       await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: "Preview as Bree", exact: true }).click();
       const previewBanner = page.getByRole("region", { name: "Preview" });
       await previewBanner.waitFor();

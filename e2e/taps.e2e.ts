@@ -505,7 +505,7 @@ describe("a page", () => {
     });
   }
 
-  test("a tap on Duplicate as the players of Preview as come in above it starts no preview and copies nothing, on a phone", async () => {
+  test("a tap on Add a cover as the players of Preview as come in above it starts no preview and opens no sheet, on a phone", async () => {
     const w = await table();
     await addMember(w.id, (await signedUpAccount(server, { displayName: "Bree" })).email, "player");
     const made = await newPage(w.dm, w.id, "person", "Mira Vell");
@@ -517,19 +517,20 @@ describe("a page", () => {
       await press(PHONE, page.getByRole("button", { name: "Page actions" }));
       const actions = page.getByRole("group", { name: "Page actions" });
       await press(PHONE, actions.getByRole("button", { name: "Preview as", exact: true }));
-      const copy = actions.getByRole("button", { name: "Duplicate", exact: true });
-      await copy.tap({ trial: true });
-      const spot = await spotOf(copy);
-      const player = actions.getByRole("button", { name: "Bree", exact: true });
+      const add = actions.getByRole("button", { name: "Add a cover…", exact: true });
+      await add.tap({ trial: true });
+      const spot = await spotOf(add);
+      const player = actions.getByRole("button", { name: "Preview as Bree", exact: true });
       await holdClock(page);
       release();
       await player.waitFor();
       const box = (await player.boundingBox())!;
-      const next = (await actions.getByRole("button", { name: /^A Viewer/ }).boundingBox())!;
+      const next = (await actions.getByRole("button", { name: /^Preview as a Viewer/ }).boundingBox())!;
       assert.ok(spot.y > box.y && spot.y < next.y + next.height, `the players come in under the finger (${JSON.stringify({ spot, box, next })})`);
       await pressSpot(page, PHONE, spot);
       await sleep(300);
       assert.equal(await page.getByRole("region", { name: "Preview" }).count(), 0);
+      assert.equal(await page.getByRole("dialog").count(), 0);
       assert.deepEqual(asked, []);
       await pastDoubleTap(page);
       await pressSpot(page, PHONE, spot);
@@ -662,7 +663,7 @@ describe("a page", () => {
     const { context, page, asked } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
     try {
       await press(PHONE, page.getByRole("button", { name: "Page actions" }));
-      await press(PHONE, page.getByRole("button", { name: "Add a cover", exact: true }));
+      await press(PHONE, page.getByRole("button", { name: "Add a cover…", exact: true }));
       const sheet = page.getByRole("dialog");
       const spot = await spotOf(sheet.getByRole("listitem").getByRole("button").first());
       await holdClock(page);
@@ -1112,7 +1113,7 @@ describe("a sheet", () => {
     const { context, page } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
     try {
       await press(PHONE, page.getByRole("button", { name: "Page actions" }));
-      await press(PHONE, page.getByRole("button", { name: "Add a cover", exact: true }));
+      await press(PHONE, page.getByRole("button", { name: "Add a cover…", exact: true }));
       const sheet = page.getByRole("dialog");
       await closesAlone(page, PHONE, sheet, sheet.getByRole("button", { name: "Cancel", exact: true }));
     } finally {
@@ -1216,7 +1217,7 @@ describe("a sheet", () => {
       let picking = 0;
       page.on("filechooser", () => picking++);
       await press(PHONE, page.getByRole("button", { name: "Page actions" }));
-      const add = page.getByRole("button", { name: "Add a cover", exact: true });
+      const add = page.getByRole("button", { name: "Add a cover…", exact: true });
       const spot = await spotOf(add);
       const sheet = page.getByRole("dialog");
       await holdClock(page);
@@ -1256,16 +1257,19 @@ describe("a sheet", () => {
           await page.keyboard.press("Enter");
           await waitFor("the file picker", async () => picking === before + 1 || null);
         };
-        // A phone's bar comes with the cursor.
+        // A phone's bar comes with the cursor, and takes no press for a moment then.
         await press(size, page.getByRole("button", { name: "Add text", exact: true }));
+        const image = page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Image", exact: true });
+        await image.waitFor();
         await holdClock(page);
-        await goes(page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Image", exact: true }));
+        await pastDoubleTap(page);
+        await goes(image);
         await pastDoubleTap(page);
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
         await choose.waitFor({ state: "hidden" });
         await pastDoubleTap(page);
         await page.getByRole("button", { name: "Page actions" }).click();
-        await goes(page.getByRole("button", { name: "Add a cover", exact: true }));
+        await goes(page.getByRole("button", { name: "Add a cover…", exact: true }));
       } finally {
         await context.close();
       }
