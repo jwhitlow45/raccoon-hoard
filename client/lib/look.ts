@@ -106,14 +106,15 @@ export function lookMoment(): number {
 }
 
 /**
- * Draws `next`, which another tab of this tab's sign-in kept, unless the
- * look here is newer, and answers whether it did. Of two choices the later
- * one is, though the older was heard of or saved after it. A choice and a
- * look read from the account go by when the account was last known to have
- * each, since a read begun before a save landed may have missed it.
+ * Draws `next`, which another tab of this tab's sign-in kept or the
+ * account answered, unless the look here is newer, and answers whether it
+ * did. Of two choices the later one is newer, though the older was heard of
+ * or saved after it. A choice and a look read from the account go by when
+ * the account was last known to have each, since a read begun before a save
+ * landed, or in the same millisecond, may have missed it.
  */
 export function drawNewer(next: Look, its: LookTimes): boolean {
-  const older = its.chosenAt !== undefined && times.chosenAt !== undefined ? its.chosenAt < times.chosenAt : latest(its) < latest(times);
+  const older = its.chosenAt !== undefined && times.chosenAt !== undefined ? its.chosenAt < times.chosenAt : latest(its) <= latest(times);
   if (!older) drawLook(next, its);
   return !older;
 }
@@ -152,6 +153,18 @@ export function ofThisSignIn({ signIn }: KeptLook): boolean {
 export function applyLook(next: Look, its: LookTimes = { knownAt: lookMoment() }): void {
   drawLook(next, its);
   keepLook();
+}
+
+/**
+ * Draws and keeps the look the account answered to a read begun at
+ * `askedAt` (`lookMoment()`), unless another tab told of a newer one
+ * meanwhile, which the answer may have missed. Answers false when the two
+ * differ, so the account is to be read again.
+ */
+export function readLook(next: Look, askedAt: number): boolean {
+  const drawn = drawNewer(next, { knownAt: askedAt });
+  if (drawn) keepLook();
+  return drawn || sameLook(next, look);
 }
 
 /** The account has the look drawn here since now. Kept once more, so a tab that read the account meanwhile draws it too. */

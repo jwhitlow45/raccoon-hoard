@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test";
 import { DEFAULT_LOOK, type Account, type Look } from "#shared/accounts.ts";
 import { applyLook, canScale, EASY_FONT_ATTRIBUTE, keepLook, LOOK_KEY, lookFrom, lookKept, lookMoment, lookNow, lookSaved, onLook, scaleNow, startLook, zoomsTruly } from "./look.ts";
 import { lookHeard } from "./lookSave.ts";
-import { loadSession, signedIn, signedOut } from "./session.ts";
+import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
 import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
 import { SCALE_PROPERTY } from "./theme.ts";
 
@@ -180,6 +180,36 @@ test("the account's answer brings its look, at a page's load and at a sign-in, a
   await loadSession();
   assert.deepEqual(lookNow(), LARGE);
   assert.deepEqual(lookFrom(screen.stored.get(LOOK_KEY) ?? null), LARGE);
+});
+
+test("a page's load that another tab's choice overtakes reads the account again, so a look from before it is neither drawn nor kept", async (t) => {
+  // One millisecond throughout, so a save lands in the very one the read began in.
+  const at = Date.now();
+  t.mock.method(Date, "now", () => at);
+  const SMALL: Look = { scale: 85, easyFont: false };
+  for (const [name, reads, drawnLast] of [
+    ["saved meanwhile", [SMALL, LARGE], LARGE],
+    ["the same look, as when many tabs open together", [LARGE], LARGE],
+    ["never the one the account answers", [SMALL], LARGE],
+  ] as const) {
+    const screen = fakeScreen({ signIn: "mark-1" });
+    signedOut();
+    let read = 0;
+    answering(BREE, screen);
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== "/api/account") return answer(input, init);
+      const look = reads[Math.min(read++, reads.length - 1)]!;
+      // Heard once the server has read the account's row and before this tab has the answer. A choice each time, in the last case.
+      if (read === 1 || reads.length === 1) lookHeard({ key: LOOK_KEY, newValue: JSON.stringify({ ...LARGE, signIn: "mark-1", chosenAt: lookMoment() - 50, knownAt: lookMoment() }) });
+      return Response.json({ account: { ...BREE, look }, sessionId: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02" });
+    }) as typeof fetch;
+    await loadSession();
+    const now = sessionState();
+    assert.equal(now.status === "ready" && now.account?.id, BREE.id, name);
+    assert.deepEqual(lookNow(), drawnLast, name);
+    assert.equal(read, name === "saved meanwhile" ? 2 : name.startsWith("never") ? 5 : 1, name);
+  }
 });
 
 test("the look stays on the device after each way out, though the answer clears the storage", async () => {

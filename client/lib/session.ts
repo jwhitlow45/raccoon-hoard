@@ -3,7 +3,7 @@ import type { Account, ServerConfig } from "#shared/accounts.ts";
 import { ApiError, getAccount, getConfig, getSignedIn } from "./api.ts";
 import { device } from "./device.ts";
 import type { Ticket } from "./deviceStore.ts";
-import { applyLook } from "./look.ts";
+import { applyLook, lookMoment, readLook } from "./look.ts";
 
 /**
  * What every page needs before it draws: the server's config and who this
@@ -75,7 +75,7 @@ function nextSignIn(): void {
   for (const listener of [...signInListeners]) listener();
 }
 
-/** How many times an answer is dropped for a stale ticket before the tab shows that it could not start, with **Try again**. */
+/** How many times an answer is dropped before the tab makes do: for a stale ticket it shows that it could not start, with **Try again**, and for a newer look it draws that one. */
 const ADOPT_TRIES = 5;
 
 /**
@@ -93,6 +93,7 @@ export async function loadSession(): Promise<void> {
   const { epochs } = device();
   for (let tries = 1; ; tries++) {
     const ticket = epochs.ticket();
+    const askedAt = lookMoment();
     let next: SessionState;
     let sessionId: string | null = null;
     try {
@@ -127,9 +128,10 @@ export async function loadSession(): Promise<void> {
       set({ status: "failed", error: new Error("The sign-in on this device kept changing.") });
       return;
     }
-    loaded = sessionId === null ? null : { generation, sessionId };
     // Before the first signed-in screen, so it draws once, in the account's look rather than the one this device kept.
-    if (account) applyLook(account.look);
+    // An answer from before a choice another tab saved meanwhile holds the look that choice replaced, so it is read again.
+    if (account && !readLook(account.look, askedAt) && tries < ADOPT_TRIES) continue;
+    loaded = sessionId === null ? null : { generation, sessionId };
     set(next);
     if (account) tellAdopted();
     return;
