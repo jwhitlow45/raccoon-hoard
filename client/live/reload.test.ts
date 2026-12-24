@@ -95,7 +95,7 @@ describe("a press of Reload", () => {
     assert.deepEqual(views, ["busy", "asking", "rechecking", "reloading"], "the question stays, busy, until the index answers");
   });
 
-  test("the page takes no input from the tick of the reload, and one still there after 10 seconds stops it and is ready again", async () => {
+  test("the page takes no input from the tick of the reload, and one still there after 10 seconds stops it, says it can't reach Hoard and is ready again", async () => {
     const { press, clock, calls, page, views } = pressing();
     void press.press();
     await settle();
@@ -106,8 +106,8 @@ describe("a press of Reload", () => {
     clock.advance(1);
     assert.equal(page.stops, 1, "the reload is stopped");
     assert.equal(page.frozen, false, "and the page takes input again");
-    assert.equal(press.view(), "idle");
-    assert.deepEqual(views, ["busy", "reloading", "idle"]);
+    assert.equal(press.view(), "unreachable", "the reload did not happen, and the banner says so (M5A1-FABLE-32)");
+    assert.deepEqual(views, ["busy", "reloading", "unreachable"]);
     void press.press();
     await settle();
     assert.equal(calls.reload, 2, "Reload works again");
@@ -342,7 +342,7 @@ describe("a press of Reload", () => {
     assert.equal(page.frozen, true);
     clock.advance(RELOAD_STUCK_MS);
     assert.equal(page.frozen, false);
-    assert.equal(press.view(), "idle");
+    assert.equal(press.view(), "unreachable");
   });
 
   test("a check that throws counts as unsaved, so the person is asked", async () => {

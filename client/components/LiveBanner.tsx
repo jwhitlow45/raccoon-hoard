@@ -22,6 +22,13 @@ import { Foot } from "./Foot.tsx";
  */
 export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; writer: boolean; preview: boolean; narrow: boolean }) {
   const reload = useReloadPress();
+  const reloadButton = useRef<HTMLButtonElement>(null);
+  const lastView = useRef(reload.view);
+  useEffect(() => {
+    // `inert` took the focus as the page froze, so a reload that never came gives it back to **Reload** (M5A1-FABLE-32).
+    if (lastView.current === "reloading" && reload.view === "unreachable") reloadButton.current?.focus();
+    lastView.current = reload.view;
+  }, [reload.view]);
   const words = bannerWords(live, writer, preview, reload.view);
   if (words === null) return null;
   const offerReload = live.status === "stopped" || live.status === "updating";
@@ -46,7 +53,7 @@ export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; 
       >
         <p style={{ margin: 0, flex: "1 1 16rem", minWidth: 0, overflowWrap: "break-word" }}>{words}</p>
         {offerReload && (
-          <Button kind="main" aria-busy={pressing(reload.view) || undefined} onClick={reload.press}>
+          <Button ref={reloadButton} kind="main" aria-busy={pressing(reload.view) || undefined} onClick={reload.press}>
             Reload
           </Button>
         )}

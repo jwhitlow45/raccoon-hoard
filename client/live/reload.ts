@@ -30,7 +30,7 @@ export type PressView =
   | "asking"
   /** **Reload** in the question: the question stays, its buttons busy, while the index is asked for again. */
   | "rechecking"
-  /** The index gave no answer a reload could go on from within its bound, so the page stays. */
+  /** The index gave no answer a reload could go on from within its bound, or the reload never finished within its own, so the page stays. */
   | "unreachable"
   /** The reload is under way, and the page takes no input. */
   | "reloading";
@@ -165,8 +165,9 @@ export class ReloadPress {
    * The page takes no input from the tick of the reload, so nothing typed
    * after the decision is taken and lost. A page still there after
    * RELOAD_STUCK_MS, as when the browser's Stop ended the reload, stops
-   * it, takes input again, and its **Reload** works again (M5A1-OPUS-26,
-   * M5A1-FABLE-28).
+   * it, takes input again, and says it can't reach Hoard, so the person
+   * knows the reload did not happen, with its **Reload** ready again
+   * (M5A1-OPUS-26, M5A1-FABLE-28, M5A1-FABLE-32).
    */
   #reload(): void {
     this.#set("reloading");
@@ -176,7 +177,7 @@ export class ReloadPress {
       this.#deps.stop();
       thaw();
       this.#press++;
-      this.#set("idle");
+      this.#set("unreachable");
     }, RELOAD_STUCK_MS);
   }
 

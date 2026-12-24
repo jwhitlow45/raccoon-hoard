@@ -641,7 +641,9 @@ describe("Reload's question and the reload itself", () => {
       assert.ok(Date.now() - at >= RELOAD_STUCK_MS - 500, "not before its bound");
       const atReload = await page.evaluate(() => (globalThis as unknown as { atReload?: unknown }).atReload ?? null);
       assert.deepEqual(atReload, { inert: true, reloading: true }, "no input from the reload's start, and the banner said it reloads");
-      await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+      // The reload did not happen, and the banner says so, with the focus, which `inert` took, back on Reload (M5A1-FABLE-32).
+      await banner(page).getByText(`${LIVE_WORDS.updated} ${LIVE_WORDS.unreachable}`, { exact: true }).waitFor();
+      await waitFor("the focus on Reload", () => banner(page).getByRole("button", { name: "Reload" }).evaluate((b) => b === (b.ownerDocument as unknown as { activeElement: unknown }).activeElement));
       assert.equal(await page.getByRole("textbox", { name: "Page text" }).getAttribute("contenteditable"), "true");
       await page.unroute(`${server.origin}${path}`);
       await banner(page).getByRole("button", { name: "Reload" }).click();
