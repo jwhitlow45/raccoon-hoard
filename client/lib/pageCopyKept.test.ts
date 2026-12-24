@@ -4,6 +4,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { copyKey, DeviceStore, MAX_COPIES, type Edits, type Guard } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
+import { recordKnown, stillKnown } from "../editor/deviceCopy.ts";
 
 /*
  * Whether the device holds what a page's copy keeps as the page closes
@@ -34,8 +35,13 @@ async function opened(deleted: string[] = [], landed?: (edits: Edits | null) => 
   const adopted = await store.adopt({ stored: store.epochRaw(), count: 0 }, BREE, SESSION, () => true);
   assert.equal(adopted.kind, "adopted");
   const guard: Guard = { account: BREE, page: PAGE, epoch: adopted.kind === "adopted" ? adopted.epoch : "", token: "this-tab" };
+  return { storage, store, guard, copy: await copyOn(store, guard, deleted, landed) };
+}
+
+/** The page's copy claimed under `guard`, as a page screen of that tab takes it. */
+async function copyOn(store: DeviceStore, guard: Guard, deleted: string[] = [], landed?: (edits: Edits | null) => void): Promise<PageCopy<string>> {
   assert.equal((await store.claim(guard)).kind, "ok");
-  const copy = new PageCopy<string>(
+  return new PageCopy<string>(
     {
       store,
       guard,
@@ -52,7 +58,6 @@ async function opened(deleted: string[] = [], landed?: (edits: Edits | null) => 
     },
     { ackRev: 1, ackDoc: "Stored.", pending: null, pendingDoc: null, latest: null, edits: null },
   );
-  return { storage, store, guard, copy };
 }
 
 test("a closing whose last write landed holds the words and the deletions, and one with nothing to keep holds nothing to ask for", async () => {
@@ -147,12 +152,13 @@ test("each write the device took tells the body the record holds from then on, a
   assert.deepEqual(store.record(BREE, PAGE)?.edits?.body, heard[0]?.body, "the record still holds the body told");
   // Room again: another tab takes the page and writes its own text, which this tab's copy never hears.
   storage.full = false;
-  const other: Guard = { ...guard, token: "other-tab" };
-  assert.equal((await store.claim(other)).kind, "ok");
-  assert.equal(await store.write(other, (stored) => ({ ...stored!, body: asBody("Written in the other tab.") })), "ok");
+  const other = await copyOn(store, { ...guard, token: "other-tab" });
+  other.edited("Written in the other tab.");
+  assert.equal(await other.flush(), "ok");
   assert.equal(heard.length, 1);
   assert.notDeepEqual(store.record(BREE, PAGE)?.edits?.body, heard[0]?.body);
-  assert.equal(copy.older(), true, "this tab's own answer is unchanged, so the take-up must compare the record's body");
+  assert.equal(copy.older(), true, "this tab's own answer is unchanged, so the take-up must compare the record");
+  assert.equal(stillKnown(recordKnown(heard[0] ?? null), store.record(BREE, PAGE)?.edits ?? null), false, "which another tab's text left neither by its stamp nor by its body");
 });
 
 test("a closing the device had no room for holds this tab's older text at most, as a refused one does", async () => {

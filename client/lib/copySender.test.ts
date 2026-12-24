@@ -11,6 +11,8 @@ import { EDITOR_WORDS } from "./editorWords.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
+import { PageCopy } from "./pageCopy.ts";
+import { recordKnown, stillKnown } from "../editor/deviceCopy.ts";
 
 /*
  * Sending the copies kept on a device (docs/design/m3-pages.md, section
@@ -1225,4 +1227,114 @@ test("a save the sender built only to delete leaves the copy its deletions alone
     assert.equal(page.body, "stored");
     assert.deepEqual(store.copies(BREE), [], refusal);
   }
+});
+
+/**
+ * A page screen's copy of `page` with its lock, claimed as an editor's is,
+ * on the body `ackDoc` as stored, whose writes tell `landed` what the record
+ * holds from then on, as the editor keeps it (M5A1-ASTRA-20).
+ */
+async function editorCopy(store: DeviceStore, epochs: EpochKeeper, page: string, ackDoc: BodyJson | null, links: Record<string, string>, deleted: string[], landed: (edits: Edits | null) => void): Promise<PageCopy<BodyJson>> {
+  const guard: Guard = { account: BREE, page, epoch: epochs.mine() ?? "", token: "editor" };
+  assert.equal((await store.claim(guard)).kind, "ok");
+  return new PageCopy<BodyJson>(
+    {
+      store,
+      guard,
+      campaign: CAMPAIGN,
+      title: () => "Saltmere",
+      same: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+      json: (doc) => doc,
+      newLinks: () => links,
+      deleted: () => deleted,
+      schedule: () => () => undefined,
+      now: () => 1,
+      stopped: () => undefined,
+      changed: () => undefined,
+      landed,
+    },
+    { ackRev: 0, ackDoc, pending: null, pendingDoc: null, latest: null, edits: null },
+  );
+}
+
+test("after a refused closing, a refused page link the background sender turned into text, with its next save failing, leaves the record still the one this tab knew, so a take-up keeps the newer words on screen (M5A1-ASTRA-22)", async () => {
+  const { storage, store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const gone = "aaaaaaaa-0000-4000-8000-000000000005";
+  const target = "bbbbbbbb-0000-4000-8000-000000000005";
+  const linked = (text: string): BodyJson => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask " }, { type: "text", text: "Mira Vell", marks: [{ type: "pageLink", attrs: { link: gone } }] }, { type: "text", text }] }] });
+  let known = recordKnown(null);
+  const copy = await editorCopy(store, epochs, P1, body(""), { [gone]: target }, [], (edits) => (known = recordKnown(edits)));
+  copy.edited(linked("."));
+  assert.equal(await copy.flush(), "ok");
+  assert.notEqual(known.stamp, null);
+  storage.full = true;
+  copy.edited(linked(", then the newer words."));
+  assert.equal(await copy.close(), "refused");
+  // Room again. The link is refused, and the save that goes once more with it as text gets no answer.
+  storage.full = false;
+  server.refused.add(gone);
+  const save = server.save.bind(server);
+  server.save = (id, req) => {
+    if (Object.keys(req.newLinks).length === 0) throw new ApiError(0, "network", null);
+    return save(id, req);
+  };
+  await sender.run();
+  const record = store.record(BREE, P1)?.edits ?? null;
+  assert.ok(record?.pending !== null && !JSON.stringify(record).includes(gone), "the link went as text in the save left pending");
+  assert.notEqual(recordKnown(record).body, known.body, "so the body differs from the one this tab knew");
+  assert.equal(record?.stamp, known.stamp, "the sender kept the stamp");
+  assert.equal(stillKnown(known, record), true, "and the take-up leaves the record's body out");
+});
+
+test("after a refused closing, a save the background sender built only to delete, left unanswered, leaves the record still the one this tab knew (M5A1-ASTRA-22)", async () => {
+  const { storage, store, epochs, server, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  const secret = "cccccccc-0000-4000-8000-000000000001";
+  const page = server.pages.get(P1)!;
+  page.body = "Stored.";
+  page.secrets = [secret];
+  let known = recordKnown(null);
+  // A copy with no document of its own keeps its deletions alone.
+  const copy = await editorCopy(store, epochs, P1, null, {}, [secret], (edits) => (known = recordKnown(edits)));
+  assert.equal(await copy.flush(), "ok");
+  assert.equal(known.body, "null");
+  storage.full = true;
+  copy.edited(body("The newer words."));
+  assert.equal(await copy.close(), "refused");
+  storage.full = false;
+  server.save = () => {
+    throw new ApiError(0, "network", null);
+  };
+  await sender.run();
+  const record = store.record(BREE, P1)?.edits ?? null;
+  assert.equal(record?.deletesOnly, record?.pending?.saveId, "the save built only to delete is pending");
+  assert.notEqual(recordKnown(record).body, known.body, "its document is the server's, not the body this tab knew");
+  assert.equal(stillKnown(known, record), true);
+});
+
+test("another tab's editor that changes the body gives the record a new stamp, and one that closes with nothing typed keeps the one it found (M5A1-ASTRA-22)", async () => {
+  const { store, epochs } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  let known = recordKnown(null);
+  const first = await editorCopy(store, epochs, P1, body(""), {}, [], (edits) => (known = recordKnown(edits)));
+  first.edited(body("This tab's words."));
+  assert.equal(await first.close(), "ok");
+  const mine = known;
+  const record = () => store.record(BREE, P1)?.edits ?? null;
+  // Another tab opens the record's body and closes with nothing typed.
+  let heard: Edits | null = null;
+  const idle = await editorCopy(store, epochs, P1, body(""), {}, [], (edits) => (heard = edits));
+  idle.edited(body("This tab's words."));
+  assert.equal(await idle.close(), "ok");
+  assert.notEqual(heard, null);
+  assert.equal(record()?.stamp, mine.stamp);
+  // A tab that types gives a new one.
+  const typing = await editorCopy(store, epochs, P1, body(""), {}, [], () => undefined);
+  typing.edited(body("The other tab's words."));
+  assert.equal(await typing.close(), "ok");
+  assert.notEqual(record()?.stamp, mine.stamp);
+  assert.equal(stillKnown(mine, record()), false);
 });
