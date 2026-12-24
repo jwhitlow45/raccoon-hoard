@@ -9,7 +9,7 @@ import { DATABASE_URL, prepareTestDatabase, TEST_APP_ROLE, testPool } from "./it
 import { LogCapture } from "./testing.ts";
 
 /**
- * A TCP hop to the development database that can stop passing the
+ * A TCP hop to the tests' database that can stop passing the
  * database's answers, as a network that drops a connection without closing
  * it would. Queries still reach Postgres, but no answer comes back.
  */

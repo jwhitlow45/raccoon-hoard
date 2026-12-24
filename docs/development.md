@@ -82,13 +82,13 @@ Before opening a pull request, a change must pass:
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm test:int
-pnpm test:e2e
+DATABASE_URL=postgres://hoard:hoard@localhost:5436/hoard_test pnpm test:int
+DATABASE_URL=postgres://hoard:hoard@localhost:5436/hoard_test E2E_PORT=3200 pnpm test:e2e
 ```
 
 These are the typecheck (`tsc --noEmit` with TypeScript 7, for the server
 and the client), the unit tests (`*.test.ts`, property tests included), the
-client build, the integration tests against a development Postgres
+client build, the integration tests against the tests' own database
 (`*.itest.ts`) and the browser tests (`e2e/*.e2e.ts`), under the same names
 RaccoonVTT gives them. CI runs all of them on every change, and builds
 the production image from the Dockerfile without pushing it. The

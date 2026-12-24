@@ -9,7 +9,7 @@ import { contentSecurityPolicy } from "./http/security.ts";
 import { DATABASE_URL, prepareTestDatabase, TEST_APP_ROLE, testPool } from "./itesting.ts";
 import { LogCapture } from "./testing.ts";
 
-describe("the app on the development database", () => {
+describe("the app on the tests' database", () => {
   let app: FastifyInstance;
   let pool: pg.Pool;
   let base: string;

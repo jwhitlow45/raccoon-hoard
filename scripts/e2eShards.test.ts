@@ -19,6 +19,11 @@ describe("the browser tests' shards", () => {
     assert.deepEqual(files, globbed);
   });
 
+  test("every file's path is plain, since `node --test` reads each argument as a glob too", () => {
+    // A space or a glob character would let the job run another file than the one named, or none, with no error.
+    for (const file of files) assert.match(file, /^[\w./-]+$/);
+  });
+
   test("a file in a folder under e2e/ counts, and a helper does not", () => {
     const root = mkdtempSync(path.join(tmpdir(), "hoard-e2e-shards-"));
     try {

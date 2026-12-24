@@ -19,9 +19,9 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * index from a Menu button instead of at the side.
  *
  * `pnpm test:e2e` builds first, then starts and stops the server itself on
- * E2E_PORT (3200 by default). It needs the dev Postgres (DATABASE_URL,
- * default the docker compose one) and an installed Google Chrome, or a
- * Chrome for Testing build named in E2E_CHROME_PATH. Screenshots go to
+ * the port in E2E_PORT. It needs a database only tests use, named in
+ * DATABASE_URL, and an installed Google Chrome, or a Chrome for Testing
+ * build named in E2E_CHROME_PATH. Screenshots go to
  * E2E_SCREENSHOT_DIR, test-results/e2e-screenshots by default, numbered
  * after whatever is there so nothing is overwritten, and `0` takes none.
  */

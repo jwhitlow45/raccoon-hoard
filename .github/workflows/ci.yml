@@ -240,15 +240,16 @@ jobs:
           unzip -q "$RUNNER_TEMP/$zip" -d "$RUNNER_TEMP/chrome"
           echo "E2E_CHROME_PATH=$RUNNER_TEMP/chrome/chrome-linux64/chrome" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/chrome/chrome-linux64/chrome" --version
-      # The script prints one file a line, and $files is left unquoted so
-      # each becomes an argument. The assignment fails the step when the
-      # script does, rather than run no file.
+      # The script prints one file a line, read into an array and passed
+      # quoted. The assignment fails the step when the script does, rather
+      # than run no file, which a read from `<(...)` would not.
       - name: Browser tests, shard ${{ matrix.shard }} of 2
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          files=$(node scripts/e2eShards.ts "$SHARD" 2)
-          node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit $files
+          list=$(node scripts/e2eShards.ts "$SHARD" 2)
+          mapfile -t files <<< "$list"
+          node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit "${files[@]}"
       # A name of each shard's own, since two uploads under one name conflict.
       - name: Keep the screenshots
         if: ${{ failure() }}
