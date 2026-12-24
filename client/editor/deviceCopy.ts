@@ -65,6 +65,20 @@ export function copyBody(edits: Edits | null): BodyJson | null {
   return keptBody(edits.body) ?? keptBody(edits.pending?.doc);
 }
 
+/** The edits a page's record holds on the device now, read without taking the page, or null. */
+export function recordEdits(account: string, page: string): Edits | null {
+  return device().store.record(account, page)?.edits ?? null;
+}
+
+/**
+ * A record's body as one string, by which a take-up tells whether the
+ * record still holds the body this tab last knew it to hold. Two writes of
+ * one body give one mark, and a record with none gives `"null"`.
+ */
+export function recordMark(edits: Edits | null): string {
+  return JSON.stringify(copyBody(edits));
+}
+
 /** A copy's document as the editor's own node, or null. */
 export function nodeOf(doc: unknown, schema: { nodeFromJSON: (json: unknown) => ProseMirrorNode }): ProseMirrorNode | null {
   if (keptBody(doc) === null) return null;

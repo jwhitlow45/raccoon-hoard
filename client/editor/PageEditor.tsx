@@ -48,7 +48,7 @@ import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions,
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
-import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
+import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, recordEdits, recordMark, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
 import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
@@ -290,10 +290,15 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const [stoppedKept, setStoppedKept] = useState(() => restored !== null && restored.inCopy && copyHeld(latest.id));
   // Beside the state, for a take-up that runs before the screen draws again.
   const stoppedKeptRef = useRef(stoppedKept);
-  // Whether the copy's record holds an older text of this tab's, after a write the device refused or had no room for.
-  // Not the same as not kept: a record another tab took may hold its newer text, which a take-up must open (M5A1-FABLE-33).
-  const stoppedOlderRef = useRef(restored?.older ?? false);
-  const tellKept = (inCopy: boolean, older: boolean) => {
+  // When the copy's record holds an older text of this tab's, after a write the device refused or had no room for, the
+  // record's body as this tab last knew it, by its mark, else null. Not the same as not kept: a record another tab took
+  // or wrote since may hold its newer text, which a take-up must open (M5A1-FABLE-33, M5A1-ASTRA-20).
+  const stoppedOlderRef = useRef(restored?.older ?? null);
+  // The page's record on the device as this tab last knew it, by its body's mark (`recordMark()`): as a take-up found
+  // it, or read it when the device refused the take-up, then as each write of a copy that landed left it. Null when
+  // this tab never knew it. By the body, not the holder's token, which the background sender's claim changes too.
+  const knownRecord = useRef<string | null>(restored?.older ?? null);
+  const tellKept = (inCopy: boolean, older: string | null) => {
     stoppedKeptRef.current = inCopy;
     stoppedOlderRef.current = older;
     setStoppedKept(inCopy);
@@ -362,15 +367,20 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * once the hold went to another tab, or the sign-in moved, while it
    * waited, nothing is taken and nothing shows (M3D-ASTRA-17), and the
    * answer is false. `at` is the newest read, its body and its revision
-   * together. Over words the device refused to keep, `mine`, the copy holds
-   * an older text at most: its title, names, fields and kept values come,
-   * and the words stay on screen to be saved (TYP-OPUS-4). A copy another
-   * tab took is not that: it may hold the other tab's newer text, which
-   * opens (M5A1-FABLE-33).
+   * together. Over words the device refused to keep, `older` is the mark
+   * of the record's body as this tab last knew it, an older text of its
+   * own. While the record still holds that body, its title, names, fields
+   * and kept values come, and the words stay on screen to be saved
+   * (TYP-OPUS-4). A record another tab took, or wrote since, is not that:
+   * it may hold the other tab's newer text, which opens (M5A1-FABLE-33,
+   * M5A1-ASTRA-20).
    */
-  const takeUp = async (account: string, fence: Fence, at: PageRead, mine: boolean): Promise<boolean> => {
+  const takeUp = async (account: string, fence: Fence, at: PageRead, older: string | null): Promise<boolean> => {
     const found = await takeUpCopy(account, latest.id, fence);
     if (!stands(fence)) return false;
+    const record = recordMark(found !== null ? found.edits : recordEdits(account, latest.id));
+    const mine = older !== null && record === older;
+    knownRecord.current = record;
     const held = found !== null && mine ? { ...found, edits: withoutBody(found.edits) } : found;
     // A save the background sender built only to delete, from a read older than this one, goes no more, and a copy of
     // deletions alone opens on the page as read, with the secrets it deleted taken out, as the sender builds its save:
@@ -408,8 +418,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       held.lock.letGo(acquisition);
       return setMode("behind");
     }
-    const mine = replaceKept !== true && stoppedRef.current !== null && stoppedOlderRef.current;
-    if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current, mine))) return setMode("edit");
+    const older = replaceKept !== true && stoppedRef.current !== null ? stoppedOlderRef.current : null;
+    if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current, older))) return setMode("edit");
     if (!acquisition.holds() || !held.here.holds()) return;
     held.lock.letGo(acquisition);
     setMode("dropped");
@@ -478,7 +488,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       copyRef.current = null;
       // A session that never got a copy, as when the device refused the take-up, leaves whatever the record held before
       // it, which is older than its words. One whose copy went to another tab leaves that tab's text (M5A1-FABLE-33).
-      const older = () => (copy !== null ? copy.older() : !copyLetGo.current);
+      const older = () => ((copy !== null ? copy.older() : !copyLetGo.current) ? knownRecord.current : null);
       const unfollow = unfollowRef.current;
       unfollowRef.current = null;
       // **Reload** counts the text this session held unsaved until its last saves are answered, however they end, so
@@ -502,7 +512,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         // The copy's last write says whether the device holds the words typed last, or an older text (TYP-OPUS-4). With
         // no session nothing was typed since, so what was known stands. A session that never got a copy, or whose copy
         // another tab took, has none kept.
-        if (copy !== null && leaving !== null) tellKept(copy.state() !== "unkept", copy.older());
+        if (copy !== null && leaving !== null) tellKept(copy.state() !== "unkept", older());
         else if (leaving?.view().copy === "unkept") tellKept(false, older());
         unfollow?.();
         return outcome;
@@ -565,7 +575,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       const handing = addUnsaved({ unsaved: () => true });
       // Its base is read once its last saves are answered: the highest revision they stored (M3C-OPUS-12). A closing
       // that failed stored nothing it can tell, so the text is kept as unsaved, and as the tab's alone, since the copy's
-      // last write may never have come.
+      // last write may never have come: over the record as this tab last knew it, which the next take-up leaves out
+      // only while the record still holds it (M5A1-FABLE-34).
       void closingRef.current
         .then(
           (outcome) => ({ outcome, closed: true }),
@@ -574,7 +585,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         .then(({ outcome, closed }) => {
           const baseRev = leaving ? Math.max(base ?? 0, leaving.storedRevision()) : (base ?? fallback);
           // The deletions and a save whose answer was lost stay with the tab's deletions, which the next editor shares.
-          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: closed && stoppedKeptRef.current, older: stoppedOlderRef.current }, signIn);
+          keep(outcome?.kind === "saved" ? null : { doc, baseRev, newLinks: linkView.newLinks(doc), halt: keptHalt(outcome, halt), inCopy: closed && stoppedKeptRef.current, older: closed ? stoppedOlderRef.current : knownRecord.current }, signIn);
         })
         .finally(handing);
     };
@@ -674,6 +685,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         const added = copyRef.current?.lines() ?? [];
         if (added.length > 0) setLines((shown) => (added.every((line) => shown.includes(line)) ? shown : [...shown, ...added.filter((line) => !shown.includes(line))]));
       },
+      landed: (edits) => (knownRecord.current = recordMark(edits)),
     });
     // The stored secrets a deletion is named against come from the page's newest read made for this DM with no
     // preview, never from a body this tab holds: the copy's draft, text kept after a stop or the editor's own document
@@ -785,7 +797,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     if (halt?.kind === "refused" && MOVED_ON.includes(halt.code)) {
       keptBase.current = sessionRef.current?.revision() ?? null;
       setStopped(halt);
-      tellKept(copyKept, copyRef.current?.older() ?? !copyLetGo.current);
+      tellKept(copyKept, (copyRef.current?.older() ?? !copyLetGo.current) ? knownRecord.current : null);
       if (halt.code === "not_found" && copyRef.current !== null) {
         // The page screen shows the page gone next, and says the unsaved changes went with it.
         if (copyHeld(latest.id)) copyForgotten(latest.id);
@@ -1023,7 +1035,7 @@ function openCopy(
   carried: Carried | undefined,
   links: LinkView,
   page: { deletes: SecretDeletes; dm: boolean },
-  hooks: { stopped: (why: "ended" | "taken" | "gone") => void; changed: () => void },
+  hooks: { stopped: (why: "ended" | "taken" | "gone") => void; changed: () => void; landed: (edits: Edits | null) => void },
 ): { copy: PageCopy<ProseMirrorNode> | null; rev: number; resume: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true } | null } {
   if (taken === null) return { copy: null, rev: start.rev, resume: null };
   const edits = taken.edits;
@@ -1054,6 +1066,7 @@ function openCopy(
       now: () => Date.now(),
       stopped: hooks.stopped,
       changed: hooks.changed,
+      landed: hooks.landed,
     },
     {
       ackRev: resuming && !alone ? edits.ackRev : start.rev,

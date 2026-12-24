@@ -70,6 +70,8 @@ export type PageCopyDeps<D> = {
   stopped: (why: "ended" | "taken" | "gone") => void;
   /** The copy's state changed. */
   changed: () => void;
+  /** Hears the edits of each write the device took, which the page's record holds from then on, until another tab writes it. */
+  landed?: (edits: Edits | null) => void;
 };
 
 /** Where the body stood as the editor opened: the server's revision and body, or a copy's edits taken up again. */
@@ -204,6 +206,9 @@ export class PageCopy<D> {
    * no room for or refused, so the record holds what this tab wrote before.
    * A record another tab took, or whose sign-in ended, may hold that tab's
    * newer text, which the next take-up here must open (M5A1-FABLE-33).
+   * Another tab may also write the record after this answer, so the editor
+   * leaves out the record's body only while it is still the one this tab
+   * last knew (`landed`, M5A1-ASTRA-20).
    */
   older(): boolean {
     const last = this.#closed ?? this.#last;
@@ -428,7 +433,10 @@ export class PageCopy<D> {
       edits = this.edits();
       return edits;
     });
-    if (result === "ok") this.#written = editsIn(edits);
+    if (result === "ok") {
+      this.#written = editsIn(edits);
+      this.#deps.landed?.(edits);
+    }
     if (this.#ended) return result;
     if (Object.keys(taken).length > 0) this.#takenOut?.(taken);
     this.#last = result;

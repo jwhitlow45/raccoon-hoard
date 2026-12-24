@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { copyKey, DeviceStore, MAX_COPIES, type Guard } from "./deviceStore.ts";
+import { copyKey, DeviceStore, MAX_COPIES, type Edits, type Guard } from "./deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
 
@@ -15,6 +15,8 @@ import { PageCopy } from "./pageCopy.ts";
  * Whether the record holds an older text of this tab's is a second answer
  * (M5A1-FABLE-33): only after a write the device refused or had no room
  * for, never after another tab took the copy, whose text it may hold.
+ * Which body the record holds is told with each write the device took, so
+ * the editor can see another tab's write since (M5A1-ASTRA-20).
  */
 
 const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
@@ -26,7 +28,7 @@ const S1 = "11111111-1111-4111-8111-111111111111";
 const asBody = (text: string): BodyJson => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
 
 /** A page taken with its lock, its copy claimed, and the copy's changes written only by a flush or the closing. */
-async function opened(deleted: string[] = []): Promise<{ storage: MemoryStorage; store: DeviceStore; guard: Guard; copy: PageCopy<string> }> {
+async function opened(deleted: string[] = [], landed?: (edits: Edits | null) => void): Promise<{ storage: MemoryStorage; store: DeviceStore; guard: Guard; copy: PageCopy<string> }> {
   const storage = new MemoryStorage();
   const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
   const adopted = await store.adopt({ stored: store.epochRaw(), count: 0 }, BREE, SESSION, () => true);
@@ -46,6 +48,7 @@ async function opened(deleted: string[] = []): Promise<{ storage: MemoryStorage;
       now: () => 0,
       stopped: () => undefined,
       changed: () => undefined,
+      ...(landed === undefined ? {} : { landed }),
     },
     { ackRev: 1, ackDoc: "Stored.", pending: null, pendingDoc: null, latest: null, edits: null },
   );
@@ -128,6 +131,28 @@ test("a closing whose last write the device refused holds only older edits, thou
     assert.equal(copy.state(), "unkept", deleted.length > 0 ? "the deletions" : "the words");
     assert.equal(copy.older(), true, "the record holds this tab's older text");
   }
+});
+
+test("each write the device took tells the body the record holds from then on, a refused one tells nothing, and another tab's write leaves the record on another body (M5A1-ASTRA-20)", async () => {
+  const heard: Array<Edits | null> = [];
+  const { storage, store, guard, copy } = await opened([], (edits) => heard.push(edits));
+  copy.edited("Typed first.");
+  assert.equal(await copy.flush(), "ok");
+  assert.equal(heard.length, 1);
+  assert.deepEqual(heard[0]?.body, store.record(BREE, PAGE)?.edits?.body);
+  storage.full = true;
+  copy.edited("Typed last.");
+  assert.equal(await copy.close(), "refused");
+  assert.equal(heard.length, 1, "a refused write tells nothing");
+  assert.deepEqual(store.record(BREE, PAGE)?.edits?.body, heard[0]?.body, "the record still holds the body told");
+  // Room again: another tab takes the page and writes its own text, which this tab's copy never hears.
+  storage.full = false;
+  const other: Guard = { ...guard, token: "other-tab" };
+  assert.equal((await store.claim(other)).kind, "ok");
+  assert.equal(await store.write(other, (stored) => ({ ...stored!, body: asBody("Written in the other tab.") })), "ok");
+  assert.equal(heard.length, 1);
+  assert.notDeepEqual(store.record(BREE, PAGE)?.edits?.body, heard[0]?.body);
+  assert.equal(copy.older(), true, "this tab's own answer is unchanged, so the take-up must compare the record's body");
 });
 
 test("a closing the device had no room for holds this tab's older text at most, as a refused one does", async () => {
