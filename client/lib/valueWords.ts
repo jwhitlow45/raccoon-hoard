@@ -24,8 +24,12 @@ export const valueWords = {
    * its readers' deletion stamps grow the page, worded as the other changes the floor stops.
    */
   notRemovedShortOfSpace: "The server is short of space, so this value isn't removed. Try again later.",
-  /** A hide while another runs in the campaign, which answers at once rather than wait (M4C3-ASTRA-03). */
-  hideBusy: "A name in this campaign is being changed. Try again in a moment.",
+  /**
+   * A change of a name or a value answered `busy`: a hide while another runs in the campaign, which answers at once
+   * rather than wait (M4C3-ASTRA-03), or no database connection free (POOL-BUSY), so the words name neither cause
+   * (WAITING-OPUS-3).
+   */
+  hideBusy: "This can't be saved right now. Try again in a moment.",
   /** The step before an alias is set: who reads which name from now on, and who may remember the real one. */
   aliasStep: (title: string, alias: string) => `Players who read ${title} see ${alias} from now on. Anyone who already read that name may remember it.`,
   /** The step's second line, when other DM pages link to the page: their count, which the server reads (B3-FABLE-7). */

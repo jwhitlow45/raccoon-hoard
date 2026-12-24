@@ -150,12 +150,13 @@ test("an alias too long for a page that mentions it, and no room for the links, 
   assert.equal(field.values.snapshot().error?.part, "status");
   field.values.dismiss();
   assert.equal(field.values.snapshot().error, null);
-  // Another hide running in the campaign answers at once, in words of its own (M4C3-ASTRA-03).
+  // Another hide running in the campaign answers at once (M4C3-ASTRA-03), as a server with no database connection
+  // free does (POOL-BUSY), so the words name neither cause (WAITING-OPUS-3).
   const busy = harness(async () => {
     throw new ApiError(429, "busy", 2);
   });
   assert.equal(await busy.values.setAlias("The Harbormaster"), false);
-  assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: valueWords.hideBusy });
+  assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: "This can't be saved right now. Try again in a moment." });
 });
 
 test("a Remove the free-disk floor stops says the value isn't removed, as the floor's other refusals word it, and a value it stops from being written says the change isn't saved", async () => {
