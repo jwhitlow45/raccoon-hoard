@@ -38,6 +38,8 @@ second page.
 4. **Show the state of the system.** Saved or saving, who else is here, the
    live session clock, and what is new since a player's last visit.
 5. **One primary action per area**, in crest yellow, as RaccoonVTT uses it.
+   A card has two only where there are two ways to what it is for, each with
+   fields of its own, as an invite by link and one by email.
    Everything else is a secondary button.
 6. **Plain words.** A label says what happens ("Save for Session 12"), not
    what the feature is called inside the app. The glossary in section 3 is
@@ -275,11 +277,11 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   is, open as **Open** is, so a double tap closes the step again and never
   answers it (D-261223-49). `AskStep.tsx` is that step, for every place that
   asks. It always says its question in words, "Leave Lanterns of Vel? You
-  lose access at once.", the red button under the words at the left and
-  **Cancel** after it. The focus goes to the question and not to the button
-  that acts, and **Cancel** gives it back to the button that asked. A step
-  that opens past the window's edge scrolls into view, as far as leaves none
-  of its controls where the finger was (`client/lib/stepScroll.ts`).
+  lose access at once.", with the red button and **Cancel** under them. The
+  focus goes to the question and not to the button that acts, and **Cancel**
+  gives it back to the button that asked. A step that opens past the
+  window's edge scrolls into view, as far as leaves none of its controls
+  where the finger was (`client/lib/stepScroll.ts`).
 - **A Remove that asks on its own spot** says "Revoke?" with a red edge, as
   wide as before. The next tap acts, though not within the first half second,
   so a double tap never answers its own question. A tap elsewhere, Escape and
@@ -298,13 +300,20 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 
 **Where a control stands says as much as its look.**
 
-- **What stands over the page ends at the right,** Cancel and then Main, where
-  a thumb is. What stands in the page ends at the left, Main and then Cancel,
-  under its fields. `Foot` knows both. On a phone the Main of a sheet fills
-  what Cancel leaves. Anywhere else a button is as wide as its words, but for
-  a Main alone in the card of a page before sign-in.
-- **A Remove that starts something stands at the far end,** never beside
-  Main.
+- **A step ends at the right,** Cancel and then Main, where a thumb is: over
+  the page, and in every column up to 480 px wide, as a phone's page, a
+  laptop's side panel and the card of a page before sign-in are. In such a
+  column Main fills what Cancel leaves. Only a form of a page with more room
+  ends at the left, Main and then Cancel, under its fields. `Foot` knows all
+  of it. Any other button is as wide as its words, a red one always, since a
+  wide red one looks like the thing to press.
+- **What takes a whole thing away stands at the right end** of the last
+  section of its page, with what is lost at its left (`LostLine.tsx`). Where
+  those words need the width it stands under them, at the right end still.
+  It always asks first, and the button that then does it never lies where
+  that one was tapped. In a row or a menu what takes something away is the
+  last thing at the right too, never beside a Main, so nobody looks for it in
+  two places.
 - **An Add stands where what it adds will appear,** on the same left edge:
   its words 8 px under other words, and 16 px under something with a target
   of its own. Two Adds of one place share a line.

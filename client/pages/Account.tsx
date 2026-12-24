@@ -8,6 +8,7 @@ import { Link } from "../components/Link.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
 import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError, formFields, linkAlone, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { LookSettings } from "../components/LookSettings.tsx";
+import { LostLine } from "../components/LostLine.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
@@ -799,10 +800,11 @@ function DeleteCard({ proving }: { proving: Proving }) {
 
   return (
     <Card id="account-delete" title="Delete account">
-      <p style={muted}>{WORDS.deleteWarning}</p>
-      <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming !== null} onClick={() => (confirming !== null ? close() : setConfirming("asked"))} style={{ alignSelf: "flex-start" }}>
-        Delete account
-      </Button>
+      <LostLine lost={WORDS.deleteWarning}>
+        <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming !== null} onClick={() => (confirming !== null ? close() : setConfirming("asked"))}>
+          Delete account
+        </Button>
+      </LostLine>
       {confirming !== null && (
         <form noValidate onSubmit={submit}>
           <AskStep

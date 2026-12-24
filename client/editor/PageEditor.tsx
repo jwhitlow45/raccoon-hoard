@@ -1028,9 +1028,10 @@ type Removes = { word: string; question: string; act: string; onAct: () => void 
  * A line above the body, with what can be done about it. The step its red
  * button opens stands under them and moves none of them, so **Copy my
  * text** stays in reach while it asks, and no second tap lands on the
- * button that acts.
+ * button that acts. `far` is a red button that asks nothing, since one
+ * Undo brings back what it takes.
  */
-function Line({ children, actions, removes = null, tone = "warning" }: { children: ReactNode; actions?: ReactNode; removes?: Removes | null; tone?: "warning" | "quiet" }) {
+function Line({ children, actions, removes = null, far = null, tone = "warning" }: { children: ReactNode; actions?: ReactNode; removes?: Removes | null; far?: ReactNode; tone?: "warning" | "quiet" }) {
   const narrow = useNarrow();
   const [asking, setAsking] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
@@ -1040,15 +1041,17 @@ function Line({ children, actions, removes = null, tone = "warning" }: { childre
     <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: gap.between, borderRadius: radius.md, border: `1px solid ${tone === "warning" ? color.controlBorder : color.border}`, background: color.surfaceRaised }}>
       <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.between }}>
         <p style={{ margin: 0, flex: "1 1 240px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{children}</p>
-        {(actions || removes) && (
+        {(actions || removes || far) && (
           // What takes something away needs the whole width to stand away from the rest, and a main step on a phone fills it.
           <div style={{ flex: removes || narrow ? "1 1 100%" : "0 1 auto", minWidth: 0 }}>
             <Foot
               far={
-                removes && (
+                removes ? (
                   <Button ref={opener} kind="remove" sign="trash-2" aria-expanded={asking} onClick={() => setAsking(!asking)}>
                     {removes.word}
                   </Button>
+                ) : (
+                  far
                 )
               }
             >
@@ -1515,11 +1518,11 @@ function EditorSurface({
   } else if (halt?.kind === "refused" && halt.code === "link_refused" && editor !== null && mentionsOf(editor.state.doc, refusedHandles(halt.detail)).size > 0) {
     // A mention whose page isn't available holds the save until the DM removes it (docs/design/m4-audiences.md, section 5.11).
     const refused = mentionsOf(editor.state.doc, refusedHandles(halt.detail));
-    haltLine = <Line actions={editable ? <Button kind="remove" sign="trash-2" onClick={() => removeMentions(editor, refused)}>{EDITOR_WORDS.removeLink}</Button> : undefined}>{EDITOR_WORDS.linkHeld}</Line>;
+    haltLine = <Line far={editable ? <Button kind="remove" sign="trash-2" onClick={() => removeMentions(editor, refused)}>{EDITOR_WORDS.removeLink}</Button> : undefined}>{EDITOR_WORDS.linkHeld}</Line>;
   } else if (halt?.kind === "refused" && halt.code === "image_refused") {
     // An image the page cannot use holds the save until the writer removes it, and no client turns it into anything else (D-261208-121).
     const refused = new Set(Array.isArray(halt.detail.ids) ? halt.detail.ids.filter((id): id is string => typeof id === "string") : []);
-    haltLine = <Line actions={editable ? <Button kind="remove" sign="trash-2" onClick={() => removeImages(editor, refused)}>{EDITOR_WORDS.removeImage}</Button> : undefined}>{haltWords(halt, onDevice)}</Line>;
+    haltLine = <Line far={editable ? <Button kind="remove" sign="trash-2" onClick={() => removeImages(editor, refused)}>{EDITOR_WORDS.removeImage}</Button> : undefined}>{haltWords(halt, onDevice)}</Line>;
   } else if (halt) {
     haltLine = <Line>{haltWords(halt, onDevice)}</Line>;
   } else if (copyLine !== null) {

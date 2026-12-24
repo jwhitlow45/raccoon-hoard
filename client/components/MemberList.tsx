@@ -291,7 +291,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, retry }: { ca
                 <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, heldSeats.length) }}>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: touch }}>
                     <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
-                    <Button kind="remove" sign="log-out" aria-expanded={opened} onClick={(e) => (opened ? close() : openFree(seat, e.currentTarget))}>
+                    <Button kind="remove" sign="log-out" aria-expanded={opened} onClick={(e) => (opened ? close() : openFree(seat, e.currentTarget))} style={{ marginLeft: "auto" }}>
                       {MEMBER_WORDS.freeSeatNow}
                     </Button>
                   </div>

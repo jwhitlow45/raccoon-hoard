@@ -5,6 +5,7 @@ import { Button } from "../components/Button.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
+import { LostLine } from "../components/LostLine.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
@@ -363,22 +364,22 @@ function LeaveCard({ campaign, dm, onlyMePages, retry }: { campaign: Campaign; d
         </p>
       ) : (
         <>
-          <p style={muted}>{MEMBER_WORDS.leaveHint}</p>
-          <Button
-            ref={openRef}
-            kind="remove"
-            sign="log-out"
-            aria-expanded={confirming}
-            onClick={() => {
-              if (confirming) return close();
-              setConfirming(true);
-              // Whom a last DM can hand it to may have changed since the page read the members.
-              load();
-            }}
-            style={{ alignSelf: "flex-start" }}
-          >
-            {MEMBER_WORDS.leaveTitle}
-          </Button>
+          <LostLine lost={MEMBER_WORDS.leaveHint}>
+            <Button
+              ref={openRef}
+              kind="remove"
+              sign="log-out"
+              aria-expanded={confirming}
+              onClick={() => {
+                if (confirming) return close();
+                setConfirming(true);
+                // Whom a last DM can hand it to may have changed since the page read the members.
+                load();
+              }}
+            >
+              {MEMBER_WORDS.leaveTitle}
+            </Button>
+          </LostLine>
           {confirming && (
             <form noValidate onSubmit={submit}>
               <AskStep
@@ -521,10 +522,11 @@ function DeleteCard({ campaign, retry }: { campaign: Campaign; retry: () => void
 
   return (
     <Card id="settings-delete" title="Delete campaign">
-      <p style={{ ...muted, ...breaksAnywhere }}>{deleteWarning(campaign.name)}</p>
-      <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming} onClick={() => (confirming ? close() : setConfirming(true))} style={{ alignSelf: "flex-start" }}>
-        Delete campaign
-      </Button>
+      <LostLine lost={deleteWarning(campaign.name)}>
+        <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming} onClick={() => (confirming ? close() : setConfirming(true))}>
+          Delete campaign
+        </Button>
+      </LostLine>
       {confirming && (
         <form noValidate onSubmit={submit}>
           <AskStep
