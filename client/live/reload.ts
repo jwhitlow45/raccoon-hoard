@@ -41,8 +41,12 @@ export type Unsaved = { changes: boolean; notes: readonly string[] };
 const NOTHING: Unsaved = { changes: false, notes: [] };
 
 export type PressDeps = {
-  /** Sends what the page's open saves hold at once. Its answer is not read, since what is still unsaved is asked after. */
-  settle(): Promise<unknown>;
+  /**
+   * Sends what the page's open saves hold at once. Its answer is not read,
+   * since what is still unsaved is asked after. `signal` aborts once the
+   * press stops waiting for it, so a wait it set up goes.
+   */
+  settle(signal: AbortSignal): Promise<unknown>;
   /** What on the page may not be saved yet. */
   unsaved(): Unsaved;
   /** Whether the index answers so that a reload could go on from it. `signal` aborts the request once its bound passed. */
@@ -88,8 +92,10 @@ export class ReloadPress {
     const press = ++this.#press;
     this.#set("busy");
     // Called inside a promise, so a settle that throws at once fails like one that rejects.
-    const settled = Promise.resolve().then(() => this.#deps.settle());
+    const waited = new AbortController();
+    const settled = Promise.resolve().then(() => this.#deps.settle(waited.signal));
     await this.#within(settled, RELOAD_SETTLE_MS);
+    waited.abort();
     if (press !== this.#press) return;
     const reachable = await this.#reachable(press);
     // Compared again here, since a cancel can come between the helper's own look and this step (M5A1-ASTRA-18).

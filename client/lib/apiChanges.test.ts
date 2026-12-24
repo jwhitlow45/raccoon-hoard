@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { ApiError, changesLanded, changesOutNow, getConfig, makeInvite, uploadImage } from "./api.ts";
+import { ApiError, changesLanded, changesOutNow, changesWaitsNow, getConfig, makeInvite, uploadImage } from "./api.ts";
 
 /**
  * The requests out that may change something, which **Reload** waits for
@@ -63,6 +63,29 @@ test("a request that fails, refused or with no answer, leaves the count too", as
   await nextTask();
   assert.equal(changesOutNow(), 0);
   await changesLanded();
+});
+
+test("a wait whose signal aborts settles and goes, though the request it waited for never answers (H-M5A1-10)", async () => {
+  const fetched = heldFetch();
+  const held = makeInvite("s", "c", { role: "player", uses: 1, days: 1 });
+  for (let i = 0; i < 3; i++) {
+    const giveUp = new AbortController();
+    let landed = false;
+    void changesLanded(giveUp.signal).then(() => (landed = true));
+    assert.equal(changesWaitsNow(), 1);
+    giveUp.abort();
+    await Promise.resolve();
+    assert.equal(landed, true, `press ${i}: settled at its abort`);
+    assert.equal(changesWaitsNow(), 0, `press ${i}: no wait left behind`);
+  }
+  const aborted = new AbortController();
+  aborted.abort();
+  await changesLanded(aborted.signal);
+  assert.equal(changesWaitsNow(), 0, "an aborted signal waits for nothing");
+  fetched.answer(json({ invite: { id: "i" }, url: "u", code: null }));
+  await held;
+  await nextTask();
+  assert.equal(changesOutNow(), 0);
 });
 
 test("the image upload's own fetch is counted as well", async () => {

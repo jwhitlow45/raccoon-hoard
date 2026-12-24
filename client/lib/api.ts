@@ -97,17 +97,31 @@ export function changesOutNow(): number {
   return changesOut;
 }
 
-/** Settles once no request that may change something is out. */
-export function changesLanded(): Promise<void> {
-  if (changesOut === 0) return Promise.resolve();
+/**
+ * Settles once no request that may change something is out, or as
+ * `signal` aborts, which takes the wait away, so a request that never
+ * answers leaves no wait behind for each press that gave up on it
+ * (H-M5A1-10).
+ */
+export function changesLanded(signal?: AbortSignal): Promise<void> {
+  if (changesOut === 0 || signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const listener = () => {
-      if (changesOut !== 0) return;
+    const done = () => {
       changesListeners.delete(listener);
+      signal?.removeEventListener("abort", done);
       resolve();
     };
+    const listener = () => {
+      if (changesOut === 0) done();
+    };
     changesListeners.add(listener);
+    signal?.addEventListener("abort", done, { once: true });
   });
+}
+
+/** How many waits for the requests out are registered, for the test that a wait given up on goes. */
+export function changesWaitsNow(): number {
+  return changesListeners.size;
 }
 
 function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {

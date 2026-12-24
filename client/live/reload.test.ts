@@ -11,7 +11,7 @@ import { FakeClock, settle } from "./testing.ts";
  */
 
 type Page = {
-  settle: () => Promise<unknown>;
+  settle: (signal: AbortSignal) => Promise<unknown>;
   /** True or false for changes alone, or the whole answer. */
   unsaved: () => boolean | Unsaved;
   reachable: (signal: AbortSignal) => Promise<boolean>;
@@ -25,9 +25,9 @@ function pressing(page: Partial<Page> = {}) {
   const signals: AbortSignal[] = [];
   const views: PressView[] = [];
   const press = new ReloadPress({
-    settle: () => {
+    settle: (signal) => {
       calls.settle++;
-      return page.settle?.() ?? Promise.resolve();
+      return page.settle?.(signal) ?? Promise.resolve();
     },
     unsaved: () => {
       calls.unsaved++;
@@ -130,16 +130,25 @@ describe("a press of Reload", () => {
     }
   });
 
-  test("waits at most its bound for saves that never land, then asks", async () => {
-    const { press, clock, calls } = pressing({ settle: never, unsaved: () => true });
+  test("waits at most its bound for saves that never land, then asks, and aborts the wait it gave up on", async () => {
+    let waited: AbortSignal | null = null;
+    const { press, clock, calls } = pressing({
+      settle: (signal) => {
+        waited = signal;
+        return never();
+      },
+      unsaved: () => true,
+    });
     void press.press();
     await settle();
     clock.advance(RELOAD_SETTLE_MS - 1);
     await settle();
     assert.equal(calls.reachable, 0, "the saves still have their moment");
     assert.equal(press.view(), "busy");
+    assert.equal(waited!.aborted, false);
     clock.advance(1);
     await settle();
+    assert.equal(waited!.aborted, true, "the wait goes with its moment (H-M5A1-10)");
     assert.equal(calls.reachable, 1);
     assert.equal(press.view(), "asking");
   });

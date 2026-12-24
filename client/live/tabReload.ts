@@ -88,10 +88,10 @@ function dialogOpen(): boolean {
   return document.querySelector("dialog[open]") !== null;
 }
 
-/** Sends what the page's parts hold at once, then waits for every request that may change something to be answered. */
-async function settleTab(): Promise<void> {
+/** Sends what the page's parts hold at once, then waits for every request that may change something to be answered, until `signal` aborts. */
+async function settleTab(signal: AbortSignal): Promise<void> {
   await settleSources();
-  await changesLanded();
+  await changesLanded(signal);
 }
 
 /** Statuses that say the reload would show a page the person can go on from: Hoard, or a sign-in or check in front of it. */
