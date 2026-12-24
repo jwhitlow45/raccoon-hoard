@@ -7,7 +7,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
-import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, emailedAccount, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -978,6 +978,31 @@ describe("with sign-up open to anyone who gives an address", () => {
       await page.getByLabel("Email").waitFor();
       await page.goto(`${server.origin}/sso`);
       await said(page, EXPIRED);
+    });
+  });
+
+  test("a sign-out in another tab takes the address a sign-up mail went to from Sign up, with the invite that a trip gave back", async () => {
+    const account = await emailedAccount(server, mailDir);
+    const address = newAddress("bree");
+    await on(PHONE, (await makeInvite(server)).slice(server.origin.length), undefined, async (page, context) => {
+      await button(page, "Sign in with Example ID").tap();
+      await page.getByRole("heading", { name: "Test provider" }).waitFor();
+      await page.goBack();
+      await page.getByLabel("Email").fill(address);
+      await button(page, "Send sign-up link").tap();
+      await said(page, `Check your email at ${address} for the next step.`);
+
+      const other = await context.newPage();
+      await other.goto(`${server.origin}/signin`);
+      await other.getByLabel("Email").fill(account.email);
+      await other.getByLabel("Password").fill(account.password);
+      await button(other, "Sign in").tap();
+      await button(other, /^Account: /).tap();
+      assert.equal(await page.getByText(address).count(), 1, "a sign-in takes nothing");
+      await button(other, "Sign out").tap();
+      await other.waitForURL(`${server.origin}/signin`);
+      await page.getByLabel("Email").waitFor();
+      assert.deepEqual([await page.getByText(address).count(), await page.getByLabel("Email").inputValue()], [0, ""]);
     });
   });
 });
