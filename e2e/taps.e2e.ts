@@ -776,8 +776,17 @@ describe("the text bar", () => {
     await waitFor("the cursor in the text", async () => (await inText(opened.page)) || null);
     // On a phone it comes with the cursor.
     await bar.waitFor();
-    return { ...opened, bar, text };
+    return { ...opened, w, bar, text };
   }
+
+  /** What a phone tells the page of the part in view, since an emulated one has no keyboard. */
+  const view = (page: Page, height: number, offsetTop: number) =>
+    page.evaluate(([height, offsetTop]) => {
+      const { visualViewport } = globalThis as unknown as { visualViewport: { dispatchEvent(e: Event): void } };
+      Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+      Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: offsetTop });
+      visualViewport.dispatchEvent(new Event("resize"));
+    }, [height, offsetTop] as const);
 
   for (const size of [SMALL, PHONE, TABLET, LAPTOP]) {
     test(`a double tap on Table makes one table and takes no row from it, and the button stays under the finger, at ${size.width} px`, async () => {
@@ -942,14 +951,6 @@ describe("the text bar", () => {
     test(`a tap that lands on the bar as the keyboard lifts it under the finger adds nothing to the text, and one after the page was panned beneath it counts, at ${size.width} px`, async () => {
       const { context, page, bar, text } = await writing(size, [words("Kept by Mira.")]);
       try {
-        /** What a phone tells the page of the part in view, since an emulated one has no keyboard. */
-        const view = (height: number, offsetTop: number) =>
-          page.evaluate(([height, offsetTop]) => {
-            const { visualViewport } = globalThis as unknown as { visualViewport: { dispatchEvent(e: Event): void } };
-            Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
-            Object.defineProperty(visualViewport, "offsetTop", { configurable: true, value: offsetTop });
-            visualViewport.dispatchEvent(new Event("resize"));
-          }, [height, offsetTop] as const);
         const foot = async () => {
           const box = (await bar.boundingBox())!;
           return box.y + box.height;
@@ -958,16 +959,44 @@ describe("the text bar", () => {
         const rules = text.locator("hr");
         await holdClock(page);
         await pastDoubleTap(page);
-        await view(size.height - 300, 0);
+        await view(page, size.height - 300, 0);
         await waitFor("the bar above the keyboard", async () => (await foot()) === size.height - 300 || null);
         await pressSpot(page, size, await spotOf(divider));
         await sleep(200);
         assert.equal(await rules.count(), 0);
         await pastDoubleTap(page);
-        await view(size.height - 300, 40);
+        await view(page, size.height - 300, 40);
         await waitFor("the page panned", async () => (await foot()) === size.height - 260 || null);
         await pressSpot(page, size, await spotOf(divider));
         await waitFor("a divider", async () => (await rules.count()) === 1 || null);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`pages to link that need more room than the keyboard leaves scroll over the bar's icons, which stay, at ${size.width} px`, async () => {
+      const { w, context, page, bar, text } = await writing(size, [words("Kept by Mira.")]);
+      try {
+        for (let i = 1; i <= 8; i++) await newPage(w.dm, w.id, "place", `Harbor ${i}`);
+        const inView = 320;
+        await view(page, inView, 0);
+        await press(size, bar.getByRole("button", { name: "Link", exact: true }));
+        const field = bar.getByRole("combobox", { name: "Address or page" });
+        await field.fill("Harbor");
+        const rows = bar.getByRole("option", { name: /^Harbor \d/ });
+        await waitFor("every page", async () => (await rows.count()) === 8 || null);
+        const box = (await bar.boundingBox())!;
+        assert.ok(box.y >= 0 && box.y + box.height === inView, `the bar stands in view: ${JSON.stringify(box)}`);
+        const [first, last, typed] = [await bar.getByRole("button", { name: "Undo", exact: true }).boundingBox(), await bar.getByRole("button", { name: "Divider", exact: true }).boundingBox(), await field.boundingBox()];
+        assert.ok(typed!.y >= 0 && typed!.y + typed!.height <= first!.y && last!.y + last!.height <= inView, `the field over the icons, and each in view: ${JSON.stringify([typed, first, last])}`);
+        // The arrows bring the row they pick into view, and a tap reaches it there.
+        for (let i = 1; i < 8; i++) await page.keyboard.press("ArrowDown");
+        const picked = bar.locator('[role="option"][aria-selected="true"]');
+        const chosen = (await picked.innerText()).split("\n")[0]!;
+        const at = (await picked.boundingBox())!;
+        assert.ok(at.y >= 0 && at.y + at.height <= first!.y, `the row picked is in view: ${JSON.stringify([at, first])}`);
+        await pressSpot(page, size, { x: at.x + at.width / 2, y: at.y + at.height / 2 });
+        await waitFor("the link", async () => (await text.innerText()).includes(chosen) || null);
       } finally {
         await context.close();
       }

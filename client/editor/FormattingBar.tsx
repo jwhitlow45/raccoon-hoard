@@ -62,7 +62,9 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
  * table's menu while the cursor is in a table come in on the side that
  * leaves the icons where they are, so a second quick click on **Table**
  * never lands on **Delete row**: under them on a laptop, over them on a
- * phone.
+ * phone. There the bar is never higher than what the keyboard leaves of
+ * the page, so rows that need more, as a list of pages does, scroll over
+ * the icons, which stay.
  */
 
 /** How far the on-screen keyboard reaches up from the bottom of the layout viewport, so a bar fixed to the bottom sits above it. */
@@ -76,6 +78,12 @@ function keyboardInset(): number {
 function keyboardHeight(): number {
   const vv = typeof visualViewport === "undefined" ? null : visualViewport;
   return vv ? Math.max(0, Math.round(innerHeight - vv.height)) : 0;
+}
+
+/** How much of the page the keyboard leaves in view. */
+function heightInView(): number {
+  const vv = typeof visualViewport === "undefined" ? null : visualViewport;
+  return Math.floor(vv?.height ?? innerHeight);
 }
 
 /** What `read` makes of the part of the page in view, read again whenever the keyboard or a finger changes that. */
@@ -114,6 +122,7 @@ export type BarSecret = { make: () => void };
 export function FormattingBar({ editor, narrow, finger, focused, links, image = null, secret = null, cover, left }: { editor: Editor; narrow: boolean; finger: boolean; focused: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void; left: () => void }) {
   const inset = useVisualViewport(keyboardInset);
   const keyboard = useVisualViewport(keyboardHeight);
+  const inView = useVisualViewport(heightInView);
   const scale = useScale();
   const bar = useRef<HTMLDivElement>(null);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -182,7 +191,12 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
   const addImage = image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />;
 
   const rows = (
-    <div key="rows" onClickCapture={rowsGuard.onClickCapture}>
+    <div
+      key="rows"
+      onClickCapture={rowsGuard.onClickCapture}
+      // Where the keyboard leaves too little even for the icons and one field or two lines of buttons, the whole bar scrolls.
+      style={narrow ? { flex: "0 1 auto", minHeight: linkOpen || state.table ? 2 * touch : showLink ? touch : 0, overflowY: "auto", overscrollBehavior: "contain" } : undefined}
+    >
       {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} over={narrow} />}
       {!narrow && addImage}
       {state.table && <TableRow editor={editor} over={narrow} />}
@@ -254,7 +268,7 @@ export function FormattingBar({ editor, narrow, finger, focused, links, image = 
             if (!e.currentTarget.contains(to) && !editor.view.dom.contains(to)) left();
           }}
           style={{
-            ...(narrow ? { position: "fixed", left: 0, right: 0, bottom: inLayout(inset), zIndex: 20, paddingBottom: safeArea("bottom") } : { position: "sticky", top: 0, zIndex: 5 }),
+            ...(narrow ? { position: "fixed", left: 0, right: 0, bottom: inLayout(inset), zIndex: 20, boxSizing: "border-box", maxHeight: inLayout(inView), display: "flex", flexDirection: "column", overflowY: "auto", paddingBottom: safeArea("bottom") } : { position: "sticky", top: 0, zIndex: 5 }),
             background: color.surface,
             borderBlock: `1px solid ${color.border}`,
           }}
@@ -309,7 +323,7 @@ const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
  * button.
  */
 function iconRow(narrow: boolean): CSSProperties {
-  return { ...buttonRow, gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` };
+  return { ...buttonRow, flex: "0 0 auto", gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` };
 }
 
 /**
@@ -642,6 +656,8 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
             } else if (pageMode && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
               e.preventDefault();
               menu?.move(e.key === "ArrowDown" ? 1 : -1);
+              // Over the icons the list scrolls in the bar, and the field keeps the focus, so the browser brings no row into view.
+              if (over && menu) document.getElementById(`link-pages-${menu.get().index}`)?.scrollIntoView({ block: "nearest" });
             }
           }}
           style={fieldStyle}
