@@ -70,7 +70,7 @@ export type PageCopyDeps<D> = {
   stopped: (why: "ended" | "taken" | "gone") => void;
   /** The copy's state changed. */
   changed: () => void;
-  /** Hears the edits of each write the device took, which the page's record holds from then on, until another tab writes it. */
+  /** Hears the edits of each write the device took, stamp included, which the page's record holds from then on, until another tab writes it. */
   landed?: (edits: Edits | null) => void;
 };
 
@@ -430,7 +430,7 @@ export class PageCopy<D> {
     const result = await this.#deps.store.write(this.#deps.guard, (stored) => {
       taken = takenFrom(this.#written, stored);
       ({ props: this.#props, drafts: this.#drafts } = withoutTyped({ props: this.#props, drafts: this.#drafts }, upTo(taken)));
-      edits = this.edits();
+      edits = stamped(this.edits(), stored);
       return edits;
     });
     if (result === "ok") {
@@ -505,6 +505,19 @@ export class PageCopy<D> {
       void this.flush();
     }, COPY_WRITE_MS);
   }
+}
+
+/**
+ * `edits` with their stamp (M5A1-ASTRA-22): the one the record holds while
+ * the body stays as it was, as a title's write or a closing with nothing
+ * typed leaves it, else a new one. A record with no stamp yet gets one, so
+ * the tab that wrote it can tell it from then on.
+ */
+function stamped(edits: Edits | null, stored: Edits | null): Edits | null {
+  if (edits === null) return null;
+  const body = (of: Edits) => JSON.stringify(of.body ?? of.pending?.doc ?? null);
+  const kept = stored?.stamp !== undefined && body(stored) === body(edits) ? stored.stamp : undefined;
+  return { ...edits, stamp: kept ?? crypto.randomUUID() };
 }
 
 /**

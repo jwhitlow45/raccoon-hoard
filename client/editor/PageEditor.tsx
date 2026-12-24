@@ -18,7 +18,7 @@ import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveReque
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
-import type { Edits, KeptField } from "../lib/deviceStore.ts";
+import type { Edits, KeptField, KnownRecord } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords } from "../lib/editorWords.ts";
@@ -48,7 +48,7 @@ import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions,
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
-import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, recordEdits, recordMark, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
+import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, recordEdits, recordKnown, stillKnown, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
 import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
 import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
@@ -291,14 +291,14 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // Beside the state, for a take-up that runs before the screen draws again.
   const stoppedKeptRef = useRef(stoppedKept);
   // When the copy's record holds an older text of this tab's, after a write the device refused or had no room for, the
-  // record's body as this tab last knew it, by its mark, else null. Not the same as not kept: a record another tab took
+  // record as this tab last knew it, else null. Not the same as not kept: a record another tab took
   // or wrote since may hold its newer text, which a take-up must open (M5A1-FABLE-33, M5A1-ASTRA-20).
   const stoppedOlderRef = useRef(restored?.older ?? null);
-  // The page's record on the device as this tab last knew it, by its body's mark (`recordMark()`): as a take-up found
-  // it, or read it when the device refused the take-up, then as each write of a copy that landed left it. Null when
-  // this tab never knew it. By the body, not the holder's token, which the background sender's claim changes too.
-  const knownRecord = useRef<string | null>(restored?.older ?? null);
-  const tellKept = (inCopy: boolean, older: string | null) => {
+  // The page's record on the device as this tab last knew it, by its stamp and its body (`recordKnown()`): as a
+  // take-up found it, or read it when the device refused the take-up, then as each write of a copy that landed left
+  // it. Null when this tab never knew it. Not by the holder's token, which the background sender's claim changes too.
+  const knownRecord = useRef<KnownRecord | null>(restored?.older ?? null);
+  const tellKept = (inCopy: boolean, older: KnownRecord | null) => {
     stoppedKeptRef.current = inCopy;
     stoppedOlderRef.current = older;
     setStoppedKept(inCopy);
@@ -367,20 +367,20 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
    * once the hold went to another tab, or the sign-in moved, while it
    * waited, nothing is taken and nothing shows (M3D-ASTRA-17), and the
    * answer is false. `at` is the newest read, its body and its revision
-   * together. Over words the device refused to keep, `older` is the mark
-   * of the record's body as this tab last knew it, an older text of its
-   * own. While the record still holds that body, its title, names, fields
-   * and kept values come, and the words stay on screen to be saved
-   * (TYP-OPUS-4). A record another tab took, or wrote since, is not that:
-   * it may hold the other tab's newer text, which opens (M5A1-FABLE-33,
-   * M5A1-ASTRA-20).
+   * together. Over words the device refused to keep, `older` is the
+   * record as this tab last knew it, an older text of its own. While the
+   * record still holds that body, as the background sender may have
+   * rewritten it, its title, names, fields and kept values come, and the
+   * words stay on screen to be saved (TYP-OPUS-4). A record another tab
+   * took, or wrote since, is not that: it may hold the other tab's newer
+   * text, which opens (M5A1-FABLE-33, M5A1-ASTRA-20, M5A1-ASTRA-22).
    */
-  const takeUp = async (account: string, fence: Fence, at: PageRead, older: string | null): Promise<boolean> => {
+  const takeUp = async (account: string, fence: Fence, at: PageRead, older: KnownRecord | null): Promise<boolean> => {
     const found = await takeUpCopy(account, latest.id, fence);
     if (!stands(fence)) return false;
-    const record = recordMark(found !== null ? found.edits : recordEdits(account, latest.id));
-    const mine = older !== null && record === older;
-    knownRecord.current = record;
+    const record = found !== null ? found.edits : recordEdits(account, latest.id);
+    const mine = older !== null && stillKnown(older, record);
+    knownRecord.current = recordKnown(record);
     const held = found !== null && mine ? { ...found, edits: withoutBody(found.edits) } : found;
     // A save the background sender built only to delete, from a read older than this one, goes no more, and a copy of
     // deletions alone opens on the page as read, with the secrets it deleted taken out, as the sender builds its save:
@@ -685,7 +685,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         const added = copyRef.current?.lines() ?? [];
         if (added.length > 0) setLines((shown) => (added.every((line) => shown.includes(line)) ? shown : [...shown, ...added.filter((line) => !shown.includes(line))]));
       },
-      landed: (edits) => (knownRecord.current = recordMark(edits)),
+      landed: (edits) => (knownRecord.current = recordKnown(edits)),
     });
     // The stored secrets a deletion is named against come from the page's newest read made for this DM with no
     // preview, never from a body this tab holds: the copy's draft, text kept after a stop or the editor's own document

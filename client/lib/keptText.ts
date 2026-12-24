@@ -1,5 +1,6 @@
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Halt } from "./autosave.ts";
+import type { KnownRecord } from "./deviceStore.ts";
 import { onTakenOver, signInTakenOver } from "./pageSession.ts";
 import { SecretDeletes } from "./secretDeletes.ts";
 import { onNewSignIn, sessionGeneration } from "./session.ts";
@@ -41,12 +42,12 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
  * too, or the browser refused to keep it there. Without its targets a
  * page link would turn dead and a mention would refuse every save
  * (TYP-OPUS-9). `older`, when the copy's record holds an older text of
- * this tab's, is the record's body as this tab last knew it, by its mark
- * (`recordMark()`). The next editor's take-up leaves out the record's body
- * while it is still that one, so the document stays, and opens it once
- * another tab wrote it since (M5A1-FABLE-33, M5A1-ASTRA-20).
+ * this tab's, is the record as this tab last knew it, by its stamp and its
+ * body (`recordKnown()`). The next editor's take-up leaves out the record's
+ * body while it is still that one, so the document stays, and opens it once
+ * another tab wrote it since (M5A1-FABLE-33, M5A1-ASTRA-20, M5A1-ASTRA-22).
  */
-export type Kept = { doc: BodyJson; baseRev: number; newLinks: Readonly<Record<string, string>>; halt: Halt; inCopy: boolean; older: string | null };
+export type Kept = { doc: BodyJson; baseRev: number; newLinks: Readonly<Record<string, string>>; halt: Halt; inCopy: boolean; older: KnownRecord | null };
 
 const kept = new Map<string, { signIn: number; entry: Kept }>();
 const listeners = new Map<string, Set<{ signIn: number; heard: (entry: Kept) => void }>>();

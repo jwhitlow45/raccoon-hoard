@@ -1,7 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import type { Edits, Guard, KeptField } from "../lib/deviceStore.ts";
+import type { Edits, Guard, KeptField, KnownRecord } from "../lib/deviceStore.ts";
 import { device } from "../lib/device.ts";
 import { fencedRequest, stands, type Fence } from "../lib/fence.ts";
 import { asText } from "../lib/pageState.ts";
@@ -71,12 +71,22 @@ export function recordEdits(account: string, page: string): Edits | null {
 }
 
 /**
- * A record's body as one string, by which a take-up tells whether the
- * record still holds the body this tab last knew it to hold. Two writes of
- * one body give one mark, and a record with none gives `"null"`.
+ * A record as a tab knows it: its stamp, and its body as one string, which
+ * two writes of one body give alike, and a record with none as `"null"`.
  */
-export function recordMark(edits: Edits | null): string {
-  return JSON.stringify(copyBody(edits));
+export function recordKnown(edits: Edits | null): KnownRecord {
+  return { stamp: edits?.stamp ?? null, body: JSON.stringify(copyBody(edits)) };
+}
+
+/**
+ * Whether a record still holds the body this tab last knew it to hold: its
+ * stamp is the one known, as the background sender keeps it whatever it
+ * makes of the body, or its body is (M5A1-ASTRA-20, M5A1-ASTRA-22). Another
+ * tab's editor that changed the body gave it a new stamp.
+ */
+export function stillKnown(known: KnownRecord, edits: Edits | null): boolean {
+  const now = recordKnown(edits);
+  return (known.stamp !== null && now.stamp === known.stamp) || now.body === known.body;
 }
 
 /** A copy's document as the editor's own node, or null. */

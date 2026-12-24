@@ -343,6 +343,14 @@ export type Edits = {
    * only-me page's copy.
    */
   dm?: true;
+  /**
+   * A new ID with each write of an editor that changes the body, kept by a
+   * write that leaves the body as it was, and by each step of the
+   * background sender, whatever it makes of the body. By it a take-up tells
+   * that the record still holds the body this tab last knew, though the
+   * sender rewrote it (M5A1-ASTRA-22). Absent from a copy written before it.
+   */
+  stamp?: string;
   props: CopyProps | null;
   /** Each pages field in `props` as the titles its entries showed, by key, for the text it keeps should the page's type drop it. Absent from older copies. */
   titles?: Record<string, string>;
@@ -353,6 +361,9 @@ export type Edits = {
   lines: string[];
   stuck: Stuck | null;
 };
+
+/** A page's record as a tab last knew it: its edits' stamp, and its body as one string (`recordKnown()`). */
+export type KnownRecord = { stamp: string | null; body: string };
 
 /** A page's record: the tab that holds the page, and its edits, or none while that tab has nothing unsaved. */
 export type CopyRecord = { v: 1; holder: string; edits: Edits | null };
@@ -411,6 +422,7 @@ const EditsShape = z.object({
   deleted: DeletedShape.optional(),
   deletesOnly: UUID.optional(),
   dm: z.literal(true).optional(),
+  stamp: UUID.optional(),
   props: z
     .object({
       title: z.string().max(1_024).optional(),
