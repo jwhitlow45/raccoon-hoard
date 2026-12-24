@@ -6,7 +6,7 @@ import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { checkCrumbs, checkSideways, checkTargets, checkTitle } from "./layout.ts";
+import { checkCrumbs, checkSideways, checkTargets, checkTitle, type LowerRows } from "./layout.ts";
 import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
@@ -102,12 +102,12 @@ function keptLook(page: Page): Promise<(Look & { chosenAt?: number; knownAt?: nu
   return page.evaluate(() => JSON.parse((globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.look") ?? "null"));
 }
 
-/** A row of the index at the side, 36 px tall under a finger too (`CampaignShell`), over the 24 px of WCAG 2.5.8. The sheet that Menu opens has 44. */
-const SIDE_ROW = /^<a> ".*" is \d+ by 36 px$/;
+/** The index at the side, whose rows are 36 px tall under a finger too (`CampaignShell`), over the 24 px of WCAG 2.5.8. The sheet that Menu opens has the same index with rows of 44. */
+const SIDE_INDEX: LowerRows = { within: 'nav[aria-label="Campaign"]:not(dialog *)', tall: 36 };
 
 /** What a screen's layout breaks. A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows. */
 async function layoutProblems(page: Page, size: Size, inText: string): Promise<string[]> {
-  const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`) && !(size.width / 1.3 >= INDEX_AT_THE_SIDE && SIDE_ROW.test(p))) : [];
+  const targets = size.phone ? (await checkTargets(page, SIDE_INDEX)).filter((p) => !p.startsWith(`<a> "${inText}"`)) : [];
   return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkTitle(page)), ...targets];
 }
 
