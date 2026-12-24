@@ -257,7 +257,7 @@ describe("a DM's pages, end to end", () => {
       await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status", { exact: true }).selectOption("dead");
       // The Status shows beside the type as its word and its icon, neither struck nor read twice (D-261202-31).
-      const header = page.locator("article span").filter({ hasText: /^Dead$/ });
+      const header = page.locator("article [data-words]").filter({ hasText: /^Dead$/ });
       await header.waitFor();
       assert.equal(await header.evaluate((el) => (globalThis as unknown as { getComputedStyle(e: unknown): { textDecorationLine: string } }).getComputedStyle(el).textDecorationLine), "none");
       assert.equal(await page.locator("article").getByText("Dead, dead").count(), 0, "the header reads the Status once");

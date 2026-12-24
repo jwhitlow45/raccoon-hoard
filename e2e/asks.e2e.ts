@@ -189,10 +189,12 @@ async function openers(page: Page, also: Locator[]): Promise<{ opener: Locator; 
   for (const [i, more] of also.entries()) await more.evaluate((el, i) => void ((el as unknown as El).dataset.asks = `also-${i}`), i);
   const names = await page.evaluate(() => {
     const dom = globalThis as unknown as Dom;
+    // Not the longer words of a button whose words change, which hold its width out of sight.
+    const wordsOf = (el: El) => [...el.querySelectorAll("[data-words]")].find((words) => words.checkVisibility({ visibilityProperty: true }))?.textContent;
     const all = [...dom.document.querySelectorAll('[data-kind^="remove"], [data-asks]')].filter((el) => el.checkVisibility({ visibilityProperty: true }) && el.getAttribute("aria-disabled") === null);
     return all.map((el, i) => {
       el.dataset.asks = String(i);
-      return el.getAttribute("aria-label") ?? el.querySelectorAll("[data-words]")[Symbol.iterator]().next().value?.textContent ?? el.textContent ?? "";
+      return el.getAttribute("aria-label") ?? wordsOf(el) ?? el.textContent ?? "";
     });
   });
   return names.map((name, i) => ({ name, opener: page.locator(`[data-asks="${i}"]`) }));
