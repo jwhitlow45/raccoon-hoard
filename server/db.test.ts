@@ -309,12 +309,17 @@ describe("a wait for a database connection that runs out (POOL-BUSY)", () => {
     let held: pg.PoolClient | undefined;
     try {
       held = await full.connect();
-      for (const [pool, words] of [
-        [full, "timeout exceeded when trying to connect"],
-        [slow, "Connection terminated due to connection timeout"],
+      for (const [pool, words, which] of [
+        [full, "timeout exceeded when trying to connect", "in_use"],
+        [slow, "Connection terminated due to connection timeout", "login"],
       ] as const) {
         for (const wait of [() => pool.connect(), () => pool.query("select 1")]) {
-          await assert.rejects(wait(), (err: unknown) => err instanceof PoolBusy && err.afterWork === false && (err.cause as Error).message === words, words);
+          await assert.rejects(
+            wait(),
+            (err: unknown) =>
+              err instanceof PoolBusy && err.afterWork === false && (err.cause as Error).message === words && err.wait === which && err.message === `no database connection free: ${which}`,
+            words,
+          );
         }
       }
     } finally {
@@ -353,10 +358,15 @@ describe("a wait for a database connection that runs out (POOL-BUSY)", () => {
     }
   });
 
-  test("says whether the request had committed work when the wait ran out, and a write the pool runs outside a transaction is work, a read none", async () => {
+  test("says whether the request had committed work when the wait ran out, and a write the pool runs outside a transaction is work, a lost one too, a read none", async () => {
     const fake = {
       connect: () => Promise.reject(new Error("timeout exceeded when trying to connect")),
-      query: async () => ({ rows: [] }),
+      query: async (sql: unknown) => {
+        const text = typeof sql === "string" ? sql : (sql as { text: string }).text;
+        if (text.includes("lost")) throw new Error("Query read timeout");
+        if (text.includes("never sent")) throw new PoolBusy("in_use", false, new Error("timeout exceeded when trying to connect"));
+        return { rows: [] };
+      },
     };
     const pool = guardPoolWaits(fake as unknown as pg.Pool);
     const afterWork = async () => {
@@ -384,6 +394,13 @@ describe("a wait for a database connection that runs out (POOL-BUSY)", () => {
         assert.equal(workDoneInRequest(), true, write);
       });
     }
+    // A write whose answer was lost may have applied. One that never had a connection did not.
+    await asOneRequest(async () => {
+      await assert.rejects(pool.query("update x set y = 1 where z = 'never sent'"), PoolBusy);
+      assert.equal(workDoneInRequest(), false, "a write that never had a connection is none");
+      await assert.rejects(pool.query("update x set y = 1 where z = 'lost'"), /Query read timeout/);
+      assert.equal(workDoneInRequest(), true, "a write whose answer was lost is");
+    });
     await asOneRequest(async () => {
       assert.equal(workDoneInRequest(), false, "each request starts with none");
       noteWorkDone();

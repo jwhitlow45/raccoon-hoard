@@ -364,26 +364,32 @@ export function ownerPoolConfig(databaseUrl: string, queryMs = POOL_LIMITS.query
   return { connectionString: databaseUrl, ...POOL_LIMITS, Client: clientLimitedTo(queryMs) };
 }
 
+/** Which wait for a connection ran out: every one in use, or a new one's login. */
+export type PoolWait = "in_use" | "login";
+
 /**
  * No database connection came within the pool's wait (POOL-BUSY): every one
- * was in use, or a new one's login took too long. `afterWork` says whether
- * the request had already committed work, which trying again would repeat.
+ * was in use, or a new one's login took too long, which `wait` says, in the
+ * message too, since a logged error keeps no cause (WAITING-OPUS-2).
+ * `afterWork` says whether the request had already committed work, which
+ * trying again would repeat.
  */
 export class PoolBusy extends Error {
+  readonly wait: PoolWait;
   readonly afterWork: boolean;
-  constructor(afterWork: boolean, cause: Error) {
-    super("no database connection free", { cause });
+  constructor(wait: PoolWait, afterWork: boolean, cause: Error) {
+    super(`no database connection free: ${wait}`, { cause });
     this.name = "PoolBusy";
+    this.wait = wait;
     this.afterWork = afterWork;
   }
 }
 
-/**
- * pg's words for a checkout that ran out of time, which carry no code: the
- * first from a wait for an idle connection, the second from a new
- * connection's login.
- */
-const POOL_WAITS = new Set(["timeout exceeded when trying to connect", "Connection terminated due to connection timeout"]);
+/** pg's words for a checkout that ran out of time, which carry no code, and which wait each ends. */
+const POOL_WAITS = new Map<string, PoolWait>([
+  ["timeout exceeded when trying to connect", "in_use"],
+  ["Connection terminated due to connection timeout", "login"],
+]);
 
 /**
  * A statement sent outside a transaction that may change rows. A `with` may
@@ -407,7 +413,10 @@ export function guardPoolWaits(p: pg.Pool): pg.Pool {
   // replaces connect() still has pg's query() take its connection there.
   const connect = p.connect as (this: pg.Pool, callback?: ConnectCallback) => Promise<pg.PoolClient> | undefined;
   const query = p.query as (this: pg.Pool, ...args: unknown[]) => unknown;
-  const busy = (err: Error): Error => (POOL_WAITS.has(err.message) ? new PoolBusy(workDoneInRequest(), err) : err);
+  const busy = (err: Error): Error => {
+    const wait = POOL_WAITS.get(err.message);
+    return wait ? new PoolBusy(wait, workDoneInRequest(), err) : err;
+  };
   Object.assign(p, {
     // pg's own query() takes its connection through this, with a callback.
     connect(this: pg.Pool, callback?: ConnectCallback) {
@@ -417,11 +426,17 @@ export function guardPoolWaits(p: pg.Pool): pg.Pool {
             throw err instanceof Error ? busy(err) : err;
           });
     },
+    // Only the promise form counts a write: nothing in the app passes the
+    // pool's query() a callback (WAITING-SOL-03). A write whose answer was
+    // lost may have applied, as a lost COMMIT may, so it counts too, all but
+    // one that never had a connection (WAITING-OPUS-5).
     query(this: pg.Pool, ...args: unknown[]) {
       const result = query.apply(this, args);
       const sql = typeof args[0] === "string" ? args[0] : (args[0] as { text?: unknown } | null | undefined)?.text;
       if (result instanceof Promise && typeof sql === "string" && WRITES.test(sql)) {
-        result.then(noteWorkDone, () => undefined);
+        result.then(noteWorkDone, (err: unknown) => {
+          if (!(err instanceof PoolBusy)) noteWorkDone();
+        });
       }
       return result;
     },

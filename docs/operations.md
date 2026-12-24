@@ -430,10 +430,14 @@ When every database connection is in use and none comes free within 5
 seconds, a request that has committed nothing yet is answered "The
 server is busy. Try again in a moment.", and the log writes `no database
 connection free` at warn. Now and then under a burst it means nothing.
-Many in a row mean the database is slow or the server's 10 connections
-are too few for its load. A request whose first transaction already
-committed is answered as a failure, with `request failed`, rather than
-asked to try again, since trying again would repeat what it did.
+Many in a row with `wait: "in_use"` mean the database is slow or the
+server's 10 connections are too few for its load. With `wait: "login"`
+a new connection's login took longer than 5 seconds, which points at
+the database or the network to it, not at the load. A request whose
+first transaction already committed is answered as a failure, with
+`request failed`, rather than asked to try again, since trying again
+would repeat what it did. Meanwhile `/healthz` answers `503` within 2
+seconds, since a server with no free connection cannot serve.
 
 ## Pages
 

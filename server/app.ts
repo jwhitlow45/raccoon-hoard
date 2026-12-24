@@ -239,7 +239,7 @@ export async function buildApp({
     // that asks for it again would repeat it, so it fails as anything else
     // does (POOL-BUSY).
     if (err instanceof PoolBusy && !err.afterWork) {
-      req.log.warn("no database connection free");
+      req.log.warn({ wait: err.wait }, "no database connection free");
       return reply.code(429).header("retry-after", "2").send({ error: "busy" satisfies ApiErrorCode });
     }
     const status = clientErrorStatus(err);

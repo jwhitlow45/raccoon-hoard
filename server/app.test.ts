@@ -208,6 +208,7 @@ describe("failures", () => {
         const warned = before.lines.filter((l) => l.msg === "no database connection free");
         assert.equal(warned.length, 1);
         assert.equal(warned[0]!.level, 40, "at warn");
+        assert.equal(warned[0]!.wait, "in_use", "which wait ran out");
         assert.equal(warned[0]!.err, undefined, "a plain line, not a fault's");
         assert.ok(!before.lines.some((l) => l.msg === "request failed"));
 
@@ -216,7 +217,7 @@ describe("failures", () => {
         assert.equal(after.res.status, 500, `round ${round}, after work`);
         assert.equal(after.res.headers.get("retry-after"), null);
         assert.deepEqual(after.body, { error: "internal" });
-        assert.ok(after.lines.some((l) => l.msg === "request failed" && l.level === 50));
+        assert.ok(after.lines.some((l) => l.msg === "request failed" && l.level === 50 && (l.err as { message?: unknown }).message === "no database connection free: in_use"));
         assert.ok(!after.lines.some((l) => l.msg === "no database connection free"));
       }
     } finally {
