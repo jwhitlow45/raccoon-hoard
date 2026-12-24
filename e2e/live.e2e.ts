@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page, WebSocketRoute } from "playwright-core";
+import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from "playwright-core";
 import { CLOSE, LIVE_VERSION, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
@@ -21,8 +21,9 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * with **Reload**, and a new version's `4005`, after which the page goes
  * on saving and never reloads by itself. Then **Reload**: in a preview,
  * with nothing open, right after a keystroke, with a save that can't land,
- * a changed form field or a refused title, an invite on screen or its role
- * chosen, an invite still on its way, a dialog opened while it runs, while
+ * with text whose page turned read only under it and whose last save
+ * failed, shown or left before that answer, a changed form field or a
+ * refused title, an invite on screen or its role chosen, an invite still on its way, a dialog opened while it runs, while
  * Hoard can't be reached, with its question closed while the index is
  * asked again, with its banner leaving the screen, and with a reload that
  * never finishes. Then the question after tries that never opened: no
@@ -249,13 +250,13 @@ describe("the banner", () => {
 });
 
 /** Opens a writer's page with a stand-in that welcomes every hello. */
-async function updatingPage(size: Size = LAPTOP): Promise<{ context: BrowserContext; page: Page; stand: ReturnType<typeof standIn>; campaign: string; made: string }> {
+async function updatingPage(size: Size = LAPTOP): Promise<{ context: BrowserContext; page: Page; stand: ReturnType<typeof standIn>; campaign: string; made: string; dm: TestAccount }> {
   const dm = await signedUpAccount(server, { displayName: "Bree" });
   const campaign = await newCampaign(server, dm, "Lanterns of Vel");
   const made = await newPage(dm, campaign.id, "The Hidden Vault");
   const stand = standIn(() => ({ welcome: true }));
   const { context, page } = await open(size, dm, stand.route);
-  return { context, page, stand, campaign: campaign.id, made };
+  return { context, page, stand, campaign: campaign.id, made, dm };
 }
 
 /** Waits for the page's editor to take typing, since text typed into it before then goes nowhere. */
@@ -278,6 +279,53 @@ function reloadWatch(page: Page): { reloadedAt: () => number | null; storedBefor
 }
 
 const reloadQuestion = (page: Page) => page.getByRole("dialog", { name: LIVE_WORDS.unsaved });
+
+/** Holds every body save until `answer()`, which answers those held and every later one with its status and body. */
+async function savesHeld(page: Page): Promise<{ held: () => number; answer: (status: number, body: object) => Promise<void> }> {
+  const waiting: Route[] = [];
+  let answer: { status: number; body: string } | null = null;
+  await page.route("**/body", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    if (answer === null) return void waiting.push(route);
+    return route.fulfill({ status: answer.status, contentType: "application/json", body: answer.body });
+  });
+  return {
+    held: () => waiting.length,
+    answer: async (status, body) => {
+      const given = { status, body: JSON.stringify(body) };
+      answer = given;
+      await Promise.all(waiting.splice(0).map((route) => route.fulfill({ status: given.status, contentType: "application/json", body: given.body })));
+    },
+  };
+}
+
+/** Moves within the app, as a link does, so what the tab holds in memory stays. */
+async function goWithin(page: Page, to: string): Promise<void> {
+  await page.evaluate((to) => {
+    const w = globalThis as unknown as { history: { pushState(state: unknown, title: string, url: string): void }; dispatchEvent(e: unknown): boolean; PopStateEvent: new (type: string) => unknown };
+    w.history.pushState(null, "", to);
+    w.dispatchEvent(new w.PopStateEvent("popstate"));
+  }, to);
+}
+
+/** Text typed into the open page whose save is held, after a `4005`, as the page's next read finds it in the trash. */
+async function trashedUnderTyping(page: Page, stand: ReturnType<typeof standIn>, dm: TestAccount, made: string): Promise<Awaited<ReturnType<typeof savesHeld>>> {
+  const saves = await savesHeld(page);
+  await editing(page);
+  await page.getByRole("textbox", { name: "Page text" }).click();
+  await page.keyboard.insertText("Typed before the trash.");
+  await waitFor("the save held", () => saves.held() >= 1);
+  stand.latest()!.close({ code: CLOSE.version });
+  await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+  await db.query("update pages set trashed_at = now(), trashed_by = (select id from users where email = $2) where id = $1", [made, dm.email]);
+  // The tab shown again reads the open page again.
+  await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
+  return saves;
+}
+
+/** Long enough for an answer just given to reach the closing editor, a task or two later. */
+const ANSWER_REACHES_MS = 1_500;
 
 describe("Reload after a new version's 4005", () => {
   test("in a preview the banner says a reload ends it, and Reload ends it", async () => {
@@ -379,6 +427,46 @@ describe("Reload after a new version's 4005", () => {
       await page.keyboard.press("End");
       await page.keyboard.insertText(" Still typing.");
       await text.getByText("Not stored yet. Still typing.").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a press asks while a page that turned read only under typing shows the text its last save failed to store, with no refusal", async () => {
+    const { context, page, stand, campaign, made, dm } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      const saves = await trashedUnderTyping(page, stand, dm, made);
+      // A server error is no refusal: the editor that stays on screen keeps the text stopped all the same.
+      await saves.answer(503, {});
+      await sleep(ANSWER_REACHES_MS);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      assert.equal(stand.hellos(), 1, "no reload");
+      await page.getByRole("textbox", { name: "Page text" }).getByText("Typed before the trash.").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a press asks for that text when the page was left before its last save failed", async () => {
+    const { context, page, stand, campaign, made, dm } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      const saves = await trashedUnderTyping(page, stand, dm, made);
+      await goWithin(page, `/c/${campaign}`);
+      await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
+      await saves.answer(503, {});
+      await sleep(ANSWER_REACHES_MS);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      assert.equal(stand.hellos(), 1, "no reload");
     } finally {
       await context.close();
     }
