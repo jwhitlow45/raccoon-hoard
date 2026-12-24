@@ -3,7 +3,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
 import { matchKey, TITLE_BASE_MAX, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { editsIn, takenFrom, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
+import { keysOf, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
 
 /*
  * What this device keeps in `localStorage` for its sign-in
@@ -483,18 +483,19 @@ export function waitsOnPerson(edits: Edits): boolean {
  * Whether a page's copy, held by another hold than this page screen's,
  * lost something between two looks, `before` and `now`: its text, its
  * deletions, a value or its names went, or a save of it was stored. The
- * server then may hold more than a read made before (PLAY-1). What a later
- * edit took the place of counts too, as it may have been stored first.
+ * server then may hold more than a read made before (PLAY-1). A value
+ * typed on is still there, by a later edit: the copy shows it, and counting
+ * it would keep another tab from taking the page offline (TYP-OPUS-12).
  */
 export function sentBetween(before: Edits | null, now: Edits | null): boolean {
   if (before === null) return false;
   const text = (edits: Edits | null) => edits !== null && (edits.pending !== null || edits.body !== null || (edits.deleted ?? []).length > 0);
   const names = (edits: Edits | null) => edits?.props?.otherNames !== undefined;
+  const values = (edits: Edits | null) => [...keysOf(edits?.props ?? null), ...Object.keys(edits?.drafts?.fields ?? {})];
   return (
     (text(before) && !text(now)) ||
     (names(before) && !names(now)) ||
-    (before.props !== null && (now?.props ?? null) === null) ||
-    Object.keys(takenFrom(editsIn(before), now)).length > 0 ||
+    values(before).some((key) => !values(now).includes(key)) ||
     (now !== null && now.ackRev > before.ackRev)
   );
 }

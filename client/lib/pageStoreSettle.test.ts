@@ -565,7 +565,6 @@ for (const [what, before, now] of [
   ["a first save of its text, with more since", copy({ body: doc("B") as Edits["body"] }), copy({ body: doc("BC") as Edits["body"], ackRev: 2 })],
   ["its title", named("one"), null],
   ["its title, with its text still to go", { ...named("one"), body: doc("B") as Edits["body"] }, copy({ body: doc("B") as Edits["body"] })],
-  ["its title, with a later one typed since", named("one"), named("two")],
   ["its names", copy({ props: { otherNames: ["Mere"], title: "Salt Mere" } }), copy({ props: { title: "Salt Mere" } })],
 ] as const) {
   test(`a page is behind once ${what} left the device's copy by another hold, until a read begun after it (PLAY-1)`, async () => {
@@ -580,6 +579,22 @@ for (const [what, before, now] of [
     assert.equal(made.behind(), false);
   });
 }
+
+test("a title or a text typed on in the tab that holds the copy sends nothing, so another tab may take the page while the read fails offline (TYP-OPUS-12)", async () => {
+  const typing = (id: string, words: string) => copy({ body: doc(words) as Edits["body"], drafts: { fields: { title: words }, typed: { title: { id, at: 1 } } } });
+  let kept: Edits | null = typing("one", "Salt");
+  const { store: made } = store({}, { kept: () => kept });
+  await tick();
+  kept = typing("two", "Salt M");
+  made.copiesChanged();
+  assert.equal(made.behind(), false);
+  // Submitted as it stands: the same title, still in the copy.
+  kept = copy({ body: doc("Salt M") as Edits["body"], props: named("two").props });
+  assert.equal(made.behind(), false);
+  // And typed on over the one submitted, which the later edit takes out of the copy.
+  kept = typing("three", "Salt Me");
+  assert.equal(made.behind(), false);
+});
 
 test("a read that was out as the device's copy was sent may be from before it, and one that fails changes nothing (PLAY-1)", async () => {
   let kept: Edits | null = named("one");
