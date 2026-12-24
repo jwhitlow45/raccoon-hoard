@@ -50,7 +50,7 @@ export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; 
       >
         <p style={{ margin: 0, flex: "1 1 16rem", minWidth: 0, overflowWrap: "break-word" }}>{words}</p>
         {offerReload && (
-          <Button ref={reloadButton} kind="main" aria-busy={pressing(reload.view) || undefined} onClick={reload.press}>
+          <Button ref={reloadButton} {...KEEPS_BAR} kind="main" aria-busy={pressing(reload.view) || undefined} onClick={reload.press}>
             Reload
           </Button>
         )}

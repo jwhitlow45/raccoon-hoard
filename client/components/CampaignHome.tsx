@@ -4,6 +4,7 @@ import { commonWords } from "../lib/accountWords.ts";
 import { CAMPAIGN_WORDS, memberHomeWords } from "../lib/campaignWords.ts";
 import { PAGE_WORDS } from "../lib/pageWords.ts";
 import { color, font, leading } from "../lib/theme.ts";
+import { KEEPS_BAR } from "../editor/useBarFocus.ts";
 import { useReloadPress } from "../live/tabReload.ts";
 import { Button, ButtonLink } from "./Button.tsx";
 import { muted } from "./Form.tsx";
@@ -67,7 +68,7 @@ export function TakenOver({ narrow }: { narrow: boolean }) {
   const button = useReloadFocus(reload.view);
   return (
     <CampaignLoadingColumn narrow={narrow} words={[PAGE_WORDS.sessionChanged, ...pressWords(reload.view)].join(" ")}>
-      <Button ref={button} aria-busy={pressing(reload.view) || undefined} onClick={reload.press} style={{ alignSelf: "flex-start" }}>
+      <Button ref={button} {...KEEPS_BAR} aria-busy={pressing(reload.view) || undefined} onClick={reload.press} style={{ alignSelf: "flex-start" }}>
         Reload
       </Button>
       {(reload.view === "asking" || reload.view === "rechecking") && (
