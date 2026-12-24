@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
+import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets, checkTitle } from "./layout.ts";
-import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
+import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -43,16 +44,19 @@ const LARGE_EASY: Look = { scale: 130, easyFont: true };
 
 const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
+let closeProvider: () => Promise<void>;
 let db: pg.Pool;
 let browser: Browser;
 let world: LookWorld;
 const consoles: ConsoleWatch[] = [];
 
 before(async () => {
-  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  const { provider, close } = await startOidcProvider();
+  closeProvider = close;
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: providerSettings(provider) });
   db = new pg.Pool({ connectionString: DATABASE_URL });
   await clearLoopbackLimits();
-  world = await lookWorld(server, db);
+  world = await lookWorld(server, db, provider);
   browser = await launchBrowser();
 });
 
@@ -60,7 +64,11 @@ after(async () => {
   await browser?.close();
   await db?.end();
   await server?.stop();
+  await closeProvider?.();
 });
+
+// For the requests a test makes itself, all of them from this one address.
+beforeEach(clearLoopbackLimits);
 
 async function openContext(size: Pick<Size, "width" | "height" | "phone">): Promise<{ context: BrowserContext; page: Page }> {
   const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
@@ -684,8 +692,8 @@ test("a 320 px phone at 130% shows whole what a new page is named, who sees it, 
 });
 
 test("no page logged an error of its own, a refusal by its policy included", () => {
-  // Signed out, the account's route answers 401, another account's sign-in 409, and one test 503. One takes the network away, which each browser says in its own words.
-  const asked = /Failed to load resource: (the server responded with a status of (401|409|503)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
+  // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and one test 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
+  const asked = /Failed to load resource: (the server responded with a status of (401|409|503|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
   assert.deepEqual(
     consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line)),
     [],
