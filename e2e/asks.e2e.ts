@@ -509,6 +509,43 @@ describe("a question about one thing", () => {
   });
 });
 
+describe("a question that opens under a field", () => {
+  test("keeps the focus that Enter in the emptied field gave it, and goes once the field holds something else", async () => {
+    const w = await world();
+    const hero = await made(w.dm, w.id, "character", "Kestrel");
+    await api(w.dm, "POST", `${w.id}/pages/${hero}/properties`, { trueValues: { class: "Rogue 5" } });
+    await api(w.dm, "POST", `${w.id}/pages/${hero}/audience`, { audience: "party" });
+    await api(w.dm, "POST", `${w.id}/pages/${hero}/audience`, { audience: "chosen", readers: [await accountId(w.bree)], item: { kind: "field", key: "class" } });
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${hero}`);
+    try {
+      await editorReady(page);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      const field = panel.getByRole("textbox", { name: /^Class and level, shared with/ });
+      const step = panel.getByRole("group", { name: valueWords.removeValueStep });
+      const question = step.getByText(valueWords.removeValueStep, { exact: true });
+      const focused = () => question.evaluate((el) => (el as unknown as { ownerDocument: { activeElement: unknown } }).ownerDocument.activeElement === el);
+
+      // Left empty, it asks and leaves the focus where the person went.
+      await field.fill("");
+      await page.keyboard.press("Tab");
+      await step.waitFor();
+      assert.equal(await focused(), false);
+      await field.focus();
+      await page.keyboard.press("Enter");
+      await waitFor("the question has the focus", async () => (await focused()) || null);
+      await page.waitForTimeout(300);
+      assert.equal(await focused(), true, "and keeps it past the field's own blur");
+
+      await field.fill("Rogue 6");
+      await page.keyboard.press("Enter");
+      await step.waitFor({ state: "detached" });
+      await waitFor("the new value stored", async () => (await db.query("select 1 from page_true_values where page_id = $1 and value #>> '{}' = 'Rogue 6'", [hero])).rowCount || null);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("an answer given while another is on its way", () => {
   test("is sent as well, for a second invite and a second device, and each row shows its own wait", async () => {
     await clearLoopbackLimits();

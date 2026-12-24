@@ -382,7 +382,8 @@ export function OnlyYouValue({
     const value = parsed(field, raw);
     if (value === undefined) return;
     if (value === null) {
-      if (held && asks) setRemoving(how);
+      // The open step stays as it is while its question takes the focus off the field, which is a blur of the field too.
+      if (held && asks) setRemoving((now) => (how === "asked" ? how : (now ?? how)));
       else if (held) write(null);
       else {
         draft.kept();
@@ -393,8 +394,12 @@ export function OnlyYouValue({
     // The text as stored goes too while an older write waits, since that write may store something else first.
     if (held && asText(stored) === raw && !draft.waiting()) {
       draft.kept();
+      // The field is no longer empty, which is what asked. **Remove**'s own question still stands.
+      setRemoving((now) => (now === "left" ? null : now));
       return;
     }
+    // The question was about the value this one replaces.
+    setRemoving(null);
     write(value);
   };
   const id = `only-${field.key}`;
