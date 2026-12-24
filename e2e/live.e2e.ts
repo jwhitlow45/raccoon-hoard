@@ -22,8 +22,10 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * on saving and never reloads by itself. Then **Reload**: in a preview,
  * with nothing open, right after a keystroke, with a save that can't land,
  * with text whose page turned read only under it and whose last save
- * failed, shown or left before that answer, a changed form field or a
- * refused title, an invite on screen or its role chosen, an invite still on its way, a dialog opened while it runs, while
+ * failed, shown or left before that answer, a closed editor's text that
+ * waits for the device's storage after its last save was refused, a
+ * changed form field or a refused title, an invite on screen or its role
+ * chosen, an invite still on its way, a dialog opened while it runs, while
  * Hoard can't be reached, with its question closed while the index is
  * asked again, with its banner leaving the screen, and with a reload that
  * never finishes. Then the question after tries that never opened: no
@@ -461,6 +463,42 @@ describe("Reload after a new version's 4005", () => {
       await goWithin(page, `/c/${campaign}`);
       await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
       await saves.answer(503, {});
+      await sleep(ANSWER_REACHES_MS);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await reloadQuestion(page).getByRole("button", { name: "Keep editing" }).click();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      assert.equal(stand.hellos(), 1, "no reload");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a press asks while a closed editor's text waits for the device's storage to keep it, after its last save was refused", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      const saves = await savesHeld(page);
+      await editing(page);
+      // The device's storage is held from here on, as by another tab's long write, so the page's copy never closes.
+      await page.evaluate(() => {
+        const w = globalThis as unknown as { navigator: { locks: { request(name: string, take: () => Promise<void>): Promise<void> } }; storageHeld?: boolean };
+        void w.navigator.locks.request("hoard.storage", () => {
+          w.storageHeld = true;
+          return new Promise<void>(() => undefined);
+        });
+      });
+      await waitFor("the storage held", () => page.evaluate(() => (globalThis as unknown as { storageHeld?: boolean }).storageHeld === true));
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Waiting for the device.");
+      await waitFor("the save held", () => saves.held() >= 1);
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+      await goWithin(page, `/c/${campaign}`);
+      await waitFor("the page closed", async () => (await page.getByRole("textbox", { name: "Page text" }).count()) === 0);
+      // The refusal ends the count of the save itself. The text is kept only once the copy closes.
+      await saves.answer(400, { error: "bad_request" });
       await sleep(ANSWER_REACHES_MS);
       await banner(page).getByRole("button", { name: "Reload" }).click();
       await reloadQuestion(page).waitFor({ timeout: 10_000 });
