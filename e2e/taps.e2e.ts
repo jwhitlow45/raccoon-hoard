@@ -8,6 +8,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
+import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -596,7 +597,7 @@ describe("a page", () => {
       assert.deepEqual(await spotOf(remove), first, "both are in view at once");
       await holdClock(page);
       await pressSpot(page, PHONE, first);
-      await page.getByRole("group", { name: "Remove alias" }).waitFor();
+      await page.getByRole("group", { name: valueWords.removeStep("Mira Vell") }).waitFor();
       await pressSpot(page, PHONE, second);
       await sleep(300);
       assert.deepEqual(asked, []);
@@ -1116,9 +1117,8 @@ describe("a sheet", () => {
           await page.keyboard.press("Enter");
           await choose.waitFor();
           await choose.focus();
-          // Away and back, which says that they mean this button. No time has passed since it came up.
-          await page.keyboard.press("Tab");
-          await page.keyboard.press("Shift+Tab");
+          // Away and back, which says that they mean this button. No time has passed since it came up. On a phone it's the last one there.
+          for (const key of size.phone ? ["Shift+Tab", "Tab"] : ["Tab", "Shift+Tab"]) await page.keyboard.press(key);
           await page.keyboard.press("Enter");
           await waitFor("the file picker", async () => picking === before + 1 || null);
         };
