@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import type { BrowserContext, Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import sharp from "sharp";
 import type { Look } from "#shared/accounts.ts";
+import { CLOSE, LIVE_VERSION } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import type { OidcProvider, Person } from "../server/fixtures/oidcProvider.ts";
 import { newAddress, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
@@ -378,7 +380,57 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
       await page.getByRole("listbox", { name: "Pages" }).waitFor();
     },
   },
+  {
+    name: "live-banner",
+    screen: "page",
+    async open(page) {
+      await updatedBanner(page);
+    },
+  },
+  {
+    name: "reload-question",
+    screen: "new-page",
+    async open(page) {
+      const banner = await updatedBanner(page);
+      await page.getByLabel("Name").fill("Mira Vell");
+      await banner.getByRole("button", { name: "Reload" }).click();
+      await page.getByRole("dialog", { name: LIVE_WORDS.unsaved }).waitFor({ timeout: 15_000 });
+    },
+  },
 ];
+
+/**
+ * The live banner after a new version's `4005`, with **Reload**
+ * (docs/design/m5-coediting.md, Appendix C). A stand-in for the server's
+ * socket welcomes the next hello and closes it `4005`. The page leaves its
+ * campaign within the app and comes back, so its next socket is the
+ * stand-in's and the look it draws stays as it was.
+ */
+async function updatedBanner(page: Page): Promise<Locator> {
+  const back = new URL(page.url()).pathname;
+  await page.routeWebSocket(/\/api\/campaigns\/[^/]+\/live$/, (ws) => {
+    ws.onMessage((message) => {
+      if ((JSON.parse(String(message)) as { t: string }).t !== "hello") return;
+      ws.send(JSON.stringify({ t: "welcome", v: LIVE_VERSION, member: "00000000-0000-4000-8000-000000000000", name: "Ash", color: 2 }));
+      ws.close({ code: CLOSE.version });
+    });
+  });
+  await within(page, "/campaigns");
+  await page.getByText("Lanterns of Vel").first().waitFor();
+  await within(page, back);
+  const banner = page.getByRole("status", { name: "Connection" });
+  await banner.getByRole("button", { name: "Reload" }).waitFor();
+  return banner;
+}
+
+/** Moves within the app, as a link does, so what the tab holds in memory stays. */
+async function within(page: Page, to: string): Promise<void> {
+  await page.evaluate((to) => {
+    const w = globalThis as unknown as { history: { pushState(state: unknown, title: string, url: string): void }; dispatchEvent(e: unknown): boolean; PopStateEvent: new (type: string) => unknown };
+    w.history.pushState(null, "", to);
+    w.dispatchEvent(new w.PopStateEvent("popstate"));
+  }, to);
+}
 
 /** Opens a screen and waits until it has drawn what it holds, in its own font. */
 export async function showScreen(page: Page, server: Server, screen: LookScreenshot): Promise<void> {
