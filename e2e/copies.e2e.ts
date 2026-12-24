@@ -848,6 +848,7 @@ describe("unsaved edits kept on the device", () => {
         assert.equal((await db.query<{ title: string }>("select title from pages where id = $1", [made.id])).rows[0]?.title, "Drowned Saltmere");
         await layoutOk(page, PHONE, `title-changed-${next === "the background send" ? "sent" : "opened"}`);
         await page.getByRole("button", { name: "Discard", exact: true }).tap();
+        await page.getByRole("group", { name: "Discard this change to Title? This can't be undone." }).getByRole("button", { name: "Discard", exact: true }).tap();
         await waitFor("nothing kept on the device", async () => (await kept(page)).copies.length === 0 || null);
         assert.equal(await page.getByText(words).count(), 0);
       } finally {
