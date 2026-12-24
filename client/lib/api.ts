@@ -142,8 +142,10 @@ async function sent<T>(method: string, path: string, json: unknown, extra: Recor
   if (res.status === 204) return undefined as T;
   try {
     return (await res.json()) as T;
-  } catch {
-    // A body cut off or aborted after its headers is no answer, as a lost connection is.
+  } catch (err) {
+    // An answer that is not JSON throws as it is, which autosave tells from a refusal (savePageBody()). Only a body
+    // cut off or aborted after its headers is no answer, as a lost connection is (M5A1-OPUS-30).
+    if (err instanceof SyntaxError) throw err;
     throw new ApiError(0, "network", null);
   }
 }
