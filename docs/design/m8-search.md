@@ -702,7 +702,10 @@ create table if not exists search_sources (
   queued_at timestamptz,                                 -- some entry lags its tags, or a change the schema made emptied keys
   failed boolean not null default false,                 -- its last rebuild failed, so it waits behind the others
   waiting boolean not null default false,                -- no current member reads it, so it waits for one who does
-  withheld boolean not null default false,               -- its entries carry no reader keys: the campaign's count had no room
+  withheld boolean not null default false,               -- its entries carry no reader keys: the campaign's count had no room,
+                                                         -- or an entry's keys would pass a tsvector's size
+  reweigh boolean not null default false,                -- while withheld, its words or entries changed, so the giving back
+                                                         -- weighs it again whatever the room
   constraint search_sources_part check (case part
     when 'page' then page_id is not null and num_nonnulls(secret_id, value_id, note_id, entry_id, pin_id, path_id) = 0
     when 'secret' then page_id is not null and secret_id is not null and num_nonnulls(value_id, note_id, entry_id, pin_id, path_id) = 0
@@ -754,6 +757,7 @@ create index if not exists search_sources_queued on search_sources (campaign_id,
 create index if not exists search_sources_version on search_sources (campaign_id, version) where not waiting;
 create index if not exists search_sources_waiting on search_sources (campaign_id) where waiting;
 create index if not exists search_sources_withheld on search_sources (campaign_id, id) where withheld;
+create index if not exists search_sources_reweigh on search_sources (campaign_id) where withheld and reweigh;
 create index if not exists search_sources_tags on search_sources using gin (tags) with (fastupdate = off);  -- the policy's test
 alter index search_sources_tags set (fastupdate = off);  -- no pending list, so a hidden retag adds no pages to a read
 -- The pages a viewer reads now, which every read definer works out once a statement from the pages' own rows.
@@ -1132,7 +1136,8 @@ end $$;
 -- planned for its own sources, as execute would plan it, and no execute is needed outside the trigger functions.
 -- Notes and pins then take their own rules. No temporary table carries the steps, since a table the caller made first
 -- under the same name would run its triggers as the schema's owner. A source whose tags change stops waiting, since it
--- may have a reader now, and is queued in the same update. Its entries follow through hoard_search_source_retagged(),
+-- may have a reader now, and is no longer withheld, since its readers changed and its retag weighs it anew (D-261224-1).
+-- It is queued in the same update. Its entries follow through hoard_search_source_retagged(),
 -- which takes a source it retags in place out of the queue again, so a large narrowing writes each source row once.
 -- Under the free-disk stop a change of more than 1,000 sources takes the server's narrowing lock before it writes
 -- anything (hoard_search_narrowing_begins()).
@@ -1154,7 +1159,7 @@ begin
     perform pg_advisory_xact_lock_shared(public.hoard_campaign_lock(c));
   end loop;
   if cardinality(ids) <= 20 then
-    update public.search_sources s set tags = t.tags, waiting = false, queued_at = coalesce(s.queued_at, now())
+    update public.search_sources s set tags = t.tags, waiting = false, withheld = false, reweigh = false, queued_at = coalesce(s.queued_at, now())
       from (select x.id, coalesce(public.hoard_search_source_tags(x), '{}') as tags
               from public.search_sources x where x.id = any(ids)) t
      where s.id = t.id and s.tags is distinct from t.tags;
@@ -1196,9 +1201,9 @@ begin
         join k on k.c = r.c and k.page_id = r.page_id and k.aud = r.aud and k.rd = r.rd
         join (select z.id, z.search_no::text as n from public.campaigns z) n on n.id = r.c
         left join public.users u on u.id = k.owner)
-    update public.search_sources s set tags = t.tags, waiting = false, queued_at = coalesce(s.queued_at, now())
+    update public.search_sources s set tags = t.tags, waiting = false, withheld = false, reweigh = false, queued_at = coalesce(s.queued_at, now())
       from t where s.id = t.id and s.tags is distinct from t.tags;
-  update public.search_sources s set tags = t.tags, waiting = false, queued_at = coalesce(s.queued_at, now())
+  update public.search_sources s set tags = t.tags, waiting = false, withheld = false, reweigh = false, queued_at = coalesce(s.queued_at, now())
     from (select x.id, coalesce(case x.part when 'note' then public.hoard_search_note_tags(x.note_id)
                                             else public.hoard_search_pin_tags(x.pin_id) end, '{}') as tags
             from public.search_sources x where x.id = any(ids) and x.part in ('note', 'pin')) t
@@ -1318,6 +1323,11 @@ create or replace function hoard_search_charge(tags text[], lexemes text[]) retu
   select greatest(public.hoard_search_readers(tags) - 1, 0)::bigint * coalesce(cardinality(lexemes), 0) $$;
 create or replace function hoard_search_unread(tags text[]) returns text[] language sql immutable as $$
   select array(select t from unnest(tags) with ordinality u(t, i) where t !~ '\.r[0-9]+$' order by i) $$;
+-- The bytes of an entry's keys, each tag, a slash and each word, which a tsvector holds below 1 MiB. Tags and words are
+-- each distinct and hold no slash, so this is the vector's own length, worked out before the vector is made.
+create or replace function hoard_search_key_bytes(tags text[], lexemes text[]) returns bigint language sql immutable as $$
+  select coalesce(cardinality(lexemes), 0)::bigint * ((select coalesce(sum(octet_length(t)), 0) from unnest(tags) t) + coalesce(cardinality(tags), 0))
+         + coalesce(cardinality(tags), 0)::bigint * (select coalesce(sum(octet_length(l)), 0) from unnest(lexemes) l) $$;
 
 -- The allowance, SEARCH_READER_KEYS, which the schema's end stores on this function from the server's setting.
 create or replace function hoard_search_allowance() returns bigint language sql stable
@@ -1369,11 +1379,13 @@ end $$;
 
 -- An entry's tags are its source's, copied when it is written, when its words are written again and when it is
 -- retagged, so new words never land under a lagging key. A stale card has none. Its reader keys (D-261224-1) go:
--- - while its source is withheld, since the campaign's count had no room.
+-- - while its source is withheld. A new entry or new words of such a source mark it to be weighed again.
+-- - when its keys with them would pass 900,000 bytes, short of a tsvector's 1 MiB, which marks its source withheld
+--   and queues it, so no write fails for its size.
 -- - for new words past the transaction's 100,000 reader keys, whose source is then queued, while a retag past them keeps
 --   the entry's old tags as lagging keys, so the build's steps write the rest. A transaction's first entry is written
 --   whole, so an entry larger than the budget still gets its keys and the queue never turns on it.
--- - past the allowance, which marks its source withheld and queues it, so its other entries lose theirs too.
+-- - past the allowance, which marks its source withheld and queues it anew, so its other entries lose theirs too.
 create or replace function hoard_search_entry_tags() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -1389,7 +1401,7 @@ begin
   elsif tg_relid not in ('public.search_passages'::regclass, 'public.search_cards'::regclass) then
     raise exception 'hoard_search_entry_tags() runs only on the index''s tables' using errcode = 'insufficient_privilege';
   end if;
-  select x.tags, x.withheld into src from public.search_sources x where x.id = new.source_id;
+  select x.tags, x.withheld, x.reweigh into src from public.search_sources x where x.id = new.source_id;
   new.tags := src.tags;
   if new.tags is null then
     raise exception 'search entry without its source' using errcode = 'foreign_key_violation';
@@ -1405,6 +1417,12 @@ begin
   n := public.hoard_search_readers(new.tags);
   if n > 0 and src.withheld then
     new.tags := public.hoard_search_unread(new.tags);
+    if not src.reweigh and (tg_op = 'INSERT' or new.lexemes is distinct from old.lexemes) then
+      update public.search_sources set reweigh = true where id = new.source_id;
+    end if;
+  elsif n > 0 and public.hoard_search_key_bytes(new.tags, new.lexemes) > 900000 then
+    new.tags := public.hoard_search_unread(new.tags);
+    update public.search_sources set withheld = true, queued_at = clock_timestamp() where id = new.source_id;
   elsif n > 0 and (tg_op = 'INSERT' or new.tags is distinct from old.tags or new.lexemes is distinct from old.lexemes) then
     done := coalesce(nullif(current_setting('hoard.search_reader_keys_written', true), ''), '0')::bigint;
     written := n::bigint * cardinality(new.lexemes);
@@ -1420,7 +1438,7 @@ begin
   if not public.hoard_search_count(new.campaign_id, charge - was) then
     new.tags := public.hoard_search_unread(new.tags);
     perform public.hoard_search_count(new.campaign_id, -was);
-    update public.search_sources set withheld = true, queued_at = coalesce(queued_at, clock_timestamp()) where id = new.source_id;
+    update public.search_sources set withheld = true, queued_at = clock_timestamp() where id = new.source_id;
   end if;
   return new;
 end $$;
@@ -1431,7 +1449,8 @@ create or replace trigger search_cards_tags before insert or update of tags, sta
 create or replace trigger search_labels_tags before insert or update of tags, passage_id, lexemes on search_labels
   for each row execute function hoard_search_entry_tags();
 
--- An entry that goes takes its part of the count with it, but in a campaign that is itself going.
+-- An entry that goes takes its part of the count with it, but in a campaign that is itself going, and marks a withheld
+-- source to be weighed again, since it may fit now.
 create or replace function hoard_search_entry_gone() returns trigger language plpgsql security definer
   set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -1439,6 +1458,9 @@ declare
 begin
   if was > 0 and exists (select 1 from public.campaigns c where c.id = old.campaign_id) then
     perform public.hoard_search_count(old.campaign_id, -was);
+  end if;
+  if exists (select 1 from public.search_sources x where x.id = old.source_id and x.withheld and not x.reweigh) then
+    update public.search_sources set reweigh = true where id = old.source_id;
   end if;
   return null;
 end $$;
@@ -1581,6 +1603,14 @@ begin
   perform public.hoard_search_narrowing_begins(n);
   select x.campaign_id, x.step, x.after_source, x.after_item, x.changes into h from public.search_queued_pages x where x.page_id = page;
   if not found then return 0; end if;
+  -- A change's first batch takes the campaign's lock alone, as hoard_search_wake() does. Every page mutation holds it
+  -- shared from its start to its commit (milestone 3's section 6), so a source made while the page changed, its tags
+  -- worked out from the page as it was, has committed before the batch reads, and the batch sets it.
+  if (h.step = 'on page' and h.after_source is null) or (h.step = 'pins lost' and h.after_item is null) then
+    perform pg_advisory_xact_lock(public.hoard_campaign_lock(h.campaign_id));
+    select x.campaign_id, x.step, x.after_source, x.after_item, x.changes into h from public.search_queued_pages x where x.page_id = page;
+    if not found then return 0; end if;
+  end if;
   loop
     if h.step = 'on page' then
       ids := array(select s.id from public.search_sources s where s.page_id = page and s.part <> 'page'
@@ -1910,10 +1940,15 @@ begin
                where l.campaign_id = c and l.source_page_id = page and l.target_page_id is not null and l.detached_at is null
                  and l.source_secret is null and l.source_entry is null and l.source_value is not distinct from v
                  and (case when pt = 'page' and v is null then l.source_part in ('title', 'other_names') else l.source_part = pt end)) q);
-    insert into public.search_cards as s (campaign_id, page_id, source_id, part, value_id, facts, written_at, lexemes, stale)
-      values (c, page, src, pt, v, coalesce(card -> 'facts', '{}'), at, lex, false)
-      on conflict (page_id, part, value_id) do update set facts = excluded.facts, written_at = excluded.written_at,
-        lexemes = excluded.lexemes, stale = false;
+    -- An update first and an insert only where it found no card: `on conflict` runs the insert's trigger before it
+    -- finds the card, which counted the card's reader keys again at each write. Writers of one card come after the
+    -- row of the field or page they write (section 6), so no other writer's card meets the insert.
+    update public.search_cards s set facts = coalesce(card -> 'facts', '{}'), written_at = at, lexemes = lex, stale = false
+     where s.page_id = page and s.part = pt and s.value_id is not distinct from v;
+    if not found then
+      insert into public.search_cards (campaign_id, page_id, source_id, part, value_id, facts, written_at, lexemes, stale)
+        values (c, page, src, pt, v, coalesce(card -> 'facts', '{}'), at, lex, false);
+    end if;
   end loop;
   if exists (select 1 from jsonb_array_elements(cards) x where coalesce(x ->> 'part', 'page') = 'page' and x ->> 'value' is null) then
     delete from public.search_cards s where s.page_id = page and s.value_id is null and s.part <> 'page'
@@ -2026,9 +2061,14 @@ begin
      and l.passage_id in (select s.id from public.search_passages s where s.source_id = src and s.part = hoard_search_put_passages.part)
      and not exists (select 1 from public.hoard_search_labels_sent(c, src, page, part, item, passages) w
                       where w.passage_id = l.passage_id and w.target is not distinct from l.target);
-  insert into public.search_labels as l (campaign_id, passage_id, source_id, target, lexemes)
+  -- Changed rows by update and new ones by insert, never `on conflict`, whose insert trigger counted a kept label's
+  -- reader keys again (as in hoard_search_put_cards()).
+  update public.search_labels l set lexemes = w.lexemes
+    from public.hoard_search_labels_sent(c, src, page, part, item, passages) w
+   where l.passage_id = w.passage_id and l.target is not distinct from w.target and l.lexemes is distinct from w.lexemes;
+  insert into public.search_labels (campaign_id, passage_id, source_id, target, lexemes)
     select c, w.passage_id, src, w.target, w.lexemes from public.hoard_search_labels_sent(c, src, page, part, item, passages) w
-    on conflict (passage_id, target) do update set lexemes = excluded.lexemes where l.lexemes is distinct from excluded.lexemes;
+     where not exists (select 1 from public.search_labels l where l.passage_id = w.passage_id and l.target is not distinct from w.target);
 end $$;
 
 -- A handle's link row in the source's own link rows, attached, in that document's handle space: one row with its
@@ -3208,53 +3248,91 @@ end $$;
 
 -- Gives reader keys back while the count has room, after a pass that empties the campaign's queue: each withheld
 -- source whose count fits what is left, oldest first, is given back and queued, and one that does not fit is passed
--- over, so a large source never holds back a smaller one behind it. It waits for the count's lock under the build's
--- lock timeout, and walks only when the room is larger than the last walk left while a source stayed withheld, so a
--- source too large for the room is not weighed again until entries go or the allowance grows.
+-- over, so a large source never holds back a smaller one behind it. A source with an entry whose keys would pass a
+-- tsvector's size stays withheld whatever the room. It waits for the count's lock under the build's lock timeout, and
+-- walks only when the room is larger than the last walk left while a source stayed withheld, or when a withheld
+-- source's words or entries changed since (`reweigh`), so a source that does not fit is weighed again only when
+-- entries go, the allowance grows or it changes itself. A source whose readers change is no longer withheld at all:
+-- its retag weighs it anew (hoard_search_set_tags()).
 create or replace function hoard_search_regrant(c uuid) returns int
   language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   b record;
   x record;
   room bigint;
+  words bigint;
+  widest bigint;
   need bigint;
   given int := 0;
-  over boolean := false;
+  kept boolean := false;
 begin
   if public.hoard_account_id() is not null or not public.hoard_no_preview() or c is null then return 0; end if;
   perform pg_advisory_xact_lock(public.hoard_search_count_lock(c));
   perform public.hoard_search_count_take(c);
   select y.reader_keys, y.regrant_room into b from public.search_builds y where y.campaign_id = c;
   room := public.hoard_search_allowance() - b.reader_keys;
-  if b.regrant_room is not null and room <= b.regrant_room then
+  if b.regrant_room is not null and room <= b.regrant_room
+     and not exists (select 1 from public.search_sources s where s.campaign_id = c and s.withheld and s.reweigh) then
     return 0;
   end if;
-  for x in select s.id, s.tags from public.search_sources s where s.campaign_id = c and s.withheld order by s.id loop
-    need := greatest(public.hoard_search_readers(x.tags) - 1, 0)::bigint
-            * ((select coalesce(sum(cardinality(e.lexemes)), 0) from public.search_passages e where e.source_id = x.id)
-               + (select coalesce(sum(cardinality(e.lexemes)), 0) from public.search_cards e where e.source_id = x.id)
-               + (select coalesce(sum(cardinality(e.lexemes)), 0) from public.search_labels e where e.source_id = x.id));
-    if need <= room then
+  for x in select s.id, s.tags, s.reweigh from public.search_sources s where s.campaign_id = c and s.withheld order by s.id loop
+    if x.reweigh then
+      update public.search_sources set reweigh = false where id = x.id;
+    end if;
+    select coalesce(sum(cardinality(e.lexemes)), 0), coalesce(max(public.hoard_search_key_bytes(x.tags, e.lexemes)), 0)
+      into words, widest
+      from (select p.lexemes from public.search_passages p where p.source_id = x.id
+            union all select k.lexemes from public.search_cards k where k.source_id = x.id
+            union all select l.lexemes from public.search_labels l where l.source_id = x.id) e;
+    need := greatest(public.hoard_search_readers(x.tags) - 1, 0)::bigint * words;
+    if widest <= 900000 and need <= room then
       update public.search_sources set withheld = false, queued_at = coalesce(queued_at, clock_timestamp()) where id = x.id;
       room := room - need;
       given := given + 1;
     else
-      over := true;
+      kept := true;
     end if;
   end loop;
-  update public.search_builds set regrant_room = case when over then room end where campaign_id = c;
+  update public.search_builds set regrant_room = case when kept then room end where campaign_id = c;
   return given;
 end $$;
 
--- Whether the asker is a DM outside a preview while some source of the campaign goes without reader keys, which the
--- search panel tells the DMs alone (section 5.6). Every source with reader keys is one the DMs read, since a list
--- always reaches the DMs, and the test holds to that by naming only sources whose tags hold `d`.
-create or replace function hoard_search_withheld() returns boolean language sql stable security definer
-  set search_path = pg_catalog, public, pg_temp as $$
-  select coalesce(public.hoard_viewer_role() = 'dm' and public.hoard_preview() = ''
-                  and exists (select 1 from public.search_sources s, public.campaigns k
-                               where k.id = public.hoard_campaign_id() and s.campaign_id = k.id and s.withheld
-                                 and s.tags @> array[k.search_no || '.d']), false) $$;
+-- Whether the asker is a DM outside a preview while some source of the campaign that the DM reads now goes without
+-- reader keys, which the search tells the DMs alone (section 5.4). It names only sources whose tags hold `d`,
+-- and each passes the read definers' test: the source's tags meet the DM's, and the rows it depends on reach the DM
+-- as they stand, the page's own row, a note's page unless the DM wrote the note, and for a pin its map, its owner's
+-- right to the map and its target unless it is a DM pin. So a source the DM read until its page was made Only me, its
+-- tags not yet set by the page's batches, never turns the flag on.
+create or replace function hoard_search_withheld() returns boolean language plpgsql stable security definer
+  set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_custom_plan as $$
+declare
+  vt text[] := public.hoard_search_tags();
+  d text;
+begin
+  if public.hoard_viewer_role() is distinct from 'dm' or public.hoard_preview() <> '' then return false; end if;
+  d := (select k.search_no || '.d' from public.campaigns k where k.id = public.hoard_campaign_id());
+  return exists (
+    select 1 from public.search_sources src
+     where src.campaign_id = public.hoard_campaign_id() and src.withheld and src.tags @> array[d] and src.tags && vt
+       and (src.part = 'page'
+         or (src.part in ('secret', 'value', 'log', 'path')
+             and src.page_id in (select r from public.hoard_search_pages_reached(vt) r))
+         or (src.part = 'note' and exists (
+               select 1 from public.page_notes x
+                where x.id = src.note_id
+                  and (x.page_id is null or x.author_id = (select public.hoard_search_me())
+                       or x.page_id in (select r from public.hoard_search_pages_reached(vt) r))))
+         or (src.part = 'pin' and src.page_id in (select r from public.hoard_search_pages_reached(vt) r)
+             and exists (
+               select 1 from public.map_pins m
+                where m.id = src.pin_id
+                  and (m.owner_id is null or m.owner_id = (select public.hoard_search_me())
+                       or (m.owner_id, m.page_id) in (select k.owner_id, k.page_id from public.hoard_search_pins_staying(vt) k))
+                  and (m.owner_id = (select public.hoard_search_me())
+                       or (m.owner_id is null and (select public.hoard_search_dm(vt)))
+                       or (m.target_id is null and not m.had_target)
+                       or m.target_id in (select r from public.hoard_search_pages_reached(vt) r))))));
+end $$;
 
 -- Read: an entry whose source's current tags meet the viewer's, its source read under the source's own policy, a
 -- closed list of parts.
@@ -3265,13 +3343,23 @@ alter table search_count_owed enable row level security;
 alter table search_builds enable row level security;
 alter table search_sources enable row level security;
 alter table search_queued_pages enable row level security;
--- A source row reads when its current tags meet the viewer's. The app's role reads its ID alone, so each entry's policy
--- reads its source row by ID in a scalar subquery, with the viewer's tags worked out once a statement: a definer that
--- took a source's ID worked them out for every row, a third of a millisecond each, and an `exists` became a hashed
--- subplan that walked every source the viewer reads.
+-- A source row reads when its current tags meet the viewer's and its source reads under the source's own policy now,
+-- so no ID the app's role reads out stands for a source the viewer has lost, whatever its tags still say. The app's
+-- role reads its ID alone, so each entry's policy reads its source row by ID in a scalar subquery, with the viewer's
+-- tags worked out once a statement: a definer that took a source's ID worked them out for every row, a third of a
+-- millisecond each, and an `exists` became a hashed subplan that walked every source the viewer reads.
 drop policy if exists search_sources_read on search_sources;
 create policy search_sources_read on search_sources for select using (
-  campaign_id = (select hoard_campaign_id()) and tags && (select hoard_search_tags()));
+  campaign_id = (select hoard_campaign_id()) and tags && (select hoard_search_tags())
+  and case part
+        when 'page' then exists (select 1 from pages p where p.campaign_id = search_sources.campaign_id and p.id = search_sources.page_id)
+        when 'secret' then exists (select 1 from page_secrets x where x.page_id = search_sources.page_id and x.id = search_sources.secret_id)
+        when 'value' then exists (select 1 from page_true_values x where x.page_id = search_sources.page_id and x.id = search_sources.value_id)
+        when 'note' then exists (select 1 from page_notes x where x.id = search_sources.note_id)
+        when 'log' then exists (select 1 from session_log x where x.page_id = search_sources.page_id and x.id = search_sources.entry_id)
+        when 'pin' then exists (select 1 from map_pins x where x.id = search_sources.pin_id)
+        when 'path' then exists (select 1 from map_paths x where x.page_id = search_sources.page_id and x.id = search_sources.path_id)
+        else false end);
 drop policy if exists search_cards_read on search_cards;
 create policy search_cards_read on search_cards for select using (
   campaign_id = (select hoard_campaign_id()) and (select s.id from search_sources s where s.id = search_cards.source_id) is not null
@@ -3319,19 +3407,27 @@ grant execute on function hoard_search_tags(), hoard_search_put_cards(uuid, json
   hoard_search_retag_queued(uuid, int), hoard_search_queued(uuid),
   hoard_search_regrant(uuid), hoard_search_withheld() to hoard_test_app;
 
--- The allowance of reader keys a campaign, which the server sends as hoard.search_reader_keys when it runs the schema,
--- goes onto the one function that reads it. Without it the default holds, 1,000,000,000.
+-- The allowance of reader keys a campaign, SEARCH_READER_KEYS, which the server sends as hoard.search_reader_keys when
+-- it runs the schema, goes onto the one function that reads it, so a new value holds from the schema's next run.
+-- Without it the default holds, 1,000,000,000. A value outside 0 to 10,000,000,000 stops the run, as the server's own
+-- check of its settings does (section 3).
 do $$
+declare
+  v text := coalesce(current_setting('hoard.search_reader_keys', true), '');
 begin
-  if coalesce(current_setting('hoard.search_reader_keys', true), '') ~ '^[0-9]{1,18}$' then
-    execute format('alter function public.hoard_search_allowance() set hoard.search_reader_keys = %L',
-                   current_setting('hoard.search_reader_keys'));
+  if v = '' then
+    return;
   end if;
+  if v !~ '^[0-9]{1,11}$' or v::bigint > 10000000000 then
+    raise exception 'SEARCH_READER_KEYS must be a whole number from 0 to 10000000000, not "%"', v
+      using errcode = 'invalid_parameter_value';
+  end if;
+  execute format('alter function public.hoard_search_allowance() set hoard.search_reader_keys = %L', v);
 end $$;
 
 -- The read definers' temporary files, at most 64 MB a statement, which the disk's reserve counts (section 7). Only a
--- superuser, or a login granted `set on parameter temp_file_limit`, may set it, and the schema's login may be neither
--- (docs/operations.md), so the limit goes on here when the login may set it and is otherwise named in a warning.
+-- superuser, or a login granted `set on parameter temp_file_limit`, may set it, so a schema run by a login that may not
+-- fails here with one message naming the grant, which docs/operations.md gives.
 do $$
 declare
   f regprocedure;
@@ -3344,7 +3440,8 @@ begin
       execute format('alter function %s set temp_file_limit = %L', f, '64MB');
     end loop;
   else
-    raise warning 'search''s read definers run without temp_file_limit: % may not set it', current_user;
+    raise exception 'search needs temp_file_limit on its read definers, which % may not set: run "grant set on parameter temp_file_limit to %" once as a superuser, then run the schema again',
+      current_user, quote_ident(current_user) using errcode = 'insufficient_privilege';
   end if;
 end $$;
 ```
