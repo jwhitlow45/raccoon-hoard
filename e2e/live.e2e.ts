@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page, Route, WebSocketRoute } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page, Route, WebSocketRoute } from "playwright-core";
 import { CLOSE, LIVE_VERSION, RELOAD_SETTLE_MS, RELOAD_STUCK_MS } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
@@ -290,6 +290,25 @@ function reloadWatch(page: Page): { reloadedAt: () => number | null; storedBefor
 }
 
 const reloadQuestion = (page: Page) => page.getByRole("dialog", { name: LIVE_WORDS.unsaved });
+
+/** The middle of a control, once it is in view and takes a tap, where a finger's second tap lands whatever stands there by then. */
+async function spotOf(target: Locator): Promise<{ x: number; y: number }> {
+  await target.click({ trial: true });
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+type Behind = { behind: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
+
+/** Counts from now on the clicks that reach the page outside any dialog, and answers how to read the count. */
+async function clicksBehind(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const win = globalThis as unknown as Behind;
+    win.behind = 0;
+    win.document.addEventListener("click", (e) => void (e.target.closest("dialog") === null && win.behind++), true);
+  });
+  return () => page.evaluate(() => (globalThis as unknown as Behind).behind);
+}
 
 /** The zoom the page draws its app at, which the account's interface size sets. */
 function rootZoom(page: Page): Promise<string> {
@@ -681,6 +700,54 @@ describe("Reload after a new version's 4005", () => {
       await page.clock.resume();
       await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
       await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a second tap where each of the banner's buttons stood lands on nothing that acts, on a phone", async () => {
+    const { context, page, stand, campaign } = await updatingPage(PHONE);
+    try {
+      await go(page, `/c/${campaign}/pages/new`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.getByLabel("Name").fill("Mira Vell");
+      stand.latest()!.close({ code: CLOSE.version });
+      const reload = banner(page).getByRole("button", { name: "Reload" });
+      await reload.waitFor();
+      const behind = await clicksBehind(page);
+      // Each pair of taps is made at one moment, as a double tap's two nearly are.
+      await holdClock(page);
+      // The banner's Reload opens the question, whose backdrop then lies where the finger is and takes no press yet.
+      const atReload = await spotOf(reload);
+      await page.touchscreen.tap(atReload.x, atReload.y);
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await page.touchscreen.tap(atReload.x, atReload.y);
+      await sleep(200);
+      assert.ok(await reloadQuestion(page).isVisible(), "the question stays");
+      await pastDoubleTap(page);
+      // Keep editing closes it, and the page behind takes no press where it stood for a moment.
+      const atKeep = await spotOf(reloadQuestion(page).getByRole("button", { name: "Keep editing" }));
+      let before = await behind();
+      await page.touchscreen.tap(atKeep.x, atKeep.y);
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      await page.touchscreen.tap(atKeep.x, atKeep.y);
+      await sleep(200);
+      assert.equal(await behind(), before, "the page behind Keep editing took no tap");
+      await pastDoubleTap(page);
+      // The question's own Reload, which can't reach Hoard, closes it the same way.
+      await page.touchscreen.tap(atReload.x, atReload.y);
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await pastDoubleTap(page);
+      await page.route(`${server.origin}/`, (route) => route.abort("internetdisconnected"));
+      const atAgain = await spotOf(reloadQuestion(page).getByRole("button", { name: "Reload" }));
+      before = await behind();
+      await page.touchscreen.tap(atAgain.x, atAgain.y);
+      await reloadQuestion(page).waitFor({ state: "detached", timeout: 15_000 });
+      await page.touchscreen.tap(atAgain.x, atAgain.y);
+      await sleep(200);
+      assert.equal(await behind(), before, "the page behind the question's Reload took no tap");
+      assert.equal(stand.hellos(), 1, "no reload");
+      assert.equal(await page.getByLabel("Name").inputValue(), "Mira Vell");
     } finally {
       await context.close();
     }
