@@ -17,8 +17,10 @@ export function FoldCard({ children }: { children: ReactNode }) {
 /**
  * One line of a `FoldCard` and the part it opens. `mark` stands before the
  * `title`, `under` is what the line says in a second row, and `value` what
- * it says at its end, before the arrow. A part that was open once stays in
- * the page while its line is shut, so what was typed in it is still there.
+ * it says at its end, before the arrow, or under the title where that would
+ * leave the title little more than a word a line. A part that was open once
+ * stays in the page while its line is shut, so what was typed in it is still
+ * there.
  */
 export function Fold({ id, label, title, mark, under, value, open, toggle, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: string | undefined; open: boolean; toggle: () => void; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
@@ -34,11 +36,13 @@ export function Fold({ id, label, title, mark, under, value, open, toggle, child
           {...drawn(kinds.openLine, "rest", { display: "flex", width: "100%", minHeight: 56, paddingBlock: space(2.5), paddingInline: cardPadding, gap: gap.within + gap.line, outlineOffset: -4, textAlign: "left", whiteSpace: "normal" })}
         >
           {mark}
-          <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
-            <span style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</span>
-            {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
+          <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + gap.line }}>
+            <span style={{ flex: `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" }}>
+              <span style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</span>
+              {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
+            </span>
+            {value !== undefined && <span style={{ flex: "0 1 auto", maxWidth: "60%", overflowWrap: "break-word", textAlign: "right", fontSize: font.body, fontWeight: weight.strong, color: color.textMuted }}>{value}</span>}
           </span>
-          {value !== undefined && <span style={{ flex: "0 1 auto", maxWidth: "60%", overflowWrap: "break-word", textAlign: "right", fontSize: font.body, fontWeight: weight.strong, color: color.textMuted }}>{value}</span>}
           <OpenArrow open={open} />
         </button>
       </h3>
