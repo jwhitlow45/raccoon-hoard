@@ -52,8 +52,10 @@ describe("switching roles", () => {
  * begins names another level. A previewed read begins read only
  * (docs/design/m4-audiences.md, section 5.4, D-261206-37), which a
  * deferrable default could only reach at the serializable level, so this
- * scan keeps every BEGIN and SET TRANSACTION in server/ to no level and
- * no deferrable mode.
+ * scan keeps every BEGIN and SET TRANSACTION in server/ to no level but
+ * read committed and to no deferrable mode. The check before the schema
+ * run names read committed, since the owner's connection pins nothing
+ * (server/schemaRun.ts).
  */
 const LEVELS = [
   /\b(?:begin|start\s+transaction|set\s+transaction|set\s+session\s+characteristics\s+as\s+transaction)\b[^;`"']*\b(?:isolation|serializable|repeatable|deferrable)\b/i,
@@ -61,7 +63,8 @@ const LEVELS = [
 ];
 
 function levels(text: string): string[] {
-  return LEVELS.filter((pattern) => pattern.test(text)).map(String);
+  const named = text.replace(/\bisolation\s+level\s+read\s+committed\b/gi, "");
+  return LEVELS.filter((pattern) => pattern.test(named)).map(String);
 }
 
 describe("transaction levels", () => {
@@ -71,11 +74,13 @@ describe("transaction levels", () => {
     for (const file of files) assert.deepEqual(levels(readFileSync(file, "utf8")), [], path.relative(SERVER, file));
   });
 
-  test("each statement that names a level or a deferrable mode is caught, and a read-only one and the pins are not", () => {
+  test("each statement that names another level or a deferrable mode is caught, and one at read committed, a read-only one and the pins are not", () => {
     for (const sql of [
       "BEGIN ISOLATION LEVEL SERIALIZABLE",
       "begin transaction isolation level repeatable read",
       "start transaction read only, deferrable",
+      "begin isolation level read committed, deferrable",
+      "begin isolation level read uncommitted",
       "set transaction isolation level serializable",
       "SET TRANSACTION SERIALIZABLE",
       "set session characteristics as transaction isolation level serializable",
@@ -86,7 +91,7 @@ describe("transaction levels", () => {
     ]) {
       assert.notDeepEqual(levels(sql), [], sql);
     }
-    for (const text of ["set transaction read only", "begin", "default_transaction_isolation: \"read committed\"", "default_transaction_deferrable: \"serializable read-only transactions only\""]) {
+    for (const text of ["set transaction read only", "begin", "begin isolation level read committed read only", "default_transaction_isolation: \"read committed\"", "default_transaction_deferrable: \"serializable read-only transactions only\""]) {
       assert.deepEqual(levels(text), [], text);
     }
   });

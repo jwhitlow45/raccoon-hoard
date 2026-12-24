@@ -527,8 +527,8 @@ describe("db/schema.sql on milestone 1's database", () => {
     await runSchema(pool);
     const client = await pool.connect();
     try {
-      // The file itself, inside a transaction the test keeps open to read the run's locks. runSchema() refuses that
-      // shape, since its check begins and commits a transaction of its own (server/schemaRun.ts).
+      // The file itself, inside a transaction the test keeps open to read the run's locks. runSchema() is not for
+      // that shape, since its check begins and commits a transaction of its own (server/schemaRun.ts).
       await client.query("begin");
       await client.query("select set_config('hoard.app_role', $1, false)", [TEST_APP_ROLE]);
       await client.query(await readFile(new URL("../db/schema.sql", import.meta.url), "utf8"));
