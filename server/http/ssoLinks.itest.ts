@@ -8,7 +8,7 @@ import { limitKey, SSO_START } from "../auth/budgets.ts";
 import { mintResetLink } from "../accounts/emailLinks.ts";
 import { withTx } from "../auth/tx.ts";
 import { assertUnlogged, call, code, cookieSet, PASSWORD, startSsoBench, type Member, type SsoBench } from "../fixtures/ssoBench.ts";
-import { answerTrip, finishTrip, linkIdentity, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
+import { answerTrip, finishTrip, linkIdentity, pageOf, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
 import { freshIp, linkToken } from "../itesting.ts";
 import { tripSecrets } from "../sso/trips.ts";
 
@@ -268,6 +268,20 @@ describe("whose trip it is", () => {
     assert.equal(code(await startTrip(app, { ...browser, ip }, linkStart())), "429 rate_limited");
     assert.equal(await bench.count("rate_events where key = $1", [limitKey.reauthTry(browser.who.id)]), 0);
   });
+
+  for (const start of [linkStart(), { kind: "confirm", change: "email" }]) {
+    test(`a start from a tab left open under another sign-in takes none of its address's budget, and is told so when that is spent: ${start.kind}`, async () => {
+      const [before, since] = [await someone(), await someone()];
+      const ip = freshIp();
+      const starts = () => bench.count("rate_events where key = $1", [limitKey.ssoStart(ip)]);
+      const oldTab = async () => app.inject({ method: "POST", url: "/api/sso/start", remoteAddress: ip, headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${since.session}`, ...(await pageOf(app, before.session)) }, payload: JSON.stringify(start) });
+      assert.deepEqual([code(await oldTab()), await starts()], ["409 session_changed", 0]);
+      await bench.owner.query("insert into rate_events (key, at) select $1, now() from generate_series(1, $2::int)", [limitKey.ssoStart(ip), SSO_START.limit]);
+      assert.deepEqual([code(await oldTab()), await starts()], ["409 session_changed", SSO_START.limit]);
+      // The page of the account that is signed in now still meets the budget.
+      assert.equal(code(await startTrip(app, { ...since, ip }, start)), "429 rate_limited");
+    });
+  }
 });
 
 describe("two at once", () => {

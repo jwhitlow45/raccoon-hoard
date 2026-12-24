@@ -50,8 +50,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
   const taken = ({ label }: { label: string }) => new HttpError(409, "sso_taken", { extra: { label } });
 
   /** Checks the current password and gives the trip a link needs, which `begin()` stores. */
-  async function toLink(req: FastifyRequest, password: string): Promise<LinkTrip> {
-    const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+  async function toLink(req: FastifyRequest, session: SessionContext, password: string): Promise<LinkTrip> {
     // Before the password, so a page behind another tab's link costs no try of it.
     if (await linkOf(pool, session.accountId, issuer)) throw new HttpError(409, "sso_linked");
     const { epoch } = await checkCurrentPassword(deps, req, session.accountId, password);
@@ -62,8 +61,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
    * The trip that confirms one change, for an account whose proof would
    * count. With passwords on, an account that has one uses it.
    */
-  async function toConfirm(req: FastifyRequest, change: SensitiveChange): Promise<ConfirmTrip> {
-    const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+  async function toConfirm(session: SessionContext, change: SensitiveChange): Promise<ConfirmTrip> {
     const { rows } = await pool.query<{ has_password: boolean; auth_epoch: number }>("select password_hash is not null as has_password, auth_epoch from users where id = $1", [session.accountId]);
     const row = rows[0];
     if (!row) throw new HttpError(401, "no_session");

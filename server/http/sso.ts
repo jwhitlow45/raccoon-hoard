@@ -1,14 +1,15 @@
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from "fastify";
 import type { z } from "zod";
 import { randomToken } from "#core/server/tokens.ts";
 import { SSO_RETURNED, SsoAnswerBody, SsoFinishBody, SsoStartBody, type SsoAnswered, type SsoFinished } from "#shared/accounts.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { budgetSpent, limitIp, limitKey, SIGNIN_OK, SSO_FINISH, SSO_FINISH_BURST, SSO_START } from "../auth/budgets.ts";
-import { enforce, HttpError, parseBody } from "../auth/http.ts";
+import { enforce, HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { withTx } from "../auth/tx.ts";
 import { labelOf, shownAddress, suggestedName, verifiedAddress } from "../sso/identities.ts";
 import { OidcRefused, sameText, type OidcClient, type OidcReason } from "../sso/oidc.ts";
 import { setProofCookie } from "../sso/proofs.ts";
-import { askAbout, beginTrip, readQuestion, setTripCookie, takeTrip, tripSecrets, tripToken, useQuestion } from "../sso/trips.ts";
+import { askAbout, beginTrip, readQuestion, setTripCookie, takeTrip, tripSecrets, tripToken, useQuestion, type ConfirmTrip, type LinkTrip } from "../sso/trips.ts";
 import type { AuthDeps } from "./deps.ts";
 import { ssoAccounts } from "./ssoAccounts.ts";
 import { expired, ssoLinks } from "./ssoLinks.ts";
@@ -29,21 +30,36 @@ import { expired, ssoLinks } from "./ssoLinks.ts";
  * answers `404 not_found` as any other unknown one.
  */
 export async function registerSsoRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
-  const { pool, config, limits, sso } = deps;
+  const { pool, config, sessions, limits, sso } = deps;
   const settings = config.sso;
   if (sso === null || settings === null) return;
   const accounts = ssoAccounts(deps);
   const links = ssoLinks(deps, settings.issuer);
   await links.register(app);
 
+  /** Takes one of the address's starts, or `429` with none left. */
+  async function takeStart(req: FastifyRequest): Promise<void> {
+    enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoStart(limitIp(req, config)), SSO_START.seconds, SSO_START.limit)), "sso:start", req.log);
+  }
+
+  /** The trip a start asks for, once nothing here refuses it. */
+  async function tripFor(req: FastifyRequest, body: z.infer<typeof SsoStartBody>): Promise<LinkTrip | ConfirmTrip | { kind: "sign_in" }> {
+    if (body.kind === "link" || body.kind === "confirm") {
+      // Before the budget, so a tab left open under another sign-in takes none of it, and hears that it must stop even when it is spent.
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
+      await takeStart(req);
+      return body.kind === "link" ? links.toLink(req, session, body.password) : links.toConfirm(session, body.change);
+    }
+    await takeStart(req);
+    // Read and not taken, so nobody is sent to the provider for a sign-in the finish would refuse.
+    enforce(await budgetSpent(limits, limitKey.signinOk(limitIp(req, config)), SIGNIN_OK), "signin:ok", req.log);
+    return { kind: "sign_in" };
+  }
+
   await app.register(async (r) => {
     r.post("/api/sso/start", async (req, reply): Promise<{ url: string }> => {
       const body = parseBody(SsoStartBody, req.body);
-      const ip = limitIp(req, config);
-      enforce(await withTx(pool, (tx) => limits.reserve(tx, limitKey.ssoStart(ip), SSO_START.seconds, SSO_START.limit)), "sso:start", req.log);
-      // Read and not taken, so nobody is sent to the provider for a sign-in the finish would refuse.
-      if (body.kind === "sign_in") enforce(await budgetSpent(limits, limitKey.signinOk(ip), SIGNIN_OK), "signin:ok", req.log);
-      const trip = body.kind === "link" ? await links.toLink(req, body.password) : body.kind === "confirm" ? await links.toConfirm(req, body.change) : { kind: body.kind };
+      const trip = await tripFor(req, body);
       const token = randomToken();
       let url: string;
       try {
