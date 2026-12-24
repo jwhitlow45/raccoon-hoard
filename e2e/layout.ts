@@ -128,7 +128,7 @@ export function doubleLetters(): void {
   }
 }
 
-/** Every button and link drawn as one, whose words reach past it or whose box reaches past its place: any box around it, or the window. The page's own text is none of theirs, and one that ends in an ellipsis is cut on purpose. */
+/** Every button and link drawn as one, whose words reach past it or whose box reaches past its place: any box around it, or the window. And one with a sign among its words. The page's own text is none of theirs, and one that ends in an ellipsis is cut on purpose. */
 export function buttonsPast(): string[] {
   const w = globalThis as unknown as Win;
   const root = w.document.querySelectorAll("#root")[0];
@@ -139,6 +139,8 @@ export function buttonsPast(): string[] {
     if (box.width === 0 || w.getComputedStyle(el).visibility === "hidden" || el.closest(".ProseMirror, [data-scrolls-sideways]")) return [];
     const said = `"${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 50)}"`;
     const past = [el.scrollWidth - el.clientWidth > 1 ? `${said} holds ${el.scrollWidth} px of words in ${el.clientWidth} px` : ""];
+    // Its gaps stand between its parts, so a sign written among the words has none.
+    if (el.querySelectorAll("[data-words] svg").length > 0) past.push(`${said} has a sign among its words`);
     // Its target may reach 16 px past the edge that its letters stand on.
     const give = (el.hasAttribute("data-hangs") || el.closest("[data-hangs]") ? 16 * scale : 0) + 1;
     let place = view;

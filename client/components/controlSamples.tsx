@@ -39,6 +39,7 @@ const SAMPLES: ReactNode[] = [
     A link as a button
   </ButtonLink>,
   <Add>Add</Add>,
+  <Add sign="lock">Only you see</Add>,
   <OpenButton open={false}>Open</OpenButton>,
   <OpenButton open>Open, shown</OpenButton>,
   <OpenButton open={false} words>

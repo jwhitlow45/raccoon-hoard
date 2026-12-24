@@ -20,7 +20,6 @@ import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
-import { Icon } from "./Icon.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
@@ -223,6 +222,7 @@ function FieldBlock({
   const onlyYou = (
     <Add
       ref={opener}
+      sign={left ? undefined : "lock"}
       // A plus says "add" to the eye alone.
       aria-label={`Add ${words}`}
       onClick={() => {
@@ -230,14 +230,7 @@ function FieldBlock({
         setAdding(true);
       }}
     >
-      {left ? (
-        "Add"
-      ) : (
-        <>
-          <Icon name="lock" size={14} />
-          {valueWords.onlyYouSee}
-        </>
-      )}
+      {left ? "Add" : valueWords.onlyYouSee}
     </Add>
   );
   const reveal = (far?: ReactNode) => reveals !== null && <ValueReveal item={{ kind: "field", key: field.key }} page={page} reveals={reveals} open={openReveal} far={far} />;

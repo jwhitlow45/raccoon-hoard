@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from "react";
 import { drawn, HANG, kinds, SIGN_INSET } from "../lib/kinds.ts";
 import { space } from "../lib/theme.ts";
-import { Icon } from "./Icon.tsx";
+import { Icon, type IconName } from "./Icon.tsx";
 import { Words } from "./Words.tsx";
 
 /** How far an Add stands past the edge its plus is painted on. */
@@ -15,11 +15,13 @@ const TO_WORDS = PLUS + space(1.5);
  * words, with no box. It stands at the end of what it adds to, its plus on
  * the same left edge, inside `AddLine`. What creates and saves at once is a
  * Button with no plus. `leads` is the first one in a line that `indents`.
+ * `sign` says what kind of thing it adds, between the plus and the words.
  */
-export function Add({ leads = false, children, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { leads?: boolean; ref?: Ref<HTMLButtonElement> }) {
+export function Add({ leads = false, sign, children, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { leads?: boolean; sign?: IconName; ref?: Ref<HTMLButtonElement> }) {
   return (
     <button type="button" data-hangs="" {...rest} {...drawn(kinds.add, "rest", { gap: space(1.5), marginLeft: leads ? -PULL - TO_WORDS : -PULL, ...style })}>
       <Icon name="plus" size={PLUS} />
+      {sign !== undefined && <Icon name={sign} size={14} />}
       <Words>{children}</Words>
     </button>
   );
