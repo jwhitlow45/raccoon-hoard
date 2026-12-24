@@ -7,6 +7,7 @@ import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
+import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -141,6 +142,9 @@ async function table(): Promise<{ dm: TestAccount; id: string }> {
   const dm = await signedUpAccount(server, { displayName: "Ash" });
   return { dm, id: (await newCampaign(server, dm, "Lanterns of Vel")).id };
 }
+
+/** What an invite's **Revoke** turns into on its own spot, once a press on it counts. */
+const askedOf = (page: Page) => page.getByRole("region", { name: "Invites that still work" }).getByRole("button", { name: "Revoke?", exact: true });
 
 describe("the trash", () => {
   /** Four pages in the trash, the last one deleted first in the list. */
@@ -290,12 +294,20 @@ describe("invites", () => {
       for (let i = 0; i < 8; i++) await newInvite(server, w.dm, w.id);
       const { context, page, asked } = await open(size, `/c/${w.id}/members`, w.dm);
       try {
-        const revokes = live(page).getByRole("button", { name: "Revoke", exact: true });
+        const revokes = live(page).getByRole("button", { name: /^Revoke\??$/ });
+        // It asks on its own spot, and the tap that answers is the one a second tap follows.
+        const question = askedOf(page);
         // The first one brings the line over the list, so the next goes with no line to make up for its row.
         await press(size, revokes.first());
+        await question.waitFor();
+        await sleep(PRESS_AGAIN_MS + 100);
+        await press(size, question);
         await waitFor("seven invites", async () => (await revokes.count()) === 7 || null);
         const spot = await spotOf(revokes.first());
         await holdClock(page);
+        await pressSpot(page, size, spot);
+        await question.waitFor();
+        await pastDoubleTap(page);
         await pressSpot(page, size, spot);
         await waitFor("six invites", async () => (await revokes.count()) === 6 || null);
         await pressSpot(page, size, spot);
@@ -325,10 +337,11 @@ describe("invites", () => {
         assert.equal((await list.boundingBox())!.height, before.height);
         await pressSpot(page, size, await spotOf(revoke));
         await sleep(300);
-        assert.deepEqual(asked, []);
+        assert.equal(await askedOf(page).count(), 0, "the press asks nothing");
         await pastDoubleTap(page);
         await pressSpot(page, size, await spotOf(revoke));
-        await waitFor("a press that counts", async () => asked.length === 1 || null);
+        await askedOf(page).waitFor();
+        assert.deepEqual(asked, []);
       } finally {
         await context.close();
       }
@@ -346,9 +359,9 @@ describe("invites", () => {
         await sleep(300);
         assert.deepEqual(asked, [`POST /api/campaigns/${w.id}/invites`]);
         // Nothing above the button moved, so the next invite's role counts at once.
-        const viewer = page.getByRole("button", { name: "Viewer", exact: true });
+        const viewer = page.getByRole("radio", { name: "Viewer", exact: true });
         await pressSpot(page, size, await spotOf(viewer));
-        await waitFor("Viewer chosen", async () => (await viewer.getAttribute("aria-pressed")) === "true" || null);
+        await waitFor("Viewer chosen", async () => (await viewer.isChecked()) || null);
       } finally {
         await context.close();
       }
@@ -403,7 +416,7 @@ describe("invites", () => {
         await waitFor("the list pushed down", async () => Math.abs((await top()) - pushed - 40) < 1 || null);
         await pressSpot(page, size, await spotOf(revoke));
         await sleep(300);
-        assert.deepEqual(asked, []);
+        assert.equal(await askedOf(page).count(), 0, "the press asks nothing");
 
         // One that it scrolls along with moves nothing under the finger, though the page has scrolled since.
         await pastDoubleTap(page);
@@ -413,7 +426,8 @@ describe("invites", () => {
         await sleep(200);
         assert.ok(Math.abs((await top()) - still) < 1, "the browser kept the list still");
         await pressSpot(page, size, await spotOf(revoke));
-        await waitFor("a press that counts", async () => asked.length === 1 || null);
+        await askedOf(page).waitFor();
+        assert.deepEqual(asked, []);
       } finally {
         await context.close();
       }
@@ -503,8 +517,9 @@ describe("a page", () => {
         await press(size, change);
         await line.waitFor();
         await change.click({ trial: true });
-        const at = (await change.boundingBox())!;
-        const spot = { x: at.x + at.width / 2, y: at.y + at.height - 1 };
+        const [at, below] = [(await change.boundingBox())!, (await remove.boundingBox())!];
+        // On a phone Change type is as wide as the menu, and Delete page only as its words.
+        const spot = { x: below.x + below.width / 2, y: at.y + at.height - 1 };
         await holdClock(page);
         await pressSpot(page, size, spot);
         await line.waitFor({ state: "hidden" });
@@ -532,26 +547,33 @@ describe("a page", () => {
       try {
         const panel = page.getByRole("complementary", { name: "Properties" });
         const removes = panel.getByRole("button", { name: /^Remove / });
+        // Each asks on its own spot, and the tap that answers is the one a second tap follows.
+        const question = panel.getByText("Remove?", { exact: true }).filter({ visible: true });
+        const off = panel.locator('button[aria-label^="Remove "][aria-disabled="true"]');
         const left = () => removes.evaluateAll((buttons: Array<{ getAttribute(name: string): string | null }>) => buttons.map((b) => b.getAttribute("aria-label")!.slice("Remove ".length)));
-        await panel.getByRole("button", { name: "Remove Harbormaster", exact: true }).waitFor();
+        await panel.getByRole("button", { name: /^Remove Harbormaster/ }).waitFor();
         const all = await left();
         assert.equal(all.length, 6);
         await holdClock(page);
         for (const gone of ["Harbormaster", "Lamplighters"]) {
-          const spot = await spotOf(panel.getByRole("button", { name: `Remove ${gone}`, exact: true }));
+          const spot = await spotOf(panel.getByRole("button", { name: new RegExp(`^Remove ${gone}`) }));
           await pastDoubleTap(page);
           asked.length = 0;
           const before = await left();
           await pressSpot(page, size, spot);
-          await waitFor("the next one in its place, to be pressed", async () => ((await left()).length === before.length - 1 && asked.length === 1 && (await removes.evaluateAll((buttons: Array<{ disabled: boolean }>) => buttons.every((b) => !b.disabled)))) || null);
+          await question.waitFor();
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          await waitFor("the next one in its place, to be pressed", async () => ((await left()).length === before.length - 1 && asked.length === 1 && (await off.count()) === 0) || null);
           await pressSpot(page, size, spot);
           await sleep(300);
-          assert.deepEqual(await left(), before.filter((name) => name !== gone));
+          assert.equal(await question.count(), 0, "the next one does not even ask");
+          assert.deepEqual(await left(), before.filter((name) => !name.startsWith(gone)));
           assert.deepEqual(asked, [`POST ${path}`]);
           // The same tap a moment later is one of its own, which shows that the next one was there.
           await pastDoubleTap(page);
           await pressSpot(page, size, spot);
-          await waitFor("the next one gone", async () => (await left()).length === before.length - 2 || null);
+          await question.waitFor();
         }
       } finally {
         await context.close();
@@ -568,7 +590,7 @@ describe("a page", () => {
     try {
       const remove = page.getByRole("button", { name: "Remove alias", exact: true });
       await remove.waitFor();
-      await page.getByText(/any text to edit it/).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const first = await spotOf(remove);
       const second = await spotOf(page.getByRole("button", { name: "Reveal… the real name", exact: true }));
       assert.deepEqual(await spotOf(remove), first, "both are in view at once");
@@ -609,9 +631,9 @@ describe("a page", () => {
       await pressSpot(page, PHONE, spot);
       const save = sheet.getByRole("button", { name: "Save", exact: true });
       await save.waitFor();
-      const box = (await save.boundingBox())!;
-      assert.ok(spot.x > box.x && spot.x < box.x + box.width && spot.y > box.y && spot.y < box.y + box.height, `Save came up where the picture was (${JSON.stringify({ spot, box })})`);
       await pressSpot(page, PHONE, spot);
+      // Which step stands where the picture was depends on how many there are, so one lands on Save itself too.
+      await pressSpot(page, PHONE, await spotOf(save));
       // The frame takes the point as a finger lands, before any click.
       const frame = (await sheet.locator("[data-cover-move]").boundingBox())!;
       const marker = sheet.locator("[data-cover-move] button");
@@ -627,6 +649,107 @@ describe("a page", () => {
       await context.close();
     }
   });
+});
+
+describe("a button that means the next thing once its press is answered", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a double tap on Archive campaign archives it and never reopens it, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page, asked } = await open(size, `/c/${w.id}/settings`, w.dm);
+      try {
+        const [archive, reopen] = ["Archive campaign", "Reopen campaign"].map((name) => page.getByRole("region", { name: "Archive", exact: true }).getByRole("button", { name, exact: true })) as [Locator, Locator];
+        await spotOf(archive);
+        await holdClock(page);
+        await pressSpot(page, size, await spotOf(archive));
+        await reopen.waitFor();
+        await pressSpot(page, size, await spotOf(reopen));
+        await sleep(300);
+        assert.equal(asked.length, 1, asked.join());
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(reopen));
+        await archive.waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on Change password says that it is changed, not that the emptied field is wrong, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page, asked } = await open(size, "/account", w.dm);
+      try {
+        const card = page.getByRole("region", { name: "Password", exact: true });
+        await card.getByLabel("Current password").fill(w.dm.password);
+        await card.getByLabel("New password").fill(`${w.dm.password}-again`);
+        const change = card.getByRole("button", { name: "Change password", exact: true });
+        await spotOf(change);
+        await holdClock(page);
+        await pressSpot(page, size, await spotOf(change));
+        const said = card.getByText("Password changed", { exact: false });
+        await said.waitFor();
+        await pressSpot(page, size, await spotOf(change));
+        await sleep(300);
+        assert.equal(await said.isVisible(), true);
+        assert.equal(asked.length, 1, asked.join());
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(change));
+        await said.waitFor({ state: "hidden" });
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a second tap where Undo comes up after Delete page leaves the page in the trash, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const { context, page, asked } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        await press(size, page.getByRole("button", { name: "Page actions" }));
+        const remove = page.getByRole("button", { name: "Delete page", exact: true });
+        await spotOf(remove);
+        await holdClock(page);
+        await pressSpot(page, size, await spotOf(remove));
+        const undo = page.getByRole("button", { name: "Undo", exact: true });
+        await undo.waitFor();
+        asked.length = 0;
+        await pressSpot(page, size, await spotOf(undo));
+        await sleep(300);
+        assert.deepEqual(asked, []);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(undo));
+        await page.getByText("Mira Vell is back.").waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a second tap where Show more stood opens none of the pages it brought, at ${size.width} px`, async () => {
+      const w = await table();
+      await db.query(
+        `insert into pages (id, campaign_id, type, title, title_keys, audience, created_by, body)
+         select gen_random_uuid(), $1, 'person', 'Person ' || lpad(n::text, 3, '0'), '{}', 'dms', (select id from users where email = $2), $3 from generate_series(1, 120) n`,
+        [w.id, w.dm.email, JSON.stringify({ type: "doc", content: [{ type: "paragraph" }] })],
+      );
+      const { context, page } = await open(size, `/c/${w.id}/people`, w.dm);
+      try {
+        const more = page.getByRole("button", { name: "Show more", exact: true });
+        await more.waitFor();
+        const at = page.url();
+        await spotOf(more);
+        await holdClock(page);
+        const spot = await spotOf(more);
+        await pressSpot(page, size, spot);
+        await more.waitFor({ state: "detached" });
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.equal(page.url(), at);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, spot);
+        await waitFor("the page that came up there", async () => page.url() !== at || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
 
 /** Whether the body being written has the focus. */
@@ -935,12 +1058,12 @@ describe("a sheet", () => {
         await sheet.waitFor({ state: "hidden" });
         await pressSpot(page, size, spot);
         await sleep(300);
-        assert.deepEqual(asked, []);
+        assert.equal(await askedOf(page).count(), 0, "Revoke does not even ask");
         // The same tap a moment later is one of its own, which shows that Revoke was there.
         await pastDoubleTap(page);
         await pressSpot(page, size, spot);
-        await waitFor("the invite revoked", async () => (await revokes.count()) === 5 || null);
-        assert.equal(asked.length, 1);
+        await askedOf(page).waitFor();
+        assert.deepEqual(asked, []);
       } finally {
         await context.close();
       }

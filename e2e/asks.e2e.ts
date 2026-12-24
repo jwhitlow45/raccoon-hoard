@@ -8,7 +8,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
-import { DATABASE_URL, E2E_PORT, launchChrome, ROOT, startServer, waitFor, type Server } from "./harness.ts";
+import { DATABASE_URL, E2E_PORT, hurried, launchChrome, ROOT, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
  * A double tap on whatever leads to a red button does nothing
@@ -201,6 +201,7 @@ async function openers(page: Page, also: Locator[]): Promise<{ opener: Locator; 
 
 /** Taps each opener on the screen twice in a row, then twice slowly at the window's foot. `least` names some that must be there. */
 async function nothingDone(page: Page, size: Size, screen: string, least: (string | RegExp)[], also: Locator[] = []): Promise<void> {
+  await hurried(page);
   const found = await openers(page, also);
   for (const name of least) assert.ok(found.some((f) => (typeof name === "string" ? f.name === name : name.test(f.name))), `${screen} has ${name}, among ${found.map((f) => f.name).join(", ")}`);
   const sent: string[] = [];
@@ -221,6 +222,8 @@ async function nothingDone(page: Page, size: Size, screen: string, least: (strin
       if (asksInAStep) await opener.press("Enter");
       else await page.keyboard.press("Escape");
       await waitFor(`${where} at rest`, async () => !(await isOpen()) || null);
+      // What the step moved as it went takes no tap for a moment, as a double tap's second.
+      await page.waitForTimeout(600);
     };
     await tapTwice(page, size, await middle(opener));
     await page.waitForTimeout(700);

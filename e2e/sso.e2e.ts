@@ -9,7 +9,8 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
 import { admin, clearLoopbackLimits, emailedAccount, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchChrome, SHOT_DIR, Shots, sleep, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -212,6 +213,10 @@ served("with passwords on", {}, () => {
       await atProvider(page);
       await page.waitForURL(`${server.origin}/account`);
 
+      await hurried(page);
+      await button(sso, "Unlink").dblclick();
+      await sleep(PRESS_AGAIN_MS);
+      assert.deepEqual([await sso.getByRole("group").count(), (await linksOf(account.email)).length], [0, 1], "a double tap on Unlink asks and takes the question back");
       await button(sso, "Unlink").click();
       assert.equal(await focused(page), "Unlink Example ID? From then on you sign in with your password.");
       const step = sso.getByRole("group");
