@@ -133,8 +133,8 @@ function FontSwitch({ look, pick }: { look: Look; pick: Pick }) {
   const on = look.easyFont;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
-      <label htmlFor={id} style={{ position: "relative", display: "flex", alignItems: "center", gap: gap.within, minHeight: touch, cursor: "pointer", fontWeight: weight.strong }}>
-        <span style={{ flex: "1 1 0", minWidth: 0, lineHeight: leading.tight }}>Easy-read font</span>
+      <label htmlFor={id} style={{ position: "relative", display: "flex", alignItems: "center", gap: gap.within, minHeight: touch, cursor: "pointer" }}>
+        <span style={{ flex: "1 1 0", minWidth: 0, lineHeight: leading.body }}>Easy-read font</span>
         {/* A sighted person's second sign beside the color, which a screen reader hears from the switch itself. */}
         <span aria-hidden="true" style={{ flex: "0 0 auto", color: color.textMuted }}>
           {on ? "On" : ""}
