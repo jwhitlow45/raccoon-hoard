@@ -21,10 +21,11 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-/** The seconds each file's tests took in CI run 51495316541 (2026-12-24), by its path under e2e/. */
+/** The seconds each file's tests took in CI run 51495316541 (2026-12-24), by its path under e2e/. Those of asks, feet, forcedColors, layout, middleLine and taps are from the run of the branch that brought them, the day before. */
 export const SECONDS: Readonly<Record<string, number>> = {
   "account.e2e.ts": 30,
   "accounts.e2e.ts": 33,
+  "asks.e2e.ts": 165,
   "breached.e2e.ts": 5,
   "campaignSettings.e2e.ts": 26,
   "campaigns.e2e.ts": 21,
@@ -35,11 +36,15 @@ export const SECONDS: Readonly<Record<string, number>> = {
   "editor.e2e.ts": 333,
   "email.e2e.ts": 74,
   "emailInvites.e2e.ts": 58,
+  "feet.e2e.ts": 13,
+  "forcedColors.e2e.ts": 4,
   "images.e2e.ts": 118,
   "invites.e2e.ts": 29,
+  "layout.e2e.ts": 1,
   "links.e2e.ts": 60,
   "look.e2e.ts": 157,
   "members.e2e.ts": 33,
+  "middleLine.e2e.ts": 49,
   "pages.e2e.ts": 59,
   "preview.e2e.ts": 39,
   "reveals.e2e.ts": 128,
@@ -49,7 +54,7 @@ export const SECONDS: Readonly<Record<string, number>> = {
   "shell.e2e.ts": 27,
   "signUpInvites.e2e.ts": 31,
   "sso.e2e.ts": 103,
-  "taps.e2e.ts": 93,
+  "taps.e2e.ts": 128,
   "trash.e2e.ts": 25,
   "trueValues.e2e.ts": 127,
   "turnstile.e2e.ts": 50,
