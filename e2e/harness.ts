@@ -346,8 +346,29 @@ export class Shots {
     do file = path.join(this.dir, `${String(this.next++).padStart(3, "0")}-${name}.png`);
     while (existsSync(file));
     if (opts.fullPage ?? true) await wholePage(page, file);
-    else await page.screenshot({ path: file });
+    else await photograph(page, { path: file });
     this.taken.push(file);
+  }
+}
+
+/** Pages with a picture on its way, whose refused stylesheet `ConsoleWatch` has yet to see. */
+const beingPhotographed = new WeakSet<Page>();
+const REFUSED_STYLESHEET = /^Refused to apply a stylesheet because its hash, its nonce, or 'unsafe-inline' does not appear in the style-src directive/;
+
+/**
+ * Takes a picture. In WebKit, Playwright first puts a stylesheet of its
+ * own, `body {}`, in the page, so its animations stand still
+ * (`inPagePrepareForScreenshots` in playwright-core). The app's policy
+ * allows no inline stylesheet and refuses that one too, aloud, which says
+ * nothing of the app. So one such line a picture is left out, and a second
+ * one, or one at any other time, still counts.
+ */
+async function photograph(page: Page, options: { path: string; fullPage?: boolean }): Promise<void> {
+  if (WEBKIT_PATH) beingPhotographed.add(page);
+  try {
+    await page.screenshot(options);
+  } finally {
+    beingPhotographed.delete(page);
   }
 }
 
@@ -373,12 +394,12 @@ export async function wholePage(page: Page, file: string): Promise<void> {
   const size = page.viewportSize();
   const tall = await pageHeight(page);
   if (size !== null && tall <= size.height) {
-    await page.screenshot({ path: file });
+    await photograph(page, { path: file });
     return;
   }
   if (size !== null && tall <= TALLEST_WINDOW && (await inTallWindow(page, size, file))) return;
   if (size !== null) console.error(`e2e shot ${path.basename(file)}: the page outgrows any window up to ${TALLEST_WINDOW} px, so it is taken with fullPage`);
-  await page.screenshot({ path: file, fullPage: true });
+  await photograph(page, { path: file, fullPage: true });
 }
 
 /**
@@ -403,7 +424,7 @@ async function inTallWindow(page: Page, size: { width: number; height: number },
     }
     if (tall > high) return false;
     await drawn(page);
-    await page.screenshot({ path: file });
+    await photograph(page, { path: file });
     return true;
   } catch (err) {
     failed = true;
@@ -451,6 +472,8 @@ export class ConsoleWatch {
     page.on("console", (msg) => {
       const type = msg.type();
       if (type !== "error" && type !== "warning") return;
+      // The first alone, the picture's own.
+      if (REFUSED_STYLESHEET.test(msg.text()) && beingPhotographed.delete(page)) return;
       (type === "error" ? this.errors : this.warnings).push(`${msg.text()} (${msg.location().url})`);
     });
     page.on("pageerror", (err) => this.errors.push(`uncaught: ${err.stack || err.message || String(err)}`));
