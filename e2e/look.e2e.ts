@@ -97,8 +97,9 @@ async function storedLook(account: TestAccount): Promise<Look> {
   return rows[0]!;
 }
 
-function keptLook(page: Page): Promise<string | null> {
-  return page.evaluate(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.look"));
+/** What the device keeps of the look, with the times it came to be. */
+function keptLook(page: Page): Promise<(Look & { chosenAt?: number; knownAt?: number }) | null> {
+  return page.evaluate(() => JSON.parse((globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.look") ?? "null"));
 }
 
 /** A row of the index at the side, 36 px tall under a finger too (`CampaignShell`), over the 24 px of WCAG 2.5.8. The sheet that Menu opens has 44. */
@@ -219,7 +220,10 @@ describe("the account's look", () => {
         await sizeOf(other.page, 100).click();
         await waitFor("the usual size kept", async () => (await storedLook(account)).scale === 100);
         assert.deepEqual(await drawnLook(other.page), drawnAt(100, INTER));
-        await waitFor("nothing kept on the device, once the account has the usual look", async () => (await keptLook(other.page)) === null);
+        await waitFor("the usual look kept as the account's, like any other", async () => {
+          const kept = await keptLook(other.page);
+          return kept?.scale === 100 && !kept.easyFont && kept.knownAt !== undefined;
+        });
       } finally {
         await other.context.close();
       }
@@ -234,7 +238,8 @@ describe("the account's look", () => {
     const { context, page } = await openContext(PHONE);
     try {
       await accountPage(page, account);
-      assert.equal(await keptLook(page), JSON.stringify(LARGE_EASY));
+      const kept = await keptLook(page);
+      assert.deepEqual({ scale: kept?.scale, easyFont: kept?.easyFont }, LARGE_EASY);
       let answer = (): void => undefined;
       const held = new Promise<void>((resolve) => (answer = resolve));
       await page.route("**/api/account", async (route) => {
@@ -373,6 +378,8 @@ describe("the account's look", () => {
       ]) {
         const since = await signedUpAccount(server, { displayName: "Since" });
         await accountPage(page, before);
+        await lookFromAnotherTab(page, LARGE_EASY, "another sign-in");
+        assert.deepEqual(await drawnLook(page), drawnAt(100, INTER), "nor does it draw what was chosen under another one");
         // The cookie changes under the tab, which hears nothing of it, as one that sleeps doesn't.
         await useSession(context, server, since);
         await change();

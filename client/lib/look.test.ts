@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { DEFAULT_LOOK, type Account, type Look } from "#shared/accounts.ts";
-import { applyLook, canScale, EASY_FONT_ATTRIBUTE, keepLook, LOOK_KEY, lookFrom, lookKept, lookNow, onLook, scaleNow, startLook, zoomsTruly } from "./look.ts";
+import { applyLook, canScale, EASY_FONT_ATTRIBUTE, keepLook, LOOK_KEY, lookFrom, lookKept, lookMoment, lookNow, lookSaved, onLook, scaleNow, startLook, zoomsTruly } from "./look.ts";
 import { lookHeard } from "./lookSave.ts";
 import { loadSession, signedIn, signedOut } from "./session.ts";
 import { accountDeleted, signOutDevice, signOutRotated } from "./signOut.ts";
@@ -12,7 +12,7 @@ import { SCALE_PROPERTY } from "./theme.ts";
 const LARGE: Look = { scale: 130, easyFont: true };
 
 /** A screen that keeps what is drawn on it, and a storage, which refuses everything when `full`. */
-function fakeScreen(opts: { kept?: string; scales?: boolean; full?: boolean; blocked?: boolean } = {}) {
+function fakeScreen(opts: { kept?: string; scales?: boolean; full?: boolean; blocked?: boolean; signIn?: string } = {}) {
   const styles = new Map<string, string>();
   const attributes = new Set<string>();
   const stored = new Map<string, string>(opts.kept === undefined ? [] : [[LOOK_KEY, opts.kept]]);
@@ -34,6 +34,7 @@ function fakeScreen(opts: { kept?: string; scales?: boolean; full?: boolean; blo
       removeItem: (key: string) => (refuse(), void stored.delete(key)),
     },
     scales: opts.scales ?? true,
+    signIn: () => opts.signIn ?? null,
   });
   return { styles, attributes, stored };
 }
@@ -59,7 +60,7 @@ test("the kept look draws before anything else, as the root's zoom, its scale an
   assert.deepEqual(drawn(fakeScreen({ kept: JSON.stringify(LARGE), full: true })), PLAIN, "and so does one that refuses to say");
 });
 
-test("a new look draws at once, tells what reads it, and is kept, but for the usual one, which leaves nothing behind", () => {
+test("a new look draws at once, tells what reads it, and is kept, but for the usual one of nobody, which leaves nothing behind", () => {
   const screen = fakeScreen();
   const seen: number[] = [];
   const stop = onLook(() => seen.push(scaleNow()));
@@ -95,19 +96,34 @@ test("another tab's look draws here too, and nothing else it keeps, or a clear, 
   assert.deepEqual(drawn(screen), PLAIN);
 });
 
-test("a look kept by a choice says so, the usual one too, and one read from the account doesn't", () => {
-  const screen = fakeScreen();
+test("a look kept under a sign-in names it and says when it was chosen and when the account had it, the usual one too", () => {
+  const screen = fakeScreen({ signIn: "mark-1" });
   const kept = () => lookKept(screen.stored.get(LOOK_KEY) ?? null);
-  applyLook(LARGE, true);
-  assert.deepEqual(kept(), { look: LARGE, chosen: true });
-  applyLook(DEFAULT_LOOK, true);
-  assert.deepEqual(kept(), { look: DEFAULT_LOOK, chosen: true });
-  applyLook(DEFAULT_LOOK);
-  assert.equal(screen.stored.has(LOOK_KEY), false);
-  applyLook(LARGE);
-  assert.deepEqual(kept(), { look: LARGE, chosen: false });
-  for (const text of [null, "", "null", "{", '{"chosen":"true"}', '{"chosen":1}']) assert.deepEqual(lookKept(text), { look: DEFAULT_LOOK, chosen: false }, String(text));
-  assert.deepEqual(drawn(fakeScreen({ kept: '{"scale":130,"easyFont":true,"chosen":true}' })), { zoom: "1.3", scale: "1.3", easyFont: true }, "it draws all the same");
+  applyLook(LARGE, { chosenAt: 5 });
+  assert.deepEqual(kept(), { look: LARGE, signIn: "mark-1", times: { chosenAt: 5 } });
+  applyLook(DEFAULT_LOOK, { chosenAt: 6 });
+  lookSaved();
+  const { look, times } = kept();
+  assert.deepEqual(look, DEFAULT_LOOK);
+  assert.equal(times.chosenAt, 6);
+  assert.ok(times.knownAt !== undefined && times.knownAt > 6);
+  for (const text of [null, "", "null", "{", '{"chosenAt":5}', '{"scale":130,"easyFont":true,"chosenAt":"5"}']) assert.deepEqual(lookKept(text), { look: DEFAULT_LOOK, signIn: null, times: {} }, String(text));
+  assert.deepEqual(drawn(fakeScreen({ kept: JSON.stringify({ ...LARGE, signIn: "mark-0", chosenAt: 5 }) })), { zoom: "1.3", scale: "1.3", easyFont: true }, "it draws at the next visit, whoever chose it");
+});
+
+test("a look kept once nobody is signed in says neither, so the device tells no one when its last person was here", () => {
+  const screen = fakeScreen();
+  applyLook(LARGE, { chosenAt: 5 });
+  assert.equal(screen.stored.get(LOOK_KEY), JSON.stringify(LARGE));
+});
+
+test("the moment of a choice is after all this tab has heard of, though the device's clock was set back", () => {
+  fakeScreen({ signIn: "mark-1" });
+  const ahead = Date.now() + 60_000;
+  applyLook(LARGE, { knownAt: ahead });
+  assert.equal(lookMoment(), ahead + 1);
+  fakeScreen({ kept: JSON.stringify({ ...LARGE, signIn: "mark-1", chosenAt: ahead + 5 }) });
+  assert.equal(lookMoment(), ahead + 6, "at a page's start too");
 });
 
 test("a browser that cannot scale truly draws at 100% with the chosen font, and keeps the size that was chosen", () => {

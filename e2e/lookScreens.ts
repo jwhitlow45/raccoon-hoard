@@ -395,16 +395,16 @@ export async function settledLook(page: Page): Promise<void> {
   });
 }
 
-/** Draws `look` as a choice in another tab of this browser does: the device's copy changes, and the page hears of it. */
-export async function lookFromAnotherTab(page: Page, look: Look): Promise<void> {
-  await page.evaluate((next) => {
+/** Draws `look` as a choice in another tab of this browser does: that tab keeps it on the device, under the sign-in there now or the one `signedInAs` marks, and this page hears of it. */
+export async function lookFromAnotherTab(page: Page, look: Look, signedInAs?: string): Promise<void> {
+  await page.evaluate(({ next, as }) => {
     const w = globalThis as unknown as { localStorage: Storage; dispatchEvent(e: unknown): boolean; StorageEvent: new (type: string, init: object) => unknown };
-    const usual = next.scale === 100 && !next.easyFont;
-    const value = usual ? null : JSON.stringify(next);
-    if (value === null) w.localStorage.removeItem("hoard.look");
-    else w.localStorage.setItem("hoard.look", value);
-    w.dispatchEvent(new w.StorageEvent("storage", { key: "hoard.look", newValue: value }));
-  }, look);
+    const { mark } = JSON.parse(w.localStorage.getItem("hoard.epoch") ?? "{}") as { mark?: string };
+    const signIn = as ?? mark;
+    const newValue = JSON.stringify(signIn === undefined ? next : { ...next, signIn, chosenAt: Date.now() });
+    w.localStorage.setItem("hoard.look", newValue);
+    w.dispatchEvent(new w.StorageEvent("storage", { key: "hoard.look", newValue }));
+  }, { next: look, as: signedInAs });
   await settledLook(page);
 }
 

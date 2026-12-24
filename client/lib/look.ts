@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
+import { z } from "zod";
 import { DEFAULT_LOOK, LookBody, type Look } from "#shared/accounts.ts";
+import { signInMark } from "./device.ts";
 import { SCALE_PROPERTY } from "./theme.ts";
 
 /*
@@ -8,15 +10,22 @@ import { SCALE_PROPERTY } from "./theme.ts";
  * and its answer brings it, and this device keeps the last look it drew in
  * `localStorage`, so the first paint and the screens before sign-in draw in
  * it too. The scale's own arithmetic is scale.ts's.
+ *
+ * What it keeps also tells the device's other tabs under which sign-in and
+ * when the look came to be, so none of them takes another account's look
+ * for its own, or an older choice for the newest (D-261223-616).
  */
 
-/**
- * Where this device keeps the look it last drew. One somebody just chose
- * is marked `chosen` until the account has it, so another tab tells it from
- * a look that a tab read from the account (lookSave.ts). Absent for the
- * look every account starts with, unless it was chosen.
- */
+/** Where this device keeps the look it last drew. Absent on a device signed in as nobody for the look every account starts with. */
 export const LOOK_KEY = "hoard.look";
+
+/** When a look came to be: `chosenAt`, when somebody chose it on this device, and `knownAt`, the last moment the account was known to have it, absent until it does. */
+export type LookTimes = { readonly chosenAt?: number; readonly knownAt?: number };
+
+/** A look as a tab of this device kept it, with the mark of the sign-in it was kept under (deviceStore.ts's epoch), which names nobody, or null for none. */
+export type KeptLook = { readonly look: Look; readonly signIn: string | null; readonly times: LookTimes };
+
+const KeptShape = LookBody.extend({ signIn: z.string().optional(), chosenAt: z.number().optional(), knownAt: z.number().optional() });
 
 /** On the document's element while the easy-read font draws the app, for the rule in client/globals.css. */
 export const EASY_FONT_ATTRIBUTE = "data-hoard-easy-font";
@@ -31,31 +40,32 @@ export type LookScreen = {
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null;
   /** Whether the browser scales a page as the app counts on (`zoomsTruly()`). */
   scales: boolean;
+  /** The mark of the sign-in this tab is on, or null while it is on none or can't tell. */
+  signIn: () => string | null;
 };
 
 let screen: LookScreen | null = null;
 let look: Look = DEFAULT_LOOK;
+let times: LookTimes = {};
 const listeners = new Set<() => void>();
 
-/** The look a kept text holds, or the one every account starts with for a text that holds none. */
-export function lookFrom(text: string | null): Look {
-  if (text === null) return DEFAULT_LOOK;
+/** What a kept text holds, or for one that holds no look, the look every account starts with, of no sign-in. */
+export function lookKept(text: string | null): KeptLook {
   try {
-    return LookBody.safeParse(JSON.parse(text)).data ?? DEFAULT_LOOK;
+    const kept = KeptShape.parse(JSON.parse(text ?? "null"));
+    return {
+      look: { scale: kept.scale, easyFont: kept.easyFont },
+      signIn: kept.signIn ?? null,
+      times: { ...(kept.chosenAt === undefined ? {} : { chosenAt: kept.chosenAt }), ...(kept.knownAt === undefined ? {} : { knownAt: kept.knownAt }) },
+    };
   } catch {
-    return DEFAULT_LOOK;
+    return { look: DEFAULT_LOOK, signIn: null, times: {} };
   }
 }
 
-/** What another tab of this device kept: the look, and whether somebody chose it there or that tab read it from the account. */
-export function lookKept(text: string | null): { look: Look; chosen: boolean } {
-  let chosen = false;
-  try {
-    chosen = text !== null && (JSON.parse(text) as { chosen?: unknown }).chosen === true;
-  } catch {
-    // Not a look this app kept, which `lookFrom()` takes for the usual one.
-  }
-  return { look: lookFrom(text), chosen };
+/** The look a kept text holds, whoever kept it. */
+export function lookFrom(text: string | null): Look {
+  return lookKept(text).look;
 }
 
 function sameLook(a: Look, b: Look): boolean {
@@ -80,9 +90,32 @@ function draw(next: Look): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** Draws `next` on every screen of this tab, and keeps nothing. */
-export function drawLook(next: Look): void {
+/** Draws `next` on every screen of this tab, and keeps nothing on the device. `its` says when it came to be. */
+export function drawLook(next: Look, its: LookTimes): void {
+  times = its;
   if (!sameLook(next, look)) draw(next);
+}
+
+function latest({ chosenAt = 0, knownAt = 0 }: LookTimes): number {
+  return Math.max(chosenAt, knownAt);
+}
+
+/** Now, or just after the last moment this tab's look tells of, for a device whose clock was set back. */
+export function lookMoment(): number {
+  return Math.max(Date.now(), latest(times) + 1);
+}
+
+/**
+ * Draws `next`, which another tab of this tab's sign-in kept, unless the
+ * look here is newer, and answers whether it did. Of two choices the later
+ * one is, though the older was heard of or saved after it. A choice and a
+ * look read from the account go by when the account was last known to have
+ * each, since a read begun before a save landed may have missed it.
+ */
+export function drawNewer(next: Look, its: LookTimes): boolean {
+  const older = its.chosenAt !== undefined && times.chosenAt !== undefined ? its.chosenAt < times.chosenAt : latest(its) < latest(times);
+  if (!older) drawLook(next, its);
+  return !older;
 }
 
 /** This page as the look draws on it, with the app in `root`. */
@@ -93,7 +126,7 @@ export function pageScreen(root: HTMLElement): LookScreen {
   } catch {
     // Reading `localStorage` throws where the browser blocks the page's data.
   }
-  return { root, page: document.documentElement, storage, scales: zoomsTruly(document) };
+  return { root, page: document.documentElement, storage, scales: zoomsTruly(document), signIn: signInMark };
 }
 
 /** Draws this device's kept look, before the app's first paint. */
@@ -105,26 +138,42 @@ export function startLook(on: LookScreen): void {
   } catch {
     // A browser that keeps no storage draws the usual look until the account answers.
   }
-  draw(lookFrom(kept));
+  const found = lookKept(kept);
+  times = found.times;
+  draw(found.look);
 }
 
-/** Draws `next` at once, on every screen of this tab, and keeps it for this device's other tabs and its next visit. `chosen` says that somebody chose it just now. */
-export function applyLook(next: Look, chosen = false): void {
-  drawLook(next);
-  keepLook(chosen);
+/** Whether another tab kept this under the sign-in this tab is on. */
+export function ofThisSignIn({ signIn }: KeptLook): boolean {
+  return signIn !== null && signIn === screen?.signIn();
+}
+
+/** Draws `next` at once, on every screen of this tab, and keeps it for this device's other tabs and its next visit. Unless `its` says otherwise the account has it now. */
+export function applyLook(next: Look, its: LookTimes = { knownAt: lookMoment() }): void {
+  drawLook(next, its);
+  keepLook();
+}
+
+/** The account has the look drawn here since now. Kept once more, so a tab that read the account meanwhile draws it too. */
+export function lookSaved(): void {
+  times = { ...times, knownAt: lookMoment() };
+  keepLook();
 }
 
 /**
  * Keeps the look now drawn on this device. Also after a sign-out and an
  * account's deletion, whose `Clear-Site-Data` takes the kept look with
  * everything else, so the screens after them stay as large as they were
- * (D-261222-223). It names no one.
+ * (D-261222-223). It names no one, and on a device signed in as nobody it
+ * says no more than the look, not when its last person was here.
  */
-export function keepLook(chosen = false): void {
+export function keepLook(): void {
   if (screen === null) return;
+  const signIn = screen.signIn();
   try {
-    if (!chosen && sameLook(look, DEFAULT_LOOK)) screen.storage?.removeItem(LOOK_KEY);
-    else screen.storage?.setItem(LOOK_KEY, JSON.stringify(chosen ? { ...look, chosen } : look));
+    if (signIn !== null) screen.storage?.setItem(LOOK_KEY, JSON.stringify({ ...look, signIn, ...times }));
+    else if (sameLook(look, DEFAULT_LOOK)) screen.storage?.removeItem(LOOK_KEY);
+    else screen.storage?.setItem(LOOK_KEY, JSON.stringify(look));
   } catch {
     // Storage that is full or refused costs the next visit its first paint alone.
   }

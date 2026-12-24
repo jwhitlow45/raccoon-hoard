@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { COPY_PREFIX, DeviceStore, ENDED_KEY, EPOCH_KEY, type Edits, type KeyValue } from "./deviceStore.ts";
+import { COPY_PREFIX, DeviceStore, ENDED_KEY, EPOCH_KEY, parseEpoch, type Edits, type KeyValue } from "./deviceStore.ts";
 import { EpochKeeper } from "./epoch.ts";
 
 /*
@@ -60,6 +60,11 @@ export function device(): Device {
     });
   }
   return made;
+}
+
+/** The random mark of the sign-in whose epoch this tab holds, which names nobody, or null while it holds none. */
+export function signInMark(): string | null {
+  return parseEpoch(device().epochs.mine())?.mark ?? null;
 }
 
 /**

@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { Look } from "#shared/accounts.ts";
 import { ApiError, changeLook } from "./api.ts";
-import { applyLook, drawLook, keepLook, LOOK_KEY, lookKept, lookNow, onLook } from "./look.ts";
+import { applyLook, drawLook, drawNewer, LOOK_KEY, lookKept, lookMoment, lookNow, lookSaved, ofThisSignIn, onLook } from "./look.ts";
 import type { ScreenSession } from "./pageSession.ts";
-import { onNewSignIn, signedOut } from "./session.ts";
+import { accountId, onNewSignIn, signedOut } from "./session.ts";
 
 /*
  * Keeping the look for the account (docs/design/m6-players.md, section
@@ -12,10 +12,10 @@ import { onNewSignIn, signedOut } from "./session.ts";
  * the server in either order. It outlives the Account page, so a choice
  * that was not saved still says so when the page opens again.
  *
- * Every tab of the device draws what another one kept. A tab that holds a
- * choice of its own, one the account has not got yet, keeps it when the
- * other tab only read the account, and lets it go when somebody chose a
- * look there, since that is the newer choice (D-261223-616).
+ * Every tab of a sign-in draws what another one of it kept. A tab that
+ * holds a choice of its own, one the account has not got yet, keeps it when
+ * the other tab only read the account, and lets it go when somebody chose a
+ * look there since (D-261223-616).
  */
 
 /** `failed` until the choice is saved or gives way to another, `saving` while **Try again** tries, and `saved` once it has saved the look it sent, until the page is left. */
@@ -58,8 +58,7 @@ async function send(): Promise<void> {
     // Kept on the screen until **Try again** or the next choice, which sends the look drawn by then.
     wanted = null;
     if (err === null) {
-      // A tab that read the account meanwhile draws and keeps the look from before, so it hears of this one again.
-      keepLook();
+      lookSaved();
       // To nobody once the page was left, so it can't greet the next visit.
       say(sent.again && listeners.size > 0 ? "saved" : "idle");
     }
@@ -72,7 +71,7 @@ async function send(): Promise<void> {
 
 /** Draws `next` on this device at once, then saves it to the account that `session`'s page shows. */
 export function chooseLook(next: Look, session: ScreenSession): Promise<void> {
-  applyLook(next, true);
+  applyLook(next, { chosenAt: lookMoment() });
   wanted = { look: next, session, again: false };
   return send();
 }
@@ -87,11 +86,15 @@ export function saveLookAgain(session: ScreenSession): Promise<void> {
 /** Another tab kept a look. A `clear()` names no key and changes nothing here. */
 export function lookHeard(event: { readonly key: string | null; readonly newValue: string | null }): void {
   if (event.key !== LOOK_KEY) return;
-  const { look, chosen } = lookKept(event.newValue);
-  if (!chosen && (wanted !== null || saving === "failed")) return;
+  const next = lookKept(event.newValue);
+  // A tab that shows no account has none to save a look to, and draws in the device's own.
+  if (accountId() === null) return drawLook(next.look, next.times);
+  // Another account's, chosen in a tab that has not heard of this sign-in yet. Drawn here, the next change would save it to this one's.
+  if (!ofThisSignIn(next)) return;
+  if (next.times.chosenAt === undefined && (wanted !== null || saving === "failed")) return;
+  if (!drawNewer(next.look, next.times)) return;
   // Sent once more after an older choice of this tab's that is on its way, which could reach the server after it.
-  if (wanted !== null) wanted = { look, session: wanted.session, again: false };
-  drawLook(look);
+  if (wanted !== null) wanted = { look: next.look, session: wanted.session, again: false };
   say("idle");
 }
 
