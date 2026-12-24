@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { Look } from "#shared/accounts.ts";
 import { ApiError, changeLook } from "./api.ts";
-import { applyLook, drawLook, drawNewer, LOOK_KEY, lookKept, lookMoment, lookNow, lookSaved, ofThisSignIn, onLook } from "./look.ts";
+import { applyLook, chosenSince, drawLook, drawNewer, LOOK_KEY, lookKept, lookMoment, lookNow, lookSaved, ofThisSignIn, onLook } from "./look.ts";
 import type { ScreenSession } from "./pageSession.ts";
 import { accountId, onNewSignIn, signedOut } from "./session.ts";
 
@@ -56,6 +56,13 @@ async function send(): Promise<void> {
       (reason: unknown) => reason,
     );
     if (wanted !== sent) continue;
+    // Another tab's later choice may have reached the account before this one did, so it goes out once more.
+    const later = chosenSince();
+    if (later !== null) {
+      drawLook(later.look, later.times);
+      wanted = { look: later.look, session: sent.session, again: false };
+      continue;
+    }
     // Kept on the screen until **Try again** or the next choice, which sends the look drawn by then.
     wanted = null;
     if (err === null) {

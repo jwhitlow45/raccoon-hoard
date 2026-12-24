@@ -178,8 +178,8 @@ test("another look drawn, from here or another tab, takes the words with it", as
 const HERE = "mark-here";
 const SINCE = "mark-since";
 
-/** What this tab kept on the device last, and what it hears from another tab, of this tab's own sign-in unless told. */
-function device(): { kept(): KeptLook; hears(look: Look, times: LookTimes, signIn?: string): void } {
+/** What this device keeps now, what another tab keeps there, and what this one hears of it, of this tab's own sign-in unless told. */
+function device(): { kept(): KeptLook; keeps(look: Look, times: LookTimes, signIn?: string): void; hears(look: Look, times: LookTimes, signIn?: string): void } {
   const stored = new Map<string, string>();
   startLook({
     root: { style: { setProperty: () => undefined, removeProperty: () => "" } },
@@ -190,6 +190,7 @@ function device(): { kept(): KeptLook; hears(look: Look, times: LookTimes, signI
   });
   return {
     kept: () => lookKept(stored.get(LOOK_KEY) ?? null),
+    keeps: (look, times, signIn = HERE) => void stored.set(LOOK_KEY, JSON.stringify({ ...look, ...times, signIn })),
     hears: (look, times, signIn = HERE) => lookHeard({ key: LOOK_KEY, newValue: JSON.stringify({ ...look, ...times, signIn }) }),
   };
 }
@@ -266,6 +267,30 @@ test("an older choice heard late, or saved late, replaces no newer one: not draw
   assert.deepEqual(lookNow(), LARGEST_EASY);
 });
 
+test("a save that lands before this tab heard of a newer choice sends that one, so the account ends at the newest", async () => {
+  const { hears, keeps, kept } = device();
+  const { page, looks, answer } = await heldSaves();
+  void chooseLook(SMALL, page);
+  await settled();
+  // Another tab chose since and its save has landed, while this tab's request was slower and its `storage` event is still to come.
+  const newer = { chosenAt: (kept().times.chosenAt ?? 0) + 1 };
+  keeps(LARGE, { ...newer, knownAt: newer.chosenAt + 1 });
+  await answer(json({ look: SMALL }));
+  assert.deepEqual(lookNow(), LARGE);
+  assert.deepEqual(looks(), [SMALL, LARGE]);
+  await answer(json({ look: LARGE }));
+  assert.equal(lookSaving(page), "idle");
+  assert.deepEqual([kept().look, kept().times.chosenAt], [LARGE, newer.chosenAt], "and the device keeps it as chosen when it was");
+  hears(LARGE, { ...newer, knownAt: newer.chosenAt + 1 });
+  assert.deepEqual(looks(), [SMALL, LARGE], "the event that comes at last sends nothing more");
+
+  void chooseLook(SMALL, page);
+  await settled();
+  keeps(LARGEST_EASY, { chosenAt: (kept().times.chosenAt ?? 0) + 1 }, SINCE);
+  await answer(json({ look: SMALL }));
+  assert.deepEqual([lookNow(), looks().length], [SMALL, 3], "one of another sign-in is not this account's to save");
+});
+
 test("a tab whose choice was saved before it heard of a newer one draws the newer one", async () => {
   const { hears, kept } = device();
   const { page, looks, answer } = await heldSaves();
@@ -293,6 +318,23 @@ test("a look kept under another sign-in on this device is neither drawn nor sent
   signedOut();
   hears(LARGE, later(), SINCE);
   assert.deepEqual(lookNow(), LARGE, "a tab that shows no account has none to save it to, and draws in the device's look");
+});
+
+test("a look of another sign-in heard while the account is read is not carried into its screens", async () => {
+  const { hears, kept } = device();
+  let reads = 0;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    if (String(input) === "/api/config") return Promise.resolve(json({ signup: "invite", email: false, turnstileSiteKey: null, imageFetch: false }));
+    reads++;
+    // While each read is on its way, however many there are.
+    hears(LARGE, { chosenAt: Date.now() + reads * 1000 }, SINCE);
+    return Promise.resolve(json({ account: { ...BREE, look: SMALL }, sessionId: "bree-1" }));
+  }) as typeof fetch;
+  signedOut();
+  await loadSession();
+  assert.deepEqual(lookNow(), SMALL);
+  assert.deepEqual([kept().look, kept().signIn], [SMALL, HERE]);
+  assert.equal(reads, 1, "it says nothing of this account's look, so there is no reason to read that again");
 });
 
 test("a save that finds no session signs the device out", async () => {

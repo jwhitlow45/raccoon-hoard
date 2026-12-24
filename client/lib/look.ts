@@ -130,16 +130,21 @@ export function pageScreen(root: HTMLElement): LookScreen {
   return { root, page: document.documentElement, storage, scales: zoomsTruly(document), signIn: signInMark };
 }
 
-/** Draws this device's kept look, before the app's first paint. */
-export function startLook(on: LookScreen): void {
-  screen = on;
+/** What this device keeps now, which another tab may have kept. */
+function keptHere(): KeptLook {
   let kept: string | null = null;
   try {
-    kept = on.storage?.getItem(LOOK_KEY) ?? null;
+    kept = screen?.storage?.getItem(LOOK_KEY) ?? null;
   } catch {
     // A browser that keeps no storage draws the usual look until the account answers.
   }
-  const found = lookKept(kept);
+  return lookKept(kept);
+}
+
+/** Draws this device's kept look, before the app's first paint. */
+export function startLook(on: LookScreen): void {
+  screen = on;
+  const found = keptHere();
   times = found.times;
   draw(found.look);
 }
@@ -147,6 +152,12 @@ export function startLook(on: LookScreen): void {
 /** Whether another tab kept this under the sign-in this tab is on. */
 export function ofThisSignIn({ signIn }: KeptLook): boolean {
   return signIn !== null && signIn === screen?.signIn();
+}
+
+/** The look another tab of this sign-in chose since the one drawn here, or null. Read from the device, which has it before this tab hears of it. */
+export function chosenSince(): KeptLook | null {
+  const kept = keptHere();
+  return ofThisSignIn(kept) && (kept.times.chosenAt ?? 0) > (times.chosenAt ?? 0) ? kept : null;
 }
 
 /** Draws `next` at once, on every screen of this tab, and keeps it for this device's other tabs and its next visit. Unless `its` says otherwise the account has it now. */
