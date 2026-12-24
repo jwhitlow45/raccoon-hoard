@@ -36,10 +36,12 @@ import { setLook } from "./lookScreens.ts";
  * with a reload that never finishes. Then a copy another tab took before
  * the closing editor's last write: **Reload** asks for the tab's
  * deletions and the text with them, and the words over text whose page
- * turned read only under it don't say the device keeps it. Then the
- * question after tries that never opened: no preview's header, even while
- * the tab previews, and the banner naming whose cap refuses the tab's
- * sockets.
+ * turned read only under it don't say the device keeps it. Then
+ * **Reload** where another sign-in stopped the screen: the banner goes
+ * with the page, so one **Reload** stands, which asks while a change is
+ * still on its way. Then the question after tries that never opened: no
+ * preview's header, even while the tab previews, and the banner naming
+ * whose cap refuses the tab's sockets.
  */
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
@@ -1190,6 +1192,83 @@ describe("a copy another tab took before the closing editor's last write", () =>
       await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
       await page.getByRole("textbox", { name: "Page text" }).getByText("Written in the other tab.").waitFor({ timeout: 15_000 });
       assert.equal(await page.getByRole("textbox", { name: "Page text" }).getByText("Typed before the archive.").count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("Reload where another sign-in stopped the screen", () => {
+  // The device's cookie turns into another account's with no word to the tab, as after a sign-in in a tab it never
+  // heard from. The tab learns of it from the server's refusal of its next request (D-261202-34).
+  const STOPPED = "Another sign-in took over this device, so this page stopped. Reload to carry on.";
+
+  test("the banner goes with the page, so one Reload stands, and with nothing on its way it reloads asking nothing, on a phone", async () => {
+    const { context, page, stand, campaign, made } = await updatingPage(PHONE);
+    const odo = await signedUpAccount(server, { email: newAddress("odo"), displayName: "Odo" });
+    try {
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await editing(page);
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
+      await useSession(context, server, odo);
+      await page.getByRole("textbox", { name: "Page text" }).click();
+      await page.keyboard.insertText("Typed after the other sign-in.");
+      await page.getByText(STOPPED, { exact: true }).waitFor({ timeout: 15_000 });
+      assert.equal(await banner(page).count(), 0, "the banner went with the page");
+      assert.equal(await page.getByRole("button", { name: "Reload" }).count(), 1, "one Reload");
+      await layoutOk(page, PHONE, "taken-over");
+      const watch = reloadWatch(page);
+      let asked = false;
+      await page.getByRole("button", { name: "Reload", exact: true }).click();
+      await waitFor(
+        "the reload",
+        async () => {
+          if (watch.reloadedAt() === null && (await page.getByRole("dialog").count()) > 0) asked = true;
+          return watch.reloadedAt() !== null;
+        },
+        10_000,
+      );
+      assert.equal(asked, false, "nothing asked");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("its Reload asks while a change is still on its way, Wait leaves the screen as it was, and once the change lands it reloads, on a phone", async () => {
+    const wren = await signedUpAccount(server, { displayName: "Wren" });
+    const odo = await signedUpAccount(server, { email: newAddress("odo"), displayName: "Odo" });
+    const { context, page } = await open(PHONE, wren);
+    try {
+      await go(page, "/account");
+      // The interface size's save never reaches the server, and is answered only when the test says.
+      let held: Route | null = null;
+      await page.route("**/api/account/look", (route) => void (held = route));
+      await page.getByRole("radio", { name: "115%", exact: true }).click();
+      await waitFor("the size's save on its way", () => held !== null);
+      await useSession(context, server, odo);
+      const name = page.getByRole("region", { name: "Display name", exact: true });
+      await name.getByLabel("Display name", { exact: true }).fill("Wren of Vel");
+      await name.getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByText(STOPPED, { exact: true }).waitFor({ timeout: 15_000 });
+      const watch = reloadWatch(page);
+      const reload = page.getByRole("button", { name: "Reload", exact: true });
+      await reload.click();
+      await page.getByText(`${STOPPED} ${LIVE_WORDS.reloading}`, { exact: true }).waitFor();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await layoutOk(page, PHONE, "taken-over-question");
+      // Past the half second the question holds presses back as it opens.
+      await sleep(600);
+      await reloadQuestion(page).getByRole("button", { name: "Wait", exact: true }).click();
+      await reloadQuestion(page).waitFor({ state: "detached" });
+      await page.getByText(STOPPED, { exact: true }).waitFor();
+      assert.equal(watch.reloadedAt(), null, "no reload");
+      // The server refuses the save as it refuses any request named for the session another sign-in replaced.
+      await held!.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "session_changed" }) });
+      await sleep(ANSWER_REACHES_MS);
+      await reload.click();
+      await waitFor("the reload", () => watch.reloadedAt() !== null, 10_000);
     } finally {
       await context.close();
     }
