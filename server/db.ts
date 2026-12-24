@@ -538,7 +538,9 @@ async function requirePostgres17(owner: pg.ClientBase): Promise<void> {
  * The schema on a connection of its own from an owner's pool, for the admin
  * command and the tests. A connection whose run failed is closed rather
  * than given back: a statement that ran out of time still runs on it, and
- * the next query there would wait behind it.
+ * the next query there would wait behind it. The pool forgets it at once,
+ * so its close is bounded here, where endPool() would never find it
+ * (WAITING-SOL-04).
  */
 export async function runSchemaOn(owner: pg.Pool, appRole: string, onWarning?: SchemaWarning): Promise<void> {
   const client = await owner.connect();
@@ -546,6 +548,8 @@ export async function runSchemaOn(owner: pg.Pool, appRole: string, onWarning?: S
     await runSchema(client, appRole, onWarning);
   } catch (err) {
     client.release(true);
+    // A pool's client is a pg Client, which @types/pg types without its end().
+    await closeClient(client as unknown as pg.Client);
     throw err;
   }
   client.release();

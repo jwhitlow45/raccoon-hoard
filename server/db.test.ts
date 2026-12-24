@@ -116,7 +116,7 @@ function refusal(message: string): Buffer {
  * database that went silent, or with `login: false` one that answers not
  * even the login. With `halfOpen` it never closes its side, even once the
  * client has closed its own, as a paused database does, and with `refuse`
- * it refuses the first statement before it goes silent.
+ * it refuses every statement, and still never closes.
  */
 async function silentPostgres({ login = true, halfOpen = false, refuse = false } = {}): Promise<{ url: string; close: () => Promise<void> }> {
   const sockets = new Set<Socket>();
@@ -128,7 +128,7 @@ async function silentPostgres({ login = true, halfOpen = false, refuse = false }
     if (login) {
       socket.once("data", () => {
         socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49]));
-        if (refuse) socket.once("data", () => socket.write(refusal("the stub refuses")));
+        if (refuse) socket.on("data", () => socket.write(refusal("the stub refuses")));
       });
     }
   });
@@ -181,6 +181,7 @@ describe("the boot's limits (BOOT-DEADLINES)", () => {
           return { rows: [] };
         },
         release: (destroy?: unknown) => released.push(destroy),
+        end: async () => undefined,
       });
       const pool = { connect: async () => client } as unknown as pg.Pool;
       if (fails) await assert.rejects(runSchemaOn(pool, "hoard_app"), /Query read timeout/);
@@ -207,6 +208,22 @@ describe("a close that a silent database never answers (WAITING-OPUS-1)", () => 
     try {
       // The login works, so the owner's connection is never asked anything.
       assert.equal(await within(CLOSE_MS + 3_000, provisionLogin({} as pg.Client, settings(db.url))), "passed");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a schema run refused on a database that never closes its side cuts the connection its pool gave up, so the admin command can exit", async () => {
+    const db = await silentPostgres({ halfOpen: true, refuse: true });
+    const pool = new pg.Pool(ownerPoolConfig(db.url));
+    pool.on("error", () => undefined);
+    const sockets: Socket[] = [];
+    pool.on("connect", (c) => sockets.push((c as unknown as { connection: { stream: Socket } }).connection.stream));
+    try {
+      assert.equal(await within(CLOSE_MS + 3_000, runSchemaOn(pool, "hoard_app")), "the stub refuses");
+      assert.equal(sockets.length, 1);
+      assert.equal(sockets[0]!.destroyed, true, "the given-up connection's socket, which the pool's own list no longer holds");
+      assert.equal(await within(1_000, endPool(pool, 200)), "passed");
     } finally {
       await db.close();
     }
