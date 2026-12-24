@@ -125,6 +125,7 @@ export function NewPasswordField({ id, label, value, onChange, error, inputRef }
       after={
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, marginTop: gap.within - gap.line }}>
           <Button
+            data-wraps=""
             kind="fillIn"
             onClick={() => {
               const words = generatePassphrase();

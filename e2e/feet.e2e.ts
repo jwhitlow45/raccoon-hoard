@@ -199,6 +199,22 @@ describe("where a form ends", () => {
     }
   });
 
+  test("the suggested password's button breaks its words under its field at 320 px and letters twice as large", async () => {
+    const { context, page } = await open(SMALL, "/account", await signedUpAccount(server, { displayName: "Wren" }));
+    try {
+      const suggest = button(page, "Use a suggested password");
+      const once = (await suggest.boundingBox())!.height;
+      await page.evaluate(doubleLetters);
+      const [field, box] = [await ends(page.getByLabel("New password")), await ends(suggest)];
+      assert.ok(near(box.left, field.left) && box.right <= field.right + 1, `it stands inside its card: ${JSON.stringify([field, box])}`);
+      const over = await suggest.evaluate((el) => (el as unknown as { scrollWidth: number; clientWidth: number }).scrollWidth - (el as unknown as { clientWidth: number }).clientWidth);
+      assert.ok(over <= 0, `its words stand inside it, not ${over} px past it`);
+      assert.ok((await suggest.boundingBox())!.height > once * 1.5, "in two lines");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [SMALL, PHONE, LAPTOP]) {
     test(`Sign in, New campaign and Settings at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Wren" });
