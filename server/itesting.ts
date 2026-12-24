@@ -12,7 +12,7 @@ import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
 import { appPoolConfig, guardPoolWaits, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
 import type { OutgoingMail } from "./mail/transport.ts";
-import { fromEnvironment, TEST_APP_ROLE, TEST_DATABASE_HINT } from "./testing.ts";
+import { TEST_APP_ROLE, testDatabaseUrl } from "./testing.ts";
 
 export { TEST_APP_ROLE };
 
@@ -21,7 +21,7 @@ export { TEST_APP_ROLE };
  * only tests use, and throwaway databases beside it for tests that need a
  * fresh one.
  */
-export const DATABASE_URL = fromEnvironment("DATABASE_URL", TEST_DATABASE_HINT);
+export const DATABASE_URL = testDatabaseUrl();
 
 /**
  * Runs `write` behind another write of the page (M4C4-SOL-03): a

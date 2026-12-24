@@ -45,6 +45,9 @@ async function listener(): Promise<{ url: string; port: number; connections: () 
 }
 
 const NO_DATABASE = "DATABASE_URL is not set: name a database only tests use, such as postgres://hoard:hoard@localhost:5436/hoard_test, never the development database.";
+const NO_NAME = "DATABASE_URL names no database: name a database only tests use, such as postgres://hoard:hoard@localhost:5436/hoard_test, never the development database.";
+/** URLs `pg` would take to the user's own database, which for the development user is the development database. */
+const NAMELESS = ["postgres://hoard:hoard@localhost:5436", "postgres://hoard:hoard@localhost:5436/", "postgres://hoard:hoard@localhost:5436/?sslmode=disable", "hoard:hoard@localhost:5436"];
 
 describe("the tests' database and port come from the environment alone", () => {
   test("the integration tests' helpers stop at import, with one sentence, when no database is named, or an empty one", async () => {
@@ -54,6 +57,19 @@ describe("the tests' database and port come from the environment alone", () => {
       assert.ok(run.stderr.includes(NO_DATABASE), run.stderr);
     }
   });
+
+  for (const [name, file, env] of [
+    ["integration tests' helpers stop", ITESTING, {}],
+    ["browser tests' harness stops", HARNESS, { E2E_PORT: "3200" }],
+  ] as const) {
+    test(`the ${name} at import, with one sentence, when the URL names no database`, async () => {
+      for (const url of NAMELESS) {
+        const run = await importAlone(file, { ...env, DATABASE_URL: url });
+        assert.notEqual(run.code, 0, `${url}: ${run.stderr}`);
+        assert.ok(run.stderr.includes(NO_NAME), `${url}: ${run.stderr}`);
+      }
+    });
+  }
 
   test("the browser tests' harness stops at import, with one sentence, when no database is named", async () => {
     const run = await importAlone(HARNESS, { E2E_PORT: "3200" });

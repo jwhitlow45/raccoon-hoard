@@ -6,7 +6,7 @@ import { afterEach, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
-import { fromEnvironment, TEST_APP_ROLE, TEST_DATABASE_HINT } from "../server/testing.ts";
+import { fromEnvironment, TEST_APP_ROLE, testDatabaseUrl } from "../server/testing.ts";
 
 /**
  * Plumbing for the browser tests: the real server as a child process, the
@@ -20,7 +20,7 @@ import { fromEnvironment, TEST_APP_ROLE, TEST_DATABASE_HINT } from "../server/te
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-export const DATABASE_URL = fromEnvironment("DATABASE_URL", TEST_DATABASE_HINT);
+export const DATABASE_URL = testDatabaseUrl();
 /** CI's is 3200 rather than RaccoonVTT's 3100, so the two suites can run at once. */
 export const E2E_PORT = port(fromEnvironment("E2E_PORT", "a free port for the browser tests' server, such as 3200"));
 
