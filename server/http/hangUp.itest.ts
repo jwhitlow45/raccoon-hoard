@@ -11,7 +11,7 @@ import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, linkToken, mailSettled, pageSession, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -93,11 +93,12 @@ async function signIn(email: string, password = PASSWORD): Promise<string> {
  */
 async function hangUp(method: "POST" | "DELETE", url: string, body: unknown, cookie?: string): Promise<void> {
   const payload = JSON.stringify(body);
+  const session = await pageSession(pool, cookie);
   const arrived = new Promise<void>((resolve) => (reached = resolve));
   const socket = net.connect(port, "127.0.0.1");
   socket.on("error", () => undefined);
   await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
-  const headers = { ...SAME_ORIGIN, host: `127.0.0.1:${port}`, "content-length": String(Buffer.byteLength(payload)), [HANG_UP]: "1", ...(cookie ? { cookie: `hoard=${cookie}` } : {}) };
+  const headers = { ...SAME_ORIGIN, host: `127.0.0.1:${port}`, "content-length": String(Buffer.byteLength(payload)), [HANG_UP]: "1", ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...session };
   socket.write(`${method} ${url} HTTP/1.1\r\n${Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("")}\r\n${payload}`);
   await arrived;
   reached = null;
@@ -138,7 +139,7 @@ describe("a security notice, after a client hangs up before the answer", () => {
     const m = await member();
     const cookie = await signIn(m.email);
     const to = address();
-    const asked = await app.inject({ method: "POST", url: "/api/account/email", headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}` }, payload: JSON.stringify({ email: to, password: PASSWORD }) });
+    const asked = await app.inject({ method: "POST", url: "/api/account/email", headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ email: to, password: PASSWORD }) });
     assert.equal(asked.statusCode, 202, asked.body);
     await mailTo(to, "Confirm your new email for Raccoon Hoard");
     const token = linkToken(transport.sent.findLast((mail) => mail.to === to), "/confirm", "change");

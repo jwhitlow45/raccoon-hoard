@@ -81,6 +81,17 @@ async function request<T>(method: string, path: string, json?: unknown, extra: R
   return (await res.json()) as T;
 }
 
+/**
+ * What a call that acts for the account names: `session`, the session its
+ * screen began under (pageSession.ts). The server refuses one that is not
+ * the cookie's with `409 session_changed`, so a tab left open never acts
+ * for the account signed in since (docs/design/m3-pages.md, D-261202-34,
+ * and docs/design/m6-players.md, D-261223-615).
+ */
+function bound(session: string): Record<string, string> {
+  return { [PAGE_SESSION_HEADER]: session };
+}
+
 export function getConfig(): Promise<ServerConfig> {
   return request("GET", "/api/config");
 }
@@ -163,16 +174,15 @@ export async function confirmEmail(token: string): Promise<string> {
 }
 
 /** The confirm banner's **Send link**. */
-export function sendConfirmLink(): Promise<void> {
-  return request("POST", "/api/email/confirm/send", {});
+export function sendConfirmLink(session: string): Promise<void> {
+  return request("POST", "/api/email/confirm/send", {}, bound(session));
 }
 
-/** `session` is the one the Account page began under, as on a page's requests, so a tab left open never changes the account signed in since. */
 export async function changeName(session: string, displayName: string): Promise<Account> {
   return (await request<{ account: Account }>("POST", "/api/account/name", { displayName }, bound(session))).account;
 }
 
-/** How every device of the account draws the app (docs/design/m6-players.md, section 5.12), under the session `changeName()` takes too. */
+/** How every device of the account draws the app (docs/design/m6-players.md, section 5.12). */
 export function changeLook(session: string, look: Look): Promise<{ look: Look }> {
   return request("POST", "/api/account/look", look, bound(session));
 }
@@ -181,8 +191,8 @@ export function changeLook(session: string, look: Look): Promise<{ look: Look }>
 export type CurrentPassword = string | undefined;
 
 /** A new password. This device gets a new session token with it, and every other device is signed out. */
-export async function changePassword(password: CurrentPassword, newPassword: string): Promise<Account> {
-  return (await request<{ account: Account }>("POST", "/api/account/password", { password, newPassword })).account;
+export async function changePassword(session: string, password: CurrentPassword, newPassword: string): Promise<Account> {
+  return (await request<{ account: Account }>("POST", "/api/account/password", { password, newPassword }, bound(session))).account;
 }
 
 /**
@@ -190,17 +200,17 @@ export async function changePassword(password: CurrentPassword, newPassword: str
  * not the address has an account, and a link goes to it, so this answers
  * null. Without email the account moves at once, and this answers it.
  */
-export async function changeEmail(password: CurrentPassword, email: string): Promise<Account | null> {
-  return (await request<{ account?: Account }>("POST", "/api/account/email", { password, email })).account ?? null;
+export async function changeEmail(session: string, password: CurrentPassword, email: string): Promise<Account | null> {
+  return (await request<{ account?: Account }>("POST", "/api/account/email", { password, email }, bound(session))).account ?? null;
 }
 
-export function deleteAccount(password: CurrentPassword): Promise<void> {
-  return request("DELETE", "/api/account", { password });
+export function deleteAccount(session: string, password: CurrentPassword): Promise<void> {
+  return request("DELETE", "/api/account", { password }, bound(session));
 }
 
-/** Begins a trip to the sign-in provider, whose address this answers (docs/design/sso.md, section 3). */
-export async function startSso(body: SsoStartInput): Promise<string> {
-  return (await request<{ url: string }>("POST", "/api/sso/start", body)).url;
+/** Begins a trip to the sign-in provider, whose address this answers (docs/design/sso.md, section 3). A trip that links or confirms acts for the account, so it names its `session`, and a sign-in has none. */
+export async function startSso(body: SsoStartInput, session?: string): Promise<string> {
+  return (await request<{ url: string }>("POST", "/api/sso/start", body, session === undefined ? {} : bound(session))).url;
 }
 
 /** Ends the trip this browser began, with what the provider sent back. */
@@ -213,26 +223,26 @@ export function answerSso(body: SsoAnswerInput): Promise<SsoAnswered | undefined
   return request("POST", "/api/sso/answer", body);
 }
 
-export function getAccountSso(): Promise<AccountSso> {
-  return request("GET", "/api/account/sso");
+export function getAccountSso(session: string): Promise<AccountSso> {
+  return request("GET", "/api/account/sso", undefined, bound(session));
 }
 
 /** Ends the account's link, and signs its other devices out. */
-export function unlinkSso(password: string): Promise<void> {
-  return request("DELETE", "/api/account/sso", { password });
+export function unlinkSso(session: string, password: string): Promise<void> {
+  return request("DELETE", "/api/account/sso", { password }, bound(session));
 }
 
-export async function getSessions(): Promise<SessionInfo[]> {
-  return (await request<{ sessions: SessionInfo[] }>("GET", "/api/sessions")).sessions;
+export async function getSessions(session: string): Promise<SessionInfo[]> {
+  return (await request<{ sessions: SessionInfo[] }>("GET", "/api/sessions", undefined, bound(session))).sessions;
 }
 
 /** Signs out one of this account's other devices. */
-export function endSession(id: string): Promise<void> {
-  return request("DELETE", `/api/sessions/${encodeURIComponent(id)}`);
+export function endSession(session: string, id: string): Promise<void> {
+  return request("DELETE", `/api/sessions/${encodeURIComponent(id)}`, undefined, bound(session));
 }
 
-export function signOutOthers(): Promise<void> {
-  return request("POST", "/api/sessions/sign-out-others", {});
+export function signOutOthers(session: string): Promise<void> {
+  return request("POST", "/api/sessions/sign-out-others", {}, bound(session));
 }
 
 /** The account's campaigns, by name with archived ones last. */
@@ -355,13 +365,6 @@ export function checkInvite(body: InvitePreviewInput): Promise<InvitePreview> {
 /** Joins the campaign the invite's preview showed, with the invite's own role. */
 export function joinCampaign(body: JoinCampaignInput): Promise<{ campaignId: string; role: Role }> {
   return request("POST", "/api/campaign-invites/join", body);
-}
-
-// Each page call names `session`, the session its screen began under (pageSession.ts), and the server refuses
-// one whose session is not the cookie's with `409 session_changed` (docs/design/m3-pages.md, D-261202-34).
-
-function bound(session: string): Record<string, string> {
-  return { [PAGE_SESSION_HEADER]: session };
 }
 
 /**

@@ -13,7 +13,7 @@ import { addressHmac, addressKey } from "../auth/addressKey.ts";
 import { withTx } from "../auth/tx.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -87,12 +87,12 @@ async function member(opts: { confirmed?: boolean } = {}): Promise<Member> {
   return { id, email, displayName };
 }
 
-function post(url: string, body: unknown, opts: { ip?: string; cookie?: string; on?: FastifyInstance } = {}): Promise<LightMyRequestResponse> {
+async function post(url: string, body: unknown, opts: { ip?: string; cookie?: string; on?: FastifyInstance } = {}): Promise<LightMyRequestResponse> {
   return (opts.on ?? app).inject({
     method: "POST",
     url,
     remoteAddress: opts.ip ?? freshIp(),
-    headers: { ...SAME_ORIGIN, ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}) },
+    headers: { ...SAME_ORIGIN, ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}), ...(await pageSession(pool, opts.cookie)) },
     payload: JSON.stringify(body),
   });
 }
@@ -432,7 +432,7 @@ describe("deletion", () => {
     await mailSettled(app);
     await pool.query("insert into email_tokens (token_hash, purpose, email, expires_at) values ($1, 'signup', $2, now() + interval '1 day')", [sha256(randomToken()), m.email]);
     assert.equal(await count("select 1 from email_tokens where email = $1", [m.email]), 3);
-    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     assert.equal(res.statusCode, 204);
     assert.equal(await count("select 1 from email_tokens where email = $1", [m.email]), 0);
   });
@@ -448,7 +448,7 @@ describe("deletion", () => {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(mailQueueOf(app)?.waiting().protected, 1);
     const from = log.entries().length;
-    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     assert.equal(res.statusCode, 204);
     assert.equal(mailQueueOf(app)?.waiting().protected, 0, "gone before the worker reaches it");
     assert.ok(log.entries().slice(from).some((l) => l.msg === "email dropped" && l.accountId === m.id && l.reason === "account_deleted"));
@@ -467,7 +467,7 @@ describe("deletion", () => {
       await post("/api/email/confirm/send", {}, { cookie });
       await new Promise((resolve) => setImmediate(resolve));
       if (via === "instance") {
-        const res = await other.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+        const res = await other.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
         assert.equal(res.statusCode, 204);
       } else {
         const child = execFile(process.execPath, ["server/admin.ts", "--no-schema", "delete-account", m.email], { cwd: ROOT, env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url } });

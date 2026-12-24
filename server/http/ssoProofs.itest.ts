@@ -9,7 +9,7 @@ import { limitKey } from "../auth/budgets.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { assertUnlogged, call, code, cookieSet, PASSWORD, startSsoBench, type Member, type SsoBench } from "../fixtures/ssoBench.ts";
 import { finishTrip, linkIdentity, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
-import { linkToken } from "../itesting.ts";
+import { linkToken, pageSession } from "../itesting.ts";
 import { PROOF_SECONDS, pruneProofs } from "../sso/proofs.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -136,8 +136,9 @@ describe("a fresh sign-in", () => {
     const strict = await buildApp({ config, pool: bench.pool, log: new LogCapture(), dist: null, hasher: bench.hasher });
     try {
       const browser = await linkedOnly();
+      const page = await pageSession(bench.pool, browser.session);
       const send = (url: string, cookie: string, body: unknown) =>
-        strict.inject({ method: "POST", url, headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie }, payload: JSON.stringify(body) });
+        strict.inject({ method: "POST", url, headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie, ...page }, payload: JSON.stringify(body) });
       const started = await send("/api/sso/start", `__Host-hoard=${browser.session}`, confirms("email"));
       assert.equal(started.statusCode, 200, started.body);
       const back = new URL(bench.provider.authorize(started.json<{ url: string }>().url)).searchParams;

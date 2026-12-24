@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { CAMPAIGN_WORDS, memberHomeWords } from "../lib/campaignWords.ts";
+import { PAGE_WORDS } from "../lib/pageWords.ts";
 import { color, font, leading } from "../lib/theme.ts";
 import { Button, ButtonLink } from "./Button.tsx";
 import { muted } from "./Form.tsx";
@@ -50,6 +51,17 @@ export function CampaignLoading({ narrow, error, retry }: { narrow: boolean; err
         </Button>
       )}
     </PageColumn>
+  );
+}
+
+/** What stands in a page's place once another sign-in took this tab's over (docs/design/m3-pages.md, D-261202-34): what the page showed is the account's before. */
+export function TakenOver({ narrow }: { narrow: boolean }) {
+  return (
+    <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.sessionChanged}>
+      <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
+        Reload
+      </Button>
+    </CampaignLoadingColumn>
   );
 }
 

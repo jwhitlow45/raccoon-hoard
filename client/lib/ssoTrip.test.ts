@@ -3,11 +3,13 @@ import { afterEach, beforeEach, test } from "node:test";
 import fc from "fast-check";
 import { DEFAULT_LOOK, type Account, type SsoAnswerInput, type SsoFinished, type SsoFinishInput, type SsoStartInput } from "#shared/accounts.ts";
 import type { InvitePreview } from "#shared/campaigns.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import type { ApiError } from "./api.ts";
 import { device } from "./device.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { heldCode, heldInvite, holdCode, rememberPreview } from "./heldInvite.ts";
 import { captureLinkFragment, forgetLinkSecret, linkSecret } from "./linkFragment.ts";
+import { screenSession } from "./pageSession.ts";
 import { loadSession, sessionState, signedIn, signedOut } from "./session.ts";
 import type * as Trips from "./ssoTrip.ts";
 
@@ -25,6 +27,8 @@ const BREE: Account = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01", email: "bree
 const CONFIG = { signup: "invite", email: false, turnstileSiteKey: null, sso: { name: "Example ID", newAccounts: false }, passwordLogin: true };
 const PREVIEW = { campaign: { id: "0b5c2a91-3f6e-4d1a-8c7b-2f4e6a9d1b02", name: "Lanterns of Vel" }, role: "player" } as unknown as InvitePreview;
 const TOKEN = "A".repeat(43);
+/** The session the browser's cookie holds while it is signed in. */
+const SESSION = "3d7b8c1e-5a2f-4c6d-9e0b-7f1a2b3c4d05";
 
 type Person = { label: string; email: string | null };
 type Row = { state: string; kind: SsoStartInput["kind"]; asked: Person | null };
@@ -56,10 +60,12 @@ function json(status: number, body: unknown): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function answer(path: string, body: unknown): Response {
+function answer(path: string, body: unknown, session: string | null): Response {
   if (path === "/api/config") return json(200, CONFIG);
-  if (path === "/api/account") return signedInHere ? json(200, { account: BREE }) : json(401, { error: "no_session" });
+  if (path === "/api/account") return signedInHere ? json(200, { account: BREE, sessionId: SESSION }) : json(401, { error: "no_session" });
   if (path === "/api/sso/start") {
+    // A link and a confirm act for the account, so they name its page's session, and a sign-in has none.
+    if (session !== ((body as SsoStartInput).kind === "sign_in" ? null : SESSION)) return json(409, { error: "session_changed" });
     row = { state: `state-${++trips}`, kind: (body as SsoStartInput).kind, asked: null };
     return json(200, { url: `${PROVIDER}?state=${row.state}` });
   }
@@ -132,7 +138,7 @@ beforeEach(() => {
     if (how === "down") throw new TypeError("no route to the server");
     sent.push({ path, body });
     if (how === "slowed" && path === "/api/sso/finish") return json(429, { error: "rate_limited" });
-    const res = answer(path, body);
+    const res = answer(path, body, new Headers(init?.headers).get(PAGE_SESSION_HEADER));
     if (how === "lost") throw new TypeError("the answer was lost");
     return res;
   }) as typeof fetch;
@@ -521,7 +527,7 @@ test("Cancel works while the browser is on its way to the provider, and stops it
 test("a link's and a confirm's outcomes wait for the card they began on", async () => {
   signedInHere = true;
   let trips = await load("/account");
-  await trips.linkAtProvider("password");
+  await trips.linkAtProvider(screenSession(), "password");
   trips = await back(row!.state);
   await trips.finishTrip();
   const view = trips.ssoView();
@@ -529,7 +535,7 @@ test("a link's and a confirm's outcomes wait for the card they began on", async 
   await trips.linkPerson();
   assert.deepEqual([trips.accountNotice(), at(), store.size], [{ card: "sso", outcome: "linked" }, "/account", 0]);
   trips.clearAccountNotice();
-  await trips.confirmAtProvider("delete");
+  await trips.confirmAtProvider(screenSession(), "delete");
   trips = await back(row!.state, "access_denied");
   await trips.finishTrip();
   const notice = trips.accountNotice();
@@ -576,7 +582,7 @@ test("a link opened during the trip is the newer ask, so the invite from before 
 test("a finish no answer came to, or that a limit refused, is sent once more as it was, for a sign-in and for a change's confirmation", async () => {
   signedInHere = true;
   who.linked = true;
-  const starts = [(trip: typeof Trips) => trip.signInAtProvider("/signin", "/c/1"), (trip: typeof Trips) => trip.confirmAtProvider("email")];
+  const starts = [(trip: typeof Trips) => trip.signInAtProvider("/signin", "/c/1"), (trip: typeof Trips) => trip.confirmAtProvider(screenSession(), "email")];
   for (const [start, how] of starts.flatMap((begin) => [[begin, "down"], [begin, "slowed"]] as const)) {
     await start(await load("/account"));
     const trip = await back(row!.state);
@@ -648,7 +654,7 @@ test("Cancel tells the server which question it closes, and goes back to where t
   assert.deepEqual(sent.at(-1)?.body, { state, answer: "cancel" });
 
   signedInHere = true;
-  await (await load("/account")).linkAtProvider("password");
+  await (await load("/account")).linkAtProvider(screenSession(), "password");
   trip = await back(row!.state);
   await trip.finishTrip();
   trip.closeQuestion();
@@ -657,7 +663,7 @@ test("Cancel tells the server which question it closes, and goes back to where t
 
 test("a link's yes that no answer came to stays on the question, and a refused one goes to the card", async () => {
   signedInHere = true;
-  await (await load("/account")).linkAtProvider("password");
+  await (await load("/account")).linkAtProvider(screenSession(), "password");
   const trip = await back(row!.state);
   await trip.finishTrip();
   line = "down";
@@ -717,7 +723,7 @@ test("a sign-out while a request of the trip is on its way ends the trip in this
     [row, refusal] = [null, null];
     signedOut();
     let trip = await load("/account");
-    await (asked === "link" ? trip.linkAtProvider("password") : trip.signInAtProvider("/signin", "/"));
+    await (asked === "link" ? trip.linkAtProvider(screenSession(), "password") : trip.signInAtProvider("/signin", "/"));
     trip = await back(row!.state, asked === "finish" && how !== null ? how : undefined);
     if (asked !== "finish") {
       await trip.finishTrip();

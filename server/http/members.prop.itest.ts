@@ -13,7 +13,7 @@ import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { seedCampaign, seedInvite, type SeededInvite } from "../campaigns/fixtures.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { freshIp, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -228,8 +228,8 @@ function explained(start: Model, ops: Op[], seen: Seen[], final: Model): boolean
 }
 
 function send(o: Op, on: FastifyInstance, who: Who[], campaignId: string, name: string, invites: SeededInvite[]): Promise<LightMyRequestResponse> {
-  const inject = (method: "POST" | "DELETE", url: string, body: unknown) =>
-    on.inject({ method, url, remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${who[o.who]!.cookie}` }, payload: JSON.stringify(body) });
+  const inject = async (method: "POST" | "DELETE", url: string, body: unknown) =>
+    on.inject({ method, url, remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${who[o.who]!.cookie}`, ...(await pageSession(owner, who[o.who]!.cookie)) }, payload: JSON.stringify(body) });
   switch (o.kind) {
     case "join":
       return inject("POST", "/api/campaign-invites/join", { invite: invites[o.invite]!.token, campaignId });

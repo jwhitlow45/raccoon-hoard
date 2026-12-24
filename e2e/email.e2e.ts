@@ -705,6 +705,27 @@ describe("flows end to end", () => {
     }
   });
 
+  test("Send link in a tab left open mails nothing to the account that signed in since, and its page stops (D-261223-615)", async () => {
+    const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("left-banner"), displayName: "Bree" });
+    const since = await emailedAccount(server, MAIL_DIR, { email: newAddress("since-banner"), displayName: "Corin" });
+    await db.query("update users set email_confirmed_at = null where email = any($1)", [[account.email, since.email]]);
+    const { context, page } = await open(PHONE, "/campaigns", { account });
+    try {
+      const send = page.getByRole("button", { name: "Send link" });
+      await send.waitFor();
+      // The cookie changes under the tab, which hears nothing of it, as one that sleeps doesn't.
+      await useSession(context, server, since);
+      await send.tap();
+      await page.getByText("Another sign-in took over this device, so this page stopped. Reload to carry on.", { exact: true }).waitFor();
+      assert.equal(await send.count(), 0, "the address the banner names is the account's before");
+      assert.equal((await db.query("select 1 from email_tokens where purpose = 'confirm' and email = any($1)", [[account.email, since.email]])).rowCount, 0);
+      await page.getByRole("button", { name: "Reload", exact: true }).tap();
+      await page.getByText(`We'll send a link to ${since.email}.`).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a password change on the Account page ends the wait for an email change it voided, there and after a visit elsewhere", async () => {
     const account = await emailedAccount(server, MAIL_DIR, { email: newAddress("waiter") });
     const to = newAddress("voided");

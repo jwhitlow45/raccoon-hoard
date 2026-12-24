@@ -4,7 +4,7 @@ import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
-import { CampaignLoadingColumn } from "../components/CampaignHome.tsx";
+import { CampaignLoadingColumn, TakenOver } from "../components/CampaignHome.tsx";
 import { selectStyle } from "../components/Field.tsx";
 import { linkAlone } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
@@ -250,15 +250,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     [pageId, preview],
   );
 
-  if (state?.sessionChanged) {
-    return (
-      <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.sessionChanged}>
-        <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
-          Reload
-        </Button>
-      </CampaignLoadingColumn>
-    );
-  }
+  if (state?.sessionChanged) return <TakenOver narrow={narrow} />;
   if (store === null || state === null || calls === null || state.view === "loading" || state.view === "checking") return <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.loading} />;
   if (state.view === "failed") {
     return (

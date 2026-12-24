@@ -604,6 +604,55 @@ describe("a sign-out that fails after a late password change", () => {
   }
 });
 
+describe("a tab left open", () => {
+  /** What the changes below would change: the account, and how many devices it is signed in on. */
+  const stored = async (email: string) => (await db.query("select u.*, (select count(*) from auth_sessions s where s.user_id = u.id) as devices from users u where u.email = $1", [email])).rows;
+
+  test("on the Account page does nothing for the account that signed in since, though both have one password, and stops (D-261223-615)", async () => {
+    const [before, since] = [await signedUpAccount(server, { displayName: "Bree" }), await signedUpAccount(server, { displayName: "Since" })];
+    for (const account of [before, since]) await signInCookie(server, account);
+    const { context, page } = await open(PHONE, "/account", before.cookie);
+    const press = (title: string, name: string) => area(page, title).getByRole("button", { name, exact: true }).tap();
+    try {
+      for (const [what, change] of Object.entries({
+        password: async () => {
+          await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
+          await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
+          await press("Password", "Change password");
+        },
+        email: async () => {
+          await area(page, "Email").getByLabel("New email").fill(newAddress());
+          await area(page, "Email").getByLabel("Current password").fill(PASSWORD);
+          await press("Email", "Change email");
+        },
+        devices: () => press("Signed-in devices", "Sign out all other devices"),
+        delete: async () => {
+          await press("Delete account", "Delete account");
+          await area(page, "Delete account").getByLabel("Current password").fill(PASSWORD);
+          await press("Delete account", "Delete my account");
+        },
+      })) {
+        await useSession(context, server, before);
+        await page.goto(`${server.origin}/account`);
+        await waitForDevices(page, 2);
+        const kept = await Promise.all([stored(since.email), stored(before.email)]);
+        // The cookie changes under the tab, which hears nothing of it, as one that sleeps doesn't.
+        await useSession(context, server, since);
+        await change();
+        await page.getByText("Another sign-in took over this device, so this page stopped. Reload to carry on.", { exact: true }).waitFor();
+        assert.equal(await area(page, "Delete account").count(), 0, `${what}: nothing of the account before stays to be changed`);
+        assert.deepEqual(await Promise.all([stored(since.email), stored(before.email)]), kept, what);
+        assert.deepEqual([await stillSignedIn(server, since.cookie), await stillSignedIn(server, before.cookie)], [true, true], what);
+      }
+      await layoutOk(page, PHONE, "taken-over");
+      await page.getByRole("button", { name: "Reload", exact: true }).tap();
+      await page.getByRole("button", { name: "Account: Since" }).waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+});
+
 describe("two tabs", () => {
   test("a sign-out in one tab while another tab's password change is in flight ends the rotated session (D-261129-40)", async () => {
     const account = await signedUpAccount(server, { displayName: "Bree" });

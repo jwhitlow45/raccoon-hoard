@@ -8,7 +8,7 @@ import { mintInvite } from "../accounts/invites.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, freshIp, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, linkToken, mailSettled, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -100,8 +100,8 @@ function address(): string {
   return email;
 }
 
-function post(on: FastifyInstance, url: string, body: unknown, cookie?: string): Promise<LightMyRequestResponse> {
-  return on.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, ...(cookie ? { cookie: `hoard=${cookie}` } : {}) }, payload: JSON.stringify(body) });
+async function post(on: FastifyInstance, url: string, body: unknown, cookie?: string): Promise<LightMyRequestResponse> {
+  return on.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...(await pageSession(pool, cookie)) }, payload: JSON.stringify(body) });
 }
 
 function tokenTo(email: string, path: string): string {

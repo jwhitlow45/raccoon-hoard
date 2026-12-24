@@ -5,9 +5,10 @@ import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher, type HashingQueue } from "#core/server/passwords.ts";
 import { sha256 } from "#core/server/tokens.ts";
-import { nameKeys } from "#shared/pages.ts";
+import { nameKeys, PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { mailQueueOf } from "./app.ts";
 import { hashPassword } from "./auth/passwords.ts";
+import type { Queryable } from "./auth/tx.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig, type Config } from "./config.ts";
 import { appPoolConfig, guardPoolWaits, prepareDatabase, type BootLog, type DatabaseSettings } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
@@ -504,6 +505,17 @@ let nextIp = 0;
 export function freshIp(): string {
   nextIp++;
   return `198.18.${Math.floor(nextIp / 250) % 250}.${(nextIp % 250) + 1}`;
+}
+
+/**
+ * The header in which the app's own pages name the session they were read
+ * under, for the device this cookie's token signs in, and none for a token
+ * that opens no session. A test of a page left open sends another's.
+ */
+export async function pageSession(q: Queryable, token: string | undefined): Promise<Record<string, string>> {
+  if (token === undefined) return {};
+  const { rows } = await q.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(token)]);
+  return rows[0] ? { [PAGE_SESSION_HEADER]: rows[0].id } : {};
 }
 
 /**

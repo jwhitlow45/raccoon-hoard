@@ -11,7 +11,7 @@ import { withTx } from "../auth/tx.ts";
 import { keepsADmViolation } from "../campaigns/membership.ts";
 import { lockCampaign, withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
-import { accountWithPassword, freshIp, latch, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, latch, ownerPool, pageSession, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -79,8 +79,8 @@ async function campaign(name: string, members: Array<[string, "dm" | "player" | 
   return id;
 }
 
-function deleting(who: Who, password = PASSWORD, on: FastifyInstance = app): Promise<LightMyRequestResponse> {
-  return on.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${who.cookie}` }, payload: JSON.stringify({ password }) });
+async function deleting(who: Who, password = PASSWORD, on: FastifyInstance = app): Promise<LightMyRequestResponse> {
+  return on.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${who.cookie}`, ...(await pageSession(owner, who.cookie)) }, payload: JSON.stringify({ password }) });
 }
 
 async function exists(accountId: string): Promise<boolean> {

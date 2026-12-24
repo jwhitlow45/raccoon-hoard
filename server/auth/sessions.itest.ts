@@ -9,7 +9,7 @@ import { DEFAULT_LOOK } from "#shared/accounts.ts";
 import { buildApp, CLEANUP_MS, CLEANUP_TIMES } from "../app.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { CLEAR_SITE_DATA } from "../http/account.ts";
-import { accountWithPassword, insertAccount, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, insertAccount, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { COOKIE_MAX_AGE_S, endSessions, PREVIOUS_TOKEN_SIGN_OUT_S, SESSION_CAP, SessionStore, type EndTarget, type SessionRequest, type SessionRow } from "./sessions.ts";
 import { CommitOutcomeUnknown, withTx, type Queryable } from "./tx.ts";
@@ -511,7 +511,7 @@ describe("the cookie (D-261129-41)", () => {
     // Due a slide and a touch, on every read a signed-in page makes.
     await pool.query("update auth_sessions set expires_at = now() + interval '170 days', last_seen_at = now() - interval '1 hour' where user_id = $1", [id]);
     for (const url of ["/api/account", "/api/sessions"]) {
-      const res = await app.inject({ url, headers: { cookie: `hoard=${token}` } });
+      const res = await app.inject({ url, headers: { cookie: `hoard=${token}`, ...(await pageSession(pool, token)) } });
       assert.equal(res.statusCode, 200, url);
       assert.equal(res.headers["set-cookie"], undefined, url);
     }
@@ -521,7 +521,7 @@ describe("the cookie (D-261129-41)", () => {
     const changed = await app.inject({
       method: "POST",
       url: "/api/account/password",
-      headers: { ...JSON_SAME_ORIGIN, cookie: `hoard=${token}` },
+      headers: { ...JSON_SAME_ORIGIN, cookie: `hoard=${token}`, ...(await pageSession(pool, token)) },
       payload: JSON.stringify({ password: PASSWORD, newPassword: NEW_PASSWORD }),
     });
     assert.equal(changed.statusCode, 200, changed.body);

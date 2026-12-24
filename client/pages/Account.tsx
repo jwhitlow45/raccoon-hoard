@@ -19,8 +19,7 @@ import { focusWaits, outcomeReplacesControl, useOutcomeFocus } from "../lib/outc
 import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
-import { screenSession, useSignInTakenOver, type ScreenSession } from "../lib/pageSession.ts";
-import { PAGE_WORDS } from "../lib/pageWords.ts";
+import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { accountNotice, clearAccountNotice, confirmAtProvider, linkAtProvider, type AccountNotice } from "../lib/ssoTrip.ts";
 import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, unlinkQuestion, type Proof } from "../lib/ssoWords.ts";
 import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
@@ -35,11 +34,10 @@ import { DOING } from "../lib/working.ts";
  * that ended elsewhere while the page was open signs this device out, so
  * the next screen is Sign in.
  *
- * The name and the look ask for no password, so each change of them names
- * the session the page began under, and the server refuses it once another
- * account signed in here. The page then stops, as a campaign's screens do
- * (docs/design/m3-pages.md, D-261202-34): what it shows is the account
- * before.
+ * Every request names the session the page began under, and the server
+ * refuses it once another account signed in here (D-261223-615 of
+ * docs/design/m6-players.md). App.tsx then stops the page: what it shows is
+ * the account before.
  *
  * On a server with single sign-on (docs/design/sso.md, section 9) a card
  * links the provider and unlinks it, and an account whose password doesn't
@@ -49,12 +47,11 @@ import { DOING } from "../lib/working.ts";
 export function Account({ account, narrow, config }: { account: AccountData; narrow: boolean; config: ServerConfig }) {
   const { email } = config;
   const [session] = useState(screenSession);
-  const takenOver = useSignInTakenOver();
-  const link = useLink(config.sso !== null);
+  const link = useLink(session, config.sso !== null);
   // Read in the first render and dropped after it, so a later visit starts plain.
   const [notice] = useState(accountNotice);
   useEffect(clearAccountNotice, []);
-  const proving = (change: SensitiveChange): Proving => ({ change, proof: proofFor(change, account, config, link.sso), unread: link.error !== null, account, config, notice: notice?.card === change ? notice : null, reload: link.reload });
+  const proving = (change: SensitiveChange): Proving => ({ session, change, proof: proofFor(change, account, config, link.sso), unread: link.error !== null, account, config, notice: notice?.card === change ? notice : null, reload: link.reload });
   const [devicesVersion, setDevicesVersion] = useState(0);
   const devicesChanged = useCallback(() => setDevicesVersion((n) => n + 1), []);
   // A password change voids the account's email change links, so no change waits any more.
@@ -65,21 +62,6 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
     setPasswordChanges((n) => n + 1);
     devicesChanged();
   }, [devicesChanged]);
-  if (takenOver) {
-    return (
-      <PageColumn narrow={narrow} width="form">
-        <PageTitle>Account</PageTitle>
-        <div style={card()}>
-          <p role="status" style={muted}>
-            {PAGE_WORDS.sessionChanged}
-          </p>
-          <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
-            Reload
-          </Button>
-        </div>
-      </PageColumn>
-    );
-  }
   return (
     <PageColumn narrow={narrow} width="form">
       <PageTitle>Account</PageTitle>
@@ -89,8 +71,8 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
         <LookSettings session={session} />
       </Card>
       <PasswordCard proving={proving("password")} link={link.sso?.link ?? null} onChanged={passwordChanged} />
-      {config.sso !== null && <SsoCard account={account} config={config} name={config.sso.name} link={link} notice={notice?.card === "sso" ? notice : null} onUnlinked={devicesChanged} />}
-      <DevicesCard version={devicesVersion} />
+      {config.sso !== null && <SsoCard session={session} account={account} config={config} name={config.sso.name} link={link} notice={notice?.card === "sso" ? notice : null} onUnlinked={devicesChanged} />}
+      <DevicesCard session={session} version={devicesVersion} />
       <DeleteCard proving={proving("delete")} />
     </PageColumn>
   );
@@ -108,14 +90,14 @@ function signedOutHere(err: unknown, since: number): boolean {
 type LinkState = { sso: AccountSso | null; error: unknown; reload: () => void };
 
 /** Whom the account is linked to at the provider, and the change this browser holds a fresh sign-in for. Null until the server answered, and on a server with no provider. */
-function useLink(asked: boolean): LinkState {
+function useLink(session: ScreenSession, asked: boolean): LinkState {
   const [state, setState] = useState<{ sso: AccountSso | null; error: unknown }>({ sso: null, error: null });
   const [version, setVersion] = useState(0);
   useEffect(() => {
     if (!asked) return;
     let current = true;
     const since = sessionGeneration();
-    getAccountSso().then(
+    session.run(getAccountSso).then(
       (sso) => current && setState({ sso, error: null }),
       (error: unknown) => {
         if (current && !signedOutHere(error, since)) setState({ sso: null, error });
@@ -124,13 +106,13 @@ function useLink(asked: boolean): LinkState {
     return () => {
       current = false;
     };
-  }, [asked, version]);
+  }, [session, asked, version]);
   const reload = useCallback(() => setVersion((n) => n + 1), []);
   return { ...state, reload };
 }
 
-/** What a sensitive change's card needs to have its person prove who they are (docs/design/sso.md, section 3.3). `unread` says the server's answer on the link failed, and `notice` is what a trip that began on this card left. */
-type Proving = { change: SensitiveChange; proof: Proof; unread: boolean; account: AccountData; config: ServerConfig; notice: AccountNotice | null; reload: () => void };
+/** What a sensitive change's card needs to have its person prove who they are (docs/design/sso.md, section 3.3), with the page's session, which each change names. `unread` says the server's answer on the link failed, and `notice` is what a trip that began on this card left. */
+type Proving = { session: ScreenSession; change: SensitiveChange; proof: Proof; unread: boolean; account: AccountData; config: ServerConfig; notice: AccountNotice | null; reload: () => void };
 
 /** Whether the change's form shows: once something can prove who is here. A fresh sign-in comes before it, since the trip would lose what was typed. */
 const formShows = (proof: Proof) => proof === "password" || proof === "either" || proof === "confirmed";
@@ -152,7 +134,7 @@ function focusInCard(words: HTMLElement | null): void {
  * answer changes them.
  */
 function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
-  const { change, proof, unread, account, config, notice } = proving;
+  const { session, change, proof, unread, account, config, notice } = proving;
   const name = config.sso?.name ?? "";
   const ways = { password: account.hasPassword, forgot: canForgot(config) };
   const trip = useTrip({ kind: "confirm", change }, name, ways);
@@ -183,7 +165,7 @@ function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
           {trip.status}
           {/* Beside the current password it only stands in for the field. The form's own button is the main step. */}
           <Foot>
-            <SsoButton kind={proof === "either" ? "act" : "main"} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(change))}>
+            <SsoButton kind={proof === "either" ? "act" : "main"} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(session, change))}>
               Confirm with {name}
             </SsoButton>
           </Foot>
@@ -309,7 +291,7 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
     const since = sessionGeneration();
     const voided = linksVoided;
     try {
-      const moved = await changeEmail(proofSent(proof, password), to);
+      const moved = await proving.session.run((id) => changeEmail(id, proofSent(proof, password), to));
       // The device signed out or in since it asked, so nothing here is about the screen's account any more.
       if (sessionGeneration() !== since) return;
       setNext("");
@@ -484,7 +466,7 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
     setLapsed(false);
     const since = sessionGeneration();
     try {
-      const changed = await changePassword(proofSent(proof, current), next);
+      const changed = await proving.session.run((id) => changePassword(id, proofSent(proof, current), next));
       if (sessionGeneration() !== since) {
         await signOutLate(changed);
         return;
@@ -536,7 +518,7 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
  * account whose link is its only way in cannot unlink it. **Unlink** asks
  * for the password in a step, so the card says what is linked and no more.
  */
-function SsoCard({ account, config, name, link, notice, onUnlinked }: { account: AccountData; config: ServerConfig; name: string; link: LinkState; notice: AccountNotice | null; onUnlinked: () => void }) {
+function SsoCard({ session, account, config, name, link, notice, onUnlinked }: { session: ScreenSession; account: AccountData; config: ServerConfig; name: string; link: LinkState; notice: AccountNotice | null; onUnlinked: () => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -583,7 +565,7 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
     if (trip.starting() || !typed()) return;
     const since = sessionGeneration();
     trip.go(
-      () => linkAtProvider(password),
+      () => linkAtProvider(session, password),
       (err) => {
         if (signedOutHere(err, since)) return true;
         // Linked from another tab or device since the page read it. The trip's own line goes with the form.
@@ -606,7 +588,7 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
     setBusy(true);
     const since = sessionGeneration();
     try {
-      await unlinkSso(password);
+      await session.run((id) => unlinkSso(id, password));
       if (sessionGeneration() !== since) return;
       setPassword("");
       setDone(SSO_WORDS.unlinked);
@@ -703,7 +685,7 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function DevicesCard({ version }: { version: number }) {
+function DevicesCard({ session, version }: { session: ScreenSession; version: number }) {
   const [devices, setDevices] = useState<SessionInfo[] | null>(null);
   const [message, setMessage] = useState<{ text: string; tone: "error" | "info" } | null>(null);
   const { busy, during } = useRowsBusy();
@@ -713,7 +695,7 @@ function DevicesCard({ version }: { version: number }) {
   useEffect(() => {
     let current = true;
     const since = sessionGeneration();
-    getSessions().then(
+    session.run(getSessions).then(
       (list) => current && setDevices(list),
       (err: unknown) => {
         if (!current || signedOutHere(err, since)) return;
@@ -723,18 +705,18 @@ function DevicesCard({ version }: { version: number }) {
     return () => {
       current = false;
     };
-  }, [version, reload]);
+  }, [session, version, reload]);
 
-  function act(key: string, action: () => Promise<void>, done: string | null) {
+  function act(key: string, action: (session: string) => Promise<void>, done: string | null) {
     if (!busy.has(key)) void during(key, () => send(action, done));
   }
 
-  async function send(action: () => Promise<void>, done: string | null) {
+  async function send(action: (session: string) => Promise<void>, done: string | null) {
     const waits = focusWaits();
     setMessage(null);
     const since = sessionGeneration();
     try {
-      await action();
+      await session.run(action);
       if (done) setMessage({ text: done, tone: "info" });
     } catch (err) {
       if (signedOutHere(err, since)) return;
@@ -764,7 +746,7 @@ function DevicesCard({ version }: { version: number }) {
                 <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
               </div>
               {!d.current && (
-                <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy.has(d.id) || undefined} onClick={() => act(d.id, () => endSession(d.id), WORDS.deviceSignedOut)}>
+                <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy.has(d.id) || undefined} onClick={() => act(d.id, (id) => endSession(id, d.id), WORDS.deviceSignedOut)}>
                   Sign out
                 </Button>
               )}
@@ -822,7 +804,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
     setLapsed(false);
     const since = sessionGeneration();
     try {
-      await deleteAccount(proofSent(proof, password));
+      await proving.session.run((id) => deleteAccount(id, proofSent(proof, password)));
       // The epoch and every copy of unsaved edits go with the account (docs/design/m3-pages.md, section 5.6).
       await accountDeleted();
       navigate("/signin", { replace: true });

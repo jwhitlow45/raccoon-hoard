@@ -9,7 +9,7 @@ import { setSignupMode } from "../accounts/signupMode.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, freshIp, mailSettled, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, mailSettled, pageSession, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -104,7 +104,7 @@ test("a live, a deleted and an unknown address answer a wrong password alike, af
 /** One request to a route that queues mail, and the statements it ran before its answer. */
 async function queued(url: string, email: string, opts: { cookie?: string; password?: string } = {}): Promise<{ answer: ReturnType<typeof answer>; statements: string[] }> {
   statements.length = 0;
-  const headers = { "content-type": "application/json", "sec-fetch-site": "same-origin", ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}) };
+  const headers = { "content-type": "application/json", "sec-fetch-site": "same-origin", ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}), ...(await pageSession(pool, opts.cookie)) };
   const body = opts.password === undefined ? { email } : { email, password: opts.password };
   const res = await mailApp.inject({ method: "POST", url, remoteAddress: freshIp(), headers, payload: JSON.stringify(body) });
   const ran = [...statements];

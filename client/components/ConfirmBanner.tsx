@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, sendConfirmLink } from "../lib/api.ts";
-import { sessionGeneration, signedOut } from "../lib/session.ts";
+import { screenSession } from "../lib/pageSession.ts";
+import { signedOut } from "../lib/session.ts";
 import { leading } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
@@ -22,6 +23,7 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: "error" | "info" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const [session] = useState(screenSession);
   // Pressed again as the answer comes, it would send a second link.
   const guard = usePressGuard([message?.text ?? ""]);
 
@@ -29,13 +31,12 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
     if (busy) return;
     setBusy(true);
     setMessage(null);
-    const since = sessionGeneration();
     try {
-      await sendConfirmLink();
+      await session.run(sendConfirmLink);
       setMessage({ text: WORDS.linkSent, tone: "info" });
     } catch (err) {
       if (err instanceof ApiError && err.code === "no_session") {
-        signedOut(since);
+        signedOut(session.since);
         return;
       }
       const text = err instanceof ApiError && err.code === "rate_limited" ? WORDS.linksSlowed : commonWords(err);

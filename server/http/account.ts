@@ -46,12 +46,11 @@ function onlyDmRefusal(campaigns: OnlyDmCampaign[]): HttpError {
  * writes only in its mail job, which checks the epoch under the same lock
  * and binds its link to this session.
  *
- * The name and the look ask for no password, so their requests name the
- * session of the page that sent them, as a page's do
- * (docs/design/m3-pages.md, D-261202-34). Without it a tab left open would
- * change whichever account signed in here since. The other changes go by
- * the proof they ask for, which stops that tab too, but for a password
- * that both accounts have.
+ * Every change names the session of the page that sent it
+ * (docs/design/m6-players.md, D-261223-615). Without it a tab left open
+ * would act for whichever account signed in here since. The name and the
+ * look ask for no password at all, and the others would take one that both
+ * accounts have.
  */
 export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps): Promise<void> {
   const { pool, config, sessions, hasher, limits, mail } = deps;
@@ -109,7 +108,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
 
     r.post("/api/account/password", async (req, reply) => {
       const body = parseBody(PasswordChangeBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const by = await authorizeChange(deps, req, session, "password", body.password);
       const current = await readAccount(pool, session.accountId, deps.email);
       if (!current) throw new HttpError(401, "no_session");
@@ -146,7 +145,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // lock, as sign-up from an invite counts it.
     r.post("/api/account/email", async (req, reply) => {
       const body = parseBody(EmailChangeBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       // Named in the answer, so the page can tell the account's own mail allowance from too many tries of its password.
       if (mail) {
         enforceNamed(await budgetSpent(limits, mailAccountKey(session.accountId), MAIL_BUDGETS.account), "mail:account", req.log);
@@ -211,7 +210,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
     // every lock the deletion takes.
     r.delete("/api/account", async (req, reply) => {
       const { password } = parseBody(DeleteAccountBody, req.body);
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const account = { account: session.accountId };
       const sole = await withScope(pool, account, (tx) => onlyDmCampaigns(tx, session.accountId));
       if (sole.length > 0) throw onlyDmRefusal(sole);

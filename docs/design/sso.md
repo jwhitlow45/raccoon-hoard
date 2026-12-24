@@ -135,17 +135,19 @@ With a provider that sends no `auth_time`, an account with no password needs one
 
 ## 4. Routes
 
+A bound request names the session its page was opened under, as in [m1-accounts.md](m1-accounts.md#3-routes).
+
 | Route | Needs | Answers |
 | --- | --- | --- |
 | `GET /api/config` | nothing | gains `sso: {name, newAccounts} \| null` and `passwordLogin` |
 | `POST /api/sso/start` `{kind: "sign_in", another}`, where `another` asks for a choice of account | nothing | `200 {url}`, `503 sso_unavailable` |
-| the same, `{kind: "link", password}` | session, password | also `403 wrong_password`, `409 sso_linked` |
-| the same, `{kind: "confirm", change}` | session, a link | also `409 sso_not_linked`, and `409 sso_use_password` where only the password counts |
+| the same, `{kind: "link", password}` | session, bound, and password | also `403 wrong_password`, `409 sso_linked` |
+| the same, `{kind: "confirm", change}` | session, bound, and a link | also `409 sso_not_linked`, and `409 sso_use_password` where only the password counts |
 | `GET /api/sso/callback` | nothing | `303` to `/sso` |
 | `POST /api/sso/finish` `{code, state, iss, error}` | flow cookie, and for a link or a confirm its session | `200` with `{kind: "sign_in", account}`, `{kind: "confirm", change}`, `{kind: "ask_link", label, email}` or `{kind: "ask_new", label, name, email}` |
 | `POST /api/sso/answer` with `state` and `{answer: "link"}`, `{answer: "new", displayName}` with an invite and `turnstileToken` as sign-up takes them, or `{answer: "cancel"}` | flow cookie, and for a link its session | `200 {kind: "link"}`, `200 {kind: "sign_in", account, campaignId}` or `204` |
-| `GET /api/account/sso` | session | `{link: {label, linkedAt} \| null, confirmed}`, the change this browser holds a proof for, or null |
-| `DELETE /api/account/sso` `{password}` | session, password | `204`, `409 sso_only_way_in` |
+| `GET /api/account/sso` | session, bound | `{link: {label, linkedAt} \| null, confirmed}`, the change this browser holds a proof for, or null |
+| `DELETE /api/account/sso` `{password}` | session, bound, and password | `204`, `409 sso_only_way_in` |
 | `DELETE /api/session` | nothing | ends the browser's trip too, and the session that trip made. `204`, or `200 {linked: true}` when an account it signed out is linked at this provider |
 
 Every `/api/sso` route answers `404 not_found` when no provider is set. A finish or an answer with no flow cookie, a wrong `state`, a row that is used, unknown, old or of another kind, another session or a moved epoch answers one code, `400 sso_expired`. `access_denied` answers `400 sso_cancelled`, and everything else that goes wrong with the provider `400 sso_failed`.

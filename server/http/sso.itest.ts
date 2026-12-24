@@ -12,7 +12,7 @@ import { loadConfig } from "../config.ts";
 import { startOidcProvider, type OidcProvider } from "../fixtures/oidcProvider.ts";
 import { call } from "../fixtures/ssoBench.ts";
 import { answerTrip, finishTrip, followReturn, linkIdentity, ssoConfig, startTrip, tripTo } from "../fixtures/ssoTrips.ts";
-import { accountWithPassword, emailConfig, freshIp, insertAccount, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, insertAccount, ownerPool, pageSession, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { ANSWER_MAX_BYTES } from "../sso/providerWay.ts";
 import { pruneTrips, TRIP_SECONDS, tripSecrets } from "../sso/trips.ts";
 import { LogCapture } from "../testing.ts";
@@ -749,7 +749,7 @@ describe("an account with no password", () => {
     const id = await linked();
     await owner.query("update users set password_hash = null where id = $1", [id]);
     const session = sessionOf(await finishTrip(app, await trip()));
-    const send = (method: "POST" | "DELETE", url: string, body: unknown) => app.inject({ method, url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}` }, payload: JSON.stringify(body) });
+    const send = async (method: "POST" | "DELETE", url: string, body: unknown) => app.inject({ method, url, remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}`, ...(await pageSession(owner, session)) }, payload: JSON.stringify(body) });
     assert.equal(code(await send("POST", "/api/account/password", { password: PASSWORD, newPassword: `${PASSWORD}-new` })), "403 sso_confirm_needed");
     assert.equal(code(await send("POST", "/api/account/email", { password: PASSWORD, email: `${randomUUID()}@example.com` })), "403 sso_confirm_needed");
     assert.equal(code(await send("DELETE", "/api/account", { password: PASSWORD })), "403 sso_confirm_needed");
@@ -766,7 +766,7 @@ describe("an account with no password", () => {
     const verify = hasher.verify.bind(hasher);
     hasher.verify = async () => true;
     try {
-      const changed = await without.inject({ method: "POST", url: "/api/account/password", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}` }, payload: JSON.stringify({ password: PASSWORD, newPassword: `${PASSWORD}-new` }) });
+      const changed = await without.inject({ method: "POST", url: "/api/account/password", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${session}`, ...(await pageSession(owner, session)) }, payload: JSON.stringify({ password: PASSWORD, newPassword: `${PASSWORD}-new` }) });
       assert.equal(code(changed), "403 wrong_password");
       // Unlinked, since a link is refused by name before any password is looked at.
       await owner.query("delete from sso_identities where user_id = $1", [id]);

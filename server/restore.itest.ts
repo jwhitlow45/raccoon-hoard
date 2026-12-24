@@ -18,7 +18,7 @@ import { prepareDatabase, runSchemaOn } from "./db.ts";
 import { PIPELINE } from "./images/budget.ts";
 import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
-import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
+import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, pageSession, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
 import {
   ChoiceRefused,
   ChoicesNeeded,
@@ -175,12 +175,12 @@ describe("the record of deleted accounts (docs/design/m4b-images.md, section 5.1
     const self = await signedIn();
     const sole = await signedIn();
     await seedCampaign(owner, [[sole.id, "dm"], [self.id, "player"]]);
-    const refused = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${sole.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const refused = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${sole.cookie}`, ...(await pageSession(pool, sole.cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     assert.equal(refused.statusCode, 409, "the only DM is refused");
     assert.equal(await recorded(sole.id), false);
     assert.deepEqual(fileIds(), []);
 
-    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${self.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${self.cookie}`, ...(await pageSession(pool, self.cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     assert.equal(res.statusCode, 204, res.body);
     assert.equal(await recorded(self.id), true, "the trigger recorded it");
     assert.deepEqual(fileIds(), [self.id], "and the app appended it once the deletion committed");
@@ -204,7 +204,7 @@ describe("the record of deleted accounts (docs/design/m4b-images.md, section 5.1
       // The folder the app made at its start goes, as a volume that came loose would.
       rmSync(other, { recursive: true, force: true });
       const who = await signedIn();
-      const res = await elsewhere.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${who.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+      const res = await elsewhere.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${who.cookie}`, ...(await pageSession(pool, who.cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
       assert.equal(res.statusCode, 204);
       assert.equal(await exists(who.id), false);
       assert.equal(await recorded(who.id), true);
@@ -415,7 +415,7 @@ describe("finish-restore (Appendix J)", () => {
   test("deletes again accounts deleted after the dump through Delete account and the admin command, read from deleted_accounts alone and from the volume's file alone", async () => {
     await clearRecords();
     const self = await signedIn();
-    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${self.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${self.cookie}`, ...(await pageSession(pool, self.cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     assert.equal(res.statusCode, 204);
     const byOwner = await signedIn();
     assert.equal((await admin(["delete-account", byOwner.email], `${byOwner.email}\n`)).code, 0);

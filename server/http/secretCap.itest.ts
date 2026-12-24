@@ -14,7 +14,7 @@ import { ReaderCleanups, readerCleanupsOf } from "../campaigns/readerCleanups.ts
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { runSchemaOn } from "../db.ts";
-import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { holdSecretsCap, insertSecrets } from "../pages/secrets.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -450,7 +450,8 @@ describe("an account's deletion, one campaign at a time", () => {
     const id = await accountWithPassword(pool, new TestHasher(), { email, password: PASSWORD });
     const signedIn = await app.inject({ method: "POST", url: "/api/sign-in", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin" }, payload: JSON.stringify({ email, password: PASSWORD }) });
     assert.equal(signedIn.statusCode, 200, signedIn.body);
-    const player = { id, email, cookie: signedIn.cookies.find((c) => c.name === "hoard")!.value, session: "" };
+    const cookie = signedIn.cookies.find((c) => c.name === "hoard")!.value;
+    const player = { id, email, cookie, session: (await pageSession(owner, cookie))[PAGE_SESSION_HEADER]! };
     const campaigns: { id: string; secret: string }[] = [];
     for (let i = 0; i < count; i++) {
       const campaign = await campaignWith(await member(), 1);
@@ -491,8 +492,8 @@ describe("an account's deletion, one campaign at a time", () => {
                          (select count(*) from assets where owner_id = $1)::int as "ownImages",
                          (select coalesce(sum(bytes), 0) from image_bytes where owner_id = $1)::int as "ownBytes"`;
 
-  function deleteOwn(who: { cookie: string }): Promise<LightMyRequestResponse> {
-    return app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${who.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+  function deleteOwn(who: Who): Promise<LightMyRequestResponse> {
+    return app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: `hoard=${who.cookie}`, [PAGE_SESSION_HEADER]: who.session }, payload: JSON.stringify({ password: PASSWORD }) });
   }
 
   const named = async (secret: string, account: string) => (await owner.query("select 1 from page_secrets where id = $1 and $2 = any(readers)", [secret, account])).rowCount === 1;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import type pg from "pg";
 import { SSO_RETURNED } from "#shared/accounts.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { loadConfig, type Config } from "../config.ts";
 import { freshIp, TEST_APP_ROLE } from "../itesting.ts";
 import type { OidcProvider } from "./oidcProvider.ts";
@@ -41,8 +42,15 @@ function headers(opts: { session?: string | undefined; trip?: string | null }): 
   return { ...SAME_ORIGIN, ...(cookies.length > 0 ? { cookie: cookies.join("; ") } : {}) };
 }
 
-export function startTrip(app: FastifyInstance, from: RequestFrom = {}, body: unknown = { kind: "sign_in" }): Promise<LightMyRequestResponse> {
-  return app.inject({ method: "POST", url: "/api/sso/start", remoteAddress: from.ip ?? freshIp(), headers: headers({ session: from.session }), payload: JSON.stringify(body) });
+/** The header that names a device's session, which the page has from the account's answer. None for a token that opens no session. */
+export async function pageOf(app: FastifyInstance, session: string | undefined): Promise<Record<string, string>> {
+  if (session === undefined) return {};
+  const res = await app.inject({ url: "/api/account", remoteAddress: freshIp(), headers: { cookie: `hoard=${session}` } });
+  return res.statusCode === 200 ? { [PAGE_SESSION_HEADER]: res.json<{ sessionId: string }>().sessionId } : {};
+}
+
+export async function startTrip(app: FastifyInstance, from: RequestFrom = {}, body: unknown = { kind: "sign_in" }): Promise<LightMyRequestResponse> {
+  return app.inject({ method: "POST", url: "/api/sso/start", remoteAddress: from.ip ?? freshIp(), headers: { ...headers({ session: from.session }), ...(await pageOf(app, from.session)) }, payload: JSON.stringify(body) });
 }
 
 /** What the finish takes, as the callback's fragment gives it to the page. */

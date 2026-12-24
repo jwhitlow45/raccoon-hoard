@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { UnlinkBody, type AccountSso, type SensitiveChange } from "#shared/accounts.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { readAccount } from "../accounts/account.ts";
 import { checkCurrentPassword, lockForChange, proofCounts } from "../accounts/reauth.ts";
-import { HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { endSessions, type SessionContext } from "../auth/sessions.ts";
 import { afterCommit, withTx, type Queryable } from "../auth/tx.ts";
 import { noticeJob } from "../mail/jobs.ts";
@@ -50,7 +51,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
 
   /** Checks the current password and gives the trip a link needs, which `begin()` stores. */
   async function toLink(req: FastifyRequest, password: string): Promise<LinkTrip> {
-    const session = await requireSession(sessions, req);
+    const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
     // Before the password, so a page behind another tab's link costs no try of it.
     if (await linkOf(pool, session.accountId, issuer)) throw new HttpError(409, "sso_linked");
     const { epoch } = await checkCurrentPassword(deps, req, session.accountId, password);
@@ -62,7 +63,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
    * count. With passwords on, an account that has one uses it.
    */
   async function toConfirm(req: FastifyRequest, change: SensitiveChange): Promise<ConfirmTrip> {
-    const session = await requireSession(sessions, req);
+    const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
     const { rows } = await pool.query<{ has_password: boolean; auth_epoch: number }>("select password_hash is not null as has_password, auth_epoch from users where id = $1", [session.accountId]);
     const row = rows[0];
     if (!row) throw new HttpError(401, "no_session");
@@ -134,7 +135,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
   async function register(app: FastifyInstance): Promise<void> {
     await app.register(async (r) => {
       r.get("/api/account/sso", async (req): Promise<AccountSso> => {
-        const session = await requireSession(sessions, req);
+        const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
         const link = await linkOf(pool, session.accountId, issuer);
         const held = await heldProof(pool, req, config, session);
         return { link: link && { label: link.label, linkedAt: link.linkedAt.toISOString() }, confirmed: held?.change ?? null };
@@ -143,7 +144,7 @@ export function ssoLinks(deps: AuthDeps, issuer: string) {
       // Every other device goes, since one of them may be why the person unlinks (D-261223-512).
       r.delete("/api/account/sso", async (req, reply) => {
         const { password } = parseBody(UnlinkBody, req.body);
-        const session = await requireSession(sessions, req);
+        const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
         const { accountId } = session;
         const current = await readAccount(pool, accountId, deps.email);
         if (!current) throw new HttpError(401, "no_session");

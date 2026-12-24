@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Account as AccountData } from "#shared/accounts.ts";
 import { ArchivedBanner } from "./components/ArchivedBanner.tsx";
 import { Button } from "./components/Button.tsx";
-import { CampaignGone, CampaignLoading, CampaignLoadingColumn, MemberHome } from "./components/CampaignHome.tsx";
+import { CampaignGone, CampaignLoading, MemberHome, TakenOver } from "./components/CampaignHome.tsx";
 import { CampaignShell } from "./components/CampaignShell.tsx";
 import type { Crumb } from "./components/Header.tsx";
 import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
@@ -21,7 +21,6 @@ import { navigate, useLocation } from "./lib/navigation.ts";
 import { useLayoutFrom } from "./lib/scale.ts";
 import { layout } from "./lib/theme.ts";
 import { useSignInTakenOver } from "./lib/pageSession.ts";
-import { PAGE_WORDS } from "./lib/pageWords.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { needsSession, parseRoute, signInPath, type PageRoute } from "./lib/router.ts";
 import { startCopySender } from "./lib/sendCopies.ts";
@@ -77,6 +76,8 @@ export function App() {
   const { preview, generation } = usePreviewState();
   // Join and Sign up open anew once a sign-out took the invite they may show (docs/design/sso.md, section 3).
   const invitesDropped = useTripInvitesDropped();
+
+  const takenOver = useSignInTakenOver();
 
   const route = parseRoute(pathname, search);
   const account = session.status === "ready" ? session.account : null;
@@ -151,19 +152,21 @@ export function App() {
     );
   }
   if (!account) return null;
-  // Only a server with email confirms an address, so only there does an unconfirmed one ask.
+  // Only a server with email confirms an address, so only there does an unconfirmed one ask. Not once another sign-in
+  // took this tab's over, since the address is the account's before.
   const banner = (narrow: boolean) => (
     <>
       {failedSignOut(narrow ? "narrow" : "wide")}
-      {session.config.email && account.emailConfirmed === false && <ConfirmBanner account={account} narrow={narrow} />}
+      {session.config.email && account.emailConfirmed === false && !takenOver && <ConfirmBanner account={account} narrow={narrow} />}
     </>
   );
+  // Each of these pages acts for the account it was opened as, so it stops with that account's sign-in, as a campaign does (D-261202-34).
   const outside = (crumbs: readonly Crumb[], page: (narrow: boolean) => ReactNode) => (
     <CampaignShell account={account} campaign={null} crumbs={crumbs} pathname={pathname}>
       {(narrow) => (
         <>
           {banner(narrow)}
-          {page(narrow)}
+          {takenOver ? <TakenOver narrow={narrow} /> : page(narrow)}
         </>
       )}
     </CampaignShell>
@@ -278,11 +281,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
         {(narrow) => (
           <>
             {banner(narrow)}
-            <CampaignLoadingColumn narrow={narrow} words={PAGE_WORDS.sessionChanged}>
-              <Button onClick={() => location.reload()} style={{ alignSelf: "flex-start" }}>
-                Reload
-              </Button>
-            </CampaignLoadingColumn>
+            <TakenOver narrow={narrow} />
           </>
         )}
       </CampaignShell>

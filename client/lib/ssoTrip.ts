@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { SSO_RETURNED, type SensitiveChange, type SsoFinished, type SsoFinishInput, type SsoStartInput } from "#shared/accounts.ts";
+import { SSO_RETURNED, type SensitiveChange, type SsoFinished, type SsoFinishInput } from "#shared/accounts.ts";
 import type { InvitePreview } from "#shared/campaigns.ts";
 import { safeNext } from "#shared/safeNext.ts";
 import { answerSso, ApiError, finishSso, startSso } from "./api.ts";
@@ -9,6 +9,7 @@ import { dropHeldInvite, heldCode, heldInvite, holdCode, inviteFields, rememberP
 import { forgetLinkSecret, linkSecret, linkStillOpen, restoreLink, type LinkSecret } from "./linkFragment.ts";
 import { navigate } from "./navigation.ts";
 import { outcomeReplacesControl } from "./outcomeFocus.ts";
+import type { ScreenSession } from "./pageSession.ts";
 import { accountId, onNewSignIn, onSignedOutElsewhere, signedIn, signInTicket } from "./session.ts";
 
 /**
@@ -250,15 +251,15 @@ export function useDeparturesEnded(): number {
 }
 
 /**
- * Goes to the provider. Throws the server's refusal, with the page as it
- * was. A browser that still waits for an earlier trip's page, or whose
- * person stopped that load, gives it up first, since the server has only
- * the newest.
+ * Goes to the provider, whose address `start` asks for. Throws the server's
+ * refusal, with the page as it was. A browser that still waits for an
+ * earlier trip's page, or whose person stopped that load, gives it up
+ * first, since the server has only the newest.
  */
-async function leave(start: SsoStartInput, trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not">): Promise<void> {
+async function leave(trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not">, start: () => Promise<string>): Promise<void> {
   if (left) stay();
   const since = stays;
-  const url = await startSso(start);
+  const url = await start();
   if (since !== stays) return;
   keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), ended: device().store.endedRaw(), question: null });
   // Back can show this page as it was, from the browser's cache, with the invite in its memory.
@@ -269,17 +270,17 @@ async function leave(start: SsoStartInput, trip: Pick<Trip, "what" | "next" | "f
 
 /** **Sign in with {name}**, from the page at `from`, going on to `next` after it. */
 export function signInAtProvider(from: string, next: string): Promise<void> {
-  return leave({ kind: "sign_in" }, { what: { kind: "sign_in" }, next, from, invite: inviteNow(), not: null });
+  return leave({ what: { kind: "sign_in" }, next, from, invite: inviteNow(), not: null }, () => startSso({ kind: "sign_in" }));
 }
 
-/** **Link {name}** on the Account page, with the current password. */
-export function linkAtProvider(password: string): Promise<void> {
-  return leave({ kind: "link", password }, { what: { kind: "link" }, next: "/account", from: "/account", invite: inviteNow(), not: null });
+/** **Link {name}** on the Account page, whose session this is, with the current password. */
+export function linkAtProvider(session: ScreenSession, password: string): Promise<void> {
+  return leave({ what: { kind: "link" }, next: "/account", from: "/account", invite: inviteNow(), not: null }, () => session.run((id) => startSso({ kind: "link", password }, id)));
 }
 
-/** **Confirm with {name}** on the Account page, for one change. */
-export function confirmAtProvider(change: SensitiveChange): Promise<void> {
-  return leave({ kind: "confirm", change }, { what: { kind: "confirm", change }, next: "/account", from: "/account", invite: inviteNow(), not: null });
+/** **Confirm with {name}** on the Account page, whose session this is, for one change. */
+export function confirmAtProvider(session: ScreenSession, change: SensitiveChange): Promise<void> {
+  return leave({ what: { kind: "confirm", change }, next: "/account", from: "/account", invite: inviteNow(), not: null }, () => session.run((id) => startSso({ kind: "confirm", change }, id)));
 }
 
 /** What a trip leaves for the Account page to say, on the card it was for. `back` says nothing and only returns there. */
@@ -399,7 +400,7 @@ export async function tryAgain(): Promise<void> {
     show({ status: "returned", returned: view.resend, trip: view.trip });
     return finishTrip();
   }
-  if (view.status === "leaving") return leave({ kind: "sign_in", another: true }, { ...view.trip, invite: inviteNow() });
+  if (view.status === "leaving") return leave({ ...view.trip, invite: inviteNow() }, () => startSso({ kind: "sign_in", another: true }));
   return view.status === "failed" ? signInAtProvider(view.trip.from, view.trip.next) : signInAtProvider("/signin", "/");
 }
 
@@ -500,7 +501,7 @@ export async function useAnotherPerson(): Promise<void> {
   if (now === null) return;
   const { asks, trip } = now;
   const next = { ...trip, question: null, not: { label: asks.label, email: asks.email } };
-  await leave({ kind: "sign_in", another: true }, { ...next, invite: inviteNow() });
+  await leave({ ...next, invite: inviteNow() }, () => startSso({ kind: "sign_in", another: true }));
   if (!left) return;
   outcomeReplacesControl();
   show({ status: "leaving", trip: next });

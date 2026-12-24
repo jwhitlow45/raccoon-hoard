@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { ConfirmBody, ForgotBody, LinkCheckBody, ResetBody, type Account, type LinkInfo } from "#shared/accounts.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { readAccount, setEmail } from "../accounts/account.ts";
 import { readLink, ROUTE_PURPOSES, spendAccountLink } from "../accounts/emailLinks.ts";
 import { budgetSpent, limitIp, limitKey, MAIL_IP } from "../auth/budgets.ts";
-import { enforce, enforceNamed, HttpError, parseBody, requireSession } from "../auth/http.ts";
+import { enforce, enforceNamed, HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { hashPassword } from "../auth/passwords.ts";
 import { requireNewPassword } from "../auth/pwned.ts";
 import { endSessions } from "../auth/sessions.ts";
@@ -148,7 +149,7 @@ export async function registerEmailLinkRoutes(app: FastifyInstance, deps: AuthDe
     // the account's own session can reach it, and taken when the link is
     // sent (D-261129-27).
     r.post("/api/email/confirm/send", async (req, reply) => {
-      const session = await requireSession(sessions, req);
+      const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const account = await readAccount(pool, session.accountId, deps.email);
       if (!account) throw new HttpError(401, "no_session");
       enforce(await budgetSpent(limits, mailAccountKey(account.id), MAIL_BUDGETS.account), "mail:account", req.log);

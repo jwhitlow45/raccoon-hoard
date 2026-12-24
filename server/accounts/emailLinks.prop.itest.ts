@@ -10,7 +10,7 @@ import { LINK_KINDS, type LinkKind } from "#shared/accounts.ts";
 import { buildApp } from "../app.ts";
 import { withTx } from "../auth/tx.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, linkToken, mailSettled, pageSession, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { mintConfirmLink } from "./emailLinks.ts";
 import { setSignupMode } from "./signupMode.ts";
@@ -312,12 +312,12 @@ test("random issues, uses, password, address and email changes and expiries leav
   for (const canary of canaries) assert.ok(!log.text.includes(canary), "no token or address in the log");
 });
 
-function post(app: FastifyInstance, url: string, body: unknown, cookie?: string): Promise<LightMyRequestResponse> {
+async function post(app: FastifyInstance, url: string, body: unknown, cookie?: string): Promise<LightMyRequestResponse> {
   return app.inject({
     method: "POST",
     url,
     remoteAddress: `10.${randomInt(256)}.${randomInt(256)}.${randomInt(256)}`,
-    headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", ...(cookie ? { cookie: `hoard=${cookie}` } : {}) },
+    headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...(await pageSession(pool, cookie)) },
     payload: JSON.stringify(body),
   });
 }

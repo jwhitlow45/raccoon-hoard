@@ -106,6 +106,8 @@ The sign-up mode is not a setting. It lives in `server_settings`, set by the adm
 
 Every route is under `/api/` and answers `Cache-Control: no-store`. Every route that changes anything passes the scaffold's CSRF check (`Sec-Fetch-Site: same-origin`, or an exact `Origin`) and takes only `application/json`, sign-in and sign-up included, so another site cannot sign a visitor in. Every request also passes the everyday limiter of section 6, which sends no `x-ratelimit-*` headers (`addHeaders` and `addHeadersOnExceeding` off), only `Retry-After` on a `429`, so headers cannot tell two answers apart. Bodies are zod schemas from `shared/accounts.ts`, which the client uses too. Routes marked "email" are registered only on a server with email, and `/api/sign-up/invite` only on one without, so a route that does not apply answers `404 not_found` and no code path on a server without email can try to send one.
 
+A **bound** request also names, in `x-hoard-session`, the session its page was opened under, and answers `409 session_changed` once another sign-in took the browser over, so a tab left open never acts for the account signed in since (D-261223-615 of [m6-players.md](m6-players.md#15-decisions)).
+
 | Route | Who | Body, then answer | Slow limits |
 | --- | --- | --- | --- |
 | `GET /api/config` | anyone | `{signup: "open" \| "invite" \| "closed", email, turnstileSiteKey}` | |
@@ -120,15 +122,15 @@ Every route is under `/api/` and answers `Cache-Control: no-store`. Every route 
 | `POST /api/password/forgot` | anyone, email | `{email}`, then `202 {}` | `mail:ip` |
 | `POST /api/password/reset` | link holder | `{token, password}`, then `204` | |
 | `POST /api/email/confirm` | link holder | `{token}`, then `200 {email}`, or `409 email_taken` for a move | |
-| `POST /api/email/confirm/send` | session, email | `202 {}` | `mail:account` |
-| `POST /api/account/name` | session, bound | `{displayName}`, then `200 {account}`, or `409 session_changed` when another sign-in took the browser over since the page opened ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
-| `POST /api/account/look` | session, bound | `{scale, easyFont}`, then `200 {look}` or `409 session_changed` ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
-| `POST /api/account/password` | session | `{password, newPassword}`, then `200 {account}` and a new cookie | `reauth:try`, `reauth`, `signin:ip` |
-| `POST /api/account/email` | session | `{password, email}`, then `202 {}` with email or `200 {account}` without. The current address answers `400 invalid_body` | `mail:account`, `mail:dest`, `mail:changes`, `reauth:try`, `reauth`, `signin:ip` |
-| `DELETE /api/account` | session | `{password}`, then `204`, the cookie cleared, `Clear-Site-Data` | `reauth:try`, `reauth`, `signin:ip` |
-| `GET /api/sessions` | session | `{sessions: [{id, device, createdAt, lastUsedAt, current}]}` | |
-| `DELETE /api/sessions/:id` | session | `204`, or `404 not_found` for an ID that is not a UUID or not one of the caller's other sessions | |
-| `POST /api/sessions/sign-out-others` | session | `204` | |
+| `POST /api/email/confirm/send` | session, bound, email | `202 {}` | `mail:account` |
+| `POST /api/account/name` | session, bound | `{displayName}`, then `200 {account}` | |
+| `POST /api/account/look` | session, bound | `{scale, easyFont}`, then `200 {look}` ([m6-players.md](m6-players.md#512-interface-size-and-the-easy-read-font-6b)) | |
+| `POST /api/account/password` | session, bound | `{password, newPassword}`, then `200 {account}` and a new cookie | `reauth:try`, `reauth`, `signin:ip` |
+| `POST /api/account/email` | session, bound | `{password, email}`, then `202 {}` with email or `200 {account}` without. The current address answers `400 invalid_body` | `mail:account`, `mail:dest`, `mail:changes`, `reauth:try`, `reauth`, `signin:ip` |
+| `DELETE /api/account` | session, bound | `{password}`, then `204`, the cookie cleared, `Clear-Site-Data` | `reauth:try`, `reauth`, `signin:ip` |
+| `GET /api/sessions` | session, bound | `{sessions: [{id, device, createdAt, lastUsedAt, current}]}` | |
+| `DELETE /api/sessions/:id` | session, bound | `204`, or `404 not_found` for an ID that is not a UUID or not one of the caller's other sessions | |
+| `POST /api/sessions/sign-out-others` | session, bound | `204` | |
 
 `shared/apiErrors.ts` gains 14 codes, listed with their statuses in [Appendix H](#appendix-h-error-codes). A `429` carries `Retry-After`. A refusal of a link or an invite has one code for every reason, so the answer never says which.
 

@@ -11,7 +11,7 @@ import type { OutgoingMail } from "../mail/transport.ts";
 import { LogCapture } from "../testing.ts";
 import { FakeTransport } from "./mailFakes.ts";
 import { startOidcProvider, type OidcProvider } from "./oidcProvider.ts";
-import { linkIdentity, ssoConfig } from "./ssoTrips.ts";
+import { linkIdentity, pageOf, ssoConfig } from "./ssoTrips.ts";
 
 /**
  * Servers of one database with a provider that signs real tokens, and
@@ -133,14 +133,14 @@ export async function startSsoBench() {
 
 export type SsoBench = Awaited<ReturnType<typeof startSsoBench>>;
 
-/** A request as the app's own page sends it. */
-export function call(app: FastifyInstance, method: "GET" | "POST" | "DELETE", url: string, opts: { session?: string | undefined; cookies?: Record<string, string>; body?: unknown; ip?: string } = {}): Promise<LightMyRequestResponse> {
+/** A request as the app's own page sends it, which names the session it was read under. */
+export async function call(app: FastifyInstance, method: "GET" | "POST" | "DELETE", url: string, opts: { session?: string | undefined; cookies?: Record<string, string>; body?: unknown; ip?: string } = {}): Promise<LightMyRequestResponse> {
   const cookies = Object.entries({ ...(opts.session ? { hoard: opts.session } : {}), ...opts.cookies }).map(([name, value]) => `${name}=${value}`);
   return app.inject({
     method,
     url,
     remoteAddress: opts.ip ?? freshIp(),
-    headers: { "sec-fetch-site": "same-origin", ...(opts.body === undefined ? {} : { "content-type": "application/json" }), ...(cookies.length > 0 ? { cookie: cookies.join("; ") } : {}) },
+    headers: { "sec-fetch-site": "same-origin", ...(opts.body === undefined ? {} : { "content-type": "application/json" }), ...(cookies.length > 0 ? { cookie: cookies.join("; ") } : {}), ...(await pageOf(app, opts.session ?? opts.cookies?.hoard)) },
     ...(opts.body === undefined ? {} : { payload: JSON.stringify(opts.body) }),
   });
 }

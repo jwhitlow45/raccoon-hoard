@@ -172,7 +172,14 @@ const ROUTES: Route[] = [
     url: "/api/sso/start",
     what: "for a link",
     sso: true,
-    body: async () => ({ body: { kind: "link", password: PASSWORD }, cookie: (await devices()).cookie }),
+    body: async () => ({ body: { kind: "link", password: PASSWORD }, cookie: (await devices()).cookie, bound: true }),
+  },
+  {
+    method: "POST",
+    url: "/api/sso/start",
+    what: "to confirm a change",
+    sso: true,
+    body: async () => ({ body: { kind: "confirm", change: "delete" }, cookie: await linkedDevice(), bound: true }),
   },
   {
     method: "POST",
@@ -205,7 +212,7 @@ const ROUTES: Route[] = [
     body: async () => {
       const cookie = await linkedDevice();
       await owner.query("update users set password_hash = $2 where id = (select user_id from auth_sessions where token_hash = $1)", [sha256(cookie), await hashPassword(hasher, PASSWORD)]);
-      return { body: { password: PASSWORD }, cookie };
+      return { body: { password: PASSWORD }, cookie, bound: true };
     },
   },
   { method: "POST", url: "/api/sign-up-invites/check", body: async () => ({ invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token }) },
@@ -216,19 +223,19 @@ const ROUTES: Route[] = [
   },
   { method: "POST", url: "/api/account/name", body: async () => ({ body: { displayName: "Cross Site" }, cookie: (await devices()).cookie, bound: true }) },
   { method: "POST", url: "/api/account/look", body: async () => ({ body: { scale: 115, easyFont: true }, cookie: (await devices()).cookie, bound: true }) },
-  { method: "POST", url: "/api/account/password", body: async () => ({ body: { password: PASSWORD, newPassword: "harbor-kettle-otter-lantern-maple" }, cookie: (await devices()).cookie }) },
-  { method: "POST", url: "/api/account/email", what: "without email", body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie }) },
-  { method: "POST", url: "/api/account/email", what: "with email", email: true, body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie }) },
-  { method: "DELETE", url: "/api/account", body: async () => ({ body: { password: PASSWORD }, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/account/password", body: async () => ({ body: { password: PASSWORD, newPassword: "harbor-kettle-otter-lantern-maple" }, cookie: (await devices()).cookie, bound: true }) },
+  { method: "POST", url: "/api/account/email", what: "without email", body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie, bound: true }) },
+  { method: "POST", url: "/api/account/email", what: "with email", email: true, body: async () => ({ body: { password: PASSWORD, email: newAddress() }, cookie: (await devices()).cookie, bound: true }) },
+  { method: "DELETE", url: "/api/account", body: async () => ({ body: { password: PASSWORD }, cookie: (await devices()).cookie, bound: true }) },
   {
     method: "DELETE",
     url: "/api/sessions/:id",
     body: async () => {
       const { cookie, other } = await devices();
-      return { body: undefined, cookie, url: `/api/sessions/${await sessionIdOf(other)}` };
+      return { body: undefined, cookie, bound: true, url: `/api/sessions/${await sessionIdOf(other)}` };
     },
   },
-  { method: "POST", url: "/api/sessions/sign-out-others", body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/sessions/sign-out-others", body: async () => ({ body: {}, cookie: (await devices()).cookie, bound: true }) },
   { method: "POST", url: "/api/sign-up", email: true, body: async () => ({ email: newAddress(), invite: (await mintInvite(pool, { uses: 1, days: 1, note: null })).token }) },
   {
     method: "POST",
@@ -261,7 +268,7 @@ const ROUTES: Route[] = [
       return { token: await withTx(pool, (tx) => mintEmailChangeLink(tx, { accountId: rows[0]!.user_id, epoch: 1, sessionId }, newAddress())) };
     },
   },
-  { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie }) },
+  { method: "POST", url: "/api/email/confirm/send", email: true, body: async () => ({ body: {}, cookie: (await devices()).cookie, bound: true }) },
   { method: "POST", url: "/api/campaigns", body: async () => ({ body: { name: "Cross Site" }, cookie: (await devices()).cookie }) },
   {
     method: "POST",
@@ -503,6 +510,26 @@ for (const route of ROUTES) {
       assert.ok(res.statusCode < 300, `${res.statusCode} ${res.body}`);
       // The two checks only read, so only they change nothing.
       if (!route.url.endsWith("/check")) assert.notDeepEqual(await counts(), before, "the same request from the app's own page acts");
+    });
+
+    test("a request that acts for the page's session answers 409 to a page read under another one, or that names none, changing nothing", async (t) => {
+      const request = await attempt(route, { "sec-fetch-site": "same-origin" });
+      if (!(PAGE_SESSION_HEADER in request.headers!)) return t.skip("not held to a page's session");
+      const { [PAGE_SESSION_HEADER]: _own, ...unnamed } = request.headers!;
+      // The tab was left open on one account's page, and the device has signed in to another since.
+      const left = await sessionIdOf((await devices()).cookie);
+      const before = await counts();
+      for (const headers of [{ ...unnamed, [PAGE_SESSION_HEADER]: left }, unnamed]) {
+        const res = await on().inject({ ...request, headers });
+        assert.equal(res.statusCode, 409, res.body);
+        assert.deepEqual(res.json(), { error: "session_changed" });
+        assert.equal(res.headers["set-cookie"], undefined);
+        assert.deepEqual(await counts(), before);
+      }
+      // The same request with its own session acts, so the refusal is the name's and nothing else's.
+      const res = await on().inject({ ...request, remoteAddress: freshIp() });
+      assert.ok(res.statusCode < 300, `${res.statusCode} ${res.body}`);
+      assert.notDeepEqual(await counts(), before);
     });
   });
 }

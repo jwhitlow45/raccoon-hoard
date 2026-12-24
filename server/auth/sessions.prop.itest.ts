@@ -7,6 +7,7 @@ import pg from "pg";
 import { DEFAULT_HASHING_QUEUE, PasswordHasher } from "#core/server/passwords.ts";
 import { runSettings } from "#core/testing/property.ts";
 import { sha256 } from "#core/server/tokens.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { mintEmailChangeLink, mintResetLink } from "../accounts/emailLinks.ts";
 import { buildApp } from "../app.ts";
 import { loadConfig } from "../config.ts";
@@ -169,7 +170,7 @@ test("random sign-ins, sign-outs, revokes, password changes, resets, email chang
             if (!here) break;
             const target = sessionOf(s.target);
             const id = target?.id ?? randomUUID();
-            const res = await apps[s.device % 2]!.inject({ method: "DELETE", url: `/api/sessions/${id}`, remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", cookie: `hoard=${here.token}` } });
+            const res = await apps[s.device % 2]!.inject({ method: "DELETE", url: `/api/sessions/${id}`, remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", cookie: `hoard=${here.token}`, [PAGE_SESSION_HEADER]: here.id } });
             const ends = target !== undefined && target.account === here.account && target.id !== here.id;
             assert.equal(res.statusCode, ends ? 204 : 404, "only another of the caller's own sessions ends");
             if (ends) live.delete(id);
@@ -179,7 +180,7 @@ test("random sign-ins, sign-outs, revokes, password changes, resets, email chang
             const here = sessionOf(s.device);
             if (!here) break;
             if (s.route) {
-              const res = await apps[1]!.inject({ method: "POST", url: "/api/sessions/sign-out-others", remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` }, payload: "{}" });
+              const res = await apps[1]!.inject({ method: "POST", url: "/api/sessions/sign-out-others", remoteAddress: anyAddress(), headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}`, [PAGE_SESSION_HEADER]: here.id }, payload: "{}" });
               assert.equal(res.statusCode, 204);
             } else {
               await withTx(pools[1]!, (tx) => endSessions(tx, here.account, { allBut: here.id }, "sign_out_others", request().log));
@@ -196,7 +197,7 @@ test("random sign-ins, sign-outs, revokes, password changes, resets, email chang
               method: "POST",
               url: "/api/account/password",
               remoteAddress: anyAddress(),
-              headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` },
+              headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}`, [PAGE_SESSION_HEADER]: here.id },
               payload: JSON.stringify({ password: PASSWORDS[now], newPassword: PASSWORDS[next] }),
             });
             assert.equal(res.statusCode, 200, res.body);
@@ -252,7 +253,7 @@ test("random sign-ins, sign-outs, revokes, password changes, resets, email chang
                 method: "POST",
                 url: "/api/account/email",
                 remoteAddress: anyAddress(),
-                headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` },
+                headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}`, [PAGE_SESSION_HEADER]: here.id },
                 payload: JSON.stringify({ password: PASSWORDS[passwordOf.get(here.account)!], email: to }),
               });
             }
@@ -268,7 +269,7 @@ test("random sign-ins, sign-outs, revokes, password changes, resets, email chang
               method: "DELETE",
               url: "/api/account",
               remoteAddress: anyAddress(),
-              headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}` },
+              headers: { "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: `hoard=${here.token}`, [PAGE_SESSION_HEADER]: here.id },
               payload: JSON.stringify({ password: PASSWORDS[passwordOf.get(here.account)!] }),
             });
             assert.equal(res.statusCode, 204, res.body);

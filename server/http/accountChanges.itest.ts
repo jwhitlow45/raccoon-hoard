@@ -5,7 +5,6 @@ import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fas
 import pg from "pg";
 import { randomToken, sha256 } from "#core/server/tokens.ts";
 import { DEFAULT_LOOK } from "#shared/accounts.ts";
-import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { lockForChange } from "../accounts/reauth.ts";
 import { buildApp } from "../app.ts";
 import { HttpError } from "../auth/http.ts";
@@ -13,7 +12,7 @@ import { limitKey } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { runSchemaOn } from "../db.ts";
-import { accountWithPassword, freshIp, latch, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, latch, ownerPool, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { CLEAR_SITE_DATA } from "./account.ts";
 
@@ -74,10 +73,9 @@ async function device(who: Who, password = PASSWORD, userAgent?: string): Promis
 }
 
 async function call(method: InjectOptions["method"], url: string, cookie: string | undefined, body?: unknown, ip = freshIp()): Promise<LightMyRequestResponse> {
-  // As the app's own pages call: a JSON body says so, and a request without one sends no content type. The name's change
-  // names its page's session, which here is the cookie's own (server/http/account.itest.ts tries others).
-  const session = url === "/api/account/name" && cookie ? await sessionId(cookie) : undefined;
-  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...(session ? { [PAGE_SESSION_HEADER]: session } : {}) };
+  // As the app's own pages call: a JSON body says so, and a request without one sends no content type. Each names its
+  // page's session, which here is the cookie's own (server/http/csrf.itest.ts tries others).
+  const headers = { "sec-fetch-site": "same-origin", ...(body === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie: `hoard=${cookie}` } : {}), ...(await pageSession(pool, cookie)) };
   return app.inject({ method, url, remoteAddress: ip, headers, ...(body === undefined ? {} : { payload: JSON.stringify(body) }) });
 }
 

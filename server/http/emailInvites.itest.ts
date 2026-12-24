@@ -13,7 +13,7 @@ import { withTx } from "../auth/tx.ts";
 import { seedCampaign, seedInvite } from "../campaigns/fixtures.ts";
 import { DEVELOPMENT_SECRET_KEY, loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, emailConfig, freshIp, insertAccount, linkToken, mailSettled, ownerPool, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, emailConfig, freshIp, insertAccount, linkToken, mailSettled, ownerPool, pageSession, prepareTestDatabase, recordingPool, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import type { OutgoingMail } from "../mail/transport.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -137,9 +137,9 @@ async function campaign(members: Array<[Who, Role]>, opts: { archived?: boolean;
   return { id: await seedCampaign(owner, members.map(([w, r]) => [w.id, r] as const), { name, archived: opts.archived ?? false }), name };
 }
 
-function post(who: Who | null, url: string, body: unknown, on: FastifyInstance = mail, cookie?: string): Promise<LightMyRequestResponse> {
+async function post(who: Who | null, url: string, body: unknown, on: FastifyInstance = mail, cookie?: string): Promise<LightMyRequestResponse> {
   const value = cookie ?? who?.cookie;
-  return on.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, ...(value ? { cookie: `hoard=${value}` } : {}) }, payload: JSON.stringify(body) });
+  return on.inject({ method: "POST", url, remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, ...(value ? { cookie: `hoard=${value}` } : {}), ...(await pageSession(owner, value)) }, payload: JSON.stringify(body) });
 }
 
 /** Sends an invite by email through the route, without waiting for its job. */
@@ -680,7 +680,7 @@ describe("races under the campaign's lock (section 5.8)", () => {
       await delay(10);
     }
     const from = log.entries().length;
-    const deletion = mail.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${dm.cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const deletion = mail.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${dm.cookie}`, ...(await pageSession(owner, dm.cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     // The deletion locks the account's campaigns first, so it waits on the job's lock, not on the account's row.
     await someoneWaitsOnAdvisory();
     await row.release();

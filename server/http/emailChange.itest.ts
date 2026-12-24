@@ -13,7 +13,7 @@ import { limitKey } from "../auth/budgets.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
-import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, EMAIL_ORIGIN, emailConfig, freshIp, latch, linkToken, mailSettled, pageSession, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -95,12 +95,12 @@ async function member(opts: { confirmed?: boolean } = {}): Promise<Member> {
   return { id, email };
 }
 
-function post(url: string, body: unknown, opts: { ip?: string; cookie?: string; on?: FastifyInstance } = {}): Promise<LightMyRequestResponse> {
+async function post(url: string, body: unknown, opts: { ip?: string; cookie?: string; on?: FastifyInstance } = {}): Promise<LightMyRequestResponse> {
   return (opts.on ?? app).inject({
     method: "POST",
     url,
     remoteAddress: opts.ip ?? freshIp(),
-    headers: { ...SAME_ORIGIN, ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}) },
+    headers: { ...SAME_ORIGIN, ...(opts.cookie ? { cookie: `hoard=${opts.cookie}` } : {}), ...(await pageSession(pool, opts.cookie)) },
     payload: JSON.stringify(body),
   });
 }
@@ -395,7 +395,7 @@ describe("with email", () => {
       } else {
         const keeper = await signIn(m.email, other);
         const { rows } = await pool.query<{ id: string }>("select id from auth_sessions where token_hash = $1", [sha256(cookie)]);
-        const res = await other.inject({ method: "DELETE", url: `/api/sessions/${rows[0]!.id}`, remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", cookie: `hoard=${keeper}` } });
+        const res = await other.inject({ method: "DELETE", url: `/api/sessions/${rows[0]!.id}`, remoteAddress: freshIp(), headers: { "sec-fetch-site": "same-origin", cookie: `hoard=${keeper}`, ...(await pageSession(pool, keeper)) } });
         assert.equal(res.statusCode, 204);
       }
       assert.equal((await pool.query("select session_id from email_tokens where token_hash = $1", [sha256(mine)])).rows[0]?.session_id, null, "the asking session's row is gone, and the link keeps none");
@@ -548,7 +548,7 @@ describe("deletion", () => {
     const to = address();
     await change(cookie, to);
     assert.equal(await count("select 1 from email_tokens where email = $1", [to]), 1);
-    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+    const res = await app.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
     assert.equal(res.statusCode, 204);
     assert.equal(await count("select 1 from email_tokens where email = any($1)", [[m.email, to]]), 0);
   });
@@ -573,7 +573,7 @@ describe("deletion", () => {
         await new Promise((resolve) => setImmediate(resolve));
         assert.equal(mailQueueOf(app)?.waiting().protected, 1, `${what} waits`);
         if (via === "instance") {
-          const res = await other.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}` }, payload: JSON.stringify({ password: PASSWORD }) });
+          const res = await other.inject({ method: "DELETE", url: "/api/account", remoteAddress: freshIp(), headers: { ...SAME_ORIGIN, cookie: `hoard=${cookie}`, ...(await pageSession(pool, cookie)) }, payload: JSON.stringify({ password: PASSWORD }) });
           assert.equal(res.statusCode, 204);
         } else {
           const child = execFile(process.execPath, ["server/admin.ts", "--no-schema", "delete-account", at], { cwd: ROOT, env: { PATH: process.env.PATH ?? "", NODE_ENV: "development", DATABASE_URL: db.url } });
