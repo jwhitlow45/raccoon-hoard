@@ -5,9 +5,9 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { buttonsPast, checkCrumbs, checkSideways, checkTargets, checkTitle, doubleLetters, type LowerRows } from "./layout.ts";
-import { LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
+import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -208,7 +208,7 @@ async function accountPage(page: Page, account: TestAccount): Promise<void> {
   await useSession(page.context(), server, account);
   await page.goto(`${server.origin}/account`);
   await look(page).waitFor();
-  await page.getByText("This device", { exact: true }).waitFor();
+  await devicesCounted(page);
   await settledLook(page);
 }
 
@@ -418,7 +418,8 @@ describe("the account's look", () => {
       for (const change of [
         () => sizeOf(page, 130).tap(),
         async () => {
-          await page.getByRole("textbox", { name: "Display name", exact: true }).fill("Someone else");
+          await openLine(page.getByRole("region", { name: "Display name", exact: true }));
+          await page.getByRole("textbox", { name: "New name", exact: true }).fill("Someone else");
           await page.getByRole("region", { name: "Display name", exact: true }).getByRole("button", { name: "Save", exact: true }).tap();
         },
       ]) {
@@ -435,7 +436,7 @@ describe("the account's look", () => {
         assert.deepEqual((await db.query("select display_name from users where email = $1", [since.email])).rows, [{ display_name: "Since" }]);
         await page.getByRole("button", { name: "Reload", exact: true }).tap();
         await look(page).waitFor();
-        assert.equal(await page.getByRole("textbox", { name: "Display name", exact: true }).inputValue(), "Since");
+        await page.getByRole("region", { name: "Display name", exact: true }).getByRole("heading").getByText("Since", { exact: true }).waitFor();
       }
     } finally {
       await context.close();
@@ -488,7 +489,8 @@ describe("the account's look", () => {
       try {
         await accountPage(page, account);
         assert.equal((await drawnLook(page)).zoom, "0.85");
-        const letters = await page.getByRole("textbox", { name: "Display name", exact: true }).evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(el: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));
+        await openLine(page.getByRole("region", { name: "Display name", exact: true }));
+        const letters = await page.getByRole("textbox", { name: "New name", exact: true }).evaluate((el) => parseFloat((globalThis as unknown as { getComputedStyle(el: unknown): { fontSize: string } }).getComputedStyle(el).fontSize));
         assert.ok(letters * 0.85 >= least && letters * 0.85 <= most, `${letters} px drawn at 85% in a window ${size.width} px wide`);
       } finally {
         await context.close();
@@ -714,7 +716,7 @@ describe("the controls at every interface size", () => {
     const { context, page } = await openContext(LAPTOP);
     const ends: Record<string, string[]> = {};
     try {
-      for (const [name, label, act] of [["sign-in", "Password", "Sign in"], ["account", "Display name", "Save"]] as const) {
+      for (const [name, label, act] of [["sign-in", "Password", "Sign in"], ["account-open", "New name", "Save"]] as const) {
         await opened(page, name, 100);
         for (const scale of LOOK_SCALES) {
           await lookFromAnotherTab(page, { scale, easyFont: false });
@@ -725,7 +727,7 @@ describe("the controls at every interface size", () => {
     } finally {
       await context.close();
     }
-    assert.deepEqual(ends, { "sign-in": LOOK_SCALES.map(() => "fills"), account: LOOK_SCALES.map(() => "its own width") });
+    assert.deepEqual(ends, { "sign-in": LOOK_SCALES.map(() => "fills"), "account-open": LOOK_SCALES.map(() => "its own width") });
   });
 
   for (const scale of [85, 130] as const) {
@@ -812,7 +814,7 @@ describe("the controls at every interface size", () => {
     // A second device, without which there are no others to sign out.
     await signInCookie(server, world.dm);
     try {
-      for (const screen of lookScreens(world).filter((s) => ["account", "settings", "join", "sso-question-new", "sso-question-join", "sso-confirm"].includes(s.name))) {
+      for (const screen of lookScreens(world).filter((s) => ["account-open", "settings", "join", "sso-question-new", "sso-question-join", "sso-confirm"].includes(s.name))) {
         await screenAccount(context, server, world, screen);
         await showScreen(page, server, screen);
         await lookFromAnotherTab(page, LARGE_EASY);
@@ -917,7 +919,7 @@ describe("without a sign-in provider", () => {
     const { context, page } = await openContext(phone!);
     const problems: string[] = [];
     try {
-      const screens = lookScreens(world).filter((s) => ["sign-in", "sign-up", "account"].includes(s.name));
+      const screens = lookScreens(world).filter((s) => ["sign-in", "sign-up", "account-open"].includes(s.name));
       assert.equal(screens.length, 3);
       for (const screen of screens) {
         await screenAccount(context, server, world, screen);

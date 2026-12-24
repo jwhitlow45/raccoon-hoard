@@ -9,7 +9,7 @@ import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type Te
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
@@ -448,19 +448,22 @@ describe("signed-in devices", () => {
       const { context, page, asked } = await open(size, "/account", account);
       try {
         const devices = page.getByRole("region", { name: "Signed-in devices" });
+        await openLine(devices);
         const outs = devices.getByRole("button", { name: /^Sign out .+, last used / });
         await waitFor("four other devices", async () => (await outs.count()) === 4 || null);
-        // The first, whose place the next one takes, then the last, which leaves its own to what stands under the list.
+        const rows = async () => Promise.all((await devices.getByRole("listitem").all()).map((row) => row.boundingBox()));
         await holdClock(page);
         for (const [which, left] of [["first", 3], ["last", 2]] as const) {
           await pastDoubleTap(page);
           const spot = await spotOf(outs[which]());
+          const before = await rows();
           await pressSpot(page, size, spot);
           await waitFor(`${left} other devices`, async () => (await outs.count()) === left || null);
           await pressSpot(page, size, spot);
           await sleep(300);
           assert.equal(asked.length, 4 - left, asked.join());
           assert.equal(await outs.count(), left);
+          assert.deepEqual(await rows(), before, "each row keeps its place");
         }
       } finally {
         await context.close();
@@ -918,11 +921,39 @@ describe("a button that means the next thing once its press is answered", () => 
       }
     });
 
+    test(`a line of Account that shuts takes no tap where it stood for half a second, whether Cancel or the line itself shut it, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page } = await open(size, "/account", w.dm);
+      try {
+        const line = page.getByRole("region", { name: "Display name", exact: true });
+        const field = line.getByLabel("New name", { exact: true });
+        const reached = await countBehind(page);
+        await holdClock(page);
+        for (const shuts of [line.getByRole("button", { name: "Cancel", exact: true }), line.getByRole("heading").getByRole("button")]) {
+          await openLine(line);
+          await field.waitFor();
+          const spot = await spotOf(shuts);
+          const before = await reached();
+          await pressSpot(page, size, spot);
+          await field.waitFor({ state: "hidden" });
+          assert.equal(await reached(), before + 1);
+          await pressSpot(page, size, spot);
+          await sleep(200);
+          assert.equal(await reached(), before + 1, "nothing on the page takes the second tap");
+          assert.equal(await field.isVisible(), false, "and the line stays shut");
+          await pastDoubleTap(page);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`a double tap on Change password says that it is changed, not that the emptied field is wrong, at ${size.width} px`, async () => {
       const w = await table();
       const { context, page, asked } = await open(size, "/account", w.dm);
       try {
         const card = page.getByRole("region", { name: "Password", exact: true });
+        await openLine(card);
         await card.getByLabel("Current password").fill(w.dm.password);
         await card.getByLabel("New password").fill(`${w.dm.password}-again`);
         const change = card.getByRole("button", { name: "Change password", exact: true });

@@ -10,7 +10,7 @@ import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import { SECRET_WORDS } from "../client/lib/secretWords.ts";
 import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 import { setLook } from "./lookScreens.ts";
 
@@ -1442,7 +1442,8 @@ describe("Reload where another sign-in stopped the screen", () => {
       await waitFor("the size's save on its way", () => held !== null);
       await useSession(context, server, odo);
       const name = page.getByRole("region", { name: "Display name", exact: true });
-      await name.getByLabel("Display name", { exact: true }).fill("Wren of Vel");
+      await openLine(name);
+      await name.getByLabel("New name", { exact: true }).fill("Wren of Vel");
       await name.getByRole("button", { name: "Save", exact: true }).click();
       await page.getByText(STOPPED, { exact: true }).waitFor({ timeout: 15_000 });
       const watch = reloadWatch(page);

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { cardPadding, color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { card } from "./Form.tsx";
@@ -22,18 +22,33 @@ export function FoldCard({ children }: { children: ReactNode }) {
  * comes while the page is open, whose room the line has from the start, so
  * the title breaks where it did before. A part that was open once stays in
  * the page while its line is shut, so what was typed in it is still there.
+ * `types` puts the cursor in the part's first field as a tap opens it. A
+ * part that shuts with the focus in it gives the focus to its line.
  */
-export function Fold({ id, label, title, mark, under, value, holds, open, toggle, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: string | undefined; holds?: string; open: boolean; toggle: () => void; children: ReactNode }) {
+export function Fold({ id, label, title, mark, under, value, holds, open, toggle, types = false, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; open: boolean; toggle: () => void; types?: boolean; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
+  const ownLine = useRef<HTMLButtonElement>(null);
+  const line = lineRef ?? ownLine;
+  const part = useRef<HTMLDivElement>(null);
+  const tapped = useRef(false);
+  useLayoutEffect(() => {
+    if (open && tapped.current && types) part.current?.querySelector("input")?.focus();
+    if (!open && part.current?.contains(document.activeElement)) line.current?.focus();
+    tapped.current = false;
+  }, [open, types, line]);
   return (
     <section aria-label={label ?? title} style={{ borderTop: `1px solid ${color.border}`, marginTop: -1, minWidth: 0 }}>
       <h3 style={{ margin: 0, font: "inherit" }}>
         <button
+          ref={line}
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          onClick={toggle}
+          onClick={() => {
+            tapped.current = !open;
+            toggle();
+          }}
           {...drawn(kinds.openLine, "rest", { display: "flex", width: "100%", minHeight: 56, paddingBlock: space(2.5), paddingInline: cardPadding, gap: gap.within + gap.line, outlineOffset: -4, textAlign: "left", whiteSpace: "normal" })}
         >
           {mark}
@@ -43,13 +58,13 @@ export function Fold({ id, label, title, mark, under, value, holds, open, toggle
               {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
             </span>
             {(value ?? holds) !== undefined && (
-              <span style={{ flex: "0 1 auto", maxWidth: "60%", overflowWrap: "break-word", textAlign: "right", fontSize: font.body, fontWeight: weight.strong, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined }}>{value ?? holds}</span>
+              <span style={{ flex: "0 1 auto", maxWidth: "100%", minWidth: 0, overflowWrap: "break-word", fontSize: font.body, fontWeight: weight.regular, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined }}>{value ?? holds}</span>
             )}
           </span>
           <OpenArrow open={open} />
         </button>
       </h3>
-      <div id={id} hidden={!open} style={{ padding: `0 ${cardPadding}px ${cardPadding}px` }}>
+      <div ref={part} id={id} hidden={!open} style={{ padding: `0 ${cardPadding}px ${cardPadding}px` }}>
         {(open || opened) && children}
       </div>
     </section>

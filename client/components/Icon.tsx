@@ -28,7 +28,7 @@ export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off
  * the name players see in place of the real one, and an arrow points down at
  * what opens here, right at what goes elsewhere and left at the way back.
  */
-export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "arrow-left";
+export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "chevron-left";
 
 /** The signs of a menu's lines (Menu.tsx) beside those above: two sheets for a copy, three shapes for the type, arrows out for the part of a picture in view, lines of words, an open book for the campaigns and a card for your own account. */
 export type MenuSignName = "copy" | "shapes" | "move" | "text" | "book-open" | "id-card";
@@ -129,12 +129,7 @@ const PATHS: Record<IconName, ReactNode> = {
   "chevron-up": <path d="m18 15-6-6-6 6" />,
   "chevron-right": <path d="m9 18 6-6-6-6" />,
   check: <path d="M20 6 9 17l-5-5" />,
-  "arrow-left": (
-    <>
-      <path d="m12 19-7-7 7-7" />
-      <path d="M19 12H5" />
-    </>
-  ),
+  "chevron-left": <path d="m15 18-6-6 6-6" />,
   copy: (
     <>
       <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />

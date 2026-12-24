@@ -110,7 +110,7 @@ function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }
       // The ticket goes with the request, so an answer another tab's sign-in or sign-out overtook is dropped (docs/design/m3-pages.md, section 5.6).
       const ticket = signInTicket();
       signedIn(await signIn({ email, password, ...(turnstileToken ? { turnstileToken } : {}) }), ticket);
-      navigate(next, { replace: true });
+      navigate(next, { replace: true, line: hint?.line });
     } catch (err) {
       setBusy(false);
       const refusal = checkRefusal(err);

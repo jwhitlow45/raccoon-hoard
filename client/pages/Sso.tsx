@@ -108,7 +108,7 @@ function Over({ config, title, name, view, account }: { config: ServerConfig; ti
             {what.kind === "sign_in" ? "Back to Home" : "Back to Account"}
           </Link>
         ) : (
-          <Link href={taken !== null ? linkAfter(failed?.trip.next ?? "/") : (failed?.trip.from ?? "/signin")} onClick={() => taken !== null && config.passwordLogin && leaveSignInHint({ email: taken, notice: signInToLink(name) })} style={linkAlone}>
+          <Link href={taken !== null ? linkAfter(failed?.trip.next ?? "/") : (failed?.trip.from ?? "/signin")} onClick={() => taken !== null && config.passwordLogin && leaveSignInHint({ email: taken, notice: signInToLink(name), line: "sso" })} style={linkAlone}>
             {failed?.trip.from.startsWith("/signup") && taken === null ? "Back to Sign up" : "Back to Sign in"}
           </Link>
         )}
@@ -117,7 +117,7 @@ function Over({ config, title, name, view, account }: { config: ServerConfig; ti
   );
 }
 
-/** Sign in, then where the person was going, with an invite they opened among them, or else the Account page, whose card links the provider. */
+/** Sign in, then where the person was going, with an invite they opened among them, or else the Account page, whose **Single sign-on** links the provider. */
 function linkAfter(next: string): string {
   return signInPath(next === "/" ? "/account" : next);
 }
@@ -155,7 +155,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
             kind={canMake ? "act" : "main"}
             onClick={() => {
               if (making) return;
-              leaveSignInHint({ email: "", notice: signInToLink(name) });
+              leaveSignInHint({ email: "", notice: signInToLink(name), line: "sso" });
               closeQuestion(linkAfter(trip.next));
             }}
           >

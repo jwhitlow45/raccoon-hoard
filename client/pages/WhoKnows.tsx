@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, 
 import type { Campaign } from "#shared/campaigns.ts";
 import type { PageAudience, RevealItem } from "#shared/pages.ts";
 import { PARTY, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
+import { BackButton } from "../components/BackButton.tsx";
 import { Button } from "../components/Button.tsx";
 import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { StatusLine } from "../components/Form.tsx";
@@ -14,7 +15,6 @@ import { Words } from "../components/Words.tsx";
 import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
-import { HANG, SIGN_INSET } from "../lib/kinds.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { itemName } from "../lib/revealWords.ts";
@@ -433,9 +433,9 @@ function MemberEntries({
   const busy = shared?.busy === true;
   return (
     <>
-      <Button kind="leave" sign="arrow-left" data-hangs="" onClick={back} style={{ alignSelf: "flex-start", marginLeft: -(HANG + SIGN_INSET) }}>
+      <BackButton onClick={back} style={{ alignSelf: "flex-start" }}>
         {KNOWS_WORDS.allMembers}
-      </Button>
+      </BackButton>
       <h2 ref={heading} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, overflowWrap: "anywhere", outline: "none" }}>
         {whoWords(who)}
       </h2>

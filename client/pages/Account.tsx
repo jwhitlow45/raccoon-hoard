@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref } from "react";
-import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type AccountSso, type SensitiveChange, type ServerConfig, type SessionInfo } from "#shared/accounts.ts";
+import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type AccountSso, type SensitiveChange, type ServerConfig } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
+import { Fold, FoldCard } from "../components/Folds.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Link } from "../components/Link.tsx";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
@@ -10,39 +11,43 @@ import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError,
 import { LookSettings } from "../components/LookSettings.tsx";
 import { LostLine } from "../components/LostLine.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
-import { usePressGuard } from "../components/rowsInPlace.ts";
+import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getAccountSso, getSessions, signOutOthers, unlinkSso } from "../lib/api.ts";
-import { navigate } from "../lib/navigation.ts";
+import { deviceRows, type DeviceRow } from "../lib/deviceRows.ts";
+import { navigate, useOpenLines } from "../lib/navigation.ts";
 import { focusWaits, outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
 import { accountDeleted, signOutRotated } from "../lib/signOut.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { accountNotice, clearAccountNotice, confirmAtProvider, linkAtProvider, type AccountNotice } from "../lib/ssoTrip.ts";
-import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, unlinkQuestion, type Proof } from "../lib/ssoWords.ts";
+import { canForgot, confirmWith, linkedNow, linkedTo, linkOffer, noWayWords, proofFor, SSO_WORDS, staysLinked, tripError, type Proof } from "../lib/ssoWords.ts";
 import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 
 /**
  * The Account page, `/account` (docs/design/m1-accounts.md, sections 4.4,
  * 4.6 and 7, Appendix F): the address and **Change email**, the display
- * name, **Look** (docs/design/m6-players.md, section 5.12), the password,
- * **Signed-in devices** and **Delete account**, one card each, each with its
- * own primary action but for Look, which saves as it is used. A session
- * that ended elsewhere while the page was open signs this device out, so
- * the next screen is Sign in.
+ * name, the password, **Single sign-on** and **Signed-in devices**, each a
+ * line of one card that says what it holds and opens its own form, then
+ * **Look** (docs/design/m6-players.md, section 5.12), which saves as it is
+ * used and is always open, so whoever needs larger letters finds it, and
+ * **Delete account** apart from both. The browser's Back shuts an open line
+ * before it leaves the page (lib/navigation.ts). A session that ended
+ * elsewhere while the page was open signs this device out, so the next
+ * screen is Sign in.
  *
  * Every request names the session the page began under, and the server
  * refuses it once another account signed in here (D-261223-615 of
  * docs/design/m6-players.md). App.tsx then stops the page: what it shows is
  * the account before.
  *
- * On a server with single sign-on (docs/design/sso.md, section 9) a card
+ * On a server with single sign-on (docs/design/sso.md, section 9) a line
  * links the provider and unlinks it, and an account whose password doesn't
  * count confirms each sensitive change with a fresh sign-in there. That
- * trip leaves the page, and comes back to the card it was for.
+ * trip leaves the page, and comes back to the line it was for, opened.
  */
 export function Account({ account, narrow, config }: { account: AccountData; narrow: boolean; config: ServerConfig }) {
   const { email } = config;
@@ -62,19 +67,89 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
     setPasswordChanges((n) => n + 1);
     devicesChanged();
   }, [devicesChanged]);
+  const { isOpen, toggle } = useOpenLines();
+  const line = (id: string): Line => ({
+    id: `account-${id}`,
+    open: isOpen(id),
+    toggle: () => {
+      // What stands under it comes up to where the second tap of the same finger lands.
+      if (isOpen(id)) guardPage();
+      toggle(id);
+    },
+  });
   return (
     <PageColumn narrow={narrow} width="form">
       <PageTitle>Account</PageTitle>
-      <EmailCard account={account} email={email} proving={proving("email")} onChanged={devicesChanged} passwordChanges={passwordChanges} />
-      <NameCard account={account} session={session} />
+      <FoldCard>
+        <EmailLine line={line("email")} account={account} email={email} proving={proving("email")} onChanged={devicesChanged} passwordChanges={passwordChanges} />
+        <NameLine line={line("name")} account={account} session={session} />
+        <PasswordLine line={line("password")} proving={proving("password")} link={link.sso?.link ?? null} onChanged={passwordChanged} />
+        {config.sso !== null && <SsoLine line={line("sso")} session={session} account={account} config={config} name={config.sso.name} link={link} notice={notice?.card === "sso" ? notice : null} onUnlinked={devicesChanged} />}
+        <DevicesLine line={line("devices")} session={session} version={devicesVersion} />
+      </FoldCard>
       <Card id="account-look" title="Look">
         <LookSettings session={session} />
       </Card>
-      <PasswordCard proving={proving("password")} link={link.sso?.link ?? null} onChanged={passwordChanged} />
-      {config.sso !== null && <SsoCard session={session} account={account} config={config} name={config.sso.name} link={link} notice={notice?.card === "sso" ? notice : null} onUnlinked={devicesChanged} />}
-      <DevicesCard session={session} version={devicesVersion} />
       <DeleteCard proving={proving("delete")} />
     </PageColumn>
+  );
+}
+
+/** What a line of the card knows of itself (components/Folds.tsx). */
+type Line = { id: string; open: boolean; toggle: () => void };
+
+/** What stands in an open line, clear of the raised fill that its line has under a mouse. */
+const linePart: CSSProperties = { ...formFields, paddingTop: gap.line };
+
+/** What a line said of its last change goes as the line shuts, so it opens plain. */
+function useShut(line: Line, forget: () => void): void {
+  useEffect(() => {
+    if (!line.open) forget();
+  }, [line.open]);
+}
+
+/** The way out of a line's form, which shuts the line and drops what was typed. */
+function LineCancel({ line, drop }: { line: Line; drop: () => void }) {
+  return (
+    <Button
+      kind="leave"
+      onClick={() => {
+        drop();
+        line.toggle();
+      }}
+    >
+      Cancel
+    </Button>
+  );
+}
+
+/**
+ * The end of a line's form: its main step, **Cancel**, and the word that
+ * says it worked, whose whole sentence a screen reader hears. What takes a
+ * sentence to say stands under them, so neither button moves.
+ */
+function LineFoot({ line, busy, guard, act, drop, worked, error, words = null, statusRef }: { line: Line; busy: boolean; guard?: ReturnType<typeof usePressGuard>; act: string; drop: () => void; worked: { word: string; sentence: string | null; shown: boolean }; error: FormError | null; words?: string | null; statusRef: Ref<HTMLParagraphElement> }) {
+  return (
+    <>
+      <Foot leave={<LineCancel line={line} drop={drop} />} said={{ word: worked.word, shown: worked.shown }}>
+        <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+          {act}
+        </Button>
+      </Foot>
+      <StatusLine message={error?.text ?? words ?? (worked.shown ? worked.sentence : null)} drawn={error ? error.field === null : words !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
+    </>
+  );
+}
+
+/** An address that is too long for its line breaks before its "@" where it can. */
+function Address({ email }: { email: string }) {
+  const at = email.lastIndexOf("@");
+  return (
+    <>
+      {email.slice(0, at)}
+      <wbr />
+      {email.slice(at)}
+    </>
   );
 }
 
@@ -111,7 +186,7 @@ function useLink(session: ScreenSession, asked: boolean): LinkState {
   return { ...state, reload };
 }
 
-/** What a sensitive change's card needs to have its person prove who they are (docs/design/sso.md, section 3.3), with the page's session, which each change names. `unread` says the server's answer on the link failed, and `notice` is what a trip that began on this card left. */
+/** What a sensitive change's form needs to have its person prove who they are (docs/design/sso.md, section 3.3), with the page's session, which each change names. `unread` says the server's answer on the link failed, and `notice` is what a trip that began on this form left. */
 type Proving = { session: ScreenSession; change: SensitiveChange; proof: Proof; unread: boolean; account: AccountData; config: ServerConfig; notice: AccountNotice | null; reload: () => void };
 
 /** Whether the change's form shows: once something can prove who is here. A fresh sign-in comes before it, since the trip would lose what was typed. */
@@ -119,7 +194,7 @@ const formShows = (proof: Proof) => proof === "password" || proof === "either" |
 /** What the change sends: the password, or nothing where the fresh sign-in's cookie stands in for it. */
 const proofSent = (proof: Proof, password: string) => (proof === "confirmed" ? undefined : password);
 
-/** Focuses the words a trip came back to, with their whole card in view. */
+/** Focuses the words a trip came back to, with their whole line or card in view. */
 function focusInCard(words: HTMLElement | null): void {
   words?.focus({ preventScroll: true });
   words?.closest("section")?.scrollIntoView({ block: "center" });
@@ -129,11 +204,12 @@ function focusInCard(words: HTMLElement | null): void {
  * What stands above a sensitive change's form when the current password
  * alone does not settle who is here: **Confirm with {name}**, what it led
  * to, or that this account has no way yet. `lapsed` says the server no
- * longer took the fresh sign-in the form was shown for. The words are one
+ * longer took the fresh sign-in the form was shown for, and `leave` is the
+ * way out where that sign-in is all there is to do yet. The words are one
  * element whatever they say, so the focus stays on them when the server's
  * answer changes them.
  */
-function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
+function ProveHere({ proving, lapsed, leave }: { proving: Proving; lapsed: boolean; leave?: ReactNode }) {
   const { session, change, proof, unread, account, config, notice } = proving;
   const name = config.sso?.name ?? "";
   const ways = { password: account.hasPassword, forgot: canForgot(config) };
@@ -164,7 +240,7 @@ function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
         <>
           {trip.status}
           {/* Beside the current password it only stands in for the field. The form's own button is the main step. */}
-          <Foot>
+          <Foot leave={proof === "provider" && leave}>
             <SsoButton kind={proof === "either" ? "act" : "main"} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(session, change))}>
               Confirm with {name}
             </SsoButton>
@@ -201,15 +277,15 @@ function reauthError(err: unknown, passwordField: string, forgot: boolean): Form
   }
 }
 
-/** Whether the server no longer takes the fresh sign-in, or none was there: the card then asks for another. */
+/** Whether the server no longer takes the fresh sign-in, or none was there: the form then asks for another. */
 function confirmLapsed(err: unknown): boolean {
   return err instanceof ApiError && err.code === "sso_confirm_needed";
 }
 
-function Card({ id, title, titleRef, children }: { id: string; title: string; titleRef?: Ref<HTMLHeadingElement>; children: ReactNode }) {
+function Card({ id, title, style, children }: { id: string; title: string; style?: CSSProperties; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} style={card()}>
-      <h2 id={id} ref={titleRef} tabIndex={titleRef ? -1 : undefined} style={{ ...cardHeading, outline: "none" }}>
+    <section aria-labelledby={id} style={{ ...card(), ...style }}>
+      <h2 id={id} style={cardHeading}>
         {title}
       </h2>
       {children}
@@ -247,7 +323,7 @@ function waitingFor(account: AccountData): string | null {
  * every other device is signed out now. `passwordChanges` counts this
  * page's password changes, each of which voids a change still waiting.
  */
-function EmailCard({ account, email, proving, onChanged, passwordChanges }: { account: AccountData; email: boolean; proving: Proving; onChanged: () => void; passwordChanges: number }) {
+function EmailLine({ line, account, email, proving, onChanged, passwordChanges }: { line: Line; account: AccountData; email: boolean; proving: Proving; onChanged: () => void; passwordChanges: number }) {
   const { proof } = proving;
   const [lapsed, setLapsed] = useState(false);
   const [next, setNext] = useState("");
@@ -269,6 +345,14 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
     // "Check your email" too, since the link it sent no longer works.
     setDone((shown) => (shown === WORDS.emailChanged ? shown : null));
   }, [passwordChanges]);
+  useShut(line, () => setDone(null));
+
+  function drop() {
+    setNext("");
+    setPassword("");
+    setError(null);
+    setLapsed(false);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -296,7 +380,7 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
       if (sessionGeneration() !== since) return;
       setNext("");
       setPassword("");
-      proving.reload();
+      confirmSpent(proving);
       if (moved) {
         accountFieldsChanged(moved.id, { email: moved.email, emailConfirmed: moved.emailConfirmed }, since);
         setDone(WORDS.emailChanged);
@@ -319,28 +403,22 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
   }
 
   return (
-    <Card id="account-email" title="Email">
-      <div>
-        <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{account.email}</p>
+    <Fold {...line} title="Email" value={<Address email={account.email} />} under={pending && !line.open ? changeWaiting(pending) : undefined} types>
+      <div style={linePart}>
         <p style={muted}>{WORDS.emailPrivate}</p>
+        {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
+        <ProveHere proving={proving} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
+        {formShows(proof) ? (
+          <form noValidate onSubmit={submit} style={formFields}>
+            <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
+            {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
+            <LineFoot line={line} busy={busy} guard={guard} act="Change email" drop={drop} worked={{ word: "Changed", sentence: done, shown: done === WORDS.emailChanged }} error={error} words={done === WORDS.emailChanged ? null : done} statusRef={statusRef} />
+          </form>
+        ) : (
+          <StatusLine message={done} drawn={done !== null} tone="info" />
+        )}
       </div>
-      {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
-      <ProveHere proving={proving} lapsed={lapsed} />
-      {formShows(proof) ? (
-        <form noValidate onSubmit={submit} style={formFields}>
-          <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
-          {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
-          <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-          <Foot>
-            <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
-              Change email
-            </Button>
-          </Foot>
-        </form>
-      ) : (
-        <StatusLine message={done} drawn={done !== null} tone="info" />
-      )}
-    </Card>
+    </Fold>
   );
 }
 
@@ -360,7 +438,13 @@ function emailChangeError(err: unknown, forgot: boolean): FormError {
   return reauthError(err, "emailPassword", forgot);
 }
 
-function NameCard({ account, session }: { account: AccountData; session: ScreenSession }) {
+/** The change went out with the fresh sign-in, which is spent, so the form gives way to what asks for another. */
+function confirmSpent({ proof, reload }: Proving): void {
+  if (proof === "confirmed") guardPage();
+  reload();
+}
+
+function NameLine({ line, account, session }: { line: Line; account: AccountData; session: ScreenSession }) {
   const [name, setName] = useState(account.displayName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -368,6 +452,12 @@ function NameCard({ account, session }: { account: AccountData; session: ScreenS
   const nameRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, { displayName: nameRef }, statusRef);
+  useShut(line, () => setSaved(false));
+
+  function drop() {
+    setName(account.displayName);
+    setError(null);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -390,17 +480,12 @@ function NameCard({ account, session }: { account: AccountData; session: ScreenS
   }
 
   return (
-    <Card id="account-name" title="Display name">
-      <form noValidate onSubmit={submit} style={formFields}>
-        <TextField id="displayName" label="Display name" autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
-        <StatusLine message={error?.text ?? (saved ? WORDS.nameSaved : null)} drawn={error ? error.field === null : saved} tone={error ? "error" : "info"} statusRef={statusRef} />
-        <Foot>
-          <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
-            Save
-          </Button>
-        </Foot>
+    <Fold {...line} title="Display name" value={account.displayName} types>
+      <form noValidate onSubmit={submit} style={linePart}>
+        <TextField id="displayName" label="New name" autoComplete="nickname" value={name} onChange={(e) => setName(e.target.value)} error={error} inputRef={nameRef} />
+        <LineFoot line={line} busy={busy} act="Save" drop={drop} worked={{ word: "Saved", sentence: WORDS.nameSaved, shown: saved }} error={error} statusRef={statusRef} />
       </form>
-    </Card>
+    </Fold>
   );
 }
 
@@ -430,7 +515,11 @@ async function signOutLate(changed: AccountData): Promise<void> {
   signedOut(since);
 }
 
-function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: AccountSso["link"]; onChanged: () => void }) {
+/**
+ * **Password**. An account that had none says that one is set and no more
+ * until the line is opened again, since the form then asks for it.
+ */
+function PasswordLine({ line, proving, link, onChanged }: { line: Line; proving: Proving; link: AccountSso["link"]; onChanged: () => void }) {
   const { proof, config } = proving;
   const { hasPassword } = proving.account;
   const [lapsed, setLapsed] = useState(false);
@@ -439,12 +528,24 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
   const [changed, setChanged] = useState<string | null>(null);
+  // As it was before the change that the line still tells of.
+  const [had, setHad] = useState(hasPassword);
+  if (changed === null && had !== hasPassword) setHad(hasPassword);
   const currentRef = useRef<HTMLInputElement>(null);
   const nextRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   // As **Change email**'s is.
   const guard = usePressGuard([changed ?? ""]);
   useFocusOnError(error, { currentPassword: currentRef, newPassword: nextRef }, statusRef);
+  useOutcomeFocus(statusRef, changed !== null);
+  useShut(line, () => setChanged(null));
+
+  function drop() {
+    setCurrent("");
+    setNext("");
+    setError(null);
+    setLapsed(false);
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -474,8 +575,9 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
       accountChanged(changed, since);
       setCurrent("");
       setNext("");
-      setChanged(hasPassword ? WORDS.passwordChanged : WORDS.passwordSet);
-      proving.reload();
+      if (!had) outcomeReplacesControl();
+      setChanged(had ? WORDS.passwordChanged : WORDS.passwordSet);
+      confirmSpent(proving);
       onChanged();
     } catch (err) {
       if (signedOutHere(err, since)) return;
@@ -491,23 +593,26 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
   }
 
   return (
-    <Card id="account-password" title="Password">
-      <ProveHere proving={proving} lapsed={lapsed} />
-      {formShows(proof) && (
-        <form noValidate onSubmit={submit} style={formFields}>
-          {proof !== "confirmed" && <TextField id="currentPassword" label="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={error} inputRef={currentRef} />}
-          <NewPasswordField id="newPassword" label="New password" value={next} onChange={setNext} error={error} inputRef={nextRef} />
-          <StatusLine message={error?.text ?? changed} drawn={error ? error.field === null : changed !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
-          {/* A thief's link outlasts the password change, so the change points at it. With passwords off only a reset removes one. */}
-          {changed !== null && link !== null && config.passwordLogin && <p style={{ ...muted, ...breaksAnywhere }}>{staysLinked(link.label, config.sso?.name ?? "")}</p>}
-          <Foot>
-            <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
-              {hasPassword ? "Change password" : "Set password"}
-            </Button>
-          </Foot>
-        </form>
-      )}
-    </Card>
+    <Fold {...line} title="Password" types>
+      <div style={linePart}>
+        {!had && changed !== null ? (
+          <StatusLine message={changed} drawn tone="info" statusRef={statusRef} />
+        ) : (
+          <>
+            <ProveHere proving={proving} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
+            {formShows(proof) && (
+              <form noValidate onSubmit={submit} style={formFields}>
+                {proof !== "confirmed" && <TextField id="currentPassword" label="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={error} inputRef={currentRef} />}
+                <NewPasswordField id="newPassword" label="New password" value={next} onChange={setNext} error={error} inputRef={nextRef} />
+                <LineFoot line={line} busy={busy} guard={guard} act={had ? "Change password" : "Set password"} drop={drop} worked={{ word: "Changed", sentence: changed, shown: changed !== null }} error={error} statusRef={statusRef} />
+              </form>
+            )}
+          </>
+        )}
+        {/* A thief's link outlasts the password change, so the change points at it. With passwords off only a reset removes one. */}
+        {changed !== null && link !== null && config.passwordLogin && <p style={{ ...muted, ...breaksAnywhere }}>{staysLinked(link.label, config.sso?.name ?? "")}</p>}
+      </div>
+    </Fold>
   );
 }
 
@@ -515,47 +620,55 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
  * **Single sign-on** (docs/design/sso.md, sections 3.2 and 9): links the
  * account to its person at the provider, or unlinks it. Either takes the
  * current password, so a borrowed open session cannot add a way in. An
- * account whose link is its only way in cannot unlink it. **Unlink** asks
- * for the password in a step, so the card says what is linked and no more.
+ * account whose link is its only way in cannot unlink it. **Unlink** needs
+ * the password above it, so the opened line is already the step that asks.
+ *
+ * What was just done stands alone until the line is opened again, so the
+ * other form's button never comes up where this one's was.
  */
-function SsoCard({ session, account, config, name, link, notice, onUnlinked }: { session: ScreenSession; account: AccountData; config: ServerConfig; name: string; link: LinkState; notice: AccountNotice | null; onUnlinked: () => void }) {
+function SsoLine({ line, session, account, config, name, link, notice, onUnlinked }: { line: Line; session: ScreenSession; account: AccountData; config: ServerConfig; name: string; link: LinkState; notice: AccountNotice | null; onUnlinked: () => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
-  const [done, setDone] = useState(notice?.outcome === "linked" ? linkedNow(name) : null);
+  const [done, setDone] = useState<"linked" | "unlinked" | null>(notice?.outcome === "linked" ? "linked" : null);
   const ways = { password: account.hasPassword && config.passwordLogin, forgot: canForgot(config) };
-  const [came] = useState(notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "link" }, name, ways) : null);
+  const [came, setCame] = useState(notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "link" }, name, ways) : null);
   const trip = useTrip({ kind: "link" }, name, ways);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const titleRef = useRef<HTMLHeadingElement>(null);
-  const [asking, setAsking] = useState(false);
-  const unlinkRef = useRef<HTMLButtonElement>(null);
+  const lineRef = useRef<HTMLButtonElement>(null);
   useFocusOnError(error, { ssoPassword: passwordRef }, statusRef);
-  const linked = link.sso?.link ?? null;
   const ready = link.sso !== null;
+  // The server's answer says so too, a moment later.
+  const linked = done === "unlinked" ? null : (link.sso?.link ?? null);
+  // Another tab's change turns one form into the other, and the other's button comes up under the finger.
+  const guard = usePressGuard([linked === null ? "link" : "unlink"]);
+  // "Linked." shows at once, before the server says with whom.
+  const shown = ready || done !== null;
   useEffect(() => {
-    if (notice !== null && ready) focusInCard(notice.outcome === "back" ? titleRef.current : statusRef.current);
-  }, [ready]);
-  useOutcomeFocus(statusRef, ready, link.sso);
+    if (notice !== null && shown) focusInCard(notice.outcome === "back" ? lineRef.current : statusRef.current);
+  }, [shown]);
+  useOutcomeFocus(statusRef, ready, done ?? link.sso);
+  useShut(line, () => {
+    setDone(null);
+    setCame(null);
+  });
 
-  function ask(open: boolean) {
-    setAsking(open);
+  function drop() {
     setPassword("");
     setError(null);
-    setDone(null);
   }
 
-  /** Reads the link again. When that turns one form into the other, the words of what was just done stay on the card and take the focus. */
+  /** Reads the link again. When that turns one form into the other, the words that say why stay and take the focus. */
   function reread() {
-    setAsking(false);
+    setPassword("");
     outcomeReplacesControl();
     link.reload();
   }
 
   /** Whether the password was typed, which both forms ask for. */
   function typed(): boolean {
-    setDone(null);
+    setCame(null);
     setError(password === "" ? { field: "ssoPassword", text: WORDS.noPassword } : null);
     return password !== "";
   }
@@ -590,8 +703,8 @@ function SsoCard({ session, account, config, name, link, notice, onUnlinked }: {
     try {
       await session.run((id) => unlinkSso(id, password));
       if (sessionGeneration() !== since) return;
-      setPassword("");
-      setDone(SSO_WORDS.unlinked);
+      guardPage();
+      setDone("unlinked");
       reread();
       onUnlinked();
     } catch (err) {
@@ -605,162 +718,186 @@ function SsoCard({ session, account, config, name, link, notice, onUnlinked }: {
     }
   }
 
-  const words = error?.text ?? done ?? came;
-  const tone = error || (done === null && came !== null) ? "error" : "info";
-  const status = <StatusLine message={words} drawn={error ? error.field === null : words !== null} tone={tone} statusRef={statusRef} />;
+  const words = error?.text ?? (done === "linked" ? linkedNow(name) : done === "unlinked" ? SSO_WORDS.unlinked : came);
+  const status = <StatusLine message={words} drawn={error ? error.field === null : words !== null} tone={done === null ? "error" : "info"} statusRef={statusRef} />;
   const field = <TextField id="ssoPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />;
+  const leave = <LineCancel line={line} drop={drop} />;
+  const person = linked !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{linkedTo(linked.label, name)}</p>;
   return (
-    <Card id="account-sso" title={SSO_WORDS.cardTitle} titleRef={titleRef}>
-      {link.sso === null ? (
-        link.error === null ? (
-          <p style={muted}>{SSO_WORDS.loading}</p>
-        ) : (
-          <>
-            <StatusLine message={commonWords(link.error)} drawn />
-            <Button onClick={link.reload} style={{ alignSelf: "flex-start" }}>
-              Try again
-            </Button>
-          </>
-        )
-      ) : linked !== null ? (
-        <>
-          <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{linkedTo(linked.label, name)}</p>
-          {!config.passwordLogin || !account.hasPassword ? (
-            <>
-              <p style={muted}>{config.passwordLogin ? SSO_WORDS.onlyWayIn : SSO_WORDS.linkAnother}</p>
-              {status}
-            </>
+    <Fold {...line} lineRef={lineRef} title={SSO_WORDS.cardTitle} value={ready ? <span style={oneLine}>{linked === null ? SSO_WORDS.notLinked : linked.label}</span> : undefined} types>
+      <div style={linePart}>
+        {link.sso === null && done === null ? (
+          link.error === null ? (
+            <p style={muted}>{SSO_WORDS.loading}</p>
           ) : (
             <>
-              <LostLine lost={SSO_WORDS.unlinks}>
-                <Button ref={unlinkRef} kind="remove" sign="unlink" aria-expanded={asking} onClick={() => ask(!asking)}>
-                  Unlink
-                </Button>
-              </LostLine>
-              {asking ? (
-                <form noValidate onSubmit={(e) => void startUnlink(e)}>
-                  <AskStep
-                    question={unlinkQuestion(name)}
-                    opener={unlinkRef}
-                    onLeave={() => ask(false)}
-                    act={
-                      <Button kind="remove" armed sign="unlink" type="submit" aria-busy={busy || undefined} doing={DOING.unlink}>
-                        Unlink
-                      </Button>
-                    }
-                  >
-                    {field}
-                    <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-                  </AskStep>
-                </form>
-              ) : (
-                // Draws a refused password as well, which can come once the step with its field is shut.
-                <StatusLine message={words} drawn={words !== null} tone={tone} statusRef={statusRef} />
-              )}
+              <StatusLine message={commonWords(link.error)} drawn />
+              <Button onClick={link.reload} style={{ alignSelf: "flex-start" }}>
+                Try again
+              </Button>
             </>
-          )}
-        </>
-      ) : account.hasPassword ? (
-        <form noValidate onSubmit={startLink} style={formFields}>
-          <p style={{ ...muted, ...breaksAnywhere }}>{linkOffer(name, config.passwordLogin)}</p>
-          {field}
-          {status}
-          {trip.status}
-          <Foot>
-            <SsoButton kind="main" type="submit" {...trip.waiting}>
-              Link {name}
-            </SsoButton>
-          </Foot>
-        </form>
-      ) : (
-        <>
-          {status}
-          <p style={muted}>{noWayWords(canForgot(config))}</p>
-          <ForgotLink config={config} />
-        </>
-      )}
-    </Card>
+          )
+        ) : done !== null ? (
+          <>
+            {person}
+            {status}
+          </>
+        ) : linked !== null && (!config.passwordLogin || !account.hasPassword) ? (
+          <>
+            {person}
+            <p style={muted}>{config.passwordLogin ? SSO_WORDS.onlyWayIn : SSO_WORDS.linkAnother}</p>
+            {status}
+          </>
+        ) : linked !== null ? (
+          <form noValidate onSubmit={(e) => void startUnlink(e)} style={formFields}>
+            {person}
+            <p style={muted}>{SSO_WORDS.unlinks}</p>
+            {field}
+            <Foot leave={leave}>
+              <Button {...guard} kind="remove" armed sign="unlink" type="submit" aria-busy={busy || undefined} doing={DOING.unlink}>
+                Unlink
+              </Button>
+            </Foot>
+            {status}
+          </form>
+        ) : account.hasPassword ? (
+          <form noValidate onSubmit={startLink} style={formFields}>
+            <p style={{ ...muted, ...breaksAnywhere }}>{linkOffer(name, config.passwordLogin)}</p>
+            {field}
+            <Foot leave={leave}>
+              <SsoButton {...guard} kind="main" type="submit" {...trip.waiting}>
+                Link {name}
+              </SsoButton>
+            </Foot>
+            {status}
+            {trip.status}
+          </form>
+        ) : (
+          <>
+            {status}
+            <p style={muted}>{noWayWords(canForgot(config))}</p>
+            <ForgotLink config={config} />
+          </>
+        )}
+      </div>
+    </Fold>
   );
 }
 
+/** The name an account is linked to, which can be long and which the opened line says whole. */
+const oneLine: CSSProperties = { display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function DevicesCard({ session, version }: { session: ScreenSession; version: number }) {
-  const [devices, setDevices] = useState<SessionInfo[] | null>(null);
-  const [message, setMessage] = useState<{ text: string; tone: "error" | "info" } | null>(null);
+/** What stands for every device but this one, where a device's id would. */
+const OTHERS = "others";
+
+/**
+ * **Signed-in devices**: every device the account is signed in on, each but
+ * this one with **Sign out**. A device signed out keeps its row, with
+ * "Signed out" where its button was, until the page is opened again, so no
+ * other device's button comes up under the finger.
+ */
+function DevicesLine({ line, session, version }: { line: Line; session: ScreenSession; version: number }) {
+  const [devices, setDevices] = useState<DeviceRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const { busy, during } = useRowsBusy();
   const [reload, setReload] = useState(0);
+  // The device just signed out, or OTHERS, and whether the words in its button's place take the focus that the button had.
+  const [ended, setEnded] = useState<{ which: string; focus: boolean } | null>(null);
+  const endedRef = useRef<HTMLParagraphElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     let current = true;
     const since = sessionGeneration();
     session.run(getSessions).then(
-      (list) => current && setDevices(list),
+      (list) => current && setDevices((shown) => deviceRows(shown ?? [], list)),
       (err: unknown) => {
         if (!current || signedOutHere(err, since)) return;
-        setMessage({ text: commonWords(err), tone: "error" });
+        setError(commonWords(err));
       },
     );
     return () => {
       current = false;
     };
   }, [session, version, reload]);
+  useEffect(() => {
+    if (ended?.focus) endedRef.current?.focus();
+  }, [ended]);
 
-  function act(key: string, action: (session: string) => Promise<void>, done: string | null) {
-    if (!busy.has(key)) void during(key, () => send(action, done));
+  function act(which: string, action: (session: string) => Promise<void>) {
+    if (!busy.has(which)) void during(which, () => send(which, action));
   }
 
-  async function send(action: (session: string) => Promise<void>, done: string | null) {
+  async function send(which: string, action: (session: string) => Promise<void>) {
     const waits = focusWaits();
-    setMessage(null);
+    setError(null);
     const since = sessionGeneration();
     try {
       await session.run(action);
-      if (done) setMessage({ text: done, tone: "info" });
     } catch (err) {
       if (signedOutHere(err, since)) return;
-      // A device another page signed out first is gone either way, so the fresh list says enough.
-      if (!(err instanceof ApiError && err.code === "not_found")) setMessage({ text: commonWords(err), tone: "error" });
-    } finally {
-      // The button that acted goes with its row, or with the last other
-      // device, once the list reloads, so focus waits on the status line
-      // rather than dropping to the page.
-      if (waits()) statusRef.current?.focus();
-      setReload((n) => n + 1);
+      // A device another page signed out first is gone either way.
+      if (!(err instanceof ApiError && err.code === "not_found")) {
+        setError(commonWords(err));
+        if (waits()) statusRef.current?.focus();
+        setReload((n) => n + 1);
+        return;
+      }
     }
+    setDevices((shown) => shown?.map((d) => (d.id === which || (which === OTHERS && !d.current) ? { ...d, ended: true } : d)) ?? null);
+    setEnded({ which, focus: waits() });
+    setReload((n) => n + 1);
   }
 
-  const others = devices?.filter((d) => !d.current) ?? [];
-  // A device signed out leaves its place to the next one's **Sign out**, or on a phone to **Sign out all other devices**.
-  const guard = usePressGuard(devices?.map((d) => d.id) ?? []);
+  const signedIn = devices?.filter((d) => !d.ended);
+  const said = (which: string, style: CSSProperties, text: string) => (
+    <p ref={ended?.which === which ? endedRef : undefined} role={ended?.which === which ? "status" : undefined} tabIndex={-1} style={{ margin: 0, outline: "none", lineHeight: leading.body, ...style }}>
+      {text}
+    </p>
+  );
   return (
-    <Card id="account-devices" title="Signed-in devices">
-      {devices === null && message === null && <p style={muted}>Loading your devices…</p>}
-      {devices && (
-        <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
-          {devices.map((d, i) => (
-            <li key={d.id} style={{ display: "flex", alignItems: "center", gap: gap.within, ...cardRow(i, devices.length) }}>
-              <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-                <span style={{ fontWeight: weight.strong, ...breaksAnywhere }}>{d.device}</span>
-                <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
-              </div>
-              {!d.current && (
-                <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={busy.has(d.id) || undefined} onClick={() => act(d.id, (id) => endSession(id, d.id), WORDS.deviceSignedOut)}>
-                  Sign out
-                </Button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {others.length > 0 && (
-        <Button {...guard} data-wraps="" sign="log-out" aria-busy={busy.has("others") || undefined} onClick={() => act("others", signOutOthers, WORDS.othersSignedOut)} style={{ alignSelf: "flex-start" }}>
-          Sign out all other devices
-        </Button>
-      )}
-      <StatusLine message={message?.text ?? null} drawn tone={message?.tone ?? "info"} statusRef={statusRef} />
-    </Card>
+    <Fold {...line} title="Signed-in devices" value={signedIn && String(signedIn.length)}>
+      <div style={linePart}>
+        {devices === null && error === null && <p style={muted}>Loading your devices…</p>}
+        {devices && (
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+            {devices.map((d, i) => (
+              <li key={d.id} style={{ display: "flex", alignItems: "center", gap: gap.within, ...cardRow(i, devices.length) }}>
+                <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                  <span style={{ fontWeight: weight.strong, ...breaksAnywhere }}>{d.device}</span>
+                  <span style={{ color: color.textMuted, fontSize: font.small }}>{d.current ? "This device" : `Last used ${WHEN.format(new Date(d.lastUsedAt))}`}</span>
+                </div>
+                {!d.current && (
+                  // The button holds its room once its words are gone, so the row stays as wide and as tall as it was.
+                  <span data-wraps="" style={{ display: "grid", alignItems: "center", minWidth: 0 }}>
+                    <span data-wraps="" style={{ gridArea: "1 / 1", display: "flex", minWidth: 0, visibility: d.ended ? "hidden" : undefined }}>
+                      <Button sign="log-out" aria-label={`Sign out ${d.device}, last used ${WHEN.format(new Date(d.lastUsedAt))}`} aria-busy={(!d.ended && busy.has(d.id)) || undefined} onClick={() => act(d.id, (id) => endSession(id, d.id))}>
+                        Sign out
+                      </Button>
+                    </span>
+                    {d.ended && said(d.id, { gridArea: "1 / 1", color: color.textMuted, fontWeight: weight.strong }, WORDS.deviceSignedOut)}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {devices?.some((d) => !d.current) && (
+          <div style={{ minHeight: touch, display: "flex", alignItems: "center" }}>
+            {devices.some((d) => !d.current && !d.ended) ? (
+              <Button data-wraps="" sign="log-out" aria-busy={busy.has(OTHERS) || undefined} onClick={() => act(OTHERS, signOutOthers)}>
+                Sign out all other devices
+              </Button>
+            ) : (
+              said(OTHERS, {}, WORDS.othersSignedOut)
+            )}
+          </div>
+        )}
+        <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
+      </div>
+    </Fold>
   );
 }
 
@@ -784,6 +921,8 @@ function DeleteCard({ proving }: { proving: Proving }) {
   }, [onlyDm]);
 
   function close() {
+    // The page can grow shorter than where it was scrolled to, so what stands over the step comes down under the finger.
+    guardPage();
     setConfirming(null);
     setPassword("");
     setError(null);
@@ -821,7 +960,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
   }
 
   return (
-    <Card id="account-delete" title="Delete account">
+    <Card id="account-delete" title="Delete account" style={{ marginTop: gap.section - gap.between }}>
       <LostLine lost={WORDS.deleteWarning}>
         <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming !== null} onClick={() => (confirming !== null ? close() : setConfirming("asked"))}>
           Delete account

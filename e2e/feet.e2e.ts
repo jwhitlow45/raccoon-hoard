@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { DATABASE_URL, E2E_PORT, launchChrome, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { DATABASE_URL, E2E_PORT, launchChrome, openLine, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { doubleLetters } from "./layout.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
 
@@ -248,6 +248,7 @@ describe("where a form ends", () => {
   test("the suggested password's button breaks its words under its field at 320 px and letters twice as large", async () => {
     const { context, page } = await open(SMALL, "/account", await signedUpAccount(server, { displayName: "Wren" }));
     try {
+      await openLine(page.getByRole("region", { name: "Password", exact: true }));
       const suggest = button(page, "Use a suggested password");
       const once = (await suggest.boundingBox())!.height;
       await page.evaluate(doubleLetters);

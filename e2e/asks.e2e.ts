@@ -9,7 +9,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
-import { DATABASE_URL, E2E_PORT, hurried, launchChrome, ROOT, startServer, waitFor, type Server } from "./harness.ts";
+import { DATABASE_URL, E2E_PORT, hurried, launchChrome, openLine, ROOT, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
  * A double tap on whatever leads to a red button does nothing
@@ -431,6 +431,7 @@ describe("a double tap on what asks", () => {
           await route.fulfill({ status: res.status, headers: answer, body });
         });
         const password = page.getByRole("region", { name: "Password" });
+        await openLine(password);
         await password.getByLabel("Current password").fill(PASSWORD);
         await password.getByLabel("New password").fill(`${PASSWORD}-again`);
         await password.getByRole("button", { name: "Change password" }).click();
@@ -647,6 +648,7 @@ describe("an answer given while another is on its way", () => {
       await waitFor("one invite left", async () => (await revokes.count()) === 1 || null);
 
       const account = await goTo(context, "/account");
+      await openLine(account.getByRole("region", { name: "Signed-in devices" }));
       const outs = account.getByRole("region", { name: "Signed-in devices" }).getByRole("button", { name: /^Sign out .+, last used / });
       await outs.nth(2).waitFor();
       const ended = await holds(account, "DELETE", /\/sessions\/[^/]+$/);

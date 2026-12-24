@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page, Route } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * The Account page in the browser (docs/design/m1-accounts.md, sections 7
  * and 11, Flows end to end and Narrow screens): two devices and signing one
  * out from **Signed-in devices**, a password change ending the other,
- * **Sign out all other devices**, and **Delete account**, then every state
+ * **Sign out all other devices**, and **Delete account**, the card's lines
+ * with the browser's Back and the page's own, then every state
  * of the page at 320, 360, 390 and 768 px with nothing overflowing
  * sideways and 44 px targets on phones, a long device label and the
  * longest local part an address may have among them. This server has no
@@ -74,15 +75,28 @@ async function focusedRole(page: Page): Promise<string | null> {
   return page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("role") ?? null);
 }
 
+/** The devices still signed in. One signed out keeps its row until the page is opened again. */
+function devicesIn(page: Page) {
+  return area(page, "Signed-in devices").getByRole("listitem").filter({ hasNotText: "Signed out" });
+}
+
 async function waitForDevices(page: Page, n: number): Promise<void> {
-  const list = area(page, "Signed-in devices").getByRole("listitem");
+  await openLine(area(page, "Signed-in devices"));
+  const list = devicesIn(page);
   for (let i = 0; i < 100 && (await list.count()) !== n; i++) await page.waitForTimeout(50);
   assert.equal(await list.count(), n);
 }
 
-/** The card of one area of the page, by its heading. */
+/** One area of the page, by its heading: a line of the card, or Delete account's own card. */
 function area(page: Page, title: string) {
   return page.getByRole("region", { name: title, exact: true });
+}
+
+/** One line of the card, opened. */
+async function opened(page: Page, title: string): Promise<Locator> {
+  const part = area(page, title);
+  await openLine(part);
+  return part;
 }
 
 async function focusedId(page: Page): Promise<string | undefined> {
@@ -157,7 +171,8 @@ async function liveSessions(email: string): Promise<number> {
 }
 
 async function devicesListed(page: Page): Promise<number> {
-  const list = area(page, "Signed-in devices").getByRole("listitem");
+  await openLine(area(page, "Signed-in devices"));
+  const list = devicesIn(page);
   await list.first().waitFor();
   return list.count();
 }
@@ -181,20 +196,26 @@ describe("two devices and the account's changes", () => {
     try {
       await page.getByRole("heading", { level: 1, name: "Account" }).waitFor();
       await area(page, "Email").getByText(account.email, { exact: true }).waitFor();
-      await area(page, "Email").getByText("Only you and the person who runs this server see this").waitFor();
+      await (await opened(page, "Email")).getByText("Only you and the person who runs this server see this").waitFor();
       assert.equal(await devicesListed(page), 2);
       await area(page, "Signed-in devices").getByText("This device").waitFor();
       await layoutOk(page, PHONE, "flow-account");
 
-      await area(page, "Signed-in devices").getByRole("button", { name: /^Sign out Safari on Mac/ }).tap();
-      await area(page, "Signed-in devices").getByRole("button", { name: /^Sign out Safari on Mac/ }).waitFor({ state: "detached" });
+      const devices = area(page, "Signed-in devices");
+      const rows = async () => Promise.all((await devices.getByRole("listitem").all()).map((row) => row.boundingBox()));
+      const before = await rows();
+      await devices.getByRole("button", { name: /^Sign out Safari on Mac/ }).tap();
+      await devices.getByRole("button", { name: /^Sign out Safari on Mac/ }).waitFor({ state: "detached" });
+      await devices.getByText("Signed out", { exact: true }).waitFor();
       assert.equal(await devicesListed(page), 1);
+      assert.deepEqual(await rows(), before, "its row keeps its place, so a second quick tap meets nothing else");
+      await devices.getByRole("heading").getByText("1", { exact: true }).waitFor();
       assert.equal(await stillSignedIn(server, other), false, "the other device is signed out");
 
       const again = await signInCookie(server, account);
       await page.reload();
       assert.equal(await devicesListed(page), 2);
-      const passwordArea = area(page, "Password");
+      const passwordArea = await opened(page, "Password");
       await passwordArea.getByLabel("Current password").fill("not-the-password-at-all");
       await passwordArea.getByRole("button", { name: "Use a suggested password" }).tap();
       await passwordArea.getByRole("button", { name: "Change password" }).tap();
@@ -247,15 +268,96 @@ describe("two devices and the account's changes", () => {
       await page.getByRole("button", { name: "Account: Bree" }).tap();
       await page.getByRole("link", { name: "Account" }).tap();
       await page.waitForURL(`${server.origin}/account`);
-      const nameArea = area(page, "Display name");
-      await nameArea.getByLabel("Display name").fill("Bree of the Vale");
-      await nameArea.getByRole("button", { name: "Save" }).tap();
+      const nameArea = await opened(page, "Display name");
+      await nameArea.getByLabel("New name").fill("Bree of the Vale");
+      const save = nameArea.getByRole("button", { name: "Save" });
+      const before = await save.boundingBox();
+      await save.tap();
       await nameArea.getByText("Name saved.").waitFor();
+      await nameArea.getByText("Saved", { exact: true }).waitFor();
+      assert.deepEqual(await save.boundingBox(), before, "the words that say it worked move nothing");
+      await nameArea.getByRole("heading").getByText("Bree of the Vale", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Account: Bree of the Vale" }).waitFor();
     } finally {
       await context.close();
     }
   });
+
+  for (const size of [PHONE, WIDTHS[3]]) {
+    test(`each line says what it holds and opens its own form, the browser's Back shuts the last one, and Back at the top leaves, at ${size.width} px`, async () => {
+      const account = await signedUpAccount(server, { displayName: "Bree" });
+      const { context, page } = await open(size, "/campaigns", account.cookie);
+      const press = (target: Locator) => (size.phone ? target.tap() : target.click());
+      const line = (title: string) => area(page, title).getByRole("heading").getByRole("button");
+      const isOpen = async () => {
+        const open: string[] = [];
+        for (const title of ["Email", "Display name", "Password", "Signed-in devices"]) if ((await line(title).getAttribute("aria-expanded")) === "true") open.push(title);
+        return open;
+      };
+      const visit = async () => {
+        await press(page.getByRole("button", { name: "Account: Bree" }));
+        await press(page.getByRole("link", { name: "Account", exact: true }));
+        await page.getByRole("heading", { level: 1, name: "Account" }).waitFor();
+      };
+      const back = page.getByRole("button", { name: "Back", exact: true });
+      const atCampaigns = () => page.getByRole("heading", { level: 1, name: "Your campaigns" }).waitFor();
+      try {
+        await atCampaigns();
+        await visit();
+        assert.deepEqual(await isOpen(), []);
+        await line("Email").getByText(account.email, { exact: true }).waitFor();
+        await line("Display name").getByText("Bree", { exact: true }).waitFor();
+        await line("Signed-in devices").getByText("1", { exact: true }).waitFor();
+        assert.equal(await page.locator('main [data-kind="main"]').count(), 0, "no form shows until it is asked for");
+        await layoutOk(page, size, "account-lines");
+
+        await press(line("Email"));
+        assert.equal(await focusedId(page), "newEmail", "the cursor is in the first field");
+        await press(line("Password"));
+        assert.equal(await focusedId(page), "currentPassword");
+        assert.deepEqual(await isOpen(), ["Email", "Password"]);
+        await page.goBack();
+        await waitFor("Password shut", async () => (await isOpen()).length === 1 || null);
+        assert.deepEqual(await isOpen(), ["Email"]);
+        assert.equal(new URL(page.url()).pathname, "/account");
+        assert.match(await focused(page), /^button: Password/, "the focus waits on the line that shut");
+
+        // A line shut by hand keeps what was typed, and takes its step of the browser's history with it.
+        await area(page, "Email").getByLabel("New email").fill("bree@example.com");
+        await press(line("Email"));
+        assert.deepEqual(await isOpen(), []);
+        await press(line("Email"));
+        assert.equal(await area(page, "Email").getByLabel("New email").inputValue(), "bree@example.com");
+        // Cancel drops it.
+        await press(area(page, "Email").getByRole("button", { name: "Cancel" }));
+        assert.match(await focused(page), /^button: Email/);
+        await press(line("Email"));
+        assert.equal(await area(page, "Email").getByLabel("New email").inputValue(), "");
+        await press(line("Email"));
+        await sleep(200);
+        await page.goBack();
+        await atCampaigns();
+
+        // The first line opened can be shut first, and the other one stays.
+        await visit();
+        await press(line("Email"));
+        await press(line("Password"));
+        await press(line("Email"));
+        await sleep(200);
+        assert.deepEqual(await isOpen(), ["Password"]);
+        await press(back);
+        await atCampaigns();
+
+        // Opened by its address, the page has none before it.
+        const fresh = await context.newPage();
+        await fresh.goto(`${server.origin}/account`);
+        await press(fresh.getByRole("button", { name: "Back", exact: true }));
+        await fresh.waitForURL(`${server.origin}/campaigns`);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 
   test("a device signed out elsewhere goes to Sign in on its next change", async () => {
     const account = await signedUpAccount(server, { displayName: "Bree" });
@@ -263,7 +365,7 @@ describe("two devices and the account's changes", () => {
     try {
       await page.getByRole("heading", { level: 1, name: "Account" }).waitFor();
       await db.query("delete from auth_sessions where token_hash = $1", [sha256(account.cookie)]);
-      await area(page, "Display name").getByRole("button", { name: "Save" }).tap();
+      await (await opened(page, "Display name")).getByRole("button", { name: "Save" }).tap();
       await page.waitForURL(`${server.origin}/signin?next=%2Faccount`);
     } finally {
       await context.close();
@@ -346,15 +448,19 @@ describe("the keyboard alone", () => {
     }
   });
 
-  test("the Account page in tab order, Cancel back to Delete account, and focus on the status line after a device action", async () => {
+  test("the Account page in tab order, Cancel back to Delete account, and focus on the words after a device action", async () => {
     const account = await signedUpAccount(server, { displayName: "Bree" });
     await signInCookie(server, account);
     await signInCookie(server, account);
     const { context, page } = await open(WIDTHS[3], "/account", account.cookie);
     try {
       assert.equal(await devicesListed(page), 3);
+      await opened(page, "Email");
+      await opened(page, "Display name");
+      await opened(page, "Password");
+      await page.getByRole("button", { name: "Back", exact: true }).focus();
       const stops = await tabTo(page, /^button: Delete account$/);
-      const wanted = [/^input: Display name$/, /^button: Save$/, /^input: Current password$/, /^input: New password$/, /^button: Use a suggested password$/, /^button: Change password$/, /^button: Sign out Safari on Mac/, /^button: Sign out Safari on Mac/, /^button: Sign out all other devices$/, /^button: Delete account$/];
+      const wanted = [/^button: Account: Bree$/, /^button: Email/, /^input: New email$/, /^input: Current password$/, /^button: Change email$/, /^button: Cancel$/, /^button: Display name/, /^input: New name$/, /^button: Save$/, /^input: Current password$/, /^input: New password$/, /^button: Use a suggested password$/, /^button: Change password$/, /^button: Cancel$/, /^button: Signed-in devices/, /^button: Sign out Safari on Mac/, /^button: Sign out Safari on Mac/, /^button: Sign out all other devices$/, /^button: Delete account$/];
       let at = 0;
       for (const stop of stops) if (at < wanted.length && wanted[at]!.test(stop)) at++;
       assert.equal(at, wanted.length, `every control in order: ${stops.join(" | ")}`);
@@ -370,8 +476,8 @@ describe("the keyboard alone", () => {
       await devices.getByRole("button", { name: /^Sign out Safari on Mac/ }).first().focus();
       await page.keyboard.press("Enter");
       await waitForDevices(page, 2);
-      assert.equal(await focusedRole(page), "status", "focus waits on the card's status line, not the page");
-      assert.equal(await focused(page), "p: That device is signed out.", "with words in it");
+      assert.equal(await focusedRole(page), "status", "focus waits on the words in the button's place, not the page");
+      assert.equal(await focused(page), "p: Signed out");
 
       await devices.getByRole("button", { name: "Sign out all other devices" }).focus();
       await page.keyboard.press("Enter");
@@ -390,12 +496,12 @@ describe("answers that arrive late", () => {
     const account = await signedUpAccount(server, { displayName: "Bree" });
     const { context, page } = await open(PHONE, "/account", account.cookie);
     const ask = async (to: string) => {
-      await area(page, "Email").getByLabel("New email").fill(to);
+      await (await opened(page, "Email")).getByLabel("New email").fill(to);
       await area(page, "Email").getByLabel("Current password").fill(PASSWORD);
       await area(page, "Email").getByRole("button", { name: "Change email" }).click();
     };
     const rename = async (name: string) => {
-      await area(page, "Display name").getByLabel("Display name").fill(name);
+      await (await opened(page, "Display name")).getByLabel("New name").fill(name);
       await area(page, "Display name").getByRole("button", { name: "Save" }).tap();
     };
     try {
@@ -439,7 +545,7 @@ describe("answers that arrive late", () => {
       const look = () => save.evaluate((el) => ((r, s) => [r.width, r.height, r.x, s.backgroundColor, s.color])(el.getBoundingClientRect(), (globalThis as unknown as { getComputedStyle(e: unknown): { backgroundColor: string; color: string } }).getComputedStyle(el)));
       const late = holdAnswers(page, "**/api/account/name");
       await late.start();
-      await area(page, "Display name").getByLabel("Display name").fill("Bree of the Vale");
+      await (await opened(page, "Display name")).getByLabel("New name").fill("Bree of the Vale");
       const rest = await look();
       await save.focus();
       await page.keyboard.press("Enter");
@@ -467,7 +573,7 @@ describe("answers that arrive late", () => {
       try {
         const late = holdAnswers(page, "**/api/account/name");
         await late.start();
-        await area(page, "Display name").getByLabel("Display name").fill("Bree of the Vale");
+        await (await opened(page, "Display name")).getByLabel("New name").fill("Bree of the Vale");
         await area(page, "Display name").getByRole("button", { name: "Save" }).tap();
         await late.next();
 
@@ -512,7 +618,7 @@ describe("answers that arrive late", () => {
       try {
         const late = holdAnswers(page, "**/api/account/password");
         await late.start();
-        await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
+        await (await opened(page, "Password")).getByLabel("Current password").fill(PASSWORD);
         await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
         await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
         await late.next();
@@ -564,7 +670,7 @@ describe("a sign-out that fails after a late password change", () => {
       try {
         const late = holdAnswers(page, "**/api/account/password");
         await late.start();
-        await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
+        await (await opened(page, "Password")).getByLabel("Current password").fill(PASSWORD);
         await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
         await area(page, "Password").getByRole("button", { name: "Change password" }).tap();
         await late.next();
@@ -619,11 +725,13 @@ describe("a tab left open", () => {
     try {
       for (const [what, change] of Object.entries({
         password: async () => {
+          await opened(page, "Password");
           await area(page, "Password").getByLabel("Current password").fill(PASSWORD);
           await area(page, "Password").getByLabel("New password").fill(NEW_PASSWORD);
           await press("Password", "Change password");
         },
         email: async () => {
+          await opened(page, "Email");
           await area(page, "Email").getByLabel("New email").fill(newAddress());
           await area(page, "Email").getByLabel("Current password").fill(PASSWORD);
           await press("Email", "Change email");
@@ -666,7 +774,7 @@ describe("two tabs", () => {
       await other.getByRole("heading", { level: 1, name: "Account" }).waitFor();
       const late = holdAnswers(changing, "**/api/account/password");
       await late.start();
-      await area(changing, "Password").getByLabel("Current password").fill(PASSWORD);
+      await (await opened(changing, "Password")).getByLabel("Current password").fill(PASSWORD);
       await area(changing, "Password").getByLabel("New password").fill(NEW_PASSWORD);
       await area(changing, "Password").getByRole("button", { name: "Change password" }).tap();
       await late.next();
@@ -699,7 +807,7 @@ for (const size of WIDTHS) {
         assert.equal(await devicesListed(page), 2);
         await layoutOk(page, size, "account");
 
-        const passwordArea = area(page, "Password");
+        const passwordArea = await opened(page, "Password");
         await passwordArea.getByLabel("Current password").fill("not-the-password-at-all");
         await passwordArea.getByLabel("New password").fill(NEW_PASSWORD);
         await passwordArea.getByRole("button", { name: "Change password" }).click();
@@ -726,7 +834,7 @@ for (const size of WIDTHS) {
         await passwordArea.getByText("Too many tries. If you don't recognize a device, sign it out from Signed-in devices, or ask the person who runs this server to reset your password.").waitFor();
         await layoutOk(page, size, "account-slowed");
 
-        await area(page, "Display name").getByLabel("Display name").fill("");
+        await (await opened(page, "Display name")).getByLabel("New name").fill("");
         await area(page, "Display name").getByRole("button", { name: "Save" }).click();
         await area(page, "Display name").getByText("Use 1 to 40 characters, at least one of them visible.").first().waitFor();
 
@@ -747,6 +855,7 @@ for (const size of WIDTHS) {
       const { context, page } = await open(size, "/account", account.cookie);
       const emailArea = area(page, "Email");
       const ask = async (to: string) => {
+        await openLine(emailArea);
         await emailArea.getByLabel("New email").fill(to);
         await emailArea.getByLabel("Current password").fill(PASSWORD);
         await emailArea.getByRole("button", { name: "Change email" }).click();

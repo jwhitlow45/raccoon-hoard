@@ -38,6 +38,7 @@ export function CampaignShell({
   loading = false,
   section,
   crumbs,
+  back = false,
   page,
   counts = null,
   trash = false,
@@ -55,6 +56,8 @@ export function CampaignShell({
   section?: Section | null | "none";
   /** The breadcrumb outside a campaign. In one, it is the campaign's name and the section's, or on a phone the section's alone. */
   crumbs?: readonly Crumb[];
+  /** The way back to the page before in the breadcrumb's place, for a page outside a campaign that people open and leave again. */
+  back?: boolean;
   /** A page's title, or New page's own words, after the section in the breadcrumb (docs/design/m3-pages.md, section 5.9), or null for a page that has yet to load. */
   page?: string | null;
   /** The index's counts of the pages the reader can read, null until the campaign loads. */
@@ -105,7 +108,7 @@ export function CampaignShell({
         </nav>
       )}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-        <Header crumbs={trail} narrow={narrow} onMenu={index ? () => setMenuOpen(true) : null} account={<AccountMenu account={account} />} />
+        <Header crumbs={trail} back={back} narrow={narrow} onMenu={index ? () => setMenuOpen(true) : null} account={<AccountMenu account={account} />} />
         {preview ?? <UnsavedPages account={account.id} narrow={narrow} />}
         <main style={{ flex: 1, minWidth: 0 }}>
           <BesideIndex value={index !== null || loading}>{children(narrow)}</BesideIndex>

@@ -9,7 +9,7 @@ import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import type { OidcProvider, Person } from "../server/fixtures/oidcProvider.ts";
 import { newAddress, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { homeStep, waitFor, type Server } from "./harness.ts";
+import { homeStep, openLine, waitFor, type Server } from "./harness.ts";
 
 /**
  * Every screen of the app with something in it, for the checks of the
@@ -152,6 +152,7 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
   };
   const [signIn, another] = [`Sign in with ${PROVIDER_NAME}`, `Use another ${PROVIDER_NAME} account`];
   const link = async (page: Page, person: Person) => {
+    await accountLine(page, "Single sign-on");
     await page.getByRole("region", { name: "Single sign-on" }).getByLabel("Current password").fill(w.player.password);
     await trip(page, `Link ${PROVIDER_NAME}`, person);
   };
@@ -166,7 +167,16 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
     { name: "campaigns", as: "dm", path: "/campaigns" },
     { name: "new-campaign", as: "dm", path: "/campaigns/new" },
     { name: "join", as: "dm", path: "/join" },
-    { name: "account", as: "dm", path: "/account", open: (page) => page.getByText("This device").first().waitFor() },
+    { name: "account", as: "dm", path: "/account", open: (page) => devicesCounted(page) },
+    {
+      name: "account-open",
+      as: "dm",
+      path: "/account",
+      async open(page) {
+        for (const line of await page.getByRole("heading", { level: 3 }).getByRole("button").all()) await line.click();
+        await page.getByText("This device").first().waitFor();
+      },
+    },
     { name: "home", as: "dm", path: at },
     { name: "people", as: "dm", path: `${at}/people` },
     { name: "sessions-empty", as: "dm", path: `${at}/sessions` },
@@ -238,13 +248,14 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
         await page.getByText(/is already linked to another account here/).waitFor();
       },
     },
-    { name: "sso-linked", as: "linked", path: "/account", open: (page) => button(page, "Unlink").waitFor() },
-    { name: "sso-confirm", as: "bare", path: "/account", open: (page) => button(page, `Confirm with ${PROVIDER_NAME}`).waitFor() },
+    { name: "sso-linked", as: "linked", path: "/account", open: async (page) => (await accountLine(page, "Single sign-on"), await button(page, "Unlink").waitFor()) },
+    { name: "sso-confirm", as: "bare", path: "/account", open: async (page) => (await accountLine(page, "Email"), await button(page, `Confirm with ${PROVIDER_NAME}`).waitFor()) },
     {
       name: "sso-confirmed",
       as: "bare",
       path: "/account",
       async open(page) {
+        await accountLine(page, "Email");
         await trip(page, `Confirm with ${PROVIDER_NAME}`, w.bare.person);
         await page.getByText("Confirmed. Make this change within 5 minutes.").waitFor();
       },
@@ -252,6 +263,10 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
   ];
 }
 
+/** The Account page has read everything its lines say once the last one tells how many devices are signed in. */
+export const devicesCounted = (page: Page) => page.getByRole("region", { name: "Signed-in devices", exact: true }).getByRole("heading").getByText(/^\d+$/).waitFor();
+/** Opens one line of the Account page. */
+const accountLine = (page: Page, name: string) => openLine(page.getByRole("region", { name, exact: true }));
 const press = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first().click();
 /** The editor's cursor at the start of a new line at the end of the page's text. */
 export async function newLine(page: Page): Promise<void> {

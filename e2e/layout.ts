@@ -64,8 +64,8 @@ export function sidewaysOverflow(): string[] {
   };
   const root = doc.querySelectorAll("#root")[0];
   const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
-  /** How far a control without a box reaches past the letters or the drawing that stand on its column's edge. */
-  const HANGS = 16;
+  /** How far a control without a box reaches past the letters or the drawing that stand on its column's edge: 12 px, and 5 more for the arrow of the way back. */
+  const HANGS = 17;
   /** What `el` holds past its end once the controls that hang past it are left out. What lies over its own border, as a picked choice's ring does, is still inside it. */
   const heldPast = (el: El) => {
     // `scrollWidth` starts inside the border.

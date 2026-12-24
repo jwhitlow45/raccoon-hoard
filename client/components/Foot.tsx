@@ -1,7 +1,7 @@
 import { useRef, type CSSProperties, type ReactNode, type Ref } from "react";
 import { HANG } from "../lib/kinds.ts";
 import { useLayoutFrom } from "../lib/scale.ts";
-import { gap, layout, space } from "../lib/theme.ts";
+import { color, gap, layout, space } from "../lib/theme.ts";
 import { useColumn } from "../lib/useColumn.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 
@@ -18,7 +18,10 @@ import { useNarrow } from "../lib/useNarrow.ts";
  *
  * `leave` is the way out, words without a box, whose target reaches 12 px
  * past them. Alone it stands on the edge the others would. `children` are
- * the other steps, the main one first. `far` is a Remove, which stands at
+ * the other steps, the main one first. `said` is the word that says the main
+ * step worked, as "Saved", for a form of the page. Its room at the end of the
+ * line is kept before it shows, so nothing moves. In a narrow column, where
+ * the main step fills the line, it comes under the line. `far` is a Remove, which stands at
  * the right end, never beside the main step, so on a line of its own where
  * that one fills the line, or once a Remove asks what must stay in reach
  * meanwhile. `oneLine` is for a main step whose words change as people
@@ -37,13 +40,13 @@ export function Foot({ small = false, edge = space(4), ...parts }: FootParts & {
   return <FootOn phone={phone} column={useColumn(line, small || (parts.over ? !spansWide : phone))} line={line} {...parts} />;
 }
 
-type FootParts = { over?: boolean; oneLine?: boolean; leave?: ReactNode; far?: ReactNode; children?: ReactNode };
+type FootParts = { over?: boolean; oneLine?: boolean; leave?: ReactNode; said?: { word: string; shown: boolean }; far?: ReactNode; children?: ReactNode };
 
 /** Whether a part has something to draw, since callers leave one out with a condition. */
 const shows = (part: ReactNode): boolean => part !== undefined && part !== null && part !== false;
 
 /** The same on a window known to be a phone's or not, in a column known to be narrow or not. */
-export function FootOn({ phone, column, line, over = false, oneLine = false, leave, far, children }: FootParts & { phone: boolean; column: boolean; line?: Ref<HTMLDivElement> }) {
+export function FootOn({ phone, column, line, over = false, oneLine = false, leave, said, far, children }: FootParts & { phone: boolean; column: boolean; line?: Ref<HTMLDivElement> }) {
   const alone = !shows(children);
   const right = over || (column && shows(leave));
   const fills = column && (!over || phone || oneLine);
@@ -63,6 +66,12 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
       {children}
     </span>
   );
+  // The form's status line has the whole sentence, for a screen reader.
+  const worked = said && (
+    <span key="said" aria-hidden="true" style={{ color: color.textMuted, ...(beside ? { visibility: said.shown ? "visible" : "hidden" } : { flex: "0 0 100%", display: said.shown ? "block" : "none" }) }}>
+      {said.word}
+    </span>
+  );
   return (
     <div ref={line} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: right ? "flex-end" : "flex-start" }}>
       {beside && out ? (
@@ -70,9 +79,10 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
         <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + HANG, rowGap: gap.within, minWidth: 0 }}>
           {steps}
           {out}
+          {worked}
         </span>
       ) : (
-        [out, steps]
+        [out, steps, worked]
       )}
       {shows(far) && (
         <span data-far="" data-wraps="" style={{ display: "flex", justifyContent: "flex-end", marginLeft: "auto", minWidth: 0 }}>

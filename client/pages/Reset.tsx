@@ -127,7 +127,7 @@ function ResetForm({
         forgetLinkSecret();
         outcomeReplacesControl();
         leaveAccountNotice({ card: "sso", outcome: "back" });
-        navigate("/account", { replace: true });
+        navigate("/account", { replace: true, line: "sso" });
         return;
       }
       // Every session of the account ended, this device's too when it was

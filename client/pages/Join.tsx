@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import type { Account, ServerConfig } from "#shared/accounts.ts";
 import { formatInviteCode } from "#shared/inviteCode.ts";
+import { BackButton } from "../components/BackButton.tsx";
 import { Button, ButtonLink } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
-import { HANG, SIGN_INSET } from "../lib/kinds.ts";
 import { useTitleStyle } from "../components/PageColumn.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
@@ -324,20 +324,17 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
             )}
           </>
         )}
-        <Button
-          kind="leave"
-          sign="arrow-left"
-          data-hangs=""
+        <BackButton
           onClick={() => {
             outcomeReplacesControl();
             setCode("");
             setError(null);
             step(anotherCode(flowRef.current));
           }}
-          style={{ alignSelf: "flex-start", marginLeft: -(HANG + SIGN_INSET) }}
+          style={{ alignSelf: "flex-start" }}
         >
           {INVITE_WORDS.anotherCode}
-        </Button>
+        </BackButton>
       </section>
     );
   }

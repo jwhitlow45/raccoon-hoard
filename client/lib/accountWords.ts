@@ -38,7 +38,7 @@ export const WORDS = {
   sizeOff: "This browser can't change the interface size. Update your browser, or iOS on an iPhone, to use it.",
   easyFontSample: "Atkinson Hyperlegible Next: letters that are easier to tell apart, such as Il1 and O0.",
   othersSignedOut: "Every other device is signed out.",
-  deviceSignedOut: "That device is signed out.",
+  deviceSignedOut: "Signed out",
   // Sign-up by email, Forgot password, Reset password, Confirm email and the confirm banner.
   signupsSlowed: "Too many sign-ups from your network today. Try again tomorrow.",
   serverFull: "This server has taken all the sign-ups it can today. Try again tomorrow.",

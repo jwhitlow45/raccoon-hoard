@@ -333,19 +333,20 @@ export function pageLeft(): void {
   show({ status: "none" });
 }
 
-/** On to `path`, in place of `/sso`, unless the tab has moved on by itself. */
-function goOn(path: string): void {
+/** On to `path`, in place of `/sso`, unless the tab has moved on by itself. `line` stands open there. */
+function goOn(path: string, line?: string): void {
   forget();
   if (location.pathname === "/sso") {
     outcomeReplacesControl();
-    navigate(path, { replace: true });
+    navigate(path, { replace: true, line });
   }
   show({ status: "none" });
 }
 
+/** Back to the line of the Account page that the trip began on, or to **Delete account**, which opens its own step. */
 function toAccount(next: AccountNotice): void {
   leaveAccountNotice(next);
-  goOn("/account");
+  goOn("/account", next.card === "delete" ? undefined : next.card);
 }
 
 /** Whether no answer came, so the same request may still be worth sending. */

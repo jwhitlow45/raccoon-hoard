@@ -334,6 +334,17 @@ one somebody came for.
   open. What was typed in a part is still there after its line was shut.
 - Nothing in the card opens or folds by itself while somebody looks at it. A
   step that gets done stays open until the page is opened again.
+- On a page that is mostly such lines, as Account, a tap puts the cursor in
+  the first field, **Cancel** shuts the line and drops what was typed, and the
+  browser's Back shuts the line opened last before it leaves the page, since
+  people press it to shut what they opened (`useOpenLines()`).
+- A form in a line says it worked in one word at the end of its buttons,
+  "Saved", whose room is kept. On a phone, where the main button fills that
+  line, the word stands under it. What takes a sentence, as an error, stands
+  under the buttons too, so neither of them moves.
+- For half a second after a line of Account shuts, or a form there gives way
+  to what it did, nothing on the page takes a press, since what stood under it
+  comes up to where a second tap lands.
 
 **Every kind has the same states.**
 

@@ -8,7 +8,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { sha256 } from "#core/server/tokens.ts";
 import { admin, clearLoopbackLimits, devMails, emailedAccount, linkInMail, makeInvite, newAddress, PASSWORD, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, ROOT, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -133,6 +133,7 @@ function emailArea(page: Page) {
 
 /** Asks for an email change on the Account page. */
 async function askChange(page: Page, to: string, password = PASSWORD): Promise<void> {
+  await openLine(emailArea(page));
   await emailArea(page).getByLabel("New email").fill(to);
   await emailArea(page).getByLabel("Current password").fill(password);
   await emailArea(page).getByRole("button", { name: "Change email" }).click();
@@ -736,6 +737,7 @@ describe("flows end to end", () => {
       await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
       await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
       const password = page.getByRole("region", { name: "Password", exact: true });
+      await openLine(password);
       await password.getByLabel("Current password").fill(account.password);
       await password.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
       await password.getByRole("button", { name: "Change password" }).click();
@@ -764,6 +766,7 @@ describe("flows end to end", () => {
       await askChange(page, to);
       await held.reached;
       const password = page.getByRole("region", { name: "Password", exact: true });
+      await openLine(password);
       await password.getByLabel("Current password").fill(account.password);
       await password.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
       await password.getByRole("button", { name: "Change password" }).click();
@@ -1090,6 +1093,7 @@ for (const size of WIDTHS) {
       let second: string;
       const taken = newAddress(LONG);
       try {
+        await openLine(emailArea(page));
         await emailArea(page).getByRole("button", { name: "Change email" }).waitFor();
         await layoutOk(page, size, "account-email");
 

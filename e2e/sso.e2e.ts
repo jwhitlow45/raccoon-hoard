@@ -9,8 +9,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
 import { admin, clearLoopbackLimits, emailedAccount, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchChrome, SHOT_DIR, Shots, sleep, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -172,6 +171,14 @@ const wordsLow = (at: Locator) =>
 const button = (at: Page | Locator, name: string | RegExp) => at.getByRole("button", { name, exact: true });
 const said = (at: Page | Locator, text: string) => at.getByText(text, { exact: true }).first().waitFor();
 const card = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+/** One line of Account, opened. */
+async function opened(page: Page, name: string): Promise<Locator> {
+  const line = card(page, name);
+  await openLine(line);
+  return line;
+}
+/** What a line of Account says while it is shut. */
+const holds = (line: Locator, value: string) => line.getByRole("heading").getByText(value, { exact: true }).waitFor();
 /** At the provider's own page, the person agrees or cancels there. */
 async function atProvider(page: Page, choice: "agree" | "cancel" = "agree"): Promise<void> {
   await page.getByRole("heading", { name: "Test provider" }).waitFor();
@@ -220,9 +227,10 @@ served("with passwords on", {}, () => {
     const other = await signInCookie(server, account);
     const who = person();
     await on(DESK, "/account", account, async (page) => {
-      const sso = card(page, "Single sign-on");
+      await holds(card(page, "Single sign-on"), "Not linked");
+      const sso = await opened(page, "Single sign-on");
       await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
-      await layoutOk(page, DESK, "card-not-linked");
+      await layoutOk(page, DESK, "line-not-linked");
       await button(sso, "Link Example ID").click();
       await said(sso, "Enter your password.");
       await sso.getByLabel("Current password").fill("not-the-password-at-all");
@@ -243,8 +251,10 @@ served("with passwords on", {}, () => {
       await said(sso, "Linked. You can now sign in with Example ID.");
       assert.equal(await focused(page), "Linked. You can now sign in with Example ID.");
       await said(sso, `Linked to ${who.label} on Example ID.`);
+      await holds(sso, who.label);
+      assert.equal(await button(sso, "Unlink").count(), 0, "what was done stands alone until the line is opened again");
       assert.equal(await stillSignedIn(server, other), true, "linking ends no session");
-      await layoutOk(page, DESK, "card-linked");
+      await layoutOk(page, DESK, "line-linked");
 
       await button(page, `Account: ${account.displayName}`).click();
       await button(page, "Sign out").click();
@@ -256,24 +266,27 @@ served("with passwords on", {}, () => {
       await atProvider(page);
       await page.waitForURL(`${server.origin}/account`);
 
-      await hurried(page);
-      await button(sso, "Unlink").dblclick();
-      await sleep(PRESS_AGAIN_MS);
-      assert.deepEqual([await sso.getByRole("group").count(), (await linksOf(account.email)).length], [0, 1], "a double tap on Unlink asks and takes the question back");
+      await holds(sso, who.label);
+      await openLine(sso);
+      assert.equal(await sso.getByLabel("Current password").evaluate((el) => el === el.ownerDocument.activeElement), true, "the line opens with the cursor in its field");
+      for (const text of [`Linked to ${who.label} on Example ID.`, "Unlinking signs out your other devices."]) await said(sso, text);
+      await layoutOk(page, DESK, "line-unlink");
       await button(sso, "Unlink").click();
-      assert.equal(await focused(page), "Unlink Example ID? From then on you sign in with your password.");
-      const step = sso.getByRole("group");
-      await layoutOk(page, DESK, "card-unlink");
-      await button(step, "Unlink").click();
-      assert.equal(await step.getByLabel("Current password").evaluate((el) => el === el.ownerDocument.activeElement), true, "the red button needs the password first");
-      await step.getByLabel("Current password").fill(`not ${account.password}`);
-      await button(step, "Unlink").click();
-      await said(step, "That isn't your current password.");
-      await step.getByLabel("Current password").fill(account.password);
-      await button(step, "Unlink").click();
+      await said(sso, "Enter your password.");
+      assert.equal(await sso.getByLabel("Current password").evaluate((el) => el === el.ownerDocument.activeElement), true, "the red button needs the password first");
+      await sso.getByLabel("Current password").fill(`not ${account.password}`);
+      await button(sso, "Unlink").click();
+      await said(sso, "That isn't your current password.");
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Unlink").click();
       await said(sso, "Unlinked. Sign in with your password from now on.");
-      await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
       assert.equal(await focused(page), "Unlinked. Sign in with your password from now on.");
+      await holds(sso, "Not linked");
+      assert.equal(await button(sso, "Link Example ID").count(), 0, "Link never comes up where Unlink was");
+      await sso.getByRole("heading").getByRole("button").click();
+      await openLine(sso);
+      await said(sso, "Sign in with Example ID instead of a password. Your password keeps working too.");
+      assert.equal(await sso.getByText("Unlinked. Sign in with your password from now on.").count(), 0);
       assert.equal(await stillSignedIn(server, other), false, "unlinking ends every other session");
       assert.deepEqual(await linksOf(account.email), []);
     });
@@ -302,7 +315,7 @@ served("with passwords on", {}, () => {
     const who = person();
     await on(DESK, "/account", account, async (page) => {
       const sso = card(page, "Single sign-on");
-      await sso.getByLabel("Current password").focus();
+      await byKeyboard(page, sso.getByRole("heading").getByRole("button"));
       await page.keyboard.type(account.password);
       await page.keyboard.press("Enter");
       await byKeyboard(page, page.locator("#agree"));
@@ -318,6 +331,7 @@ served("with passwords on", {}, () => {
     await db.query("update users set password_hash = null where email = $1", [account.email]);
     await on(DESK, "/account", account, async (page) => {
       const email = card(page, "Email");
+      await byKeyboard(page, email.getByRole("heading").getByRole("button"));
       await byKeyboard(page, button(email, "Confirm with Example ID"));
       await byKeyboard(page, page.locator("#agree"));
       await said(email, "Confirmed. Make this change within 5 minutes.");
@@ -332,11 +346,11 @@ served("with passwords on", {}, () => {
     });
   });
 
-  test("cancelling a link's question goes back to the card, and a cancelled trip says so there", async () => {
+  test("cancelling a link's question goes back to the line, and a cancelled trip says so there", async () => {
     const account = await signedUpAccount(server);
     person();
     await on(PHONE, "/account", account, async (page) => {
-      const sso = card(page, "Single sign-on");
+      const sso = await opened(page, "Single sign-on");
       const start = async (choice: "agree" | "cancel") => {
         await sso.getByLabel("Current password").fill(account.password);
         await button(sso, "Link Example ID").tap();
@@ -346,6 +360,7 @@ served("with passwords on", {}, () => {
       await button(page, "Cancel").tap();
       await page.waitForURL(`${server.origin}/account`);
       await button(sso, "Link Example ID").waitFor();
+      assert.match((await focused(page)) ?? "", /^Single sign-on/, "the focus is on the line that sent them there");
       await start("cancel");
       await page.waitForURL(`${server.origin}/account`);
       await said(sso, "Linking was cancelled.");
@@ -354,21 +369,21 @@ served("with passwords on", {}, () => {
     });
   });
 
-  test("a person another account has, and an account linked from another tab meanwhile, are told on the card", async () => {
+  test("a person another account has, and an account linked from another tab meanwhile, are told in the line", async () => {
     const [account, holder] = [await signedUpAccount(server), await signedUpAccount(server)];
     const who = person();
     await linked(holder.email, who);
     await on(PHONE, "/account", account, async (page) => {
-      const sso = card(page, "Single sign-on");
+      const sso = await opened(page, "Single sign-on");
       await sso.getByLabel("Current password").fill(account.password);
       await button(sso, "Link Example ID").tap();
       await atProvider(page);
       await said(sso, `${who.label} is already linked to another account here. Sign in with Example ID to use that one.`);
-      await layoutOk(page, PHONE, "card-taken");
+      await layoutOk(page, PHONE, "line-taken");
       await linked(account.email, person());
       await sso.getByLabel("Current password").fill(account.password);
       await button(sso, "Link Example ID").tap();
-      // The words outlast the form they answered, which the linked card replaces.
+      // The words outlast the form they answered, which the other one replaces.
       await button(sso, "Unlink").waitFor();
       await said(sso, "This account is already linked. Unlink it first.");
       assert.equal(await focused(page), "This account is already linked. Unlink it first.");
@@ -395,6 +410,7 @@ served("with passwords on", {}, () => {
       await page.getByLabel("Password", { exact: true }).fill(account.password);
       await button(page, "Sign in").tap();
       await page.waitForURL(`${server.origin}/account`);
+      // The line stands open, since Sign in said to link there.
       await button(card(page, "Single sign-on"), "Link Example ID").waitFor();
     });
   });
@@ -421,7 +437,7 @@ served("with passwords on", {}, () => {
       assert.deepEqual(await linksOf(who.email!), [who.sub]);
       assert.equal(await page.evaluate(() => (globalThis as unknown as { sessionStorage: { getItem(key: string): string | null } }).sessionStorage.getItem("hoard.sso")), null, "nothing of the trip is left in the tab");
       await page.goto(`${server.origin}/account`);
-      await said(card(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
+      await said(await opened(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
       await layoutOk(page, PHONE, "account-no-password");
     });
     await on(PHONE, invite, undefined, async (page) => said(page, "This invite no longer works. Ask the person who sent it for a new one."));
@@ -879,8 +895,9 @@ served("with passwords on", {}, () => {
     const who = person();
     const account = await withoutPassword(who);
     await on(PHONE, "/account", account, async (page) => {
-      const [email, password] = [card(page, "Email"), card(page, "Password")];
+      const [email, password] = [await opened(page, "Email"), await opened(page, "Password")];
       const confirm = async (at: Locator) => {
+        await openLine(at);
         await button(at, "Confirm with Example ID").tap();
         await atProvider(page);
       };
@@ -918,7 +935,11 @@ served("with passwords on", {}, () => {
       await button(password, "Set password").tap();
       await said(password, "Password set. Every other device is signed out.");
       await said(password, `${who.label} on Example ID still opens this account. Unlink it under Single sign-on if you don't know it.`);
-      await button(card(page, "Single sign-on"), "Unlink").waitFor();
+      assert.equal(await focused(page), "Password set. Every other device is signed out.");
+      assert.equal(await password.getByRole("textbox").count(), 0, "the form asks for the new password once the line is opened again");
+      await button(await opened(page, "Single sign-on"), "Unlink").waitFor();
+      await openLine(email);
+      await email.getByLabel("Current password").waitFor();
       assert.equal(await button(email, "Confirm with Example ID").count(), 0, "its password proves it from now on");
     });
   });
@@ -937,7 +958,7 @@ served("with passwords on", {}, () => {
       await layoutOk(page, PHONE, "delete-confirmed");
       // Loaded anew, the page has no trip's outcome to show, and Delete account goes with the press.
       await page.reload();
-      await said(card(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
+      await said(await opened(page, "Single sign-on"), "It's the only way into this account. Set a password to unlink it.");
       await button(deletion, "Delete account").tap();
       assert.equal(await focused(page), "Delete your account?");
       await said(deletion, "Confirmed. Make this change within 5 minutes.");
@@ -954,11 +975,12 @@ served("with passwords on", {}, () => {
       await context.route("**/api/account/sso", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal" }) }));
       await useSession(context, server, account);
       await page.goto(`${server.origin}/account`);
-      const [sso, deletion] = [card(page, "Single sign-on"), card(page, "Delete account")];
+      const [sso, deletion] = [await opened(page, "Single sign-on"), card(page, "Delete account")];
       await button(sso, "Try again").waitFor();
+      const [email, password] = [await opened(page, "Email"), await opened(page, "Password")];
       await button(deletion, "Delete account").tap();
       const unread = "Can't tell how you sign in right now. Try again under Single sign-on.";
-      for (const at of [card(page, "Email"), card(page, "Password"), deletion]) await said(at, unread);
+      for (const at of [email, password, deletion]) await said(at, unread);
       assert.equal(await focused(page), "Delete your account?");
       assert.equal(await page.getByText("Checking how you sign in…").count(), 0);
       await layoutOk(page, PHONE, "account-unread");
@@ -1118,7 +1140,7 @@ describe("with passwords off", () => {
       await button(page, "Make a new account").tap();
       await page.waitForURL(`${server.origin}/campaigns`);
       await page.goto(`${server.origin}/account`);
-      await said(card(page, "Single sign-on"), `Linked to ${who.label} on Example ID.`);
+      await said(await opened(page, "Single sign-on"), `Linked to ${who.label} on Example ID.`);
       await said(card(page, "Single sign-on"), "To link another, ask whoever runs this server for a reset link.");
     });
     const gone = "A".repeat(43);
@@ -1152,11 +1174,11 @@ describe("with passwords off", () => {
       await provided.tap();
       await atProvider(page);
       await page.waitForURL(`${server.origin}/account`);
-      await said(card(page, "Single sign-on"), `Linked to ${who.label} on Example ID.`);
+      await said(await opened(page, "Single sign-on"), `Linked to ${who.label} on Example ID.`);
     });
   });
 
-  test("the owner's reset link asks another account's browser to sign out first, then signs in to a card that links the provider", async () => {
+  test("the owner's reset link asks another account's browser to sign out first, then signs in to a line that links the provider", async () => {
     const reset = await resetPath(account.email, env());
     const who = person();
     await on(PHONE, reset, stranger, async (page) => {
@@ -1175,14 +1197,14 @@ describe("with passwords off", () => {
       assert.deepEqual(submitted, ["POST"]);
       const sso = card(page, "Single sign-on");
       await said(sso, "You're signed in. Link Example ID now, since this browser is the only way into your account until you do.");
-      await layoutOk(page, PHONE, "card-after-reset");
+      await layoutOk(page, PHONE, "line-after-reset");
       await sso.getByLabel("Current password").fill(NEW_PASSWORD);
       await button(sso, "Link Example ID").tap();
       await atProvider(page);
       await button(page, "Link").tap();
       await said(sso, `Linked to ${who.label} on Example ID.`);
       // Either proves who is here now, so the password stays beside the provider.
-      const email = card(page, "Email");
+      const email = await opened(page, "Email");
       await button(email, "Confirm with Example ID").waitFor();
       await said(email, "or with your current password");
       await email.getByLabel("Current password").waitFor();
@@ -1240,7 +1262,7 @@ served("with a long provider's name", { OIDC_PROVIDER_NAME: LONG_NAME, OIDC_AUTO
       const account = await signedUpAccount(server, { email: newAddress("b".repeat(55)) });
       const who = person({ ...long, email });
       await on(size, "/account", account, async (page) => {
-        const sso = card(page, "Single sign-on");
+        const sso = await opened(page, "Single sign-on");
         await sso.getByLabel("Current password").fill(account.password);
         await button(sso, `Link ${LONG_NAME}`).click();
         await atProvider(page);
@@ -1251,7 +1273,7 @@ served("with a long provider's name", { OIDC_PROVIDER_NAME: LONG_NAME, OIDC_AUTO
         await layoutOk(page, size, "long-account-linked");
         await db.query("update users set password_hash = null where email = $1", [account.email]);
         await page.reload();
-        await button(card(page, "Email"), `Confirm with ${LONG_NAME}`).waitFor();
+        await button(await opened(page, "Email"), `Confirm with ${LONG_NAME}`).waitFor();
         await layoutOk(page, size, "long-account-confirm");
       });
       assert.deepEqual(await linksOf(account.email), [who.sub]);
@@ -1272,7 +1294,7 @@ served("with a provider's name that has no spaces", { OIDC_PROVIDER_NAME: UNBROK
     });
     await on(size, "/sso", undefined, (page) => layoutOk(page, size, "unbroken-expired"));
     await on(size, "/account", await withoutPassword(person()), async (page) => {
-      await button(card(page, "Email"), `Confirm with ${UNBROKEN_NAME}`).waitFor();
+      await button(await opened(page, "Email"), `Confirm with ${UNBROKEN_NAME}`).waitFor();
       await layoutOk(page, size, "unbroken-account");
     });
   });

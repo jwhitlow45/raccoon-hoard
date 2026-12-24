@@ -4,7 +4,8 @@
  * address reaches the address bar or the history, and a reload of Sign in
  * shows the plain page.
  */
-export type SignInHint = { email: string; notice: string };
+/** `line` is the line of the Account page that `notice` sends them to, which stands open there after the sign-in. */
+export type SignInHint = { email: string; notice: string; line?: string };
 
 let hint: SignInHint | null = null;
 

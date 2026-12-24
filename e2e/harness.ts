@@ -212,6 +212,12 @@ export async function tapTwice(button: Locator, tap: (button: Locator) => Promis
   await tap(button);
 }
 
+/** Opens a line of a card of lines (client/components/Folds.tsx), unless it is open already. */
+export async function openLine(part: Locator): Promise<void> {
+  const line = part.getByRole("heading").getByRole("button");
+  if ((await line.getAttribute("aria-expanded")) === "false") await line.click();
+}
+
 /** One of the two steps on a DM's Home, whose line opens it. A finished one is shut when the page opens. */
 export function homeStep(page: Page, n: 1 | 2): { step: Locator; line: Locator } {
   const step = page.getByRole("region", { name: new RegExp(`^Step ${n}: `) });

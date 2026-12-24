@@ -163,8 +163,8 @@ export function App() {
     </>
   );
   // Each of these pages acts for the account it was opened as, so it stops with that account's sign-in, as a campaign does (D-261202-34).
-  const outside = (crumbs: readonly Crumb[], page: (narrow: boolean) => ReactNode) => (
-    <CampaignShell account={account} campaign={null} crumbs={crumbs} pathname={pathname}>
+  const outside = (crumbs: readonly Crumb[], page: (narrow: boolean) => ReactNode, back = false) => (
+    <CampaignShell account={account} campaign={null} crumbs={crumbs} back={back} pathname={pathname}>
       {(narrow) => (
         <>
           {banner(narrow)}
@@ -182,7 +182,7 @@ export function App() {
       return outside([{ words: "Your campaigns", href: "/campaigns" }, { words: "New campaign" }], (narrow) => <NewCampaign narrow={narrow} />);
     case "account":
       // Keyed by the sign-in, since the page's changes name the session it began under.
-      return outside([{ words: "Account" }], (narrow) => <Account key={sessionGeneration()} account={account} narrow={narrow} config={session.config} />);
+      return outside([], (narrow) => <Account key={sessionGeneration()} account={account} narrow={narrow} config={session.config} />, true);
     case "join":
       return outside([{ words: "Your campaigns", href: "/campaigns" }, { words: "Join a campaign" }], (narrow) => (
         <PageColumn narrow={narrow} width="form">

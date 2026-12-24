@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { useLook } from "../lib/look.ts";
+import { goBack } from "../lib/navigation.ts";
 import { layoutBox, useLayoutFrom } from "../lib/scale.ts";
 import { color, gap, layout, space, touch, weight } from "../lib/theme.ts";
+import { BackButton } from "./BackButton.tsx";
 import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 import { Words } from "./Words.tsx";
@@ -17,14 +19,16 @@ export type Crumb = { words: string; href?: string };
  * index, and at the end the account's menu. A path too long for its room
  * ends in an ellipsis. On a wide window the steps before the last give up
  * theirs first, since they are the long ones and the page's own name is
- * why you look. A phone has room for one step back and no more, so
+ * why you look. A page of no campaign that people open and leave again,
+ * as Account, has the way `back` in the path's place, since its title says
+ * the rest. A phone has room for one step back and no more, so
  * CampaignShell leaves the campaign out there, whose home is in Menu, and
  * the page's own name gives way first, since it stands right below as the
  * title. A layout under 320 px, which a larger interface size makes of a
  * phone, has room for that name alone: the way back is in Menu, or outside
  * a campaign in the account's menu.
  */
-export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly Crumb[]; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
+export function Header({ crumbs, back = false, narrow, onMenu, account }: { crumbs: readonly Crumb[]; back?: boolean; narrow: boolean; onMenu: (() => void) | null; account: ReactNode }) {
   const here = crumbs.at(-1)?.words ?? "";
   const roomy = useLayoutFrom(layout.smallestPhone);
   const steps = roomy ? crumbs.slice(0, -1) : [];
@@ -62,6 +66,12 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
           <Words>Menu</Words>
         </button>
       )}
+      {back && (
+        // On a phone the header stands 4 px nearer to the window's edge than the page, whose edge the arrow keeps.
+        <span style={{ flex: "1 1 auto", display: "flex", marginLeft: narrow ? space(1) : 0 }}>
+          <BackButton onClick={() => goBack("/campaigns")}>Back</BackButton>
+        </span>
+      )}
       {/*
         At least the least of each crumb before the page's and the page's
         own whole, or on a phone the steps whole and a few letters of the
@@ -71,7 +81,7 @@ export function Header({ crumbs, narrow, onMenu, account }: { crumbs: readonly C
         crumbs give up what is still missing, once the account's button is
         as small as a target may be (`FIRST_TO_SHRINK`).
       */}
-      <nav aria-label="Breadcrumb" style={{ flex: `1 1 min(calc(${room}), 45%)`, minWidth: 0 }}>
+      <nav aria-label="Breadcrumb" hidden={back} style={{ flex: `1 1 min(calc(${room}), 45%)`, minWidth: 0 }}>
         {crumbs.length > 0 && (
           <ol ref={list} style={{ listStyle: "none", margin: 0, padding: 0, color: color.textMuted, display: "flex", minWidth: 0 }}>
             {steps.map((crumb, i) => (

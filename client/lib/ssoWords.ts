@@ -17,6 +17,7 @@ export const SSO_WORDS = {
   linkCancelled: "Linking was cancelled.",
   confirmCancelled: "Nothing was confirmed.",
   cardTitle: "Single sign-on",
+  notLinked: "Not linked",
   unlinks: "Unlinking signs out your other devices.",
   onlyWayIn: "It's the only way into this account. Set a password to unlink it.",
   linkAnother: "To link another, ask whoever runs this server for a reset link.",
@@ -36,8 +37,6 @@ export const SSO_WORDS = {
 } as const;
 
 export const signInWith = (name: string) => `Sign in with ${name}`;
-/** What **Unlink** asks, under the line that says it signs the other devices out. */
-export const unlinkQuestion = (name: string) => `Unlink ${name}? From then on you sign in with your password.`;
 
 /** What `/sso` says while the server finishes the trip. */
 export function finishingWords(what: TripFor, name: string): string {

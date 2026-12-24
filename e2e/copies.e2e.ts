@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -1482,6 +1482,7 @@ describe("unsaved edits kept on the device", () => {
       };
       await page.route("**/api/account/password", hold);
       const card = page.getByRole("region", { name: "Password", exact: true });
+      await openLine(card);
       await card.getByLabel("Current password").fill(PASSWORD);
       await card.getByLabel("New password").fill("harbor-kettle-otter-lantern-maple");
       await card.getByRole("button", { name: "Change password" }).click();
