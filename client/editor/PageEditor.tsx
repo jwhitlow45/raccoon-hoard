@@ -99,7 +99,9 @@ type Mode =
   /** Another tab took the lock from this one. */
   | "stolen"
   /** A take-up whose sign-in moved while it waited let the page go (M3D-SEC-12). */
-  | "dropped";
+  | "dropped"
+  /** This device sent words of the page that this screen could not read yet, so it lets the page go rather than edit without them. */
+  | "behind";
 
 /** The page's lock as one run of the lock's effect holds it: `here` ends as that run's cleanup does. */
 type Held = { lock: PageLock; here: Hold };
@@ -383,6 +385,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // that went last and never one beside it from the same base (docs/design/m4-audiences.md, section 5.9).
     await deletes.allSent();
     const fresh = replaceKept === null ? null : await reload(replaceKept, fence);
+    // The person's own last words, stored since the page was read, would be missing under the word Saved, and come back
+    // as somebody else's change at the next save (PLAY-1).
+    if (fresh === null && store.behind() && stoppedRef.current === null && stands(fence)) {
+      held.lock.letGo(acquisition);
+      return setMode("behind");
+    }
     const mine = replaceKept !== true && stoppedRef.current !== null && !stoppedKeptRef.current;
     if (stands(fence) && (await takeUp(account, fence, fresh ?? serverRead.current, mine))) return setMode("edit");
     if (!acquisition.holds() || !held.here.holds()) return;
@@ -436,7 +444,9 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       // So it is under text kept after a stop. This device's copy sender may have saved that text under a hold that
       // ended before this asked, while a read the page still shows was out. The kept text saves from the revision it
       // builds on, so it must meet the page as stored now, or it meets its own save as a conflict (M3C-OPUS-7).
-      await takeUpAndEdit(account, got.fence, held, got.acquisition, lock.followedHere || stoppedRef.current !== null ? false : null);
+      // So is one whose kept copy went before this asked, sent by this tab's sender as the editor's code was still on its
+      // way, or by another tab: the read on screen may be from before it (PLAY-1).
+      await takeUpAndEdit(account, got.fence, held, got.acquisition, lock.followedHere || stoppedRef.current !== null || store.behind() ? false : null);
     });
     return () => {
       here.end();
@@ -828,8 +838,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
 
   let notice: ReactNode = null;
   if (mode === "no_locks") notice = <Line>{EDITOR_WORDS.noLocks}</Line>;
-  else if (mode === "other_tab" || mode === "moved" || mode === "stolen" || mode === "asking" || mode === "dropped") {
-    const words = mode === "moved" ? EDITOR_WORDS.movedAway : mode === "stolen" ? EDITOR_WORDS.stolen : mode === "dropped" ? EDITOR_WORDS.takeUpDropped : EDITOR_WORDS.otherTab;
+  else if (mode === "other_tab" || mode === "moved" || mode === "stolen" || mode === "asking" || mode === "dropped" || mode === "behind") {
+    const words = mode === "moved" ? EDITOR_WORDS.movedAway : mode === "stolen" ? EDITOR_WORDS.stolen : mode === "dropped" ? EDITOR_WORDS.takeUpDropped : mode === "behind" ? EDITOR_WORDS.takeUpBehind : EDITOR_WORDS.otherTab;
     notice = (
       <Line actions={<Button onClick={() => void editHere()} aria-busy={mode === "asking" || undefined} disabled={mode === "asking"}>{EDITOR_WORDS.editHere}</Button>}>{words}</Line>
     );

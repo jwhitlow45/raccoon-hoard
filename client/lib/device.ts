@@ -93,6 +93,12 @@ export function forgottenSeen(page: string): void {
   forgotten.delete(page);
 }
 
+/** Calls `heard` at each change to the copies on this device, by any tab. Answers how to stop. */
+export function onCopies(heard: () => void): () => void {
+  copyListeners.add(heard);
+  return () => copyListeners.delete(heard);
+}
+
 /** A copy as the header and the sign-out step list it. */
 export type CopyListing = { page: string; campaign: string; title: string; stuck: Edits["stuck"]; kept: number };
 

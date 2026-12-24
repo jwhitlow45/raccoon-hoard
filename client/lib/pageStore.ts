@@ -3,8 +3,8 @@ import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pag
 import type { PageType } from "#shared/pageTypes.ts";
 import { ApiError, changePageType, getPage, savePageBody, setPageProperties } from "./api.ts";
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
-import { device, useWaitingNames } from "./device.ts";
-import type { CopyProps } from "./deviceStore.ts";
+import { device, onCopies, useWaitingNames } from "./device.ts";
+import { sentBetween, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
@@ -97,6 +97,8 @@ export type PageStoreDeps = {
    * again (TWS-04).
    */
   stored?: (stored: Typed) => void;
+  /** What this device keeps of the page now, whoever holds it, or null. Unset, as in a preview, nothing. */
+  kept?: () => DeviceEdits | null;
   /** The fence a name takes as it is held (`fenceNow()` in a page): its sign-in and epoch (D-261202-43). */
   fence?: () => Fence;
   /**
@@ -167,6 +169,7 @@ export class PageStore {
     this.#deps = deps;
     this.#since = deps.generation();
     this.#state = initialPage(membership);
+    this.#keptSeen = deps.kept?.() ?? null;
     this.#stopReleased = deps.onReleased?.(() => this.#pump()) ?? null;
     const before = deps.after;
     if (before && !before.snapshot().ended) {
@@ -448,6 +451,33 @@ export class PageStore {
   onBodySending(going: (req: SaveRequest) => void): () => void {
     this.#bodyListeners.add(going);
     return () => this.#bodyListeners.delete(going);
+  }
+
+  /** What the device kept of the page at the last look, and the last op there was as something of it was sent. */
+  #keptSeen: DeviceEdits | null;
+  #behindFrom: number | null = null;
+
+  /**
+   * The copies on this device changed. While this screen does not hold the
+   * page's own, a part of it that went was sent by whoever does, this tab's
+   * sender or another tab, so the page as read until now may lack it.
+   */
+  copiesChanged(): void {
+    const before = this.#keptSeen;
+    this.#keptSeen = this.#deps.kept?.() ?? null;
+    if (!this.#state.keeps && sentBetween(before, this.#keptSeen)) this.#behindFrom = this.#state.next;
+  }
+
+  /**
+   * Whether this device sent something of the page since the last read this
+   * screen has began. An editor that started on that read would show the
+   * page without the person's own last words, call it Saved, and meet them
+   * as somebody else's change (PLAY-1).
+   */
+  behind(): boolean {
+    // Asked again here, as another tab's change may not have been told yet.
+    this.copiesChanged();
+    return this.#behindFrom !== null;
   }
 
   /** Reads the page in its turn, for the editor's **Edit here** and **Use the newer page**: the page as it shows once the read answers, or null. */
@@ -914,6 +944,7 @@ export class PageStore {
       if (failed.kind === "temporary" || provesNothing(failed)) this.#holdFollowers(op.req.saveId);
     }
     const heldBefore = this.#state.held.length;
+    if ("page" in outcome && this.#behindFrom !== null && op.id > this.#behindFrom) this.#behindFrom = null;
     this.#step({ type: "answer", id: op.id, outcome });
     if (!("error" in outcome) && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
@@ -1197,6 +1228,10 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
         const fence = fenceNow();
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.strip(fence.account, fence.epoch, pageId, by);
       },
+      kept: () => {
+        const { account } = fenceNow();
+        return account === null || preview ? null : (device().store.record(account, pageId)?.edits ?? null);
+      },
       stored: (stored) => {
         const fence = fenceNow();
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.amend(fence.account, fence.epoch, pageId, (edits) => withoutEdits(edits, stored));
@@ -1224,11 +1259,13 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       made.dispatch({ type: "read" });
     };
     const online = () => made.resend();
+    const stopCopies = onCopies(() => made.copiesChanged());
     document.addEventListener("visibilitychange", again);
     addEventListener("online", online);
     return () => {
       document.removeEventListener("visibilitychange", again);
       removeEventListener("online", online);
+      stopCopies();
       closeStore(key, made);
     };
   }, [campaignId, pageId, preview]);
