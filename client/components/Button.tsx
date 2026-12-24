@@ -116,7 +116,8 @@ const AFTER = `1ms ${WORKING_AFTER_MS}ms both`;
  */
 export function Spinner({ size, doing = "Working", style }: { size: number; doing?: string | undefined; style?: CSSProperties }) {
   const place = useRef<HTMLSpanElement>(null);
-  useEffect(() => (place.current === null ? undefined : working(place.current, doing)), []);
+  // Anew once it is doing something else, as a sign-in that has its answer and waits for a person's check does.
+  useEffect(() => (place.current === null ? undefined : working(place.current, doing)), [doing]);
   return (
     <span ref={place} data-hoard-spinner="" style={{ display: "inline-flex", animation: `hoard-appear ${AFTER}`, ...style }}>
       <Icon name="loader-circle" size={size} />
