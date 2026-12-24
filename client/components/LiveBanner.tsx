@@ -6,6 +6,7 @@ import { LIVE_WORDS } from "../lib/liveWords.ts";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
+import { useSheetGuard } from "./rowsInPlace.ts";
 
 /**
  * The connection banner under the header (docs/design/m5-coediting.md,
@@ -96,11 +97,19 @@ function questionWords(question: Unsaved): string {
  * Escape and the backdrop close it and leave the page as it was, with the
  * focus back on the banner's **Reload**. After its **Reload** it stays
  * open while the index is asked for again, `busy`, so nothing is typed
- * under it, and closing it then still cancels the press.
+ * under it, and closing it then still cancels the press. As every sheet
+ * and dialog over the page, it holds back a press that comes with it or
+ * with a change of its words, and guards what stood behind as it closes
+ * (`useSheetGuard()`), so the second tap of a double tap on **Reload** does
+ * not reload over unsaved work.
  */
 function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: boolean; answer: (reload: boolean) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const words = useId();
+  const text = questionWords(question);
+  // Mounted only while it asks, so it is open for as long as it is drawn.
+  const guard = useSheetGuard(true, [text], content);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -109,6 +118,7 @@ function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: b
 
   return (
     <dialog
+      {...guard}
       ref={ref}
       aria-labelledby={words}
       data-hoard-sheet=""
@@ -128,9 +138,9 @@ function ReloadQuestion({ question, busy, answer }: { question: Unsaved; busy: b
         color: color.text,
       }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: space(4), padding: space(5) }}>
+      <div ref={content} style={{ display: "flex", flexDirection: "column", gap: space(4), padding: space(5) }}>
         <p id={words} style={{ margin: 0, lineHeight: leading.body, overflowWrap: "break-word" }}>
-          {questionWords(question)}
+          {text}
         </p>
         <Foot
           over

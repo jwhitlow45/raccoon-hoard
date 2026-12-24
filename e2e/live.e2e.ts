@@ -8,7 +8,7 @@ import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -394,6 +394,34 @@ describe("Reload after a new version's 4005", () => {
       await banner(page).getByRole("button", { name: "Reload" }).click();
       await reloadQuestion(page).waitFor({ timeout: 10_000 });
       await layoutOk(page, PHONE, "reload-question");
+      await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("the question holds back a press that comes with it, as every dialog over the page does, so a double tap's second can't reload", async () => {
+    const { context, page, stand, campaign } = await updatingPage();
+    try {
+      await go(page, `/c/${campaign}/pages/new`);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.getByLabel("Name").fill("Mira Vell");
+      stand.latest()!.close({ code: CLOSE.version });
+      await banner(page).getByRole("button", { name: "Reload" }).waitFor();
+      // Every press from here on is made at one moment, as a double tap's two nearly are.
+      await holdClock(page);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      const again = reloadQuestion(page).getByRole("button", { name: "Reload" });
+      await again.click();
+      // A press that counted would mark the question busy at once, and reload once the index answered.
+      assert.equal(await again.getAttribute("aria-busy"), null, "the press did nothing");
+      await sleep(1_500);
+      assert.ok(await reloadQuestion(page).isVisible(), "the question stays");
+      assert.equal(stand.hellos(), 1, "no reload");
+      await pastDoubleTap(page);
+      await page.clock.resume();
       await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
       await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
     } finally {
