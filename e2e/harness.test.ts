@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { DEVELOPMENT_IMAGE_DIR } from "../server/config.ts";
 import type { Page } from "playwright-core";
-import { newImageDir, ROOT, serverEnv, TALLEST_WINDOW, wholePage } from "./harness.ts";
+import { newImageDir, ROOT, serverErrorLines, serverEnv, TALLEST_WINDOW, wholePage } from "./harness.ts";
 
 /*
  * The browser tests' servers each run on a database of the test's own, and
@@ -36,6 +39,58 @@ test("each browser test's server gets an empty image folder of its own, outside 
     for (const dir of [one, two]) rmSync(dir, { recursive: true, force: true });
   }
   assert.ok(!existsSync(one));
+});
+
+/*
+ * A browser test that fails prints the error lines its servers logged
+ * while it ran, so a route's 500 behind a page that only waited is in the
+ * failure's report.
+ */
+
+test("a server's error lines are its whole log lines at error or above, from where the last test's ended", () => {
+  const info = JSON.stringify({ level: 30, msg: "incoming request" });
+  const warn = JSON.stringify({ level: 40, msg: "no database connection free" });
+  const failed = JSON.stringify({ level: 50, msg: "request failed", err: { message: "boom" } });
+  const fatal = JSON.stringify({ level: 60, msg: "server stopped" });
+  const out = `${info}\n${failed}\nnot a log line\n${warn}\nnull\n${fatal}\n{"level":50,"msg":"half`;
+  const first = serverErrorLines(out, 0);
+  assert.deepEqual(first.errors, [failed, fatal], "a partly written line waits for its end");
+  assert.equal(first.end, out.lastIndexOf("\n") + 1);
+  assert.deepEqual(serverErrorLines(out, first.end), { errors: [], end: first.end });
+  const more = `${out}", "x": 1}\n`;
+  assert.deepEqual(serverErrorLines(more, first.end).errors, ['{"level":50,"msg":"half", "x": 1}']);
+  assert.deepEqual(serverErrorLines(out, out.indexOf(warn)).errors, [fatal], "lines before `from` were an earlier test's");
+});
+
+test("a test that fails prints its servers' error lines under its result, and one that passes prints none", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hoard-harness-"));
+  try {
+    const file = path.join(dir, "report.test.ts");
+    writeFileSync(
+      file,
+      `import { test } from "node:test";
+import { watchOutput } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "e2e", "harness.ts")).href)};
+let out = "";
+const line = (msg: string) => (out += JSON.stringify({ level: 50, msg }) + "\\n");
+watchOutput(() => out);
+test("passes", () => line("route failed in a test that passed"));
+test("fails", () => {
+  line("request failed");
+  throw new Error("the page never showed it");
+});
+`,
+    );
+    // A run of its own, not a part of this one, which Node reads from NODE_TEST_CONTEXT.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const run = spawnSync(process.execPath, ["--test", "--test-reporter=spec", file], { cwd: dir, env, encoding: "utf8", timeout: 60_000 });
+    const said = run.stdout + run.stderr;
+    assert.equal(run.status, 1, said);
+    assert.match(said, /server: \{"level":50,"msg":"request failed"\}/);
+    assert.doesNotMatch(said, /route failed in a test that passed/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /*

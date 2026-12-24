@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
@@ -57,10 +58,14 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
   const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code))).finally(() => rmSync(imageDir, { recursive: true, force: true }));
   let alive = true;
   void exited.then(() => (alive = false));
+  const unwatch = watchOutput(() => out);
 
   const deadline = Date.now() + 20_000;
   for (;;) {
-    if (!alive) throw new Error(`The server exited during startup:\n${out}`);
+    if (!alive) {
+      unwatch();
+      throw new Error(`The server exited during startup:\n${out}`);
+    }
     try {
       const res = await fetch(`http://127.0.0.1:${opts.port}/healthz`);
       if (res.ok) break;
@@ -69,6 +74,7 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
     }
     if (Date.now() > deadline) {
       child.kill("SIGKILL");
+      unwatch();
       throw new Error(`The server did not answer /healthz within 20 s:\n${out}`);
     }
     await sleep(100);
@@ -78,6 +84,7 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
     origin,
     output: () => out,
     async stop() {
+      unwatch();
       if (!alive) return exited;
       child.kill("SIGTERM");
       const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
@@ -86,6 +93,58 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
       return code;
     },
   };
+}
+
+/** Each running server's output, and how much of it a test that ended has already been given. */
+const watched = new Set<{ output: () => string; seen: number }>();
+
+/**
+ * Has each test that fails print the error lines its servers logged while
+ * it ran, `request failed` among them, under the test's own result. A
+ * browser test sees only the page, and the server's side of a failure, a
+ * route's 500 or a job that broke, is otherwise lost with the process. The
+ * lines are the server's own log, which names no secret.
+ */
+afterEach(async (context) => {
+  // Node's own field, which @types/node 24 names only on a suite's context. Missing, nothing is printed.
+  const t = context as unknown as { passed?: boolean; diagnostic(message: string): void };
+  const failed = t.passed === false;
+  if (failed && watched.size > 0) await sleep(100); // A line written as the test failed can still be in the pipe.
+  for (const server of watched) {
+    const lines = serverErrorLines(server.output(), server.seen);
+    server.seen = lines.end;
+    if (failed) for (const line of lines.errors) t.diagnostic(`server: ${line}`);
+  }
+});
+
+/** Counts `output` among the servers whose error lines a failed test prints. Returns the call that stops it. */
+export function watchOutput(output: () => string): () => void {
+  const server = { output, seen: output().length };
+  watched.add(server);
+  return () => void watched.delete(server);
+}
+
+/**
+ * The whole lines of a server's output from `from` on that its logger wrote
+ * at error or above, and where the last whole line ends, so the next test
+ * starts there. Output that is not a log line, such as a stack Node wrote,
+ * is left out.
+ */
+export function serverErrorLines(output: string, from: number): { errors: string[]; end: number } {
+  const end = output.lastIndexOf("\n") + 1;
+  if (end <= from) return { errors: [], end: from };
+  const errors = output
+    .slice(from, end)
+    .split("\n")
+    .filter((line) => {
+      try {
+        const level = (JSON.parse(line) as { level?: unknown }).level;
+        return typeof level === "number" && level >= 50;
+      } catch {
+        return false;
+      }
+    });
+  return { errors, end };
 }
 
 /**
