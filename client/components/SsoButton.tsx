@@ -37,9 +37,10 @@ export function OrLine({ children }: { children: ReactNode }) {
  * `own` says the page words that one itself. `starting` says that a press
  * still waits for the server, so another changes nothing. Once the browser
  * has left, another begins anew: nothing tells the page that its person
- * stopped the load, and this may be the only button on it.
+ * stopped the load, and this may be the only button on it. `waiting` is what
+ * says so to that button.
  */
-export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolean; starting: () => boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
+export function useTrip(what: TripFor, name: string, ways: Ways): { waiting: Pick<ComponentProps<typeof Button>, "aria-busy" | "mayStop">; starting: () => boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
   // How many departures had ended when the press began its own, so it is over with the next that ends, whatever ended it.
   const [pressed, setPressed] = useState<number | null>(null);
   const busy = pressed === useDeparturesEnded();
@@ -66,7 +67,7 @@ export function useTrip(what: TripFor, name: string, ways: Ways): { busy: boolea
       },
     );
   }
-  return { busy, starting, go, statusRef, status: <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} /> };
+  return { waiting: { "aria-busy": busy || undefined, mayStop: true }, starting, go, statusRef, status: <StatusLine message={error?.text ?? null} drawn={error !== null} statusRef={statusRef} /> };
 }
 
 /**
@@ -88,7 +89,7 @@ export function SignInWithProvider({ config, sso, from, next, alone = !config.pa
     <>
       {still && <StatusLine message={stillAtProvider(sso.name)} drawn tone="info" statusRef={stillRef} />}
       <Foot>
-        <SsoButton kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(() => signInAtProvider(from, next))}>
+        <SsoButton kind="main" {...trip.waiting} onClick={() => trip.go(() => signInAtProvider(from, next))}>
           {signInWith(sso.name)}
         </SsoButton>
       </Foot>

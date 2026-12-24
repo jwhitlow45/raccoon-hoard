@@ -183,7 +183,7 @@ function ProveHere({ proving, lapsed }: { proving: Proving; lapsed: boolean }) {
           {trip.status}
           {/* Beside the current password it only stands in for the field. The form's own button is the main step. */}
           <Foot>
-            <SsoButton kind={proof === "either" ? "act" : "main"} aria-busy={trip.busy || undefined} onClick={() => trip.go(() => confirmAtProvider(change))}>
+            <SsoButton kind={proof === "either" ? "act" : "main"} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(change))}>
               Confirm with {name}
             </SsoButton>
           </Foot>
@@ -685,7 +685,7 @@ function SsoCard({ account, config, name, link, notice, onUnlinked }: { account:
           {status}
           {trip.status}
           <Foot>
-            <SsoButton kind="main" type="submit" aria-busy={trip.busy || undefined}>
+            <SsoButton kind="main" type="submit" {...trip.waiting}>
               Link {name}
             </SsoButton>
           </Foot>

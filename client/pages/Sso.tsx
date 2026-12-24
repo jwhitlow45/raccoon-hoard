@@ -72,7 +72,7 @@ function Leaving({ config, title, name, from }: { config: ServerConfig; title: s
     <Notice title={title} text={onTheWay(name)} tone="info">
       {trip.status}
       <Foot leave={<Button kind="leave" onClick={() => closeQuestion()}>Cancel</Button>}>
-        <Button kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
+        <Button kind="main" {...trip.waiting} onClick={() => trip.go(tryAgain)}>
           Try again
         </Button>
       </Foot>
@@ -97,7 +97,7 @@ function Over({ config, title, name, view, account }: { config: ServerConfig; ti
       {trip.status}
       {again && (
         <Foot>
-          <Button kind="main" aria-busy={trip.busy || undefined} onClick={() => trip.go(tryAgain)}>
+          <Button kind="main" {...trip.waiting} onClick={() => trip.go(tryAgain)}>
             Try again
           </Button>
         </Foot>
@@ -188,7 +188,7 @@ function NewPerson({ config, name, view }: { config: ServerConfig; name: string;
       )}
       <OrLine>or</OrLine>
       <div style={{ display: "flex", flexDirection: "column", gap: gap.within }}>
-        <SsoButton aria-busy={another.busy || undefined} onClick={() => !making && another.go(useAnotherPerson)}>
+        <SsoButton {...another.waiting} onClick={() => !making && another.go(useAnotherPerson)}>
           {useAnother(name)}
         </SsoButton>
         <p style={{ ...muted, ...breaksAnywhere }}>{orSignOutAt(name)}</p>

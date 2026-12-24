@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
-import { createElement } from "react";
+import { createElement, type ComponentProps, type ReactElement } from "react";
 import type { ListCover } from "#shared/pages.ts";
 import { WORDS } from "#shared/words.ts";
 import { color } from "../lib/theme.ts";
@@ -285,6 +285,16 @@ describe("Button", () => {
       assert.equal(attributes["aria-describedby"], "why", kind);
       assert.ok(!("disabled" in attributes), `${kind}: a disabled button would lose the focus, and its description with it`);
     }
+  });
+
+  test("a busy button takes no second tap, but for one whose work may stop unheard", () => {
+    const pressed = (props: Partial<ComponentProps<typeof Button>>) => {
+      let taps = 0;
+      const made = Button({ children: "Sign in with Example ID", "aria-busy": true, ...props, onClick: () => void taps++ }) as ReactElement<{ onClick(e: unknown): void }>;
+      made.props.onClick({ preventDefault() {} });
+      return taps;
+    };
+    assert.deepEqual([pressed({}), pressed({ mayStop: true }), pressed({ mayStop: true, disabled: true })], [0, 1, 0]);
   });
 
   test("busy keeps its look and gets a spinner before its words, with a sign and without", () => {

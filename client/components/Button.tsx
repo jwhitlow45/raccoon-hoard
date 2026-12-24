@@ -30,7 +30,10 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  * so words beside it that say what is missing can be its description. While
  * `aria-busy` a button takes no second tap, keeps its colors, its size and
  * its focus, and a spinner stands before its words. `doing` is what a
- * screen reader hears meanwhile, as "Saving". No state changes a button's
+ * screen reader hears meanwhile, as "Saving". One whose work `mayStop`
+ * without the page hearing of it, as when the browser leaves for another
+ * site, takes a tap while busy too, or it would wait for good, and what it
+ * calls says whether that begins anew. No state changes a button's
  * size. One whose words change says the `widest` of them, whose room it
  * then holds. One whose words hold a name of any length `cuts` them with "…"
  * where its place is too narrow, so the name also stands in full beside it.
@@ -43,12 +46,13 @@ export function Button({
   type = "button",
   widest,
   cuts = false,
+  mayStop = false,
   doing,
   onClick,
   style,
   children,
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; cuts?: boolean; doing?: string; ref?: Ref<HTMLButtonElement> }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { kind?: ButtonKind; armed?: boolean; sign?: IconName; widest?: string; cuts?: boolean; mayStop?: boolean; doing?: string; ref?: Ref<HTMLButtonElement> }) {
   const busy = rest["aria-busy"] === true;
   const off = disabled || rest["aria-disabled"] === true;
   const roomy = useLayoutFrom(layout.smallestPhone);
@@ -57,7 +61,7 @@ export function Button({
       type={type}
       {...rest}
       aria-disabled={off || undefined}
-      onClick={clicks(disabled || busy, onClick)}
+      onClick={clicks(disabled || (busy && !mayStop), onClick)}
       {...drawn(kinds[kind], stateOf({ off, busy, armed }), { ...(cuts ? CUTS : roomy ? {} : TAKES_LINES), ...style })}
     >
       {widest === undefined ? (
