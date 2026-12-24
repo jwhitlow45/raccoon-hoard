@@ -5,6 +5,7 @@ import type { ConnectionOptions } from "node:tls";
 import ipaddr from "ipaddr.js";
 import { Agent, buildConnector, Client, Pool, ProxyAgent, request, type Dispatcher } from "undici";
 import type { Config } from "./config.ts";
+import type { SsoSettings } from "./sso/settings.ts";
 
 /**
  * The two ways out (docs/assurance-case.md, "Outbound requests"), each an
@@ -54,10 +55,11 @@ const CONNECT_ANSWER_MS = 10_000;
 
 /**
  * The strict proxy's tunnels across the server, and how many of them the
- * image fetches' lookups may hold (docs/design/m5-coediting.md, section 7,
- * Connections, D-261222-185, D-261222-45, M5D-OPUS-68): the sign-in checks,
- * Turnstile's and the breached-password check's, keep 4 slots no image
- * fetch can take.
+ * image fetches' lookups and the sign-in provider's requests may hold
+ * between them (docs/design/m5-coediting.md, section 7, Connections,
+ * D-261222-185, D-261222-45, M5D-OPUS-68, D-261223-133): the sign-in
+ * checks, Turnstile's and the breached-password check's, keep 4 slots that
+ * neither an image fetch nor a provider that hangs can take.
  */
 export const STRICT_TUNNELS = 8;
 export const LOOKUP_TUNNELS = 4;
@@ -235,8 +237,17 @@ export function countedConnect(connect: Connector, count: TunnelCount, opts: { s
  * the TLS of the requests through the tunnel, as the tests' own
  * certificate authority.
  */
-export function proxyAgent(uri: string, connectAnswerMs: number = CONNECT_ANSWER_MS, tls?: ConnectionOptions, count: TunnelCount = new TunnelCount(STRICT_TUNNELS, { lookup: LOOKUP_TUNNELS })): ProxyAgent {
-  const lookups = new URL(DNS_QUERY).origin;
+export function proxyAgent(
+  uri: string,
+  connectAnswerMs: number = CONNECT_ANSWER_MS,
+  tls?: ConnectionOptions,
+  count: TunnelCount = new TunnelCount(STRICT_TUNNELS, { lookup: LOOKUP_TUNNELS }),
+  providerHosts: readonly string[] = [],
+): ProxyAgent {
+  // The provider's requests share the lookups' 4, though the provider runs 4 at once of its own: with a share of
+  // their own, a provider that hangs and a page of pictures by address would hold all 8 and leave the breached-password
+  // check to fail open at its deadline (D-261223-133).
+  const shared = new Set([new URL(DNS_QUERY).origin, ...providerHosts.map((host) => new URL(`https://${host}`).origin)]);
   return new ProxyAgent({
     uri,
     clientFactory: (origin, options) => new Pool(origin, { ...options, headersTimeout: connectAnswerMs }),
@@ -253,7 +264,7 @@ export function proxyAgent(uri: string, connectAnswerMs: number = CONNECT_ANSWER
     // detaches a tunnel's socket from the client that made it. A tunnel
     // carries one request and closes, so no idle tunnel keeps a slot.
     factory: (origin, options) => {
-      const share = new URL(String(origin)).origin === lookups ? "lookup" : undefined;
+      const share = shared.has(new URL(String(origin)).origin) ? "lookup" : undefined;
       return new Pool(origin, {
         ...options,
         pipelining: 0,
@@ -278,12 +289,12 @@ export type EgressOptions = {
   tls?: ConnectionOptions;
 };
 
-export function createEgress(config: Pick<Config, "production" | "EGRESS_STRICT_PROXY" | "EGRESS_PUBLIC_PROXY">, opts: EgressOptions = {}): Egress {
+export function createEgress(config: Pick<Config, "production" | "EGRESS_STRICT_PROXY" | "EGRESS_PUBLIC_PROXY"> & { sso?: Pick<SsoSettings, "hosts"> | null }, opts: EgressOptions = {}): Egress {
   if (config.production && (!config.EGRESS_STRICT_PROXY || !config.EGRESS_PUBLIC_PROXY)) throw new Error("Production needs EGRESS_STRICT_PROXY and EGRESS_PUBLIC_PROXY.");
   const connectAnswerMs = opts.connectAnswerMs ?? CONNECT_ANSWER_MS;
   // One count of each class for the server, whatever the destination.
   const counts = { strict: new TunnelCount(STRICT_TUNNELS, { lookup: LOOKUP_TUNNELS }), hops: new TunnelCount(PUBLIC_HOPS) };
-  const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls, counts.strict) : guardedAgent(opts.tls);
+  const strict = config.EGRESS_STRICT_PROXY ? proxyAgent(config.EGRESS_STRICT_PROXY, connectAnswerMs, opts.tls, counts.strict, config.sso?.hosts ?? []) : guardedAgent(opts.tls);
   const pub = config.EGRESS_PUBLIC_PROXY ? checkedWay({ strict, proxy: config.EGRESS_PUBLIC_PROXY, connectAnswerMs, count: counts.hops, ...(opts.tls ? { tls: opts.tls } : {}) }) : guardedWay(opts.tls);
   return { public: pub, strict, close: () => strict.close(), counts };
 }

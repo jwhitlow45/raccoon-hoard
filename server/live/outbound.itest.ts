@@ -8,8 +8,8 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { request } from "undici";
-import { lookupPublic, proxyAgent, TunnelCount, tunnelHop } from "../egress.ts";
+import { request, type Dispatcher } from "undici";
+import { createEgress, lookupPublic, proxyAgent, TunnelCount, tunnelHop } from "../egress.ts";
 import { startEgressStub, type EgressStub } from "../fixtures/egressStub.ts";
 import { until } from "../fixtures/live.ts";
 
@@ -19,7 +19,8 @@ import { until } from "../fixtures/live.ts";
  * M5D-OPUS-68): the strict proxy's 8 tunnels held from before each
  * CONNECT until its socket closes, across origins, the ninth waiting and
  * opening no socket, failed CONNECTs giving their slots back, a waiter
- * that left never opening one, the lookups' share of 4, and the public
+ * that left never opening one, the lookups' share of 4, which the sign-in
+ * provider's requests count in, and the public
  * way's 4 hops, and one request a tunnel when the server behind it offers
  * HTTP/2. A CONNECT proxy of the test's own stands in for squid's strict
  * port, in front of the egress stub's TLS server, and of an HTTP/2 server
@@ -115,7 +116,7 @@ function counted(): { count: TunnelCount; agent: ReturnType<typeof proxyAgent> }
   return { count, agent: proxyAgent(proxyUrl, 1_000, { ca: stub.ca }, count) };
 }
 
-async function get(agent: ReturnType<typeof proxyAgent>, url: string, signal?: AbortSignal): Promise<number> {
+async function get(agent: Dispatcher, url: string, signal?: AbortSignal): Promise<number> {
   const res = await request(url, { dispatcher: agent, ...(signal ? { signal } : {}) });
   await res.body.text();
   return res.statusCode;
@@ -200,6 +201,33 @@ describe("the strict proxy's count", () => {
     await Promise.all(lookups);
     await until("every slot back", () => count.held === 0);
     await agent.close();
+  });
+
+  test("the sign-in provider's requests count in the lookups' 4, so a provider that hangs leaves the checks 4 beside the lookups (D-261223-133)", async () => {
+    const egress = createEgress({ production: false, EGRESS_STRICT_PROXY: proxyUrl, EGRESS_PUBLIC_PROXY: proxyUrl, sso: { hosts: ["id.example.com"] } }, { tls: { ca: stub.ca }, connectAnswerMs: 1_000 });
+    const count = egress.counts.strict;
+    holdAt("id.example.com");
+    holdAt("turnstile.example.com");
+    const provider = Array.from({ length: 4 }, () => get(egress.strict, "https://id.example.com/held"));
+    await until("the provider's four tunnels", () => count.heldBy("lookup") === 4);
+    stub.dns.set("look9.example.com", (res) => {
+      res.writeHead(200, { "content-type": "application/dns-json" });
+      res.end(JSON.stringify({ Status: 0, Answer: [{ name: "x", type: 1, TTL: 60, data: "93.184.215.14" }] }));
+    });
+    const before = connects.length;
+    const lookup = lookupPublic("look9.example.com", egress.strict, AbortSignal.timeout(10_000));
+    const checks = Array.from({ length: 4 }, () => get(egress.strict, "https://turnstile.example.com/held"));
+    await until("the checks' four tunnels beside the provider's", () => count.held === 8);
+    await quiet();
+    assert.equal(count.heldBy("lookup"), 4, "the lookup waits behind the provider");
+    assert.equal(connects.slice(before).filter((t) => t.startsWith("cloudflare-dns.com")).length, 0, "and opened no socket");
+    letGo("id.example.com");
+    await Promise.all(provider);
+    await lookup;
+    letGo("turnstile.example.com");
+    await Promise.all(checks);
+    await until("every slot back", () => count.held === 0);
+    await egress.close();
   });
 });
 
