@@ -299,6 +299,31 @@ describe("a press of Reload", () => {
     assert.equal(calls.reload, 1);
   });
 
+  test("a cancel between the index's answer and the step after it still cancels, at the press and at the question (M5A1-ASTRA-18)", async () => {
+    for (const where of ["press", "question"] as const) {
+      let late = false;
+      // The cancel comes in the microtask the abort queues, after the helper's own look and before its caller goes on.
+      const { press, calls } = pressing({
+        unsaved: () => where === "question",
+        reachable: (signal) => {
+          if (late) signal.addEventListener("abort", () => queueMicrotask(() => press.cancel()));
+          return Promise.resolve(true);
+        },
+      });
+      late = where === "press";
+      void press.press();
+      await settle();
+      if (where === "question") {
+        assert.equal(press.view(), "asking");
+        late = true;
+        void press.answer(true);
+        await settle();
+      }
+      assert.equal(calls.reload, 0, `${where}: no reload`);
+      assert.equal(press.view(), "idle", where);
+    }
+  });
+
   test("a cancel while the reload is under way leaves it, and its bound still gives the page back", async () => {
     const { press, clock, page } = pressing();
     void press.press();

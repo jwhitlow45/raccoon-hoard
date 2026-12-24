@@ -91,7 +91,9 @@ export class ReloadPress {
     const settled = Promise.resolve().then(() => this.#deps.settle());
     await this.#within(settled, RELOAD_SETTLE_MS);
     if (press !== this.#press) return;
-    if (!(await this.#reachable(press))) return;
+    const reachable = await this.#reachable(press);
+    // Compared again here, since a cancel can come between the helper's own look and this step (M5A1-ASTRA-18).
+    if (press !== this.#press || !reachable) return;
     const found = this.#unsaved();
     if (found.changes || found.notes.length > 0) {
       this.#question = found;
@@ -115,7 +117,8 @@ export class ReloadPress {
     const press = this.#press;
     // The question stays open meanwhile, so nothing is typed under it. It may have stood a while, so the index is asked for again just before the reload.
     this.#set("rechecking");
-    if (!(await this.#reachable(press))) return;
+    const reachable = await this.#reachable(press);
+    if (press !== this.#press || !reachable) return;
     this.#reload();
   }
 
