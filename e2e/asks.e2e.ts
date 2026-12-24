@@ -6,6 +6,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, hurried, launchChrome, ROOT, startServer, waitFor, type Server } from "./harness.ts";
@@ -480,6 +481,33 @@ async function holds(page: Page, method: string, matches: RegExp): Promise<{ hel
     },
   };
 }
+
+describe("a question about one thing", () => {
+  test("goes as another page takes the place of the one it asked about, so its answer never removes that one", async () => {
+    const w = await world();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.person}`);
+    try {
+      await editorReady(page);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      const step = panel.getByRole("group", { name: valueWords.removeValueStep });
+      const bin = panel.getByRole("button", { name: /^Remove The den from Location/ });
+      await bin.click();
+      await step.waitFor();
+      await panel.getByRole("button", { name: /^Change Location, shared with/ }).click();
+      await step.waitFor({ state: "detached", timeout: 3000 });
+      const field = panel.getByRole("combobox", { name: /^Location, shared with/ });
+      await field.fill("The Docks");
+      await panel.getByRole("option", { name: /The Docks/ }).first().waitFor();
+      await field.press("Enter");
+      const now = panel.getByRole("button", { name: /^Remove The Docks from Location, / });
+      await now.waitFor();
+      assert.equal(await now.getAttribute("aria-expanded"), "false");
+      assert.equal(await step.count(), 0);
+    } finally {
+      await context.close();
+    }
+  });
+});
 
 describe("an answer given while another is on its way", () => {
   test("is sent as well, for a second invite and a second device, and each row shows its own wait", async () => {

@@ -113,11 +113,12 @@ export function PagesField({
   const single = field.max === 1;
   const opener = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(opener, !adding && named.length > 0);
-  // Whether the last page's step is open, and its bin, which opened it.
-  const [asking, setAsking] = useState(false);
+  // The page whose step is open, which asks about it alone, and the bin that opened it. Another page in its place, picked
+  // here or on another device, is one nobody was asked about.
+  const [asking, setAsking] = useState<string | null>(null);
   const bin = useRef<HTMLButtonElement>(null);
   const asks = canEdit && lastStep !== null && named.length === 1;
-  if (asking && !asks) setAsking(false);
+  if (asking !== null && (!asks || adding || busy || named[0]?.link !== asking)) setAsking(null);
   // The field goes with the focus in it, which goes to what opens it again.
   const close = () => {
     outcomeReplacesControl();
@@ -215,7 +216,7 @@ export function PagesField({
                   </Button>
                 )}
                 {asks ? (
-                  <IconButton ref={bin} icon="trash-2" kind="remove" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking} disabled={busy} onClick={() => setAsking(!asking)} />
+                  <IconButton ref={bin} icon="trash-2" kind="remove" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking !== null} disabled={busy} onClick={() => setAsking(asking === null ? n.link : null)} />
                 ) : (
                   canEdit && (
                     <AskTwiceIcon
@@ -237,18 +238,18 @@ export function PagesField({
           })}
         </ul>
       )}
-      {asking && (
+      {asking !== null && (
         <AskStep
           question={lastStep}
           opener={bin}
-          onLeave={() => setAsking(false)}
+          onLeave={() => setAsking(null)}
           act={
             <Button
               kind="remove"
               armed
               sign="trash-2"
               onClick={() => {
-                setAsking(false);
+                setAsking(null);
                 bin.current?.focus();
                 outcomeReplacesControl();
                 send([]);
