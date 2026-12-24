@@ -63,6 +63,11 @@ export function itemAudience(page: Pick<Page, "secrets" | "values">, item: Revea
   return part === undefined ? null : { kind: part.audience, readers: part.readers };
 }
 
+/** The chosen Players who read a page, by ID. */
+function readersOf(page: PageAudience): ReadonlySet<string> {
+  return new Set(page.kind === "chosen" ? (page.readers ?? []).map((r) => r.id) : []);
+}
+
 /**
  * The line under the picker's audiences for an item that reaches past its
  * page (Appendix C): "Bree can't read this page yet, so Bree sees this
@@ -73,16 +78,22 @@ export function itemAudience(page: Pick<Page, "secrets" | "values">, item: Revea
 export function notYetWords(page: PageAudience, to: AudienceIds, names: Names): string | null {
   if (to.kind === "party") return page.kind === "party" ? null : "Not every player can read this page yet, so each sees this once you share the page with them.";
   if (to.kind !== "chosen" || page.kind === "party") return null;
-  const reads = new Set(page.kind === "chosen" ? (page.readers ?? []).map((r) => r.id) : []);
+  const reads = readersOf(page);
   const past = to.readers.filter((id) => !reads.has(id)).map((id) => names.get(id) ?? "A player you picked");
   if (past.length === 0) return null;
   const who = playersWords(past);
   return past.length === 1 ? `${who} can't read this page yet, so ${who} sees this once you share the page.` : `${who} can't read this page yet, so they see this once you share the page.`;
 }
 
-/** Every line `notYetWords()` can bring as the picker's choice changes, for the room the picker holds for it. None while the party reads the page. */
+/**
+ * Every line `notYetWords()` can bring as the picker's choice changes, for
+ * the room the picker holds for it. None while the party reads the page. No
+ * line names a Player who reads it already, so they go before
+ * `fewChosen()` takes the widest names.
+ */
 export function notYetRoom(page: PageAudience, listed: readonly string[], names: Names): string[] {
-  return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed)].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
+  const reads = readersOf(page);
+  return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed.filter((id) => !reads.has(id)))].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
 }
 
 /** A value's audience in a row's label: "only you", "shared with Bree", "the party sees it". */

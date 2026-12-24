@@ -67,6 +67,17 @@ test("the picker's room holds every line on who can't read the page yet, and non
   assert.deepEqual(notYetRoom({ kind: "party", readers: [] }, ["b", "c"], names), []);
 });
 
+test("the picker's room holds the line of each Player who can't read the page yet, though the eight widest names can", () => {
+  const readers = [..."abcdefgh"].map((id) => ({ id, displayName: `Reader ${id}` }));
+  const names = new Map([...readers.map((r) => [r.id, r.displayName] as const), ["y", "Bram"], ["z", "Bo"]]);
+  const page = { kind: "chosen" as const, readers };
+  const held = notYetRoom(page, [...readers.map((r) => r.id), "y", "z"], names);
+  for (const readers of [["a", "y"], ["z"], ["b", "y", "z"]]) {
+    const line = notYetWords(page, { kind: "chosen", readers }, names);
+    assert.ok(line !== null && held.includes(line), `${line}`);
+  }
+});
+
 test("a value's row names who reads it, and an item's audience comes from the DM's answer", () => {
   assert.equal(partWords(part("status", "dms")), "only you");
   assert.equal(partWords(part("status", "chosen", [bree])), "shared with Bree");
