@@ -190,8 +190,8 @@ describe("milestone 4c's tables and checks", () => {
         }
         assert.ok(shape.indexes.includes("page_secrets CREATE INDEX page_secrets_unshared ON public.page_secrets USING btree (campaign_id) WHERE (cardinality(readers) = 0)"), `${from}: a campaign's other secrets, which the cap counts with those with readers`);
         // Postgres takes a partial index only for a query that names its predicate, so without it both indexes go unused.
-        const forget = (await pool.query<{ def: string }>("select pg_get_functiondef('hoard_forget_reader()'::regprocedure) as def")).rows[0]?.def ?? "";
-        assert.equal(forget.split("and cardinality(readers) > 0 and").length - 1, 2, `${from}: hoard_forget_reader()'s two updates name the indexes' predicate`);
+        const clean = (await pool.query<{ def: string }>("select pg_get_functiondef('hoard_clean_readers(uuid, uuid)'::regprocedure) as def")).rows[0]?.def ?? "";
+        assert.equal(clean.split("and cardinality(q.readers) > 0 and").length - 1, 4, `${from}: hoard_clean_readers()'s two searches and its last look at both tables name the indexes' predicate`);
         for (const trigger of [
           "page_secrets CREATE TRIGGER secret_deleting BEFORE DELETE ON public.page_secrets FOR EACH ROW EXECUTE FUNCTION hoard_lock_history()",
           "page_true_values CREATE TRIGGER value_deleting BEFORE DELETE ON public.page_true_values FOR EACH ROW EXECUTE FUNCTION hoard_lock_history()",

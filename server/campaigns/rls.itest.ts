@@ -167,7 +167,8 @@ async function untouched(tables: string[]): Promise<Record<string, Record<string
  * DM page two secrets the party reads, with their order change, a link and
  * an image's use inside one, its real name and its true cover, a DM-only
  * Status, and a deleted secret's stamps (docs/design/m4-audiences.md,
- * section 12, Catalog and no scope).
+ * section 12, Catalog and no scope). And an open reader cleanup of an
+ * account that left (D-261223-44).
  */
 async function seedPages(world: World): Promise<void> {
   for (const [campaign, dm, player] of [
@@ -207,6 +208,7 @@ async function seedPages(world: World): Promise<void> {
     await owner.query("insert into asset_uses (campaign_id, page_id, part, asset_id, focus_x, focus_y, description) values ($1, $2, 'true_cover', $3, 0, 0, '')", [campaign, dms, pictured]);
     // A deleted secret's stamps, the DMs' and a Player's (M4C2-SEC-05).
     await owner.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, null), ($1, $2, $3)", [campaign, dms, player]);
+    await owner.query("insert into reader_cleanups (campaign_id, account_id) values ($1, $2)", [campaign, await insertAccount(owner)]);
   }
 }
 
@@ -231,6 +233,7 @@ describe("no scope reads nothing", () => {
       "page_secrets",
       "page_true_values",
       "pages",
+      "reader_cleanups",
       "reveals",
       "secret_order_changes",
       "secret_stamps",
@@ -253,6 +256,8 @@ describe("no scope reads nothing", () => {
       "every column of a change but its time, which the database sets",
     );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
+    // Only the cleanup's definers read or write an open cleanup.
+    assert.deepEqual(await grantsOf("reader_cleanups"), { select: false, insert: null, update: null, delete: false });
     // A secret, a true value, an order change and a deleted secret's stamp keep their campaign, page and ID, a true value
     // its part and a stamp its reader, as inserted (docs/design/m4-audiences.md, Appendix B).
     const updatable = await owner.query<{ table: string; columns: string[] }>(

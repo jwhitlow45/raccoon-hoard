@@ -307,8 +307,10 @@ describe("the deletion's locks", () => {
     const a = await account();
     const b = await account();
     let first = "";
+    // A as a Viewer: a Player's insert takes the campaign's lock (campaign_member_waits), which the blocker below waits
+    // for, while a Viewer's holds only the key share of A's row the deletion waits on.
     const join = await holding(async (client) => {
-      first = await campaign("First late join", [[b.id, "dm"], [a.id, "player"]], client);
+      first = await campaign("First late join", [[b.id, "dm"], [a.id, "viewer"]], client);
     });
     // Holds the first campaign's lock, so the second try waits on it after its first read.
     const blocker = await holding((client) => client.query("select pg_advisory_xact_lock(hoard_campaign_lock($1))", [first]));
