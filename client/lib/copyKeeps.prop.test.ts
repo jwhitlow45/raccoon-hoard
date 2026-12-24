@@ -10,7 +10,7 @@ import { followProps } from "./copyProps.ts";
 import { copyKey, DeviceStore, type CopyDrafts, type CopyProps, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark, untyped } from "./deviceTesting.ts";
 import { PageCopy } from "./pageCopy.ts";
-import { editable, namesOf, TITLE, typedOf, unsentDrafts, unsentProperties, wordsShow, type Op, type PageState } from "./pageState.ts";
+import { editable, namesOf, textOf, TITLE, typedOf, unsentDrafts, unsentProperties, wordsShow, type Op, type PageState } from "./pageState.ts";
 import { carryHeldName, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { later, withoutEdits, type Edit, type Typed } from "./typedEdits.ts";
 
@@ -131,6 +131,7 @@ class World {
   readonly device: DeviceStore;
   readonly #epoch: string;
   #holder: { tab: Tab } | null = null;
+  #lastHolder: Tab | null = null;
   readonly tabs: readonly [Tab, Tab];
   /** The tab the person is in. */
   tab: Tab;
@@ -143,6 +144,7 @@ class World {
   readonly #acknowledged = new Set<string>();
   /** Edits of the other tab's already on their way as a later one was made, which land as they come. */
   readonly #racing = new Set<string>();
+  readonly #racingNames = new Set<string>();
   /** Every edit the server stored, whatever went over it since. */
   readonly #landed = new Set<string>();
   /** The words and names stored by a write whose answer was lost, and those of any write that met none. */
@@ -207,6 +209,7 @@ class World {
       // One given up on its way landed already, or never does.
       signal?.addEventListener("abort", () => {
         if (!tab.requests.includes(asked)) return;
+        this.#unheardOf(asked);
         tab.requests.splice(tab.requests.indexOf(asked), 1);
         reject(new ApiError(0, "network", null));
       });
@@ -281,12 +284,10 @@ class World {
     const request = tab.requests.shift();
     if (request === undefined) return;
     if (request.body?.otherNames !== undefined) this.#namesStored = null;
-    const said = JSON.stringify(request.body ?? null);
-    const words = [...this.#words].filter((word) => said.includes(`"${word}"`));
-    if (how === "network" || how === "lost" || (how === "server" && request.landed === undefined)) for (const word of words) this.#unanswered.add(word);
+    if (how === "server" && request.landed === undefined) this.#unheardOf(request);
     if (how === "network" || how === "lost") {
       if (how === "lost") request.landed ??= this.#take(request);
-      if (request.landed !== undefined && "ok" in request.landed) for (const word of words) this.#unheard.add(word);
+      this.#unheardOf(request);
       request.reject(new ApiError(0, "network", null));
     } else if (how === "server" && request.landed === undefined) {
       request.reject(new ApiError(500, undefined, null));
@@ -314,6 +315,16 @@ class World {
     }
     await flush();
     if (request.kind === "read" && this.#told(tab)) for (const word of this.#words) tab.mustGo.add(word);
+  }
+
+  /** Nobody hears the answer to `request`, which may have landed. */
+  #unheardOf(request: Request): void {
+    const said = JSON.stringify(request.body ?? null);
+    for (const word of this.#words) {
+      if (!said.includes(`"${word}"`)) continue;
+      this.#unanswered.add(word);
+      if (request.landed !== undefined && "ok" in request.landed) this.#unheard.add(word);
+    }
   }
 
   /** Whether the page has the name another DM gave it. */
@@ -396,6 +407,7 @@ class World {
     tab.session?.stop();
     if (this.#holder?.tab === tab) this.#holder = null;
     Object.assign(tab, { store: null, session: null, closing: null, timers: [] });
+    for (const request of tab.requests) this.#unheardOf(request);
     tab.requests.length = 0;
     tab.loose.clear();
   }
@@ -444,6 +456,7 @@ class World {
 
   async #takeUp(tab: Tab, store: PageStore): Promise<void> {
     this.#holder = { tab };
+    this.#lastHolder = tab;
     const hold = this.#holder;
     const guard: Guard = { account: ACCOUNT, page: PAGE_ID, epoch: this.#epoch, token: testMark() };
     const claimed = await this.device.claim(guard, () => this.#holder === hold);
@@ -559,6 +572,10 @@ class World {
     for (const store of [...tab.ended, ...(tab.store === null ? [] : [tab.store])]) {
       const { sent, queue, held } = store.snapshot();
       for (const op of [...sent, ...[...queue, ...held].filter((o) => !("kept" in o && o.kept === true))]) for (const edit of Object.values(typedOf(op))) this.#racing.add(edit.id);
+      for (const name of store.snapshot().namesOut ?? []) {
+        this.#racingNames.add(name);
+        if (this.named.get(name) === "removed") this.named.delete(name);
+      }
     }
   }
 
@@ -567,7 +584,9 @@ class World {
     const state = this.#state();
     if (state === null) return null;
     const before = same ? this.#lastWords.get(key) : undefined;
-    const value = before !== undefined && !this.record.kept.some((k) => k.value === before) ? before : this.#word("Value");
+    const again = before !== undefined && !this.record.kept.some((k) => k.value === before);
+    if (again) this.#repeated.add(before);
+    const value = again ? before : this.#word("Value");
     this.#lastWords.set(key, value);
     this.store!.dispatch({ type: "type", key, value });
     this.#typedNow(key, value, state);
@@ -576,6 +595,8 @@ class World {
   }
 
   readonly #lastWords = new Map<Key, string>();
+  /** The words typed more than once, of which nothing kept apart says which edit it was. */
+  readonly #repeated = new Set<string>();
 
   /** A page picked for a pages field, which goes as the field's own control sends it. */
   pick(): string | null {
@@ -613,7 +634,7 @@ class World {
     this.store!.dispatch({ type: "removeName", name });
     this.#namesStored = null;
     if (namesOf(this.store!.snapshot()).includes(name)) return;
-    if (this.#keeping(state)) this.named.set(name, "removed");
+    if (this.#keeping(state) && !this.#racingNames.has(name)) this.named.set(name, "removed");
     else this.named.delete(name);
   }
 
@@ -689,7 +710,8 @@ class World {
     const { record } = this;
     for (const tab of this.tabs) {
       const state = tab.store?.snapshot();
-      this.#gone(tab.mustGo, [record, state === undefined ? null : [unsentProperties(state), unsentDrafts(state)]], "is still kept");
+      // A tab that has not heard keeps what was typed in it, and its copy, a DM again or not.
+      this.#gone(tab.mustGo, [tab === this.#lastHolder ? record : null, state === undefined ? null : [unsentProperties(state), unsentDrafts(state)]], "is still kept");
       if (this.#state(tab) === null) tab.loose.clear();
       for (const [key, made] of tab.loose) {
         const shown = JSON.stringify([state!.drafts[key]?.value, state!.sent, state!.queue, state!.held]);
@@ -703,7 +725,7 @@ class World {
       if (made === undefined) continue;
       const places = this.places(key);
       assert.ok(places.length > 0, `somewhere, always: ${key} ${made.value} is nowhere`);
-      assert.ok(!(places.includes("copy") && places.includes("kept")), `never in two: ${key} ${made.value} is in the copy and kept apart`);
+      assert.ok(this.#repeated.has(made.value) || !(places.includes("copy") && places.includes("kept")), `never in two: ${key} ${made.value} is in the copy and kept apart`);
     }
     for (const [name, what] of this.named) assert.ok(this.namePlaces(name).length > 0, `somewhere, always: ${name}, ${what}, is nowhere`);
     for (const held of [record.props, record.drafts]) for (const [key, edit] of Object.entries(held?.typed ?? {})) assert.ok(!this.#acknowledged.has(edit.id), `never in two: ${key} ${edit.id} was answered as stored and is still in the copy`);
@@ -745,13 +767,17 @@ class World {
       if (opening === 0) this.leave();
       await this.render();
     }
-    for (const [key, made] of this.last) this.#onePlace(made.value, this.places(key));
+    for (const [key, { value, edit }] of this.last) {
+      const places = this.places(key);
+      // The tab that took the copy over sent it too, and was refused before the first one landed.
+      if (!this.#racing.has(edit.id) || places.join() !== "server,kept") this.#onePlace(value, places);
+    }
     for (const name of this.named.keys()) this.#onePlace(name, this.namePlaces(name));
   }
 
   #onePlace(word: string, places: readonly string[]): void {
     // Another DM gave the page the very name kept apart here, too.
-    if ((this.#unheard.has(word) || (this.#theirs && this.stored.title === word)) && places.join() === "server,kept") return;
+    if ((this.#unheard.has(word) || this.#repeated.has(word) || (this.#theirs && this.stored.title === word)) && places.join() === "server,kept") return;
     assert.equal(places.length, 1, `never in two: ${word} is in ${places.join(" and ")}`);
   }
 
@@ -1160,4 +1186,198 @@ for (const as of ["reader", "player"] as const) {
       w.end();
     }
   });
+}
+
+test("an answer to one tab's title takes that edit alone out of the copy: another tab's draft with the same words, of the real name under an alias, stays (TWS-04)", async () => {
+  const w = await opened();
+  try {
+    const [first] = w.tabs;
+    const words = w.type("title", true)!;
+    w.switchTab();
+    w.open();
+    await w.answer("ok");
+    await w.render();
+    await w.editHere();
+    await w.render();
+    w.store!.dispatch({ type: "type", key: "title", value: words, sawAlias: true });
+    await flush();
+    await w.answer("ok", first);
+    assert.equal(w.stored.title, words);
+    // The tab goes at once, so what the device holds is all there is.
+    w.kill();
+    assert.deepEqual([w.record.drafts?.fields, w.record.drafts?.sawAlias], [{ title: words }, true]);
+  } finally {
+    w.end();
+  }
+});
+
+test("a title refused for good is none a later one may go over: another DM's page of that very name keeps it, and the later title is kept apart with its reason (TWS-05)", async () => {
+  const w = await opened();
+  try {
+    w.type("title", true);
+    w.type("title", false);
+    await w.answer("space");
+    await w.render();
+    assert.deepEqual(w.record.drafts?.base, { title: ["Value 0"] });
+    w.kill();
+    w.rename(true);
+    assert.equal(w.stored.title, "Value 1");
+    await w.settle();
+    assert.equal(w.stored.title, "Value 1");
+    assert.deepEqual(w.places("title"), ["kept"]);
+  } finally {
+    w.end();
+  }
+});
+
+for (const key of ["title", "class"] as const) {
+  for (const how of ["submitted and held for the connection", "typed and never submitted"] as const) {
+    test(`a ${key} ${how} in a second tab, which held the copy, goes over the one this tab stored before, as this tab takes the page back (TYP-OPUS-7)`, async () => {
+      const w = await opened();
+      try {
+        w.type(key, true);
+        await w.answer("ok");
+        await w.render();
+        w.switchTab();
+        w.open();
+        await w.answer("ok");
+        await w.render();
+        await w.editHere();
+        await w.render();
+        const later = w.type(key, how.startsWith("submitted"));
+        if (how.startsWith("submitted")) await w.answer("network");
+        else {
+          await flush();
+          w.kill();
+        }
+        w.switchTab();
+        await w.editHere();
+        await w.render();
+        assert.deepEqual(w.places(key), ["copy"]);
+        await w.settle();
+        assert.equal(w.stored[key], later);
+      } finally {
+        w.end();
+      }
+    });
+  }
+
+  test(`a ${key} stored on a page left before its editor took the copy up takes the older text an earlier tab left typed there out of it (TYP-OPUS-8)`, async () => {
+    const w = new World();
+    try {
+      w.leftBehind([key], true);
+      w.tab.loading = true;
+      w.open();
+      await w.answer("ok");
+      const later = w.type(key, true);
+      await w.answer("ok");
+      assert.equal(w.stored[key], later);
+      w.leave();
+      w.tab.loading = false;
+      await w.settle();
+      assert.equal(w.stored[key], later);
+      assert.deepEqual([w.writes.length, w.record.kept], [1, []]);
+    } finally {
+      w.end();
+    }
+  });
+}
+
+test("a title stored without the copy leaves it though it was typed with spaces the server does not keep (TYP-OPUS-8)", async () => {
+  const w = await opened();
+  try {
+    w.store!.dispatch({ type: "type", key: "title", value: "Salt  mere " });
+    // A role that changed and came back closed the editor, whose copy keeps the title as typed.
+    w.store!.dispatch({ type: "membership", role: "player", archived: false });
+    await w.render();
+    w.heardArchive();
+    w.timers();
+    w.leave();
+    for (let i = 0; i < 4; i++) await w.answer("ok");
+    assert.equal(w.stored.title, "Salt mere");
+    assert.deepEqual(w.record, noRecord());
+  } finally {
+    w.end();
+  }
+});
+
+for (const key of ["title", "class"] as const) {
+  test(`a ${key} held for the connection in the tab with the copy never goes over a later one stored from a second tab`, async () => {
+    const w = await opened();
+    try {
+      w.type(key, true);
+      await w.answer("network");
+      w.switchTab();
+      w.open();
+      await w.answer("ok");
+      await w.render();
+      const later = w.type(key, true);
+      await w.answer("ok");
+      w.switchTab();
+      for (let i = 0; i < 4; i++) {
+        w.timers();
+        await w.answer("ok");
+        await w.render();
+      }
+      assert.equal(w.stored[key], later);
+      assert.equal(w.writes.length, 2);
+      assert.deepEqual([w.record.props, w.record.drafts], [null, null]);
+      assert.equal(textOf(w.store!.snapshot(), key), later);
+    } finally {
+      w.end();
+    }
+  });
+
+  test(`a ${key} stored by the tab that let the copy go leaves the copy of the tab that took it over`, async () => {
+    const w = await opened();
+    try {
+      const [first] = w.tabs;
+      const typed = w.type(key, true);
+      w.switchTab();
+      w.open();
+      await w.answer("ok");
+      await w.render();
+      await w.editHere();
+      await w.render();
+      // The first tab's answer comes before the second one's write is heard.
+      await w.answer("ok", first);
+      await w.answer("ok");
+      await w.render();
+      assert.equal(w.stored[key], typed);
+      assert.deepEqual([w.record.props, w.record.drafts], [null, null]);
+    } finally {
+      w.end();
+    }
+  });
+
+  for (const submitted of [false, true]) {
+    test(`a ${key} ${submitted ? "submitted" : "typed"} as a role changes and comes back stays in its field until it is stored, never the page's older one`, async () => {
+      const w = await opened();
+      try {
+        const typed = w.type(key, submitted)!;
+        if (submitted) await w.answer("network");
+        w.store!.dispatch({ type: "membership", role: "player", archived: false });
+        await w.render();
+        // What the screen draws once each step of the store is done: one submitted goes with the copy until its editor
+        // takes that up again, a moment later.
+        const { store } = w;
+        const shown = new Set<string>();
+        store!.subscribe(() =>
+          queueMicrotask(() => {
+            const state = store!.snapshot();
+            if (state.view === "ready" && (state.keeps || !submitted)) shown.add(textOf(state, key));
+          }),
+        );
+        w.heardArchive();
+        for (let i = 0; i < 4; i++) {
+          await w.answer("ok");
+          await w.render();
+        }
+        assert.deepEqual([...shown], [typed]);
+        assert.equal(w.stored[key], typed);
+      } finally {
+        w.end();
+      }
+    });
+  }
 }
