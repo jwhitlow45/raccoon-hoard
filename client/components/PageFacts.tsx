@@ -20,7 +20,13 @@ function factsOf(page: Page, calls: LinkCalls): Fact[] {
     const value = page.fields[field.key];
     if (field.key === "status" || value === undefined) return [];
     const fact = { key: field.key, label: field.label };
-    if (field.kind === "pages") return [{ ...fact, links: true, value: <PageNames named={pagesEntries(value, field.key, page.links, undefined)} campaignId={calls.campaignId} /> }];
+    if (field.kind === "pages") {
+      const named = pagesEntries(value, field.key, page.links, page.labels);
+      if (named.length === 0) return [];
+      // Pages that the reader can't open are words, as Other names are.
+      if (named.every((n) => n.target === null)) return [{ ...fact, links: false, value: named.map((n) => n.text).join(" · ") }];
+      return [{ ...fact, links: true, value: <PageNames named={named} campaignId={calls.campaignId} /> }];
+    }
     if (field.key === OTHER_NAMES) return Array.isArray(value) && value.length > 0 ? [{ ...fact, links: false, value: value.join(" · ") }] : [];
     return [{ ...fact, links: false, value: shownValue(field, value) }];
   });

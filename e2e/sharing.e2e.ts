@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
+import sharp from "sharp";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
@@ -200,8 +201,24 @@ async function middleOf(control: Locator): Promise<{ x: number; y: number }> {
 const remember = "You can hide it again, but anyone who read it will remember.";
 const mayRemember = "Anyone who already read it may remember it.";
 
+/** A picture on a page, which its cover shows. */
+async function giveCover(account: TestAccount, campaignId: string, pageId: string): Promise<void> {
+  const at = `/api/campaigns/${campaignId}/pages/${pageId}`;
+  const bytes = await sharp({ create: { width: 400, height: 300, channels: 3, background: { r: 60, g: 110, b: 200 } } }).png().toBuffer();
+  const sent = await fetch(`${server.origin}${at}/images`, {
+    method: "POST",
+    headers: { "content-type": "image/png", origin: server.origin, "sec-fetch-site": "same-origin", cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(account) },
+    body: new Uint8Array(bytes),
+  });
+  assert.equal(sent.status, 200, await sent.clone().text());
+  const { image } = (await sent.json()) as { image: { id: string } };
+  assert.equal((await api(account, "POST", `${at}/cover`, { cover: { image: image.id, x: 0.5, y: 0.5, description: "" } })).status, 200);
+}
+
+type Lines = { top: number; bottom: number };
+
 /** Where the lines of each of these words begin and end, in a place that shows each once. */
-function linesOf(within: Locator, words: string[]): Promise<{ top: number; bottom: number }[]> {
+function linesOf(within: Locator, words: string[]): Promise<Lines[]> {
   return Promise.all(
     words.map((one) =>
       within.getByText(one, { exact: true }).evaluate((el) => {
@@ -305,7 +322,8 @@ describe("sharing a page, end to end", () => {
       const w = await campaignWithCast();
       const title = longTitle(`Mira Vell ${size.width}`);
       const mira = await newPage(w.dm, w.id, "character", title);
-      const docks = await newPage(w.dm, w.id, "place", "The Docks");
+      const DOCKS = "The Docks of Saltmere under the Drowned Bell Tower and its Lantern";
+      const docks = await newPage(w.dm, w.id, "place", DOCKS);
       // Nobody shares it, so a player reads its name with no link, on more than one line.
       const REEDS = "The Reed Runners of the Drowned Bells and the Lantern Road beyond Saltmere";
       const reeds = await newPage(w.dm, w.id, "faction", REEDS);
@@ -314,6 +332,7 @@ describe("sharing a page, end to end", () => {
       const fields = { status: "alive", class: "Rogue 5", played_by: "Corin", location: [{ pageId: docks.id }], factions: [{ pageId: reeds.id }] };
       const set = await api(w.dm, "POST", `${at(mira.id)}/properties`, { fields, otherNames: ["Harbormaster", "The Quiet One"], otherNamesBase: [] });
       assert.equal(set.status, 200, await set.clone().text());
+      await giveCover(w.dm, w.id, docks.id);
       const text = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "She keeps the ledgers." }] }] };
       assert.equal((await api(w.dm, "POST", `${at(mira.id)}/body`, { baseRev: mira.bodyRev, saveId: crypto.randomUUID(), doc: text, newLinks: {} })).status, 200);
       const { context, page } = await open(size, `/c/${w.id}/pages/${mira.id}`, w.players[0]!);
@@ -324,7 +343,7 @@ describe("sharing a page, end to end", () => {
         if (beside) {
           assert.equal(await facts.count(), 0);
           for (const words of ["Status", "Class and level", "Played by", "Location", "Factions"]) await panel.getByText(words, { exact: true }).waitFor();
-          await panel.getByRole("link", { name: "The Docks" }).waitFor();
+          await panel.getByRole("link", { name: DOCKS }).waitFor();
           const words = await linesOf(panel, ["Class and level", "Rogue 5", "Factions", REEDS, "Other names"]);
           assert.ok(words[3]!.bottom - words[3]!.top > 30, "the faction's name takes two lines");
           const under = words[1]!.top - words[0]!.bottom;
@@ -333,10 +352,17 @@ describe("sharing a page, end to end", () => {
           return await layoutOk(page, size, "facts");
         }
         assert.deepEqual(await facts.getByRole("term").allTextContents(), ["Class and level", "Played by", "Location", "Factions"]);
-        assert.deepEqual(await facts.getByRole("definition").allTextContents(), ["Rogue 5", "Corin", "The Docks", REEDS]);
+        assert.deepEqual(await facts.getByRole("definition").allTextContents(), ["Rogue 5", "Corin", DOCKS, REEDS]);
         assert.equal(await page.getByText("Alive", { exact: true }).count(), 1, "the Status stands under the title alone");
         for (const words of ["Details", "Location", "Other names"]) assert.equal(await panel.getByText(words, { exact: true }).count(), 0, words);
         const top = async (target: Locator) => (await target.boundingBox())!.y;
+        const [klass, rogue, played, corin, location, docksName, factions, reedsName] = await linesOf(facts, ["Class and level", "Rogue 5", "Played by", "Corin", "Location", DOCKS, "Factions", REEDS]) as [Lines, Lines, Lines, Lines, Lines, Lines, Lines, Lines];
+        assert.ok(docksName.bottom - docksName.top > 30, "the place's name takes two lines and isn't cut");
+        const level = (label: Lines, value: Lines) => Math.round(label.top - value.top);
+        assert.equal(level(location, docksName), level(klass, rogue), "a cover before the name leaves its label level with it");
+        assert.equal(level(factions, reedsName), level(klass, rogue));
+        const apart = corin.top - rogue.bottom;
+        assert.ok(Math.abs(played.top - klass.bottom - (location.top - played.bottom)) <= 1 && Math.abs(reedsName.top - docksName.bottom - apart) <= 1, `every fact stands as far from the last, ${apart} px (${JSON.stringify([played, location, docksName, reedsName])})`);
         const body = page.getByText("She keeps the ledgers.");
         assert.ok((await top(page.getByRole("heading", { level: 1 }))) < (await top(facts)) && (await top(facts)) < (await top(body)));
         await layoutOk(page, size, "facts");
@@ -349,8 +375,8 @@ describe("sharing a page, end to end", () => {
         await layoutOk(page, size, "facts-all");
         await press(size, more);
         await facts.getByText("Harbormaster · The Quiet One", { exact: true }).waitFor({ state: "detached" });
-        await press(size, facts.getByRole("link", { name: "The Docks" }));
-        await page.getByRole("heading", { level: 1, name: "The Docks" }).waitFor();
+        await press(size, facts.getByRole("link", { name: DOCKS }));
+        await page.getByRole("heading", { level: 1, name: DOCKS }).waitFor();
         assert.equal(await facts.count(), 0, "a page without facts has no empty box");
       } finally {
         await done(context);

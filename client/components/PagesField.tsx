@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { Audience, FieldValue, LinkMap, MatchRow, PagesFieldEntry } from "#shared/pages.ts";
 import type { Field, PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "../lib/api.ts";
@@ -28,24 +28,29 @@ import { OpenButton } from "./OpenButton.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
 import { useGuardBehind, usePressGuard } from "./rowsInPlace.ts";
 
+/** The room that a list of names takes back above and below them, held by padding, since a name can take two lines. */
+const heldRoom: CSSProperties = { boxSizing: "border-box", paddingBlock: -linkTargetPull, lineHeight: leading.body };
+
 /**
  * A page that a field names: a link to it, or its stored text where the
  * reader can't read it. A live entry names its target and holds its stored
  * text, which a copy or a drag of it carries in place of the name drawn
- * (`copyStored()`).
+ * (`copyStored()`). A `whole` name takes the lines it needs.
  */
-function PageName({ entry: { target, text }, campaignId }: { entry: PagesEntry; campaignId: string }) {
+function PageName({ entry: { target, text }, campaignId, whole }: { entry: PagesEntry; campaignId: string; whole: boolean }) {
   return (
     <span style={{ flex: 1, minWidth: 0, display: "flex" }} {...(target === null ? {} : { "data-type": "pageMention", "data-hoard-page": target.pageId, "data-text": text })}>
       {target !== null ? (
-        <Link href={pagePath(campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", gap: space(1.5), color: color.link }}>
-          {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}
-          {target.cover !== null && <MentionCover campaignId={campaignId} type={target.type} cover={target.cover} />}
-          <MarkedName title={target.title} mark={markOf(target.type, target.status)} />
+        <Link href={pagePath(campaignId, target.pageId)} style={{ minWidth: 0, minHeight: touch, display: "flex", alignItems: "center", color: color.link, ...(whole ? heldRoom : {}) }}>
+          {/* A box of their own, whose first line is the name's, so a label beside the link stands level with the name and not with the picture. */}
+          <span style={{ minWidth: 0, display: "flex", alignItems: "baseline", gap: space(1.5) }}>
+            {/* The page's cover before its name, 1.25em, so the line keeps its height (docs/design/m4b-covers.md, section 5.3). */}
+            {target.cover !== null && <MentionCover campaignId={campaignId} type={target.type} cover={target.cover} style={{ alignSelf: "center" }} />}
+            <MarkedName title={target.title} mark={markOf(target.type, target.status)} whole={whole} />
+          </span>
         </Link>
       ) : (
-        // The room its list takes back above and below the names, held by padding, since a name with no link to it can take two lines.
-        <span style={{ paddingBlock: -linkTargetPull, lineHeight: leading.body, overflowWrap: "anywhere" }}>{text}</span>
+        <span style={{ ...heldRoom, overflowWrap: "anywhere" }}>{text}</span>
       )}
     </span>
   );
@@ -57,7 +62,7 @@ export function PageNames({ named, campaignId }: { named: readonly PagesEntry[];
     <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line }}>
       {named.map((n) => (
         <li key={n.link} style={{ display: "flex", alignItems: "center", minWidth: 0, minHeight: touch }}>
-          <PageName entry={n} campaignId={campaignId} />
+          <PageName entry={n} campaignId={campaignId} whole />
         </li>
       ))}
     </ul>
@@ -251,7 +256,7 @@ export function PagesField({
             const shown = n.target?.title ?? n.text;
             return (
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch }}>
-                <PageName entry={n} campaignId={calls.campaignId} />
+                <PageName entry={n} campaignId={calls.campaignId} whole={!canEdit} />
                 {canEdit && single && (
                   <OpenButton ref={opener} open={false} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
                     Change

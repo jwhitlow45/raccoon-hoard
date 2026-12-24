@@ -64,7 +64,7 @@ export function mentionCoverStyle(cover: ListCover, type: PageType) {
  * when the page has no cover or its picture cannot load. The editor's
  * view of a mention builds the same element (client/editor/pageLinks.ts).
  */
-export function MentionCover({ campaignId, type, cover }: { campaignId: string; type: PageType; cover: ListCover }): ReactNode {
+export function MentionCover({ campaignId, type, cover, style }: { campaignId: string; type: PageType; cover: ListCover; style?: CSSProperties }): ReactNode {
   const [failed, setFailed] = useState<string | null>(null);
   if (failed === cover.id) return null;
   return createElement("img", {
@@ -75,6 +75,6 @@ export function MentionCover({ campaignId, type, cover }: { campaignId: string; 
     decoding: "async",
     "data-cover": cover.id,
     onError: () => setFailed(cover.id),
-    style: mentionCoverStyle(cover, type),
+    style: { ...mentionCoverStyle(cover, type), ...style },
   });
 }
