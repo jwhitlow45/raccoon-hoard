@@ -414,8 +414,9 @@ describe("the index while things load", () => {
       const watch = new ConsoleWatch();
       watch.attach(page);
       consoles.push(watch);
-      await page.goto(server.origin + home);
-      await page.getByRole("heading", { level: 1 }).waitFor();
+      // Members, whose form is longer than the window whatever the campaign holds.
+      await page.goto(`${server.origin}${home}/members`);
+      await page.getByRole("button", { name: "Make invite", exact: true }).waitFor();
       const tall = await page.evaluate(() => (globalThis as unknown as { document: { documentElement: { scrollHeight: number } } }).document.documentElement.scrollHeight);
       assert.ok(tall > short.height + 200, `the page scrolls (${tall} px)`);
       await page.mouse.move(100, 200);

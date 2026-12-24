@@ -160,9 +160,10 @@ describe("a DM's Settings, end to end", () => {
       await page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: /^Home/ }).tap();
       await page.getByRole("heading", { level: 1, name: "The Long Road" }).waitFor();
       await banner.getByRole("button", { name: "Reopen" }).waitFor();
+      // Somebody has joined, so that step is shut, and opens to say so.
+      await homeStep(page, 1).line.tap();
       await page.getByText("Reopen the campaign to invite people.").waitFor();
       assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0);
-      await homeStep(page, 2).line.tap();
       assert.equal(await page.locator("#day-one-name").isEditable(), false, "the name is read only");
       assert.equal(await page.locator("#day-one-type").isDisabled(), true);
       assert.equal(await page.getByRole("button", { name: "Add page" }).isDisabled(), true);
@@ -697,8 +698,8 @@ describe("narrow screens", () => {
         await page.getByRole("region", { name: "Archive" }).getByRole("button", { name: "Reopen campaign" }).waitFor();
         await layoutOk(page, size, "settings-archived");
         await page.goto(`${server.origin}/c/${archived}`);
+        await press(size, homeStep(page, 1).line);
         await page.getByText("Reopen the campaign to invite people.").waitFor();
-        await press(size, homeStep(page, 2).line);
         await page.locator("#day-one-name").waitFor();
         await layoutOk(page, size, "day-one-archived");
 

@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -166,7 +166,7 @@ describe("a DM's Members, end to end", () => {
       await tapIndex(corinDevice.page, PHONE, "Members");
       await corinDevice.page.getByRole("region", { name: "Members" }).getByLabel("Role of Bree").waitFor();
       await tapIndex(corinDevice.page, PHONE, "Home");
-      await corinDevice.page.getByRole("button", { name: "Make invite link" }).waitFor();
+      await homeStep(corinDevice.page, 1).line.waitFor();
 
       // From DM, with Cancel first, which puts the picker back and focus on it.
       await list.getByLabel("Role of Corin").selectOption("viewer");
