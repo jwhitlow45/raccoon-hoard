@@ -1,0 +1,154 @@
+1 | Dana | ironworkers | Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4. Text: Saltmere, Anvil Street
+2 | Dana | iron | Pages: Iron Key (P2), Ironworkers (P2), Ironworkers' Hall (P2). Mentioned in Iron Key: Old Forge (M3). Text: Ironworkers' Hall, Saltmere, Guild Ledger, Old Forge, Smelter's Yard, Union Bell, Slag Heap, Foundry Row +3
+3 | Dana | iron work | Pages: Ironworkers (P2), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4
+4 | Dana | workers | Pages: Ironworkers (P5), Ironworkers' Hall (P5). Text: Ironworkers' Hall, Saltmere, Guild Ledger, Old Forge, Smelter's Yard, Union Bell, Slag Heap, Foundry Row +3
+5 | Dana | ironwokers | Did you mean: Ironworkers, Ironworkers' Hall
+6 | Dana | mira | Pages: Mira Vell · also The Harbormaster (P2), Mira's Rest (P2), Miranda Oakes (P2). Mentioned in Mira Vell · also The Harbormaster: Saltmere (M3), Harbor Map (M3), Customs House (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4. Text: Coal Pier
+7 | Bree | mira | Pages: Mira's Rest (P2), Miranda Oakes (P2). Mentioned in Mira's Rest: Coal Pier (M3)
+8 | Bree | harbormaster | Pages: The Harbormaster (P1). Mentioned in The Harbormaster: Saltmere (M3), Harbor Map (M3), Customs House (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +3
+9 | Dana | vell mira | Pages: Mira Vell · also The Harbormaster (P4). Mentioned in Mira Vell · also The Harbormaster: Saltmere (M3), Harbor Map (M3), Customs House (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4
+10 | Dana | aldric | Pages: Ser Aldríc of Vel (P3)
+11 | Dana | zyntharra | Pages: Zyn'tharra (P1)
+12 | Dana | zyn'tharra | Pages: Zyn'tharra (P1)
+13 | Dana | Zyn’tharra | Pages: Zyn'tharra (P1)
+14 | Dana | half orc | Pages: Gruk the Half-Orc (P3). Text: Road North
+15 | Dana | halforc | Pages: Gruk the Half-Orc (P3)
+16 | Dana | half-orc | Pages: Gruk the Half-Orc (P3). Text: Road North
+17 | Dana | session 12 | Pages: Session 12: The Docks Riot (P2)
+18 | Dana | the session room | Pages: The Session Room (P1)
+19 | Dana | black dragon | Pages: Black Dragon Cult (P2), Tales of the Black Dragon (P3). Mentioned in Black Dragon Cult: Tales of the Black Dragon (M3). Text: Tales of the Black Dragon, Black Dragon Cult
+20 | Bree | black dragon | Pages: Tales of the Black Dragon (P3). Text: Tales of the Black Dragon
+21 | Bree | velkarr | nothing
+22 | Dana | velkarr | Text: Saltmere
+23 | Bree | letter | Pages: Bree's Letter (P3)
+24 | Corin | letter | nothing
+25 | Vic | letter | nothing
+26 | Dana | dead | Pages: Mira Vell · also The Harbormaster (P6, status), Kestrel Vane (P6, status)
+27 | Bree | dead | nothing
+28 | Dana | parties | Text: Session 12: The Docks Riot
+29 | Dana | party | Text: Session 12: The Docks Riot
+30 | Dana | "docks riot" | Pages: Session 12: The Docks Riot (P3). Text: Session 12: The Docks Riot
+31 | Bree | suspicions | Pages: Bree's Suspicions (P3)
+32 | Dana | suspicions | nothing
+33 | Dana as Bree | suspicions | nothing
+34 | Bree | ironworkers | Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +5. Text: Saltmere, Anvil Street
+35 | Dana | npc mira | Pages: Mira Vell · also The Harbormaster (P6), Miranda Oakes (P6)
+36 | Dana | strike | Pages: Break the Strike (P3). Text: Saltmere, Session 12: The Docks Riot
+37 | Dana | bram [open=strike] | Pages: Bram Coalhand (P2), Bram Hollis (P2). Mentioned in Bram Coalhand: Break the Strike (M1, quest_giver), Session 12: The Docks Riot (M5). Text: Old Forge, Bram Coalhand
+38 | Dana | harbormaster greets | Text: Saltmere
+39 | Bree | harbormaster greets | Text: Saltmere
+40 | Dana | mira greets | Text: Saltmere
+41 | Bree | mira greets | Results without “greets”: Pages: Mira's Rest (P2), Miranda Oakes (P2). Mentioned in Mira's Rest: Coal Pier (M3)
+42 | Dana | (empty) [recent=['saltmere', 'oldnotes', 'ironworkers']] | Pages: Saltmere (recent), Ironworkers (recent)
+43 | Dana | the ironworkers | Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4. Text: Saltmere, Anvil Street
+44 | Dana | dragons | Pages: Black Dragon Cult (P5), Tales of the Black Dragon (P5). Text: Tales of the Black Dragon, Black Dragon Cult
+45 | Dana | ambushed | Text: Road North
+46 | Dana | elves | Text: Road North
+47 | Dana | thieves | Text: Road North
+48 | Dana | goblins | Text: Road North
+49 | Dana | session 2 | Pages: Session 2 (P1), Session 20 (P2), Session 21 (P2), Session 22 (P2), Session 23 (P2), Session 24 (P2), Session 25 (P2), Session 26 (P2) +3
+50 | Dana | session 1 | Pages: Session 1: Arrival (P2), Session 10: The Long Road Home (P2), Session 11 (P2), Session 12: The Docks Riot (P2), Session 13 (P2), Session 14 (P2), Session 15 (P2), Session 16 (P2) +3
+51 | Dana | coalhand night shift | Text: Bram Coalhand
+52 | Dana | saltmere docks | Sections: Saltmere › The docks
+53 | Dana | wizard | Pages: Elsbeth Moor (P6, class)
+54 | Dana | zyntara | Did you mean: Zyn'tharra
+55 | Dana | sir aldric | Results without “sir”: Pages: Ser Aldríc of Vel (P3)
+56 | Dana | ironwokers strike | Results for “ironworkers strike”: Text: Saltmere, Break the Strike
+57 | Dana | the | Pages: Mira Vell · also The Harbormaster (P2), Ironworkers (P2), The Session Room (P2), Break the Strike (P3), Gruk the Half-Orc (P3), Session 10: The Long Road Home (P3), Session 12: The Docks Riot (P3), Tales of the Black Dragon (P3)
+58 | Dana | will | Pages: Will Greaves (P2), Willow Creek (P2). Mentioned in Will Greaves: Customs House (M3)
+59 | Dana | don | Pages: Don Alvaro (P2). Mentioned in Don Alvaro: Coal Pier (M3)
+60 | Dana | ?? | Type a name or a few words.
+61 | Dana | bram session 12 | Text: Session 12: The Docks Riot
+62 | Dana | bram [open=link6] | Pages: Bram Hollis (P2), Bram Coalhand (P2). Mentioned in Bram Hollis: Old Forge (M3). Text: Bram Coalhand, Session 12: The Docks Riot
+63 | Dana | king lizard | Pages: Lizard King (P4)
+64 | Dana | alice | Pages: Alice Fenn (P2)
+65 | Dana | alive | Did you mean: Alice Fenn
+66 | Bree | alive | Pages: The Harbormaster (P6, status), Kestrel Vane (P6, status)
+67 | Dana | places: a gazetteer | Pages: Places: A Gazetteer (P1)
+68 | Dana | people: mira | Pages: Mira Vell · also The Harbormaster (P2), Miranda Oakes (P2). Mentioned in Mira Vell · also The Harbormaster: Saltmere (M3), Harbor Map (M3), Customs House (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4
+69 | Dana | rumor | Sections: Gossip › The Rumor Mill. Text: Filler 29, Filler 28, Filler 27, Filler 26, Filler 25, Filler 24, Filler 23, Filler 22 +21 (capped)
+70 | Dana | half orc guards | Text: Road North
+71 | Dana | mira's | Pages: Mira's Rest (P2), Mira Vell · also The Harbormaster (P4), Miranda Oakes (P4). Mentioned in Mira's Rest: Coal Pier (M3). Text: Saltmere, Session 12: The Docks Riot, Harbor Map, Customs House, Guild Ledger, Old Forge, Smelter's Yard, Union Bell +4
+72 | Bree | mira [open=harbormaster] | Pages: Mira's Rest (P2), Miranda Oakes (P2). Mentioned in Mira's Rest: Coal Pier (M3)
+73 | Dana | harbor [statuses=['dead']] | Pages: Mira Vell · also The Harbormaster (P2). Mentioned in Mira Vell · also The Harbormaster: Saltmere (M3), Harbor Map (M3), Customs House (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4
+74 | Bree | harbor [statuses=['dead']] | nothing
+75 | Dana | iron [chip=item] | Pages: Iron Key (P2). Mentioned in Iron Key: Old Forge (M3)
+76 | Dana | lanterns | Text: Saltmere, Session 12: The Docks Riot, Bree's Journal: Night One
+77 | Bree | lanterns | Text: Saltmere, Bree's Journal: Night One
+78 | Corin | lanterns | Text: Saltmere, Bree's Journal: Night One
+79 | Vic | lanterns | Text: Saltmere, Bree's Journal: Night One
+80 | Dana as Bree | lanterns | Text: Saltmere, Bree's Journal: Night One
+81 | Dana as party | lanterns | Text: Saltmere, Bree's Journal: Night One
+82 | Bree | guards sleep | Text: On a page you cannot open now
+83 | Bree | cult | Text: Tales of the Black Dragon
+84 | Dana | cult | Pages: Black Dragon Cult (P3). Mentioned in Black Dragon Cult: Tales of the Black Dragon (M3)
+85 | Dana | cache | Text: Harbor Map
+86 | Bree | cache | nothing
+87 | Bree | stash | Text: Harbor Map
+88 | Corin | stash | nothing
+89 | Dana | stash | nothing
+90 | Dana | harbormaster | Pages: Mira Vell · also The Harbormaster (P1). Mentioned in Mira Vell · also The Harbormaster: Saltmere (M3), Harbor Map (M3), Customs House (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4
+91 | Dana | docks | Pages: Session 12: The Docks Riot (P3). Sections: Saltmere › The docks. Text: Session 12: The Docks Riot
+92 | Dana | sal | Pages: Saltmere (P2). Mentioned in Saltmere: Ironworkers (M1, based_in)
+93 | Dana | gruuk | Did you mean: Gruk the Half-Orc
+94 | Dana | brem | Did you mean: Bram Coalhand, Bram Hollis, Bree's Journal: Night One, Bree's Letter
+95 | Dana | bram coalhand | Pages: Bram Coalhand (P1). Mentioned in Bram Coalhand: Break the Strike (M1, quest_giver), Session 12: The Docks Riot (M5). Text: Bram Coalhand
+96 | Dana | s | Pages: Saltmere (P2), Ser Aldríc of Vel (P2), Session 1: Arrival (P2), Session 2 (P2), Session 3 (P2), Session 4 (P2), Session 5 (P2), Session 6 (P2) +59
+97 | Dana | an | Pages: Anvil Street (P2)
+98 | Dana | the s | Pages: The Session Room (P2), Break the Strike (P3), Session 10: The Long Road Home (P4), Session 12: The Docks Riot (P4)
+99 | Dana | of | Pages: Ser Aldríc of Vel (P3), Tales of the Black Dragon (P3)
+100 | Dana | in | nothing
+101 | Bree | ali | Pages: Alice Fenn (P2)
+102 | Dana | lo | Pages: Session 10: The Long Road Home (P3)
+103 | Dana | bram [recent=['hollis']] | Pages: Bram Hollis (P2), Bram Coalhand (P2). Mentioned in Bram Hollis: Old Forge (M3). Text: Bram Coalhand, Session 12: The Docks Riot
+104 | Dana as Bree | bram [recent=['hollis']] | Pages: Bram Coalhand (P2), Bram Hollis (P2). Mentioned in Bram Coalhand: Break the Strike (M1, quest_giver), Session 12: The Docks Riot (M5). Text: Old Forge, Bram Coalhand
+105 | Dana | bram [session=s12] | Pages: Bram Coalhand (P2). Mentioned in Bram Coalhand: Session 12: The Docks Riot (M5)
+106 | Dana | barm | Did you mean: Bram Coalhand, Bram Hollis
+107 | Dana | gurk | Did you mean: Gruk the Half-Orc
+108 | Dana | cladrea | Did you mean: Caldera
+109 | Dana | dung | nothing
+110 | Bree | mria | Did you mean: Mira's Rest
+111 | Dana | mria | Did you mean: Mira Vell · also The Harbormaster, Mira's Rest
+112 | Dana | ironworkers [exact=True] | Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4. Text: Saltmere, Anvil Street. exact: yes, create row: hidden
+113 | Dana | iron [exact=True] | Pages: Iron Key (P2), Ironworkers (P2), Ironworkers' Hall (P2). Mentioned in Iron Key: Old Forge (M3). Text: Ironworkers' Hall, Saltmere, Guild Ledger, Old Forge, Smelter's Yard, Union Bell, Slag Heap, Foundry Row +3. exact: no, create row: shown
+114 | Vic | iron [exact=True] | Pages: Iron Key (P2), Ironworkers (P2), Ironworkers' Hall (P2). Mentioned in Iron Key: Old Forge (M3). Text: Ironworkers' Hall, Saltmere, Guild Ledger, Old Forge, Smelter's Yard, Union Bell, Slag Heap, Foundry Row +3. exact: no, create row: hidden
+115 | Dana | elspeth | Text: Foundry Row
+116 | Dana | in saltmere the ironworkers hold all of the cranes there today | Text: Saltmere. "Only the first 10 words are searched."
+117 | Dana | hall of ironworkers | Pages: Ironworkers' Hall (P4). Mentioned in Ironworkers' Hall: Saltmere (M3), Anvil Street (M3). Text: Ironworkers' Hall
+118 | Bree | joined strike | Text: Session 12: The Docks Riot
+119 | Dana | elsbeth harbor watch | Text: Session 20 (text on 20 of the pages named)
+120 | Dana | harbormasters | Pages: Mira Vell · also The Harbormaster (P5). Text: Saltmere, Session 12: The Docks Riot, Harbor Map, Customs House, Guild Ledger, Old Forge, Smelter's Yard, Union Bell +4
+121 | Dana | lanterns [session=s12] | Text: Session 12: The Docks Riot
+122 | Bree | lanterns [session=s12] | nothing
+123 | Bree | harbormaster [session=s12] | nothing
+124 | Dana | kestrel | Pages: Kestrel Vane (P2)
+125 | Bree | kestrel | Pages: Kestrel Vane (P2)
+126 | Dana | session lanterns | Text: Session 12: The Docks Riot
+127 | Bree | session lanterns | Results without “session”: Text: Saltmere, Bree's Journal: Night One
+128 | Dana | the session | Pages: The Session Room (P2), Session 1: Arrival (P2), Session 2 (P2), Session 3 (P2), Session 4 (P2), Session 5 (P2), Session 6 (P2), Session 7 (P2) +53
+129 | Dana | aldric sir | Results without “sir”: Pages: Ser Aldríc of Vel (P3)
+130 | Dana | dragon bram hollis | Results without “dragon”: Pages: Bram Hollis (P1). Mentioned in Bram Hollis: Old Forge (M3)
+131 | Dana | monster gruk | Results without “monster”: Pages: Gruk the Half-Orc (P2)
+132 | Dana | session item | Text: Session 3
+133 | Dana | quest item | Results without “item”: Pages: Break the Strike (P6)
+134 | Dana | session bram ambush | Results without “ambush”: Text: Session 12: The Docks Riot
+135 | Dana | ambush saltmere | Results without “ambush”: Pages: Saltmere (P1). Mentioned in Saltmere: Ironworkers (M1, based_in)
+136 | Dana | bram lanterns foggy | Results without “bram”: Text: Saltmere
+137 | Dana | npc list | Results without “npc”: Text: Customs House
+138 | Dana | ter | Pages: Mira Vell · also The Harbormaster (P5), Bree's Letter (P5), Smelter's Yard (P5)
+139 | Dana | item iron key lost | Results without “lost”: Pages: Iron Key (P6)
+140 | Dana | session 2 gruk | Results without “gruk”: Pages: Session 2 (P1), Session 20 (P2), Session 21 (P2), Session 22 (P2), Session 23 (P2), Session 24 (P2), Session 25 (P2), Session 26 (P2) +3
+141 | Dana | ironwok | Did you mean: Ironworkers, Ironworkers' Hall
+142 | Dana | the docks | Pages: Session 12: The Docks Riot (P3). Sections: Saltmere › The docks. Text: Session 12: The Docks Riot
+143 | Dana | work | Pages: Ironworkers (P5), Ironworkers' Hall (P5)
+144 | Vic | sketchbook | Pages: Vic's Sketchbook (P3)
+145 | Dana | sketchbook | nothing
+146 | Dana | harbormaster greets [chip=place] | Text: Saltmere
+147 | Bree | harbormaster greets [chip=place] | Text: Saltmere
+148 | Dana | bram strike [session=s12] | Text: Session 12: The Docks Riot
+149 | Bree | bram strike [session=s12] | Text: Session 12: The Docks Riot
+150 | Dana | brem strike | Results for “bram strike”: Text: Session 12: The Docks Riot
+151 | Dana | "the ironworkers" ambush | Results without “ambush”: Text: Saltmere
+152 | Dana | the session 1 | Pages: Session 1: Arrival (P2), Session 10: The Long Road Home (P2), Session 11 (P2), Session 12: The Docks Riot (P2), Session 13 (P2), Session 14 (P2), Session 15 (P2), Session 16 (P2) +3
+153 | Dana | gruuk ambush | Results without “gruuk”: Text: Road North
+154 | Dana | npc ironworkers | Results without “npc”: Pages: Ironworkers (P1), Ironworkers' Hall (P2). Mentioned in Ironworkers: Bram Coalhand (M1, factions), Ironworkers' Hall (M3), Saltmere (M3), Guild Ledger (M3), Old Forge (M3), Smelter's Yard (M3), Union Bell (M3), Slag Heap (M3) +4. Text: Saltmere, Anvil Street
