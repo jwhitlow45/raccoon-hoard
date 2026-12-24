@@ -190,7 +190,7 @@ create index if not exists sso_flows_user on sso_flows (user_id) where user_id i
 create index if not exists sso_flows_created on sso_flows (created_at);
 -- A finish takes the trip by marking its row, once, and whatever it makes needs the row in the same transaction. So a
 -- sign-out that drops the row while the provider answers leaves the finish nothing to make. The session a trip made
--- stays with the row until the trip's time ends, for a sign-out that comes before the browser has that session's cookie.
+-- stays with the row a minute past the trip's time, for a sign-out that comes before the browser has its cookie.
 do $$
 begin
   if not exists (select 1 from pg_attribute where attrelid = 'public.sso_flows'::regclass and attname = 'taken' and not attisdropped) then

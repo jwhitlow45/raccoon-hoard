@@ -20,6 +20,13 @@ import type { TripSecrets } from "./oidc.ts";
 
 /** How long a trip lasts, by the database's clock and the cookie's own. */
 export const TRIP_SECONDS = 600;
+/**
+ * How long the cleanup leaves a trip that signed somebody in. A sign-out
+ * sent as the 10 minutes end may read the session's name a moment later,
+ * and the minute on top is ample for that session's own cookie to arrive,
+ * by which any later sign-out ends it.
+ */
+const MADE_SECONDS = TRIP_SECONDS + 60;
 
 /** Who began a trip that is for an account: the session that alone may end it, and the account's auth epoch then, so a password change voids it. */
 export type Began = { session: SessionContext; epoch: number };
@@ -135,7 +142,7 @@ export async function readQuestion(q: Queryable, token: string): Promise<{ trip:
 /**
  * Uses the trip up, or the question it ended on, with the session it
  * signed in, in the transaction that starts the session. The row keeps the
- * session for a sign-out until the trip's 10 minutes end (`closeTrip()`).
+ * session for a sign-out (`closeTrip()`) until the cleanup deletes it.
  * False when another answer used it, or a sign-out ended it.
  */
 export async function keepMade(tx: Queryable, token: string, sessionId: string): Promise<boolean> {
@@ -173,8 +180,8 @@ export async function closeTrip(pool: Queryable, token: string): Promise<{ id: s
   return made ? { id: made.id, accountId: made.user_id } : null;
 }
 
-/** Deletes every trip past its 10 minutes: those nobody finished, questions nobody answered, and those that are over. */
+/** Deletes every trip past its 10 minutes that nobody finished, with the questions nobody answered, and those that signed somebody in a minute later. */
 export async function pruneTrips(q: Queryable): Promise<number> {
-  const { rowCount } = await q.query("delete from sso_flows where created_at < now() - make_interval(secs => $1)", [TRIP_SECONDS]);
+  const { rowCount } = await q.query("delete from sso_flows where created_at < now() - make_interval(secs => case when made_session is null then $1::int else $2::int end)", [TRIP_SECONDS, MADE_SECONDS]);
   return rowCount ?? 0;
 }

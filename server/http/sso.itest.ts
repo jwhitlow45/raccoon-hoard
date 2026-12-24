@@ -365,6 +365,20 @@ describe("the trip", () => {
     assert.equal(await count("sso_flows where token_hash = $1", [sha256(old.token)]), 0);
     assert.equal(await count("sso_flows where token_hash = $1", [sha256(live.token)]), 1);
   });
+
+  test("the cleanup leaves a trip that signed somebody in a minute longer, so a sign-out sent as the 10 minutes end still ends its session", async () => {
+    const id = await linked();
+    // The browser no longer sends the trip's cookie by then, but a sign-out sent just before may only now read the row.
+    for (const [age, kept] of [[TRIP_SECONDS + 30, true], [TRIP_SECONDS + 61, false]] as const) {
+      const over = await trip();
+      canaries.push(sessionOf(await finishTrip(app, over))!);
+      await owner.query("update sso_flows set created_at = now() - make_interval(secs => $2) where token_hash = $1", [sha256(over.token), age]);
+      await pruneTrips(pool);
+      assert.equal((await rowOf(over)) !== null, kept, `${age} s`);
+      assert.equal((await call(app, "DELETE", "/api/session", { cookies: { "hoard-sso": over.token } })).statusCode, kept ? 200 : 204);
+      assert.equal(await sessionsOf(id), kept ? 0 : 1);
+    }
+  });
 });
 
 describe("a device that signs out", () => {
