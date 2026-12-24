@@ -8,6 +8,7 @@ import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /**
  * The confirm banner (docs/design/m1-accounts.md, section 4.5, Appendix F),
@@ -21,6 +22,8 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; tone: "error" | "info" } | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // Pressed again as the answer comes, it would send a second link.
+  const guard = usePressGuard([message?.text ?? ""]);
 
   async function send() {
     if (busy) return;
@@ -50,7 +53,7 @@ export function ConfirmBanner({ account, narrow }: { account: Account; narrow: b
       </p>
       <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
       <Foot>
-        <Button kind="main" aria-busy={busy || undefined} onClick={() => void send()}>
+        <Button {...guard} kind="main" aria-busy={busy || undefined} onClick={() => void send()}>
           Send link
         </Button>
       </Foot>

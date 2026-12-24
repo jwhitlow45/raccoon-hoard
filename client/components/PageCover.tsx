@@ -16,6 +16,7 @@ import { signedOut } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius, space, touch } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
+import { usePressGuard } from "./rowsInPlace.ts";
 
 /*
  * A page's cover in its header (docs/design/m4b-covers.md, sections 5.3
@@ -252,6 +253,8 @@ const panel: CSSProperties = { maxWidth: layout.formWidth, boxSizing: "border-bo
 export function CoverLine({ covers, state, sheetOpen, refocus }: { covers: Covers | null; state: CoversState | null; sheetOpen: boolean; refocus: () => void }): ReactNode {
   const undoButton = useRef<HTMLButtonElement>(null);
   const notice = state?.notice ?? null;
+  // **Undo** comes up near where **Remove cover** was pressed.
+  const guard = usePressGuard([notice?.words ?? ""]);
   const latest = useRef(refocus);
   latest.current = refocus;
   useEffect(() => {
@@ -272,7 +275,7 @@ export function CoverLine({ covers, state, sheetOpen, refocus }: { covers: Cover
   if (notice === null) return null;
   const undo = notice.undo;
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+    <div {...guard} role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere" }}>{notice.words}</p>
       {undo !== null && (
         <Button ref={undoButton} aria-busy={state.busy || undefined} onClick={() => void covers.undo()}>

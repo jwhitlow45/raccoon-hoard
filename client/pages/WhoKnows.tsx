@@ -7,6 +7,7 @@ import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { MARK, PageEntry } from "../components/PageEntry.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudiencePicker, SharingNotice } from "../components/Sharing.tsx";
 import { ShowMore } from "../components/OpenButton.tsx";
 import { Words } from "../components/Words.tsx";
@@ -463,6 +464,8 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
   const now = entries.filter((e) => e.reads);
   const before = entries.filter((e) => !e.reads);
   const covers = entries.some((e) => e.cover !== null);
+  // The entries that **Show more** brings come up where it was pressed, so their number counts, and not only their order.
+  const guard = usePressGuard([String(entries.length), ...entries.map((e) => e.entry)]);
   if (entries.length === 0) return <p style={muted}>{emptyWords(who, false)}</p>;
   return (
     <>
@@ -471,7 +474,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
         {now.length === 0 ? (
           <p style={muted}>{emptyWords(who, true)}</p>
         ) : (
-          <ul style={list}>
+          <ul {...guard} style={list}>
             {now.map((e) => (
               <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} covers={covers} share={null} busy={busy} />
             ))}
@@ -481,7 +484,7 @@ function EntryLists({ who, entries, archived, campaignId, busy, shareAgain, afte
       {before.length > 0 && (
         <section aria-label={KNOWS_WORDS.noLonger} style={{ display: "flex", flexDirection: "column", gap: gap.within, marginTop: gap.section - gap.between }}>
           <h3 style={sub}>{KNOWS_WORDS.noLonger}</h3>
-          <ul style={list}>
+          <ul {...guard} style={list}>
             {before.map((e) => (
               <EntryRow key={e.entry} entry={e} who={who} campaignId={campaignId} covers={covers} share={sharesAgain(e, who, archived) ? (button) => shareAgain(e, button) : null} busy={busy} />
             ))}

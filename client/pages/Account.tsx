@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type Ref } from "react";
 import { newPasswordTooShort, normalizeEmail, type Account as AccountData, type AccountSso, type SensitiveChange, type ServerConfig, type SessionInfo } from "#shared/accounts.ts";
 import type { OnlyDmCampaign } from "#shared/campaigns.ts";
 import { AskStep } from "../components/AskStep.tsx";
@@ -277,6 +277,8 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
   const nextRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // Pressed again as the answer empties the fields, it would refuse the empty ones where it says what it did.
+  const guard = usePressGuard([done ?? ""]);
   useFocusOnError(error, { newEmail: nextRef, emailPassword: passwordRef }, statusRef);
   const pending = waiting !== null && waiting !== account.email ? waiting : null;
   useEffect(() => {
@@ -348,7 +350,7 @@ function EmailCard({ account, email, proving, onChanged, passwordChanges }: { ac
           {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
           <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
           <Foot>
-            <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+            <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
               Change email
             </Button>
           </Foot>
@@ -458,6 +460,8 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
   const currentRef = useRef<HTMLInputElement>(null);
   const nextRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // As **Change email**'s is.
+  const guard = usePressGuard([changed ?? ""]);
   useFocusOnError(error, { currentPassword: currentRef, newPassword: nextRef }, statusRef);
 
   async function submit(e: FormEvent) {
@@ -515,7 +519,7 @@ function PasswordCard({ proving, link, onChanged }: { proving: Proving; link: Ac
           {/* A thief's link outlasts the password change, so the change points at it. With passwords off only a reset removes one. */}
           {changed !== null && link !== null && config.passwordLogin && <p style={{ ...muted, ...breaksAnywhere }}>{staysLinked(link.label, config.sso?.name ?? "")}</p>}
           <Foot>
-            <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+            <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
               {hasPassword ? "Change password" : "Set password"}
             </Button>
           </Foot>

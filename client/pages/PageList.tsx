@@ -13,6 +13,7 @@ import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { ShowMore } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
 import { audienceChipWords, audienceLook } from "../lib/audienceWords.ts";
@@ -161,6 +162,8 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
     // A new type, sort or campaign starts the list again.
   }, [campaign.id, type, sort]);
 
+  // The rows that **Show more** brings come up where it was pressed, so their number counts, and not only their order.
+  const guard = usePressGuard(listed.status === "ready" ? [String(listed.rows.length), ...listed.rows.map((row) => row.id)] : []);
   // A preview reads as the Player or the party, and changes nothing (docs/design/m4-audiences.md, section 5.4).
   const writer = role !== "viewer" && !preview;
   if (listed.status === "stopped") {
@@ -225,7 +228,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
         <p style={muted}>{writer ? section.empty : PAGE_WORDS.nothingShared}</p>
       ) : (
         <>
-          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
+          <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
             {listed.rows.map((row) => (
               <li key={row.id}>
                 <Row campaignId={campaign.id} row={row} covers={covers} narrow={narrow} />
@@ -262,10 +265,12 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
  */
 function TrashNotice({ trashing, undo }: { trashing: Trashing; undo: () => void }) {
   const { status, title } = trashing;
+  // **Undo** comes up once the page has gone, maybe where **Delete page** was pressed.
+  const guard = usePressGuard([status]);
   const words = status === "sending" ? movingWords(title) : status === "back" ? backWords(title) : status === "failed" ? pageRefusal(trashing.error, { change: true }) : inTrashWords(title);
   const refused = status === "undoFailed" ? pageRefusal(trashing.error, { change: true }) : null;
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
+    <div {...guard} role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.border}`, background: color.surfaceRaised }}>
       <p style={{ margin: 0, flex: "1 1 200px", lineHeight: leading.body, overflowWrap: "anywhere", ...(status === "failed" ? { color: color.dangerText } : {}) }}>
         {words}
         {refused !== null && <span style={{ display: "block", color: color.dangerText }}>{refused}</span>}

@@ -7,6 +7,7 @@ import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { LostLine } from "../components/LostLine.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
@@ -154,6 +155,8 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
   }
   const shown = message?.archived === campaign.archived ? message : null;
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // Each button gives its place to the one that undoes it.
+  const guard = usePressGuard([String(campaign.archived)]);
   // The action waiting for its answer, and whether the page has shown the
   // campaign in the state it asks for and then out of it again, as when the
   // shell reads the archive and then another DM's reopen. A done answer
@@ -195,19 +198,11 @@ function ArchiveCard({ campaign, change }: { campaign: Campaign; change: Change 
     <Card id="settings-archive" title="Archive">
       {!campaign.archived && <p style={muted}>{CAMPAIGN_WORDS.archiveHint}</p>}
       <StatusLine message={shown?.text ?? null} drawn={shown !== null} tone={shown?.tone ?? "info"} statusRef={statusRef} />
-      {campaign.archived ? (
-        <Foot>
-          <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(false)}>
-            Reopen campaign
-          </Button>
-        </Foot>
-      ) : (
-        <Foot>
-          <Button kind="main" aria-busy={busy || undefined} onClick={() => void act(true)}>
-            Archive campaign
-          </Button>
-        </Foot>
-      )}
+      <Foot>
+        <Button {...guard} kind="main" aria-busy={busy || undefined} onClick={() => void act(!campaign.archived)}>
+          {campaign.archived ? "Reopen campaign" : "Archive campaign"}
+        </Button>
+      </Foot>
     </Card>
   );
 }

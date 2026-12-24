@@ -240,6 +240,8 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
   const [done, setDone] = useState<string | null>(null);
   const fieldRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // Pressed again as the answer empties the field, it would say that the empty one is no address.
+  const guard = usePressGuard([done ?? ""]);
   useFocusOnError(error, { "invite-email": fieldRef }, statusRef);
 
   async function submit(e: FormEvent) {
@@ -287,7 +289,7 @@ function EmailInvite({ campaign, role, retry, sent }: { campaign: Campaign; role
       {/* Every error reaches the status line, drawn there only when it belongs to no field, so a refusal is announced when focus is already in the field. */}
       <StatusLine message={error?.text ?? done} drawn={error ? error.field === null : done !== null} tone={error ? "error" : "info"} statusRef={statusRef} />
       <Foot>
-        <Button kind="main" type="submit" aria-busy={busy || undefined}>
+        <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined}>
           Send invite
         </Button>
       </Foot>

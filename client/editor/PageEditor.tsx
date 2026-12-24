@@ -13,6 +13,7 @@ import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { PAGE_END_ROOM } from "../components/PageColumn.tsx";
+import { usePressGuard } from "../components/rowsInPlace.ts";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
@@ -1215,6 +1216,8 @@ function EditorSurface({
   imagesRef.current = images;
   // A secret Delete secret took away, for its Undo, until that or another deletion (Appendix C: "Secret deleted.").
   const [removed, setRemoved] = useState<Deleted | null>(null);
+  // **Undo** comes up over the text as **Delete secret** goes from it.
+  const undoGuard = usePressGuard([removed === null ? "" : removed.id]);
   const removedRef = useRef(removed);
   removedRef.current = removed;
   const secretsRef = useRef(secrets);
@@ -1560,7 +1563,7 @@ function EditorSurface({
         </p>
       )}
       {removed !== null && editable && (
-        <Line tone="quiet" actions={<Button onClick={() => secretSteps.undo(removed)}>{SECRET_WORDS.undo}</Button>}>
+        <Line tone="quiet" actions={<Button {...undoGuard} onClick={() => secretSteps.undo(removed)}>{SECRET_WORDS.undo}</Button>}>
           {SECRET_WORDS.deleted}
         </Line>
       )}
