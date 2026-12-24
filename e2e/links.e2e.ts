@@ -545,6 +545,7 @@ describe("links, mentions and stubs", () => {
       const campaign = await newCampaign(server, dm, "Lanterns of Vel");
       const corin = await newPage(dm, campaign.id, "person", "Corin");
       const salt = await newPage(dm, campaign.id, "place", "Saltmere");
+      await newPage(dm, campaign.id, "place", "Tidewater");
       const tide = await newPage(dm, campaign.id, "faction", "Tide Wardens");
       await setProps(dm, campaign.id, corin.id, { fields: { location: [{ pageId: salt.id }], factions: [{ pageId: tide.id }] } });
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
@@ -572,6 +573,10 @@ describe("links, mentions and stubs", () => {
         const marked = list.getByRole("option", { name: /in this field now/ });
         assert.equal(await marked.count(), 1);
         assert.match((await marked.textContent())!, /Saltmere/, "the page it holds, which another row's highlight says nothing of");
+        // The type stands at the end of its row, before the place of the check, which every row keeps.
+        await list.getByRole("option", { name: /Tidewater/ }).waitFor();
+        const types = await list.getByRole("option").getByText("Place", { exact: true }).evaluateAll((all) => all.map((el) => Math.round((el as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right)));
+        assert.ok(types.length >= 2 && new Set(types).size === 1, `one column of types: ${types}`);
         await layoutOk(page, size, "one-page-list");
         // Nor does a tap beside it, which would move the page under the finger.
         await panel.getByRole("heading").first().click();

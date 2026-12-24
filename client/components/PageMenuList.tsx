@@ -74,11 +74,16 @@ export function PageMenuList({
               {row.name !== null && <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: color.textMuted }}>· {alsoWords(row.name)}</span>}
             </span>
             <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[row.type].label}</span>
-            {held.includes(row.id) && (
-              <>
-                <Icon name="check" size={16} />
-                <span style={visuallyHidden}>{LINK_WORDS.held}</span>
-              </>
+            {held.length > 0 && (
+              // Held in every row, so the types stay in one column.
+              <span style={{ flex: "0 0 16px", display: "inline-flex" }}>
+                {held.includes(row.id) && (
+                  <>
+                    <Icon name="check" size={16} />
+                    <span style={visuallyHidden}>{LINK_WORDS.held}</span>
+                  </>
+                )}
+              </span>
             )}
           </div>
         ))}
