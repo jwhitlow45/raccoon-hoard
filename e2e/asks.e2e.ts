@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, newCampaign, newInvite } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, hurried, launchChrome, ROOT, startServer, waitFor, type Server } from "./harness.ts";
 
@@ -459,5 +459,89 @@ describe("a double tap on what asks", () => {
       if (/<(?:AskStep|AskTwice\w+|SignOutStep)\b/.test(await readFile(path.join(ROOT, "client", file), "utf8"))) asking.push(path.join("client", file));
     }
     assert.deepEqual(asking.sort(), Object.keys(ASKS_IN).sort());
+  });
+});
+
+/** Holds what the page sends that `matches`, until the test lets it go. */
+async function holds(page: Page, method: string, matches: RegExp): Promise<{ held: Route[]; letGo(): Promise<void> }> {
+  const held: Route[] = [];
+  let open = false;
+  await page.route(matches, async (route) => {
+    if (open || route.request().method() !== method) return route.fallback();
+    held.push(route);
+  });
+  return {
+    held,
+    letGo: async () => {
+      open = true;
+      for (const route of held) await route.continue();
+    },
+  };
+}
+
+describe("an answer given while another is on its way", () => {
+  test("is sent as well, for a second invite and a second device, and each row shows its own wait", async () => {
+    await clearLoopbackLimits();
+    const dm = await signedUpAccount(server, { displayName: "Wren" });
+    const { id } = await newCampaign(server, dm, "Lanterns of Vel");
+    for (let i = 0; i < 3; i++) await newInvite(server, dm, id);
+    for (let i = 0; i < 3; i++) await signInCookie(server, dm);
+    const { context, page } = await open(LAPTOP, dm, `/c/${id}/members`);
+    try {
+      const invites = page.getByRole("region", { name: "Invites that still work" });
+      const revokes = invites.getByRole("button", { name: "Revoke", exact: true });
+      await revokes.nth(2).waitFor();
+      const revoked = await holds(page, "DELETE", /\/invites\/[^/]+$/);
+      for (const n of [1, 2]) {
+        // The one asked before says Revoke again, and waits.
+        await revokes.nth(n - 1).click();
+        await page.waitForTimeout(600);
+        await invites.getByRole("button", { name: "Revoke?", exact: true }).click();
+        await waitFor(`${n} sent`, () => revoked.held.length === n || null);
+        assert.deepEqual(await revokes.evaluateAll((all) => all.map((el) => (el as unknown as El).getAttribute("aria-busy"))), n === 1 ? ["true", null, null] : ["true", "true", null]);
+      }
+      await revoked.letGo();
+      await waitFor("one invite left", async () => (await revokes.count()) === 1 || null);
+
+      const account = await goTo(context, "/account");
+      const outs = account.getByRole("region", { name: "Signed-in devices" }).getByRole("button", { name: /^Sign out .+, last used / });
+      await outs.nth(2).waitFor();
+      const ended = await holds(account, "DELETE", /\/sessions\/[^/]+$/);
+      for (const n of [1, 2]) {
+        await outs.nth(n - 1).click();
+        await waitFor(`${n} sent`, () => ended.held.length === n || null);
+      }
+      assert.deepEqual(await outs.evaluateAll((all) => all.map((el) => (el as unknown as El).getAttribute("aria-busy"))), ["true", "true", null]);
+      await ended.letGo();
+      await waitFor("one other device left", async () => (await outs.count()) === 1 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("takes an only-you value away once the write before it is done, and shows its own wait until then", async () => {
+    const w = await world();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.plain}`);
+    try {
+      await editorReady(page);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      const remove = panel.getByRole("button", { name: "Remove Status, only you", exact: true });
+      await remove.waitFor();
+      const writes = await holds(page, "POST", /\/properties$/);
+      await panel.getByLabel("Status", { exact: true }).selectOption("alive");
+      await waitFor("the first write sent", () => writes.held.length === 1 || null);
+      assert.equal(await remove.getAttribute("aria-busy"), null, "another field's write is no wait of its own");
+      await remove.click();
+      await page.waitForTimeout(600);
+      await remove.click();
+      await waitFor("its own wait", async () => (await remove.getAttribute("aria-busy")) === "true" || null);
+      assert.equal(writes.held.length, 1, "it waits for the first");
+      await writes.letGo();
+      await remove.waitFor({ state: "detached" });
+      const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_true_values where page_id = $1", [w.plain]);
+      assert.equal(rows[0]!.n, 0);
+    } finally {
+      await context.close();
+    }
   });
 });
