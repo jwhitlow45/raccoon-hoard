@@ -980,6 +980,25 @@ served("with passwords on", {}, () => {
       await email.getByText("That confirmation ran out. Confirm again.", { exact: true }).waitFor({ state: "attached" });
       await page.waitForTimeout(300);
       assert.equal(await top(), before);
+
+      // Nor somebody who went on to another line and left this one open.
+      await confirm(email);
+      await said(email, "Confirmed. Make this change within 5 minutes.");
+      await db.query("delete from sso_proofs where user_id = $1", [await idOf(account.email)]);
+      const kept = new Promise<void>((resolve) => (answer = resolve));
+      await page.unroute("**/api/account/email");
+      await page.route("**/api/account/email", async (route) => {
+        await kept;
+        await route.continue();
+      });
+      await email.getByLabel("New email").fill(newAddress("last"));
+      await button(email, "Change email").tap();
+      const name = (await opened(page, "Display name")).getByLabel("New name");
+      await name.focus();
+      answer();
+      await said(email, "That confirmation ran out. Confirm again.");
+      await page.waitForTimeout(300);
+      assert.equal(await name.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the focus stays in the name");
       await page.unroute("**/api/account/email");
 
       // Its only proof is spent with the change, so the form goes, and the words in its place take the focus.

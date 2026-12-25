@@ -60,9 +60,9 @@ export const WORDS = {
   emailMoved: "Your account now uses this address.",
   moveTaken: "This address already has an account, so it can't be added to yours.",
   changeLinkGone: "This link no longer works. Each link works once, until it expires, and only while you stay signed in on the device that asked.",
-  // An email change on a server without email, made at once, which Appendix F leaves out.
   /** What the shut line **Password** says of an account that has none. */
   noPasswordYet: "Not set",
+  // An email change on a server without email, made at once, which Appendix F leaves out.
   emailChanged: "Email changed. Every other device is signed out.",
   // Words Appendix F leaves out.
   checkingLink: "Checking your link…",
@@ -158,9 +158,9 @@ export function signOutToReset(email: string, account: { displayName: string; em
   return `You're signed in as ${account.displayName} (${account.email}). To reset the password of ${email}, sign out first.`;
 }
 
-/** "Waiting for you to confirm new@example.com.", under the address while a change waits for its link. */
+/** "Waiting for you to confirm new@example.com", under the address while a change waits for its link. The shut line says it so, since a full stop after an address that fills its row would stand alone in the next. */
 export function changeWaiting(email: string): string {
-  return `Waiting for you to confirm ${email}.`;
+  return `Waiting for you to confirm ${email}`;
 }
 
 /** The words for a 429 from sign-up or Forgot password, by the budget it names. */

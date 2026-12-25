@@ -128,8 +128,8 @@ function LineCancel({ line, drop }: { line: Line; drop: () => void }) {
 /**
  * The end of a line's form: its main step, **Cancel**, and the word that
  * says it worked, whose whole sentence a screen reader hears. `about` is
- * the id of the words above the form, which the step says with its own. What takes a
- * sentence to say stands under them, so neither button moves.
+ * the id of the words above the form, which the step says with its own. What
+ * takes a sentence to say stands under them, so neither button moves.
  */
 function LineFoot({ line, busy, guard, act, about, drop, worked, error, words = null, statusRef }: { line: Line; busy: boolean; guard?: ReturnType<typeof usePressGuard>; act: string; about?: string; drop: () => void; worked: { word: string; sentence: string | null; shown: boolean }; error: FormError | null; words?: string | null; statusRef: Ref<HTMLParagraphElement> }) {
   return (
@@ -197,6 +197,12 @@ const formShows = (proof: Proof) => proof === "password" || proof === "either" |
 /** What the change sends: the password, or nothing where the fresh sign-in's cookie stands in for it. */
 const proofSent = (proof: Proof, password: string) => (proof === "confirmed" ? undefined : password);
 
+/** Whether the focus stands in the form under `words`, or fell to the page as that form went, or its button in Safari, which gives a pressed button none. */
+function focusWasInForm(words: HTMLElement | null): boolean {
+  const at = document.activeElement;
+  return at === null || at === document.body || words?.closest("section")?.querySelector("form")?.contains(at) === true;
+}
+
 /** Focuses the words a trip came back to, with their whole line or card in view. */
 function focusInCard(words: HTMLElement | null): void {
   words?.focus({ preventScroll: true });
@@ -224,8 +230,8 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
   const saidRef = useRef<HTMLParagraphElement>(null);
   const words = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    // In a line shut meanwhile the words can't take the focus, and the page stays where its person is.
-    if (drawn !== null && open) focusInCard(saidRef.current);
+    // In a line shut meanwhile the words can't take the focus, and the page stays where its person is, as it does for somebody who went on to another line.
+    if (drawn !== null && open && focusWasInForm(saidRef.current)) focusInCard(saidRef.current);
   }, [drawn]);
   const arrived = notice?.outcome === "confirmed" && proof === "confirmed";
   useEffect(() => {
@@ -417,7 +423,7 @@ function EmailLine({ line, account, email, proving, onChanged, passwordChanges }
         <p id="email-about" style={muted}>
           {WORDS.emailPrivate}
         </p>
-        {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
+        {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}.</p>}
         <ProveHere proving={proving} open={line.open} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
         {formShows(proof) ? (
           <form noValidate onSubmit={submit} style={formFields}>

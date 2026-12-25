@@ -22,12 +22,13 @@ export function FoldCard({ children }: { children: ReactNode }) {
  * leave the title little more than a word a line. `holds` is a value that
  * comes while the page is open, whose room the line has from the start, so
  * the title breaks where it did before. A value that `cuts` keeps to one
- * line, for one that can be long and stands whole in the part. A part that was open once stays in
- * the page while its line is shut, so what was typed in it is still there.
- * `whole` is a title that keeps one line wherever the card has the room,
- * with the value under it where both don't fit. `level` is the heading's.
- * `types` puts the cursor in the part's first field as a tap opens it. A
- * part that shuts with the focus in it gives the focus to its line.
+ * line, for one that can be long and stands whole in the part. A part that
+ * was open once stays in the page while its line is shut, so what was typed
+ * in it is still there. `whole` is a title that keeps one line wherever the
+ * card has the room, with the value under it where both don't fit. `level`
+ * is the heading's. `types` puts the cursor in the part's first field as a
+ * tap opens it. A part that shuts with the focus in it gives the focus to
+ * its line.
  */
 export function Fold({ id, label, title, mark, under, value, holds, cuts = false, open, toggle, types = false, whole = false, level = 3, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; cuts?: boolean; open: boolean; toggle: () => void; types?: boolean; whole?: boolean; level?: 2 | 3; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
   const [opened, setOpened] = useState(open);

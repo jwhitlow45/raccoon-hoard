@@ -734,7 +734,7 @@ describe("flows end to end", () => {
     const { context, page } = await open(WIDTHS[3], "/account", { account });
     try {
       await askChange(page, to);
-      await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
+      await emailArea(page).getByText(`Waiting for you to confirm ${to}`).waitFor();
       await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
       const password = page.getByRole("region", { name: "Password", exact: true });
       await openLine(password);
@@ -796,11 +796,11 @@ describe("flows end to end", () => {
     try {
       await askChange(page, to);
       await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
-      await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
+      await emailArea(page).getByText(`Waiting for you to confirm ${to}`).waitFor();
       await emailArea(page).getByText(account.email, { exact: true }).waitFor();
       // Shut, its line says what waits in a row of its own, under the title and the address.
       await emailArea(page).getByRole("button", { name: /^Email/ }).click();
-      const waits = (await emailArea(page).getByRole("button", { name: /^Email/ }).getByText(`Waiting for you to confirm ${to}.`).boundingBox())!;
+      const waits = (await emailArea(page).getByRole("button", { name: /^Email/ }).getByText(`Waiting for you to confirm ${to}`).boundingBox())!;
       const address = (await emailArea(page).getByText(account.email, { exact: true }).boundingBox())!;
       assert.ok(waits.y >= address.y + address.height, "what waits stands under the address");
       assert.ok(waits.width > PHONE.width / 2, "and has the whole line");
@@ -1131,7 +1131,7 @@ for (const size of WIDTHS) {
         const sent = devMails(MAIL_DIR).length;
         await askChange(page, to);
         await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
-        await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
+        await emailArea(page).getByText(`Waiting for you to confirm ${to}`).waitFor();
         await layoutOk(page, size, "account-email-sent");
         link = await nextLink(to, "/confirm", sent, "change");
         // A second link to an address someone else takes before its Confirm.
@@ -1139,7 +1139,7 @@ for (const size of WIDTHS) {
         await askChange(page, taken);
         await emailArea(page).getByText(`Check your email at ${taken} to finish.`).waitFor();
         second = await nextLink(taken, "/confirm", before, "change");
-        assert.equal(await page.getByText(`Waiting for you to confirm ${taken}.`).count(), 1, "only the newest change waits");
+        assert.equal(await page.getByText(`Waiting for you to confirm ${taken}`).count(), 1, "only the newest change waits");
       } finally {
         await context.close();
       }
