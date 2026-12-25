@@ -1107,7 +1107,7 @@ describe("the panel's saves", () => {
     }
   });
 
-  test("a field another tab's Change type took away says so in Appendix G's words, and the panel redraws as the new type", async () => {
+  test("a field another tab's Change type took away says so in Appendix G's words where the DM looks, with the text to copy or discard, and the panel redraws as the new type", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const corin = await newPage(dm, campaign.id, "character", "Corin Ash");
@@ -1120,11 +1120,26 @@ describe("the panel's saves", () => {
       await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
       await page.getByLabel("Class and level", { exact: true }).press("Enter");
-      await panel.getByText("Class and level isn't part of a Lore page any more, so your change to it wasn't saved.").waitFor();
+      const gone = page.getByText("Class and level isn't part of a Lore page any more, so your change to it wasn't saved. It's kept on this device.", { exact: true });
+      await gone.waitFor();
       await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("Lore").waitFor();
       assert.equal(await panel.getByText("Class and level", { exact: true }).count(), 0, "the panel is the Lore page's");
+      const copy = page.getByRole("button", { name: "Copy my text", exact: true });
+      for (const [what, at] of [["the line", gone], ["Copy my text", copy]] as const) {
+        const { y, height } = (await at.boundingBox())!;
+        assert.ok(y >= 0 && y + height <= PHONE.height, `${what} is on the screen, from ${y} to ${y + height}`);
+      }
       assert.deepEqual(await storedPage(corin.id), { title: "Corin Ash", type: "lore", fields: null });
       await layoutOk(page, PHONE, "field-gone");
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await copy.tap();
+      await page.getByText("wasn't saved. It's kept on this device. Your text is copied.", { exact: false }).waitFor();
+      assert.equal(await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText()), "Fighter 2");
+      await page.getByRole("button", { name: "Discard", exact: true }).tap();
+      const step = page.getByRole("group", { name: "Discard this change to Class and level? This can't be undone.", exact: true });
+      await step.getByRole("button", { name: "Discard", exact: true }).tap();
+      await step.waitFor({ state: "detached" });
+      assert.equal(await copy.count(), 0, "the line goes with the text");
     } finally {
       await context.close();
     }
