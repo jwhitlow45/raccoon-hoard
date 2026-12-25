@@ -256,7 +256,10 @@ something that can't be taken back. So:
   field does then can move the rows under it, as a new name does that goes on
   its list. The press would come up beside the button it went down on, and do
   nothing. So the name goes on its list once the press is over
-  (`client/lib/useAfterPress.ts`).
+  (`client/lib/useAfterPress.ts`). A press is over once the button comes up,
+  and also as the system's menu opens, a key is pressed, the browser cancels
+  the press or the window loses the focus, since no button comes up then. A
+  right click makes nothing wait.
 
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside

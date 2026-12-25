@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useRef } from "react";
 
-const PRESS = ["mousedown", "mouseup", "dragend"] as const;
+/** The start of a press that will come up again as a click. The other buttons and Ctrl with the main one, a right click on a Mac, open the system's menu, and what they left has nothing to wait for. */
+const begins = (e: Event) => e.type === "mousedown" && (e as MouseEvent).button === 0 && !(e as MouseEvent).ctrlKey;
+
+/** What ends a press: the button coming up, the end of a drag, and all that takes the press away without either: the system's menu, a key, a cancelled press and a window that loses the focus. */
+const ENDS = ["mouseup", "dragend", "contextmenu", "pointercancel", "keydown", "blur"] as const;
+
+/** Calls back at each start and end of a press in the window, before anything there hears of it. Returns what stops that. */
+export function hearPresses(window: EventTarget, heard: (down: boolean) => void): () => void {
+  const hear = (e: Event) => {
+    // A field that is left says "blur" too, and that is what waits.
+    if (e.type === "blur" && e.target !== window) return;
+    heard(begins(e));
+  };
+  for (const type of ["mousedown", ...ENDS]) window.addEventListener(type, hear, true);
+  return () => {
+    for (const type of ["mousedown", ...ENDS]) window.removeEventListener(type, hear, true);
+  };
+}
 
 /**
  * Runs what leaving a field does once the press that left it is over, or at
@@ -11,22 +28,13 @@ const PRESS = ["mousedown", "mouseup", "dragend"] as const;
  */
 export function useAfterPress(): (run: () => void) => void {
   const down = useRef(false);
-  useEffect(() => {
-    const heard = (e: MouseEvent) => {
-      down.current = e.type === "mousedown";
-    };
-    for (const type of PRESS) window.addEventListener(type, heard, true);
-    return () => {
-      for (const type of PRESS) window.removeEventListener(type, heard, true);
-    };
-  }, []);
+  useEffect(() => hearPresses(window, (now) => void (down.current = now)), []);
   return useCallback((run) => {
     if (!down.current) return run();
-    const over = () => {
-      for (const type of PRESS) window.removeEventListener(type, over, true);
+    const stop = hearPresses(window, () => {
+      stop();
       // The click comes with the release, before anything else runs.
       setTimeout(run);
-    };
-    for (const type of PRESS) window.addEventListener(type, over, true);
+    });
   }, []);
 }
