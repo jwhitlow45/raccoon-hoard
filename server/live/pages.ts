@@ -393,9 +393,16 @@ export class LivePages {
       // Others holding a document the load built take it whatever becomes of this open, as from a recheck's load: each
       // viewer's access and facts are read again first, so a reader never holds a new text with the old links and
       // images, and a document it no longer reads goes no further (ROOMS-ASTRA-02, ROOMS-OPUS-19). A read that fails
-      // closes those subscriptions `busy`, since they hold a history no longer stored.
-      if (loaded.changed.size > 0) {
-        const others = this.#d.socketsOf(s.campaign).filter((x) => x !== s && x.pages.has(page));
+      // closes those subscriptions `busy`, since they hold a history no longer stored. Only they are read: a first load
+      // changes no access, only the histories of what it built, so a subscription holding none of those, as a Player's
+      // beside a secret only the DMs read, has nothing to take, and neither the read nor its failure reaches it
+      // (ROOMS-OPUS-23, ROOMS-FABLE-16).
+      const built = [...loaded.changed];
+      const others = this.#d.socketsOf(s.campaign).filter((x) => {
+        const sub = x === s ? undefined : x.pages.get(page);
+        return sub !== undefined && built.some((doc) => sub.docs.has(doc));
+      });
+      if (others.length > 0) {
         try {
           await this.#applyAll(s.campaign, others, page, new Map([[page, loaded]]));
         } catch (err) {

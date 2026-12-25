@@ -23,7 +23,9 @@ const ACCESS_READ = /as secret_ids/;
  * A query the test holds: the next one on the app's pool whose text
  * matches `pattern`, before it runs, until the test resolves `resume`.
  */
-let gate: { pattern: RegExp; reached: () => void; resume: Promise<void>; fail?: boolean } | null = null;
+let gate: { pattern: RegExp; reached: () => void; resume: Promise<void>; fail?: boolean; skip?: number } | null = null;
+/** Every access read the app's pool ran. */
+let accessReads = 0;
 
 /**
  * How the next hold's COMMIT on the app's pool loses its answer: `landed`
@@ -53,7 +55,9 @@ function gated(inner: pg.Pool): pg.Pool {
               const [text] = qargs;
               const sql = typeof text === "string" ? text : "";
               const held = gate;
-              if (held && held.pattern.test(sql)) {
+              if (ACCESS_READ.test(sql)) accessReads++;
+              if (held && held.pattern.test(sql) && (held.skip ?? 0) > 0) held.skip!--;
+              else if (held && held.pattern.test(sql)) {
                 gate = null;
                 held.reached();
                 await held.resume;
@@ -77,11 +81,11 @@ function gated(inner: pg.Pool): pg.Pool {
   });
 }
 
-/** Fails the next access read, once it is reached. */
-function failNextRead(): Promise<void> {
+/** Fails the next access read but `skip`, once it is reached. */
+function failNextRead(skip = 0): Promise<void> {
   let reached!: () => void;
   const reachedP = new Promise<void>((resolve) => (reached = resolve));
-  gate = { pattern: ACCESS_READ, reached, resume: Promise.resolve(), fail: true };
+  gate = { pattern: ACCESS_READ, reached, resume: Promise.resolve(), fail: true, skip };
   return reachedP;
 }
 
@@ -501,6 +505,44 @@ async function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> 
 function about(s: TestSocket, page: string): string[] {
   return s.messages.filter((m) => m.page === page).map((m) => `${String(m.t)}${m.t === "closed" ? ` ${String(m.why)}` : ""}`);
 }
+
+describe("a first load", () => {
+  test("that built a secret only the DMs read reads no other viewer, so a read that would have failed sends a Player holding the page nothing (ROOMS-OPUS-23, ROOMS-FABLE-16)", async () => {
+    const w = await world();
+    const line = (words: string) => ({ type: "paragraph", content: [{ type: "text", text: words }] });
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: { type: "doc", content: [line("Harbor lights")] } });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 1, body: { type: "doc", content: [line("The keeper drinks")] } });
+    // A DM's open builds and stores every document, and the room goes, so the body keeps its state and its history.
+    const builder = await connect(w, w.dm);
+    builder.open(page);
+    await builder.next("opened");
+    builder.ws.close();
+    await until("the builder gone", () => liveOf(app).sockets.size === 0);
+    liveOf(app).rooms.unload(w.campaign, page);
+    const player = await connect(w, w.player);
+    player.open(page);
+    assert.notEqual(((await player.next("opened")).body as { state: string | null }).state, null, "the Player holds the body's state");
+    // A save of the hidden secret alone while the Player holds the page, which leaves that secret no state.
+    const read = await call(w, w.dm, "GET", `/pages/${page}`);
+    const doc = { type: "doc", content: [line("Harbor lights"), { type: "secret", attrs: { id: hidden }, content: [line("The keeper drinks less")] }] };
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: read.json<{ page: { bodyRev: number } }>().page.bodyRev, saveId: randomUUID(), doc, newLinks: {}, deleted: [] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    player.send({ t: "ping" });
+    await player.next("pong");
+    const seen = player.messages.length;
+    // A DM's open: its own access read, then a load that builds the hidden secret alone. A second read would fail.
+    const dm = await connect(w, w.dm);
+    failNextRead(1);
+    const reads = accessReads;
+    dm.open(page);
+    const taken = await dm.next("opened");
+    assert.notEqual((taken.secrets as Array<{ id: string; state: string | null }>).find((x) => x.id === hidden)?.state, null, "the load built the hidden secret");
+    assert.equal(accessReads - reads, 1, "the DM's own read alone, no other viewer's");
+    player.send({ t: "ping" });
+    await player.next("pong");
+    assert.deepEqual(player.messages.slice(seen).filter((m) => m.page === page), [], "the Player hears nothing");
+  });
+});
 
 describe("an open and the 60-second check against a write's hold", () => {
   type Race = { name: string; write: (w: World, page: string, secret: string) => Promise<{ statusCode: number }>; after: (s: TestSocket, page: string, secret: string) => Promise<void> };
