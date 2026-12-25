@@ -552,9 +552,16 @@ describe("a page's share, and what goes out with it", () => {
         const stays = picker.getByText("1 secret, the real name and 1 value stay with the DMs.", { exact: true });
         await stays.waitFor();
         const tops = async () => Promise.all((await picker.getByRole("radio").all()).map(async (radio) => Math.round((await radio.boundingBox())!.y)));
-        const before = await tops();
         for (const choice of [1, 2, 0]) {
-          await press(size, picker.getByRole("radio").nth(choice));
+          const radio = picker.getByRole("radio").nth(choice);
+          // On a small phone the buttons lie over the last choice until the sheet is scrolled, which the test does itself:
+          // `press()` would scroll it too, and look like a row that moved.
+          await radio.evaluate((input) => input.scrollIntoView({ block: "center", behavior: "instant" }));
+          const before = await tops();
+          const box = (await radio.boundingBox())!;
+          const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+          await (size.phone ? dm.page.touchscreen.tap(x, y) : dm.page.mouse.click(x, y));
+          await waitFor("the choice picked", async () => (await radio.isChecked()) || null);
           assert.deepEqual([await stays.count(), await tops()], [1, before], `choice ${choice}`);
         }
         await layoutOk(dm.page, size, "share-stays", { fullPage: false });
@@ -562,8 +569,9 @@ describe("a page's share, and what goes out with it", () => {
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
         const why = "Status changed while this was open. Check it, then share again.";
-        await picker.getByText(why, { exact: true }).waitFor();
-        const refused = dm.page.getByText(why, { exact: true });
+        // On a small phone the picker holds the words' room once more, hidden, at its list's end.
+        const refused = dm.page.getByText(why, { exact: true }).filter({ visible: true });
+        await refused.first().waitFor();
         assert.equal(await refused.count(), 1, "the page behind the picker doesn't say it too");
         assert.equal(await breeReads(), 404, "the page is still only the DMs'");
         await picker.getByText("The party: 1 value, once they see the page", { exact: true }).waitFor();
