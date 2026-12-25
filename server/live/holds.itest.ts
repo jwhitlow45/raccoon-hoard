@@ -427,6 +427,30 @@ describe("a save that deletes a secret", () => {
   });
 });
 
+describe("a save by one who may not write the page", () => {
+  test("answers the save's own refusal at once and takes no hold, though a DM holds the page open or the save names a deleted secret, so its answer and its time tell nothing of a hidden page (ROOMS-OPUS-5, ROOMS-FABLE-3)", async () => {
+    const { dm, player, viewer, campaign } = await table();
+    const held = await insertPage(owner, { campaign, audience: "dms" });
+    const quiet = await insertPage(owner, { campaign, audience: "dms" });
+    const s = await socket(dm, campaign);
+    assert.equal((await answerTo(s, s.open(held))).t, "opened");
+    // The executor stays busy, so any save that took a hold would wait for it.
+    const release = await stall(campaign);
+    const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Not yours" }] }] };
+    for (const [who, page, deleted, status] of [
+      [player, held, [], 404],
+      [player, held, [randomUUID()], 404],
+      [player, quiet, [randomUUID()], 404],
+      [viewer, held, [randomUUID()], 403],
+    ] as const) {
+      const save = call("POST", `/api/campaigns/${campaign}/pages/${page}/body`, who, { body: { baseRev: 0, saveId: randomUUID(), doc, newLinks: {}, deleted } });
+      assert.equal((await within(save, "the refusal", 2_000)).status, status);
+      noHoldTaken(campaign, who.account);
+    }
+    release();
+  });
+});
+
 describe("an address that spells the campaign's ID in capitals", () => {
   // The policies read a UUID in any case, so such an address reaches the campaign, and its hold must be the campaign's own.
   test("holds the campaign's own executor for a removal, which has ended the member's seat by its answer", async () => {

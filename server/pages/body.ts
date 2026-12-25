@@ -78,6 +78,16 @@ async function writablePage(tx: Queryable, campaignId: string, pageId: string): 
   return page;
 }
 
+/**
+ * The save's own refusals of a caller who may not write the page, `403 read_only` for a Viewer or a page it reads and
+ * does not write and `404 not_found` for one its scope does not read, in the save's order, so the route can answer them
+ * before it asks whether anything holds the page (ROOMS-OPUS-5, ROOMS-FABLE-3).
+ */
+export async function mayWritePage(tx: Queryable, actor: Actor, pageId: string): Promise<void> {
+  await writerRole(tx, actor);
+  await writablePage(tx, actor.campaign, pageId);
+}
+
 /** Whether the page's body is this save's: its save ID at the revision after its base, so a retry answers as the first try did. */
 function applied(page: SavedPage, save: BodySave): boolean {
   return page.bodySave === save.saveId && page.bodyRev === save.baseRev + 1;

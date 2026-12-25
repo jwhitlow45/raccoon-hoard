@@ -70,7 +70,8 @@ export const ROUTE_HOLDS: ReadonlyMap<string, HoldDeclaration> = new Map<string,
   ["POST /api/campaigns/:id/pages/:pageId/duplicate", { hold: "none", why: `${NEW_PAGE}, read from stored JSON until milestone 5a's third commit reads a loaded room` }],
   ["POST /api/campaigns/:id/pages/match", { hold: "none", why: "a read of matching titles, sent as a POST for its body" }],
   // The save holds its page while a room or a socket holds it (section 6, rule 3), and always when it deletes a secret,
-  // which narrows (D-261225-11).
+  // which narrows (D-261225-11), each after the save's own short read of W on the page, so one who may not write it
+  // takes no hold.
   ["POST /api/campaigns/:id/pages/:pageId/body", { hold: "page", narrows: true }],
   // A write that hides a name takes the campaign (section 5.7). Any other takes none.
   ["POST /api/campaigns/:id/pages/:pageId/properties", { hold: "campaign", narrows: true }],
