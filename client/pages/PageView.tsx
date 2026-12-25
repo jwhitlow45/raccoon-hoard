@@ -553,7 +553,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         )}
         {/* An archived campaign's DM still reads the history, but hears of no change there, as a share answered after the archive would tell. */}
         <ChangeHeard state={archived ? null : shared} />
-        {!archived && shared?.error != null && <ChangeRefused>{shared.error}</ChangeRefused>}
+        {!archived && shared?.error != null && !shared.picking && <ChangeRefused>{shared.error}</ChangeRefused>}
         <ItemHeard reveals={changing} />
         {changing !== null && <RevealPicker reveals={changing} page={page} secret={secretText} dmCount={dmCount} wide={wide} />}
         {formerDm && (

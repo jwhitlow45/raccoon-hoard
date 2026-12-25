@@ -561,11 +561,19 @@ describe("a page's share, and what goes out with it", () => {
         await change(wren, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
-        await picker.getByText("Status changed while this was open. Check it, then share again.", { exact: true }).waitFor();
+        const why = "Status changed while this was open. Check it, then share again.";
+        await picker.getByText(why, { exact: true }).waitFor();
+        const refused = dm.page.getByText(why, { exact: true });
+        assert.equal(await refused.count(), 1, "the page behind the picker doesn't say it too");
         assert.equal(await breeReads(), 404, "the page is still only the DMs'");
         await picker.getByText("The party: 1 value, once they see the page", { exact: true }).waitFor();
         await picker.getByText("1 secret and the real name stay with the DMs.", { exact: true }).waitFor();
         await layoutOk(dm.page, size, "share-stale", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        assert.equal(await refused.count(), 0, "nor once the picker is shut");
+        await press(size, dm.page.getByRole("button", { name: /^Who sees this page: Only you/ }));
+        await press(size, picker.getByText("The party", { exact: true }));
         // The other DM types on, which no share waits for.
         const { rows } = await db.query<{ rev: number }>("select body_rev as rev from pages where id = $1", [w.mira.id]);
         const doc = { type: "doc", content: [paragraph("She keeps the harbor's ledgers, and two sets of them."), { type: "secret", attrs: { id: w.secret }, content: [paragraph("The ledgers are forged by night.")] }] };

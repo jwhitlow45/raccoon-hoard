@@ -28,6 +28,8 @@ import { partName, type PageNews } from "./revealWords.ts";
 
 /** What the screen shows of sharing. */
 export type SharingState = {
+  /** Whether the page's own picker is open, which says itself why a change was refused. */
+  picking: boolean;
   /** A change out now, so a second tap sends nothing. */
   busy: boolean;
   /** The line a change left, the audience **Undo** sends back, or null after an undo, and what the change was about, which **Undo** is about too. */
@@ -202,7 +204,7 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
  * sign-in ended, or out of order for the history, are dropped.
  */
 export class Sharing {
-  #state: SharingState = { busy: false, notice: null, answered: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, dms: 0, playersError: null };
+  #state: SharingState = { picking: false, busy: false, notice: null, answered: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, dms: 0, playersError: null };
   readonly #listeners = new Set<() => void>();
   readonly #deps: SharingDeps;
   /** Raised by each history read, so only the newest answer shows. */
@@ -279,6 +281,16 @@ export class Sharing {
   dismiss(): void {
     this.#outdated = null;
     this.#set({ notice: null, error: null });
+  }
+
+  /**
+   * The page's own picker opens or shuts. What it said was refused goes
+   * with it, and only a change that is refused after it shut, or an
+   * **Undo**, is left for the page to say.
+   */
+  picker(open: boolean): void {
+    this.#outdated = null;
+    this.#set({ picking: open, error: null, ...(open ? { notice: null } : {}) });
   }
 
   /**

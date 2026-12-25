@@ -164,10 +164,11 @@ export function AudienceControl({ page, sharing, state, dmCount, wide, beside }:
   }, [open]);
   useEffect(() => {
     if (!open || sharing === null) return;
-    sharing.dismiss();
+    sharing.picker(true);
     void sharing.readPlayers();
     // The page may have been read again since its history was, with another DM's change.
     void sharing.readHistory();
+    return () => sharing.picker(false);
   }, [open, sharing]);
   // The alias's box goes with the focus in it, once its name is removed.
   useOutcomeFocus(button, true, beside === null);

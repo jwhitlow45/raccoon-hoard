@@ -427,6 +427,25 @@ test("a change refused because the page's audience changed since it was read say
   assert.deepEqual([calls.changed.length, calls.moved, calls.memberReads], [0, 0, 0]);
 });
 
+test("the picker says a refusal itself and takes it along as it shuts, and one that comes after that is the page's to say", async () => {
+  const answers: Array<(err: unknown) => void> = [];
+  const { sharing } = harness({ change: () => new Promise((_, reject) => answers.push(reject)) });
+  const shares = (answered: () => void) => {
+    const going = sharing.share({ kind: "chosen", readers: ["b"] });
+    answered();
+    answers.at(-1)!(new ApiError(429, "rate_limited", null, { error: "rate_limited" }));
+    return going;
+  };
+  sharing.picker(true);
+  await shares(() => undefined);
+  assert.deepEqual([sharing.snapshot().picking, sharing.snapshot().error !== null], [true, true]);
+  sharing.picker(false);
+  assert.deepEqual([sharing.snapshot().picking, sharing.snapshot().error], [false, null]);
+  sharing.picker(true);
+  await shares(() => sharing.picker(false));
+  assert.deepEqual([sharing.snapshot().picking, sharing.snapshot().error !== null], [false, true], "shut while the change was out");
+});
+
 test("an Undo of a page somebody else changed since goes out on what its change left, is refused, says why and is gone, and the page reads again (MEMBERS-FIRST-OPUS-2)", async () => {
   let changed = false;
   let again = 0;
