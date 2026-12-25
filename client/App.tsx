@@ -22,6 +22,7 @@ import { campaignAsk, campaignTold } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { makesPages } from "./lib/newPage.ts";
+import { PAGE_WORDS } from "./lib/pageWords.ts";
 import { useLayoutFrom } from "./lib/scale.ts";
 import { layout } from "./lib/theme.ts";
 import { pageSessionNow, useSignInTakenOver } from "./lib/pageSession.ts";
@@ -340,7 +341,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   const adds = previewing === null && makesPages(role, campaign.archived);
   // Until the page says its type, the shell keeps the section it showed before, and a page gone or failed has none.
   const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : at;
-  const crumb = page?.kind === "page" ? (opened === "none" ? undefined : (opened?.title ?? null)) : page?.kind === "new" ? "New page" : undefined;
+  const crumb = page?.kind === "page" ? (opened === "none" ? undefined : (opened?.title ?? null)) : page?.kind === "new" ? PAGE_WORDS.newPage : undefined;
   return (
     <CampaignShell
       account={account}
@@ -381,7 +382,8 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
               // Keyed by the archive, so **Share again** shows or goes with it from a fresh read.
               <WhoKnows key={String(campaign.archived)} campaign={campaign} dmCount={dmCount} narrow={narrow} retry={retry} />
             ) : role === "dm" ? (
-              <DayOne campaign={campaign} pages={pages} dmCount={dmCount} narrow={narrow} retry={retry} />
+              // Keyed by the campaign, since what was done as its Home opened stays until the next visit.
+              <DayOne key={campaign.id} campaign={campaign} pages={pages} dmCount={dmCount} narrow={narrow} retry={retry} />
             ) : (
               <MemberHome campaign={campaign} role={role} adds={adds} dmCount={dmCount} pages={pages} narrow={narrow} />
             )}

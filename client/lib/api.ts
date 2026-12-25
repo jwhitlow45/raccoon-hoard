@@ -493,9 +493,9 @@ export function asDocument(page: Page): Page {
   return { ...page, body: spliceDocument(page.body, page.secrets ?? []) };
 }
 
-/** A type's list, 100 pages at a time, by name or last change, after the last page shown. */
-export function listPages(session: string, campaignId: string, type: PageType, sort: PageSort, after?: string, as: string | null = null): Promise<{ pages: PageListRow[]; after: string | null }> {
-  const query = new URLSearchParams({ type, sort, ...(after === undefined ? {} : { after }) });
+/** A type's list, or without one the campaign's, `limit` pages at a time or else 100, by name or last change, after the last page shown. */
+export function listPages(session: string, campaignId: string, { type, sort, after, limit }: { type?: PageType | undefined; sort: PageSort; after?: string | undefined; limit?: number | undefined }, as: string | null = null): Promise<{ pages: PageListRow[]; after: string | null }> {
+  const query = new URLSearchParams({ ...(type === undefined ? {} : { type }), sort, ...(after === undefined ? {} : { after }), ...(limit === undefined ? {} : { limit: String(limit) }) });
   return request("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages?${query.toString()}`, undefined, { ...bound(session), ...previewHeaders(as) });
 }
 

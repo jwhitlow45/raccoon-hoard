@@ -9,7 +9,7 @@ import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import type { OidcProvider, Person } from "../server/fixtures/oidcProvider.ts";
 import { newAddress, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { addMember, invitePanel, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { homeStep, openLine, waitFor, type Server } from "./harness.ts";
+import { openLine, waitFor, type Server } from "./harness.ts";
 
 /**
  * Every screen of the app with something in it, for the checks of the
@@ -35,7 +35,7 @@ export const PROVIDER_NAME = "The Lantern Guild's Shared Sign-in Porch";
 /** An account linked at the provider, and the person there. */
 type Linked = { account: TestAccount; person: Person };
 
-export type LookWorld = { provider: OidcProvider; /** With a password too. */ linked: Linked; /** With no password, so the provider confirms its changes. */ bare: Linked; /** The path of a campaign's invite. */ invite: string; /** Ends each confirmation at the provider, which lasts longer than its screen. */ endProofs: () => Promise<unknown>; dm: TestAccount; player: TestAccount; campaign: string; person: string; plain: string; /** `plain`'s text as it is stored, to put it back after a test wrote in it. */ plainBody: string };
+export type LookWorld = { provider: OidcProvider; /** With a password too. */ linked: Linked; /** With no password, so the provider confirms its changes. */ bare: Linked; /** The path of a campaign's invite. */ invite: string; /** Ends each confirmation at the provider, which lasts longer than its screen. */ endProofs: () => Promise<unknown>; dm: TestAccount; player: TestAccount; campaign: string; /** A campaign at its first steps, with no page and no other member. */ fresh: string; person: string; plain: string; /** `plain`'s text as it is stored, to put it back after a test wrote in it. */ plainBody: string };
 
 /** A display name of 40 characters, the longest one may be. */
 const LONG_NAME = "Bartholomew Quickfingers of the Low Road";
@@ -79,7 +79,7 @@ export async function lookWorld(server: Server, db: pg.Pool, provider: OidcProvi
   const dm = await signedUpAccount(server, { displayName: "Ash" });
   const player = await signedUpAccount(server, { displayName: LONG_NAME });
   const campaign = (await newCampaign(server, dm, longCampaignName())).id;
-  await newCampaign(server, dm, "Lanterns of Vel");
+  const fresh = (await newCampaign(server, dm, "Lanterns of Vel")).id;
   await addMember(campaign, player.email, "player");
   const invited = new URL((await newInvite(server, dm, campaign)).link);
   const [linked, bare] = [await linkedAccount(server, db, provider), await linkedAccount(server, db, provider)];
@@ -130,7 +130,7 @@ export async function lookWorld(server: Server, db: pg.Pool, provider: OidcProvi
   // The longest words a list has for when a page changed.
   await db.query("update pages set updated_at = now() - interval '23 minutes' where campaign_id = $1", [campaign]);
   const { rows } = await db.query<{ body: unknown }>("select body from pages where id = $1", [plain]);
-  return { provider, linked, bare, invite: invited.pathname + invited.hash, endProofs: () => db.query("delete from sso_proofs"), dm, player, campaign, person, plain, plainBody: JSON.stringify(rows[0]!.body) };
+  return { provider, linked, bare, invite: invited.pathname + invited.hash, endProofs: () => db.query("delete from sso_proofs"), dm, player, campaign, fresh, person, plain, plainBody: JSON.stringify(rows[0]!.body) };
 }
 
 /** One screen: who sees it, where it is, what shows once it is ready, and what is pressed to open what lies over it. */
@@ -178,6 +178,7 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
       },
     },
     { name: "home", as: "dm", path: at },
+    { name: "day-one", as: "dm", path: `/c/${w.fresh}` },
     { name: "people", as: "dm", path: `${at}/people` },
     { name: "sessions-empty", as: "dm", path: `${at}/sessions` },
     { name: "new-page", as: "dm", path: `${at}/pages/new` },
@@ -303,9 +304,8 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
   },
   {
     name: "qr-code",
-    screen: "home",
+    screen: "day-one",
     async open(page) {
-      await homeStep(page, 1).line.click();
       await press(page, "Make invite link");
       await press(page, "Show QR code");
       await page.getByRole("dialog").waitFor();

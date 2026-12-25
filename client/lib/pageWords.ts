@@ -28,6 +28,7 @@ export const PAGE_WORDS = {
   // Words Appendix G leaves out.
   loading: "Loading the page…",
   loadingList: "Loading…",
+  newPage: "New page",
   // New page and Day one's Add page while their session is asked for, before they take typing (M3B-SEC-13).
   loadingForm: "Loading…",
   noFields: "No details yet.",

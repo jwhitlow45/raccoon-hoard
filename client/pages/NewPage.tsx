@@ -61,7 +61,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
   const writer = makesPages(role, campaign.archived);
   return (
     <PageColumn narrow={narrow} width="form">
-      <PageTitle>New page</PageTitle>
+      <PageTitle>{PAGE_WORDS.newPage}</PageTitle>
       <form onSubmit={(e) => void submit(e)} noValidate style={card()}>
         {writer && (stopped || binding.status === "stopped") ? (
           <>

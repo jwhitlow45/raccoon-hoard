@@ -27,6 +27,7 @@ import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine
 import { Fold, FoldCard } from "./Folds.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
+import { LastChanged } from "./LastChanged.tsx";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
 import { TryAgain } from "./TryAgain.tsx";
@@ -46,6 +47,10 @@ import { usePressGuard } from "./rowsInPlace.ts";
  * folds to a line that says what came of it. An archived campaign takes no
  * new members, so step 1 says to reopen it instead (Appendix F), and
  * nothing changes in it, so step 2 is read only.
+ *
+ * Once both were done as the Home opened, their card is gone, and the
+ * pages changed last stand in its place (D-261225-23). A step that gets
+ * done while the Home is open leaves the card there until the next visit.
  */
 export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: Pick<Campaign, "id" | "name" | "createdAt" | "archived" | "memberCount">; pages: number; dmCount: number; narrow: boolean; retry: () => void }) {
   const archived = campaign.archived;
@@ -95,19 +100,25 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
       }
     >
       <PageTitle line={<>D&D 2024 rules{DOT}{createdWords(campaign.createdAt)}</>}>{campaign.name}</PageTitle>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
-        <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Two steps to your first session</h2>
-        <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 2 done</span>
-      </div>
+      {doneAtFirst[1] && doneAtFirst[2] ? (
+        <LastChanged campaign={campaign} pages={pages} dmCount={dmCount} narrow={narrow} retry={retry} />
+      ) : (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
+            <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Two steps to your first session</h2>
+            <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 2 done</span>
+          </div>
 
-      <FoldCard>
-        <Fold label="Step 1: Invite your players" title="Invite your players" {...step(1, invited, joinedWords(campaign.memberCount - 1))}>
-          {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} session={session} current={main === 1} retry={retry} />}
-        </Fold>
-        <Fold label="Step 2: Add who and what they'll meet first" title="Add who and what they'll meet first" {...step(2, paged, pageCountWords(pages))}>
-          <AddPageStep campaign={campaign} began={session} dmCount={dmCount} current={main === 2} retry={retry} />
-        </Fold>
-      </FoldCard>
+          <FoldCard>
+            <Fold label="Step 1: Invite your players" title="Invite your players" {...step(1, invited, joinedWords(campaign.memberCount - 1))}>
+              {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} session={session} current={main === 1} retry={retry} />}
+            </Fold>
+            <Fold label="Step 2: Add who and what they'll meet first" title="Add who and what they'll meet first" {...step(2, paged, pageCountWords(pages))}>
+              <AddPageStep campaign={campaign} began={session} dmCount={dmCount} current={main === 2} retry={retry} />
+            </Fold>
+          </FoldCard>
+        </>
+      )}
     </PageColumn>
   );
 }

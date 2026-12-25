@@ -28,6 +28,9 @@ export const CAMPAIGN_WORDS = {
   loadingCampaign: "Loading the campaign…",
   archiveDone: "Campaign archived.",
   renameArchived: "Reopen the campaign to rename it.",
+  // A DM's Home once its two steps are done (D-261225-23).
+  lastChanged: "Last changed",
+  noPages: "This campaign has no pages.",
   settingsNotDm: "Only a DM can rename, archive or delete this campaign.",
 } as const;
 

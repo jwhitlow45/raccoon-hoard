@@ -22,7 +22,7 @@ second page.
 | The session lane used a legend to explain its colors | Session page | Each chip names its own state: Played, Tonight, Planned |
 | No clear way to begin play | Session page | **Start session** under the title: "Starts the clock and opens the log here and on your phone" |
 | "Party" and "My notes" tabs on the player's phone read alike | Player phone | Home, Browse, Party notes, Journal |
-| A new campaign gave no starting point | New board | **Day one**: three numbered steps (invite players, add who they'll meet first, plan session 1), a "Who sees what" card that teaches the three audiences, and links to the sample campaign and to import |
+| A new campaign gave no starting point | New board | **Day one**: three numbered steps (invite players, add who they'll meet first, plan session 1), a "Who sees what" card that teaches the three audiences, and links to the sample campaign and to import. Once the steps are done, the pages changed last stand in their place (D-261225-23) |
 
 ## 2. Rules for the build
 

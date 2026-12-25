@@ -220,6 +220,67 @@ async function signOutDeletingCopy(page: Page, title: string): Promise<void> {
 }
 
 describe("a DM's pages, end to end", () => {
+  for (const size of [PHONE, LAPTOP])
+    test(`once both steps are done as a DM's Home opens, the pages changed last stand in their place, and a step done while it is open leaves them there until the next visit, at ${size.width} px (D-261225-23)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const player = await signedUpAccount(server, { email: newAddress("player"), displayName: "Corin" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      await addMember(campaign.id, player.email, "player");
+      const { context, page } = await open(size, `/c/${campaign.id}`, dm);
+      try {
+        const steps = page.getByRole("heading", { name: "Two steps to your first session" });
+        const list = page.getByRole("region", { name: "Last changed" });
+        const rows = async () => (await list.getByRole("listitem").allInnerTexts()).map((words) => words.replaceAll("\n", " | "));
+        await page.getByText("1 of 2 done").waitFor();
+        await page.getByLabel("Name", { exact: true }).fill("Maren Vosk");
+        await press(size, page.getByRole("button", { name: "Add page" }));
+        await page.getByText("2 of 2 done").waitFor();
+        await page.getByText("Maren Vosk is added.").waitFor();
+        assert.equal(await list.count(), 0, "the steps stay until the next visit");
+
+        const reads: string[] = [];
+        page.on("request", (req) => new URL(req.url()).pathname === `/api/campaigns/${campaign.id}/pages` && reads.push(new URL(req.url()).search));
+        await press(size, page.getByRole("link", { name: "Open", exact: true }));
+        await page.getByRole("textbox", { name: "Title" }).waitFor();
+        const home = async () => {
+          if (size.phone) await page.getByRole("button", { name: "Menu" }).tap();
+          await press(size, page.getByRole("link", { name: "Home", exact: true }));
+        };
+        await home();
+        await list.getByRole("link", { name: /Maren Vosk/ }).waitFor();
+        assert.deepEqual(await rows(), ["Maren Vosk | Only you | Person | Changed just now"]);
+        assert.equal(await steps.count(), 0);
+        await page.getByRole("heading", { name: "Who sees what" }).waitFor();
+        assert.deepEqual(reads, ["?sort=changed&limit=8"], "one read of the list at a visit");
+
+        // Eight of every type together, the newest first, and none from the trash.
+        const made = [["place", "The Docks"], ["quest", "Find the sunk bell"], ["faction", "The Lantern Guild"], ["item", "A compass"], ["lore", "The Tide"], ["character", "Corin Ashdown"], ["session", "Low water"], ["handout", "A letter"], ["person", "Old Tam"]] as const;
+        for (const [i, [type, title]] of made.entries()) {
+          const { id } = await newPage(dm, campaign.id, type, title);
+          await db.query("update pages set updated_at = now() - $2 * interval '1 day', trashed_at = case when $3 then now() end where id = $1", [id, i + 2, title === "A compass"]);
+        }
+        await db.query("update pages set audience = 'party' where campaign_id = $1 and title = 'The Docks'", [campaign.id]);
+        await shownAgain(page);
+        await list.getByRole("link", { name: /The Docks/ }).waitFor();
+        assert.deepEqual((await rows()).map((row) => row.replace(/ \| Changed.*/, "")), ["Maren Vosk | Only you | Person", "The Docks | Place", "Find the sunk bell | Only you | Quest", "The Lantern Guild | Only you | Faction", "The Tide | Only you | Lore", "Corin Ashdown | Only you | Character", "Low water | Only you | Session", "A letter | Only you | Handout"]);
+        assert.match((await rows())[1]!, /Changed 2 days ago$/);
+        await layoutOk(page, size, "home-last-changed");
+        await press(size, list.getByRole("link", { name: /The Docks/ }));
+        await page.waitForURL(/\/pages\/[0-9a-f-]{36}$/);
+        await home();
+        await press(size, page.getByRole("link", { name: "New page", exact: true }));
+        await page.getByRole("button", { name: "Create page" }).waitFor();
+
+        // Nobody adds a page to an archived campaign, and its DM still reads what changed last.
+        await db.query("update campaigns set archived_at = now() where id = $1", [campaign.id]);
+        await page.goto(`${server.origin}/c/${campaign.id}`);
+        await list.getByRole("link", { name: /The Docks/ }).waitFor();
+        assert.equal(await page.getByRole("link", { name: "New page", exact: true }).count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+
   test("Day one's step 2 adds a page, which opens with its panel, takes a title, a Status and Other names, changes type after its words, and shows in its list", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
