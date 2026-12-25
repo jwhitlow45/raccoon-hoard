@@ -666,6 +666,9 @@ describe("what comes in while the audience picker is open", () => {
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
     try {
       await boxButton(page, "Only you").waitFor();
+      // The campaign is read again as it was before the other DM joined, so only the picker's own read can count that DM.
+      const alone: unknown = await (await api(w.dm, "GET", `/api/campaigns/${w.id}`)).json();
+      await page.route(`**/api/campaigns/${w.id}`, (route) => route.fulfill({ json: alone }));
       const other = await signedUpAccount(server, { displayName: "Wren" });
       await addMember(w.id, other.email, "dm");
       assert.equal((await api(other, "POST", `/api/campaigns/${w.id}/pages/${w.made.id}/audience`, { audience: "chosen", readers: [w.players.Bree] })).status, 200);
