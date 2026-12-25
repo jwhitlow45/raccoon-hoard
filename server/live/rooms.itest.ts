@@ -463,6 +463,21 @@ describe("what an open sends", () => {
   });
 });
 
+describe("an open whose have holds a state vector that does not decode", () => {
+  test("closes 4003, the peer's fault, with no error line (ROOMS-OPUS-14)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = (await answer(dm, dm.open(page))).body as Doc;
+    dm.send({ t: "close", page });
+    const errors = log.entries().filter((l) => (l.level as number) >= 50).length;
+    // Base64 whose one byte promises more of its count than follows.
+    dm.open(page, undefined, { body: { history: built.history!, sv: "/w==" } });
+    assert.equal((await dm.closed).code, 4003);
+    assert.equal(log.entries().filter((l) => (l.level as number) >= 50).length, errors, "nothing for the server's own log of faults");
+  });
+});
+
 describe("an open of a page at the cap of secrets", () => {
   test(`names in have what fits one frame, so its socket stays open, and each document left out arrives whole and right (ROOMS-OPUS-13)`, async () => {
     const w = await world();

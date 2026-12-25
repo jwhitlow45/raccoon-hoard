@@ -216,6 +216,19 @@ export function servesStored(room: Room, now: { body: string | null; secrets: Re
 /** What a document of a room or of the store gives a subscription, for a tab whose `have` holds its history only what it lacks. */
 export type Have = { history: string; sv: string };
 
+/**
+ * Whether base64 `sv` decodes as a state vector, as each of `have`'s must, since a diff against one that does not
+ * throws: such an open is the peer's fault, closed `4003` as a frame that is no message is (ROOMS-OPUS-14).
+ */
+export function isStateVector(sv: string): boolean {
+  try {
+    Y.decodeStateVector(Buffer.from(sv, "base64"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function roomState(doc: RoomDoc, have: Have | undefined, writer: boolean): LiveDocState {
   const same = have !== undefined && have.history === doc.history;
   const state = same ? Y.encodeStateAsUpdate(doc.ydoc, Buffer.from(have.sv, "base64")) : Y.encodeStateAsUpdate(doc.ydoc);

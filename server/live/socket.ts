@@ -20,7 +20,7 @@ import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
 import { LivePages, readAccess, type Opening, type PageSocket, type Subscription } from "./pages.ts";
 import { Rechecks } from "./rechecks.ts";
-import { loadRoom, Rooms } from "./rooms.ts";
+import { isStateVector, loadRoom, Rooms } from "./rooms.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
 
@@ -553,6 +553,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         // An open or a close waits on the campaign's executor as its frame's bytes.
         const bytes = Buffer.byteLength(text);
         if (msg.t === "open") {
+          if (msg.have && !Object.values(msg.have).every((h) => isStateVector(h.sv))) return violation("not a state vector");
           // A preview is a DM's alone: anyone else's reads as a page they may not read.
           pages.open(s, msg.page, msg.preview ?? null, msg.o, bytes, msg.have);
           return;
