@@ -1,6 +1,7 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { PageAudience } from "#shared/pages.ts";
 import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
+import { playersWords } from "./audienceWords.ts";
 import { shortDayWords } from "./trashWords.ts";
 import { letsRead } from "./whoKnows.ts";
 
@@ -56,59 +57,60 @@ export function whoWords(who: KnowsWho): string {
   return who.kind === "party" ? "The party" : who.displayName;
 }
 
-/** How a sentence names the open list's member: "Bree", or "the party". */
-function named(who: KnowsWho): string {
-  return who.kind === "party" ? "the party" : who.displayName;
-}
+/** What joins the parts of a line: it breaks before the dot and never after it, so a new line starts with the dot and no line ends on one. */
+const DOT = " ·\u00a0";
 
 /**
- * What one entry says after its title (Appendix C). A page read now says
- * how they read it now, "Shared with Bree" or "Shared with the party",
- * from its current audience, and the day of the change that gave it, or
- * "Shared before the history kept" once history no longer keeps that
- * change. A page no longer read says the newest change kept that gave or
- * took it, "Hidden from Bree · Dec 5", "In the trash" when it is there,
- * and that they may remember it.
+ * What one entry says after its title (Appendix C), without what its list
+ * says already. A page read now says the day of the change that gave it,
+ * "Shared Dec 4", with who reads it only where that is more than the list's
+ * member, "Shared with Bree and Corin · Dec 4", or "Shared before the
+ * history kept" once history no longer keeps that change. A page no longer
+ * read says the newest change kept that gave or took it, "Hidden Dec 5",
+ * "In the trash" when it is there, and that they may remember it.
  */
 export function entryWords(entry: Pick<KnowsEntry, "reads" | "trashed" | "audience" | "change">, who: KnowsWho, now: Date = new Date()): string {
-  if (entry.reads) {
-    return entry.change === null ? KNOWS_WORDS.beforeHistory : `${sharedWords(entry.audience, who)} · ${shortDayWords(entry.change.at, now)}`;
-  }
+  const { change } = entry;
+  const day = change === null ? null : shortDayWords(change.at, now);
+  if (entry.reads) return day === null ? KNOWS_WORDS.beforeHistory : sharedWords(entry.audience, who, day);
   const parts: string[] = [];
-  if (entry.change !== null) {
-    const what = entry.change.hidden ? `Hidden from ${named(who)}` : entry.change.via === "party" ? "Shared with the party" : `Shared with ${named(who)}`;
-    parts.push(what, shortDayWords(entry.change.at, now));
-  }
+  if (change !== null && day !== null) parts.push(change.hidden ? `Hidden ${day}` : change.via === "party" ? sharedWords({ kind: "party" }, who, day) : `Shared ${day}`);
   if (entry.trashed) parts.push(KNOWS_WORDS.inTrash);
   parts.push(KNOWS_WORDS.mayRemember);
-  return parts.join(" · ");
+  return parts.join(DOT);
 }
 
-/** How an entry of a list says that its member reads it now: "Shared with Bree", or "Shared with the party" where all of them do. */
-function sharedWords(audience: Pick<PageAudience, "kind">, who: KnowsWho): string {
-  return who.kind === "player" && audience.kind === "chosen" ? `Shared with ${who.displayName}` : "Shared with the party";
+/** That an entry was shared at `when`, and with whom where that is more than the list's own member: "Shared Dec 4" in Bree's list when Bree alone has it. */
+function sharedWords(audience: PageAudience, who: KnowsWho, when: string): string {
+  const names = audience.kind === "chosen" ? (audience.readers ?? []).map((r) => r.displayName) : [];
+  if (who.kind === "party" || (audience.kind !== "party" && names.length < 2)) return `Shared ${when}`;
+  return `Shared with ${audience.kind === "party" ? "the party" : playersWords(names)}${DOT}${when}`;
 }
 
 /**
  * What an entry says once a change made on this page let its member read
- * it or took it from them, "Shared with Bree · just now", and whether it
- * let them, or null where the change left that as it was. The entry stands
- * where it stood, so its words say it under a heading that no longer fits.
+ * it or took it from them, "Shared just now", and whether it let them, or
+ * null where the change left that as it was. The entry stands where it
+ * stood, so its words say it under a heading that no longer fits. A Player
+ * who got it with the whole party has a line that says so. Others that the
+ * change named have none, or the line would grow by their names.
  */
 export function justNowWords(entry: Pick<KnowsEntry, "reads">, who: KnowsWho, given: PageAudience): { words: string; shared: boolean } | null {
   const shared = letsRead(given, who);
   if (shared === entry.reads) return null;
-  return { shared, words: shared ? `${sharedWords(given, who)} · just now` : `Hidden from ${named(who)} · just now · ${KNOWS_WORDS.mayRemember}` };
+  return { shared, words: shared ? sharedWords({ kind: given.kind }, who, JUST_NOW) : `Hidden ${JUST_NOW}${DOT}${KNOWS_WORDS.mayRemember}` };
 }
+
+const JUST_NOW = "just now";
 
 /** What `justNowWords()` can say of an entry that was hidden, whose room its line holds. */
 export function sharedRoom(who: KnowsWho): string[] {
-  return (["party", "chosen"] as const).map((kind) => `${sharedWords({ kind }, who)} · just now`);
+  return (["party", "chosen"] as const).map((kind) => sharedWords({ kind }, who, JUST_NOW));
 }
 
-/** A whole entry as Appendix C writes it: "Mira Vell · Shared with Bree · Dec 4". */
+/** A whole entry as Appendix C writes it: "Mira Vell · Shared Dec 4". */
 export function entryLine(entry: Pick<KnowsEntry, "title" | "reads" | "trashed" | "audience" | "change">, who: KnowsWho, now: Date = new Date()): string {
-  return `${entry.title} · ${entryWords(entry, who, now)}`;
+  return `${entry.title}${DOT}${entryWords(entry, who, now)}`;
 }
 
 /**

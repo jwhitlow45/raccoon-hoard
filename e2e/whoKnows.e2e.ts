@@ -163,11 +163,12 @@ function longTitle(prefix: string): string {
   return title.endsWith(" ") ? `${title.slice(0, 79)}s` : title;
 }
 
-/** The DM, the five Players and a Viewer, made once and added to each campaign. The DM signs in anew for each, since the file asks for more than one session may in a minute. */
+/** The DM, the five Players and a Viewer, made once and added to each campaign, and anew once the DM has nearly all the campaigns an account may. The DM signs in anew for each, since the file asks for more than one session may in a minute. */
 let cast: { dm: TestAccount; players: TestAccount[]; viewer: TestAccount } | null = null;
+let campaigns = 0;
 
 async function castOf(): Promise<NonNullable<typeof cast>> {
-  if (cast !== null) return cast;
+  if (campaigns++ % 15 !== 0 && cast !== null) return cast;
   await clearLoopbackLimits();
   const dm = await signedUpAccount(server, { displayName: "Ash" });
   const players: TestAccount[] = [];
@@ -267,7 +268,7 @@ async function entriesOf(list: Locator, name: "Reads now" | "Hidden again"): Pro
       link.ownerDocument.getElementById(link.getAttribute("aria-describedby")).innerText,
     ]),
   );
-  return all.map(([title, words]) => `${title} · ${words!.trim().replaceAll(/\n+/g, ", ").replace(/[A-Z][a-z]{2} \d{1,2}(, \d{4})?/, "<day>")}`);
+  return all.map(([title, words]) => `${title} · ${words!.trim().replaceAll("\u00a0", " ").replaceAll(/\n+/g, ", ").replace(/[A-Z][a-z]{2} \d{1,2}(, \d{4})?/, "<day>")}`);
 }
 
 const hasFocus = (at: Locator) => at.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement);
@@ -291,16 +292,16 @@ describe("Who knows what, end to end", () => {
         const theirs = (bree: string) => [`The party${size.width < 640 ? "" : " | Every player and Viewer reads this"} | 2 shared, 1 hidden again`, `Bree | ${bree}`, ...others];
         await poll(async () => assert.deepEqual(await linesOf(page), theirs("2 of their own, 1 hidden again")));
         const party = lineOf(page, "The party");
-        assert.deepEqual(await entriesOf(party, "Reads now"), ["The Docks · Shared with the party · <day>", "The Old Mill · Shared before the history kept"]);
-        assert.deepEqual(await entriesOf(party, "Hidden again"), ["Ledger · Hidden from the party · <day> · may remember"]);
+        assert.deepEqual(await entriesOf(party, "Reads now"), ["The Docks · Shared <day>", "The Old Mill · Shared before the history kept"]);
+        assert.deepEqual(await entriesOf(party, "Hidden again"), ["Ledger · Hidden <day> · may remember"]);
         assert.equal(await page.getByRole("button", { name: /^Share again/ }).count(), 1, "nothing the party reads offers it, and the Players' lines are shut");
         await layoutOk(page, size, "who-knows-what-party");
 
         // Bree: what only she and some others read, newest first, then the Ledger that was hidden from her with the party.
         const bree = lineOf(page, "Bree");
         await openLine(bree);
-        assert.deepEqual(await entriesOf(bree, "Reads now"), ["The Drowned Bells · Shared with Bree · <day>", `${p.mira.title} · Shared with Bree · <day>`]);
-        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Hidden from Bree · <day> · may remember"]);
+        assert.deepEqual(await entriesOf(bree, "Reads now"), ["The Drowned Bells · Shared with 5 players · <day>", `${p.mira.title} · Shared <day>`]);
+        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Hidden <day> · may remember"]);
         await layoutOk(page, size, "who-knows-what-bree");
 
         // Share again shares nothing itself. Its picker has Bree picked, and Cancel leaves the list as it was, with the focus back on the button.
@@ -322,7 +323,7 @@ describe("Who knows what, end to end", () => {
         const undo = bree.getByRole("button", { name: "Undo: Shared with Bree. Ledger", exact: true });
         await undo.waitFor();
         assert.equal(await hasFocus(undo), true, "the focus is where it was");
-        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Shared with Bree · just now"]);
+        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Shared just now"]);
         assert.deepEqual(await stored(p.ledger.id), { audience: "chosen", readers: 1 });
         await draws(page);
         assert.deepEqual(await places(page), before, "nothing moves");
@@ -332,7 +333,7 @@ describe("Who knows what, end to end", () => {
         await page.getByRole("status").filter({ hasText: "Ledger is back as it was." }).waitFor();
         await again.waitFor();
         assert.equal(await hasFocus(again), true);
-        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Hidden from Bree · <day> · may remember"]);
+        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Hidden <day> · may remember"]);
         assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
         await poll(async () => assert.deepEqual(await linesOf(page), theirs("2 of their own, 1 hidden again")));
         assert.deepEqual(await places(page), before);
@@ -344,14 +345,14 @@ describe("Who knows what, end to end", () => {
         await page.reload();
         await openLine(bree);
         await bree.getByRole("link", { name: /^Ledger/ }).waitFor();
-        assert.equal((await entriesOf(bree, "Reads now"))[0], "Ledger · Shared with Bree · <day>");
+        assert.equal((await entriesOf(bree, "Reads now"))[0], "Ledger · Shared <day>");
         assert.equal(await bree.getByRole("heading", { name: "Hidden again", exact: true }).count(), 0);
 
         // The 40-character name: no row of theirs is wider than the screen.
         const long = lineOf(page, LONG_NAME);
         await openLine(long);
         await long.getByRole("link", { name: /^Ledger/ }).waitFor();
-        assert.deepEqual(await entriesOf(long, "Hidden again"), [`Ledger · Hidden from ${LONG_NAME} · <day> · may remember`]);
+        assert.deepEqual(await entriesOf(long, "Hidden again"), ["Ledger · Hidden <day> · may remember"]);
         await layoutOk(page, size, "who-knows-what-long-name");
       } finally {
         await done(context);
@@ -669,7 +670,7 @@ describe("Who knows what, refused and gated", () => {
       assert.equal(trashed.status, 204, await trashed.clone().text());
       await page.evaluate(SHOWN_AGAIN);
       await picker.waitFor({ state: "hidden" });
-      await bree.getByText(/ · In the trash · may remember$/).waitFor();
+      await bree.getByText(/ ·\sIn the trash ·\smay remember$/).waitFor();
       assert.equal(await page.getByRole("button", { name: /^Share again/ }).count(), 0);
       assert.equal(await hasFocus(bree.getByRole("heading").getByRole("button")), true, "the focus is on her line, since the row offers nothing any more");
     } finally {
@@ -803,7 +804,7 @@ describe("Who knows what, refused and gated", () => {
       await poll(async () => assert.deepEqual(await ticked(picker), now));
       await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
       await bree.getByRole("button", { name: `Undo: Shared with Bree. ${title}`, exact: true }).waitFor();
-      assert.deepEqual(await entriesOf(bree, "Hidden again"), [`${title} · Shared with Bree · just now`]);
+      assert.deepEqual(await entriesOf(bree, "Hidden again"), [`${title} · Shared just now`]);
       assert.deepEqual(await readers(), now.map(idOf).sort());
     } finally {
       await done(context);

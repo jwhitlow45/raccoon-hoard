@@ -36,42 +36,61 @@ test("a line says how much is in it, the party's of what is shared, a Player's o
   assert.equal(showRestWords(2, 0), "Show 2 more");
 });
 
+/** A line with each dot's own space as any other. */
+const plain = (words: string | undefined) => words?.replaceAll("\u00a0", " ");
+
 test("an entry changed on this page says so only where the change gave it to the list's member or took it", () => {
   const chosen = (...ids: string[]) => ({ kind: "chosen" as const, readers: ids.map((id) => ({ id, displayName: id })) });
   const theParty = { kind: "party" as const, readers: [] };
   const dms = { kind: "dms" as const, readers: [] };
-  assert.deepEqual(justNowWords({ reads: false }, bree, chosen("b", "c")), { shared: true, words: "Shared with Bree · just now" });
-  assert.deepEqual(justNowWords({ reads: false }, bree, theParty), { shared: true, words: "Shared with the party · just now" });
-  assert.deepEqual(justNowWords({ reads: false }, party, theParty), { shared: true, words: "Shared with the party · just now" });
-  assert.equal(justNowWords({ reads: false }, bree, chosen("c")), null, "Corin's alone");
-  assert.equal(justNowWords({ reads: false }, party, chosen("b")), null, "one Player is not the party");
-  assert.equal(justNowWords({ reads: false }, bree, dms), null, "after Undo it says what it said before");
-  assert.equal(justNowWords({ reads: true }, bree, chosen("b", "c")), null);
-  assert.deepEqual(justNowWords({ reads: true }, bree, dms), { shared: false, words: "Hidden from Bree · just now · may remember" });
+  const says = (...of: Parameters<typeof justNowWords>) => {
+    const said = justNowWords(...of);
+    return said === null ? null : [said.shared, plain(said.words)];
+  };
+  assert.deepEqual(says({ reads: false }, bree, chosen("b", "c")), [true, "Shared just now"]);
+  assert.deepEqual(says({ reads: false }, bree, theParty), [true, "Shared with the party · just now"]);
+  assert.deepEqual(says({ reads: false }, party, theParty), [true, "Shared just now"]);
+  assert.equal(says({ reads: false }, bree, chosen("c")), null, "Corin's alone");
+  assert.equal(says({ reads: false }, party, chosen("b")), null, "one Player is not the party");
+  assert.equal(says({ reads: false }, bree, dms), null, "after Undo it says what it said before");
+  assert.equal(says({ reads: true }, bree, chosen("b", "c")), null);
+  assert.deepEqual(says({ reads: true }, bree, dms), [false, "Hidden just now · may remember"]);
   // Everything it can say of a share has its room.
-  assert.deepEqual(sharedRoom(bree), ["Shared with the party · just now", "Shared with Bree · just now"]);
-  assert.deepEqual(new Set(sharedRoom(party)), new Set(["Shared with the party · just now"]));
+  assert.deepEqual(sharedRoom(bree).map(plain), ["Shared with the party · just now", "Shared just now"]);
+  assert.deepEqual(new Set(sharedRoom(party)), new Set(["Shared just now"]));
 });
 
-test("a page read now says how it is read now, from its current audience, and the day of the change that gave it", () => {
-  assert.equal(entryLine(entry({}), bree, now), "Mira Vell · Shared with Bree · Dec 4");
-  assert.equal(entryLine(entry({ title: "The Docks", audience: { kind: "party", readers: [] }, change: { at: dec(2), hidden: false, via: "party" } }), bree, now), "The Docks · Shared with the party · Dec 2");
+test("a page read now says the day of the change that gave it, and who reads it where that is more than its list says", () => {
+  const line = (of: KnowsEntry, who: KnowsWho) => plain(entryLine(of, who, now));
+  const theParty = { kind: "party" as const, readers: [] };
+  const readers = ["Bree", "Corin", "Dana"].map((displayName) => ({ id: displayName, displayName }));
+  assert.equal(line(entry({}), bree), "Mira Vell · Shared Dec 4");
+  assert.equal(line(entry({ audience: { kind: "chosen", readers: readers.slice(0, 2) } }), bree), "Mira Vell · Shared with Bree and Corin · Dec 4");
+  assert.equal(line(entry({ audience: { kind: "chosen", readers } }), bree), "Mira Vell · Shared with 3 players · Dec 4");
+  assert.equal(line(entry({ title: "The Docks", audience: theParty, change: { at: dec(2), hidden: false, via: "party" } }), bree), "The Docks · Shared with the party · Dec 2");
   // Shared with the party, then narrowed to chosen Players with Bree among them: she reads it as chosen since the change that gave it.
-  assert.equal(entryWords(entry({ change: { at: dec(2), hidden: false, via: "party" } }), bree, now), "Shared with Bree · Dec 2");
-  assert.equal(entryLine(entry({ title: "The Docks", audience: { kind: "party", readers: [] } }), party, now), "The Docks · Shared with the party · Dec 4");
-  assert.equal(entryLine(entry({ title: "The Old Mill", change: null }), bree, now), "The Old Mill · Shared before the history kept");
-  assert.equal(entryWords(entry({ change: { at: new Date(2025, 2, 9).toISOString(), hidden: false, via: "chosen" } }), bree, now), "Shared with Bree · Mar 9, 2025", "a change of another year names it");
+  assert.equal(line(entry({ change: { at: dec(2), hidden: false, via: "party" } }), bree), "Mira Vell · Shared Dec 2");
+  assert.equal(line(entry({ title: "The Docks", audience: theParty }), party), "The Docks · Shared Dec 4");
+  assert.equal(line(entry({ title: "The Old Mill", change: null }), bree), "The Old Mill · Shared before the history kept");
+  assert.equal(line(entry({ change: { at: new Date(2025, 2, 9).toISOString(), hidden: false, via: "chosen" } }), bree), "Mira Vell · Shared Mar 9, 2025", "a change of another year names it");
 });
 
 test("a page no longer read says the change that took it or gave it, the trash, and that they may remember it", () => {
   const hidden = entry({ title: "Ledger", reads: false, audience: { kind: "dms", readers: [] }, change: { at: dec(5), hidden: true, via: "chosen" } });
-  assert.equal(entryLine(hidden, bree, now), "Ledger · Hidden from Bree · Dec 5 · may remember");
-  assert.equal(entryLine({ ...hidden, change: { at: dec(5), hidden: true, via: "party" } }, party, now), "Ledger · Hidden from the party · Dec 5 · may remember");
+  const words = (over: Partial<KnowsEntry>, who: KnowsWho) => plain(entryWords({ ...hidden, ...over }, who, now));
+  assert.equal(plain(entryLine(hidden, bree, now)), "Ledger · Hidden Dec 5 · may remember");
+  assert.equal(words({ change: { at: dec(5), hidden: true, via: "party" } }, party), "Hidden Dec 5 · may remember");
   // A Player who left and came back: the change that gave it is the newest kept, and the departure wrote none.
-  assert.equal(entryWords({ ...hidden, change: { at: dec(2), hidden: false, via: "chosen" } }, bree, now), "Shared with Bree · Dec 2 · may remember");
-  assert.equal(entryWords({ ...hidden, change: { at: dec(2), hidden: false, via: "party" } }, bree, now), "Shared with the party · Dec 2 · may remember");
-  assert.equal(entryWords({ ...hidden, trashed: true, audience: { kind: "party", readers: [] }, change: { at: dec(2), hidden: false, via: "party" } }, party, now), "Shared with the party · Dec 2 · In the trash · may remember");
-  assert.equal(entryWords({ ...hidden, change: null }, bree, now), "may remember");
+  assert.equal(words({ change: { at: dec(2), hidden: false, via: "chosen" } }, bree), "Shared Dec 2 · may remember");
+  assert.equal(words({ change: { at: dec(2), hidden: false, via: "party" } }, bree), "Shared with the party · Dec 2 · may remember");
+  assert.equal(words({ trashed: true, audience: { kind: "party", readers: [] }, change: { at: dec(2), hidden: false, via: "party" } }, party), "Shared Dec 2 · In the trash · may remember");
+  assert.equal(words({ change: null }, bree), "may remember");
+});
+
+test("no line of an entry ends on a dot, which goes with the words after it (MEMBERS-FIRST-FABLE-10)", () => {
+  const all = [entryLine(entry({ reads: false, trashed: true, change: { at: dec(5), hidden: true, via: "party" } }), party, now), ...sharedRoom(bree), justNowWords({ reads: true }, bree, { kind: "dms", readers: [] })!.words];
+  for (const words of all) assert.ok(!/·[ ]/.test(words) && !/\u00a0·/.test(words), words);
+  assert.match(all[0]!, /^Mira Vell ·\u00a0Hidden Dec 5 ·\u00a0In the trash ·\u00a0may remember$/);
 });
 
 test("an empty list says yet only when nothing was shared, and now when something was hidden again, and a Player's that they read what the party does", () => {
