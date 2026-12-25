@@ -332,7 +332,7 @@ export async function stopClock(page: Page): Promise<void> {
  * so one that is not drawn yet would count as made at whatever time a test
  * gives the page's clock next.
  */
-async function draws(page: Page): Promise<void> {
+export async function draws(page: Page): Promise<void> {
   await page.evaluate(() => {
     type Drawn = new (run: () => void) => { observe(el: object): void; disconnect(): void };
     const { ResizeObserver, document } = globalThis as unknown as { ResizeObserver: Drawn; document: { documentElement: object } };

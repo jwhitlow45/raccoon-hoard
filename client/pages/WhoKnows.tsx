@@ -27,7 +27,7 @@ import { emptyWords, entryName, entryWords, itemWords, KNOWS_WORDS, memberRowWor
 
 type Members = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; members: KnowsMember[] };
 type Entries = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; entries: KnowsEntry[]; after: string | null; more: "idle" | "asking" };
-/** The entry whose picker is open, and for an item its page's audience, once read, for the line on who cannot read the page yet. */
+/** The entry whose picker is open, and for an item its page's audience, once read and again with the list, for the lines on who reads it now and who cannot read the page yet. */
 type Picking = { entry: KnowsEntry; item: RevealItem; page: PageAudience | null };
 
 /**
@@ -57,6 +57,8 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
   const [message, setMessage] = useState<string | null>(null);
   const [sharing, setSharing] = useState<Sharing | null>(null);
   const [picking, setPicking] = useState<Picking | null>(null);
+  const pickingRef = useRef(picking);
+  pickingRef.current = picking;
   const shared = useSyncExternalStore(sharing?.subscribe ?? noSubscribe, sharing?.snapshot ?? noState);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const stoppedRef = useRef(false);
@@ -236,6 +238,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
               // The list is read again, so the next share builds on the page's audience as it is now, and its line says why.
               loadEntries();
               if (err.code === "readers_changed") loadMembers();
+              else void made.readPlayers();
             }
             throw err;
           }
@@ -283,6 +286,8 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
       if (document.visibilityState !== "visible") return;
       loadMembers();
       loadEntries();
+      // An item's page with it, whose own readers say who reads the item now.
+      if (pickingRef.current !== null) void sharingRef.current?.readPlayers();
     };
     document.addEventListener("visibilitychange", again);
     return () => {

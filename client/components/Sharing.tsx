@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
@@ -102,6 +103,17 @@ function noState(): null {
   return null;
 }
 
+/** How many DMs the campaign has, by whichever counted them last: the campaign's own read, or the one that brought the picker's Players. */
+function useDms(state: SharingState | null, dmCount: number): number {
+  const answer = state?.players ?? null;
+  const byAnswer = answer === null || state === null ? dmCount : state.dms;
+  const [last, setLast] = useState({ answer, dmCount, now: byAnswer });
+  if (last.answer === answer && last.dmCount === dmCount) return last.now;
+  const now = last.answer === answer ? dmCount : byAnswer;
+  setLast({ answer, dmCount, now });
+  return now;
+}
+
 /**
  * The box under the title of a page its DM may share: who sees it, which
  * opens the audience picker. It stands from the start, before the page's
@@ -112,6 +124,7 @@ function noState(): null {
  */
 export function AudienceControl({ page, sharing, state, dmCount, wide }: { page: Page; sharing: Sharing | null; state: SharingState | null; dmCount: number; wide: boolean }) {
   const [open, setOpen] = useState(false);
+  const dms = useDms(state, dmCount);
   const button = useRef<HTMLButtonElement>(null);
   // The box takes the focus back once the picker closes, a change stored or not, as a reveal's opener does (B4-FABLE-12).
   const wasOpen = useRef(false);
@@ -123,6 +136,8 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
     if (!open || sharing === null) return;
     sharing.dismiss();
     void sharing.readPlayers();
+    // The page may have been read again since its history was, with another DM's change.
+    void sharing.readHistory();
   }, [open, sharing]);
   return (
     <>
@@ -130,7 +145,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
         ref={button}
         kind={audienceLook(page.audience.kind)}
         open={open}
-        aria-label={audienceBoxName(page.audience, dmCount)}
+        aria-label={audienceBoxName(page.audience, dms)}
         onClick={() => setOpen(true)}
       >
         {audienceInWords(page.audience)}
@@ -321,11 +336,12 @@ export function AudiencePicker({
   const [past, setPast] = useState(false);
   const players = state.players ?? [];
   const names = namesFrom(shown, state.players);
+  const dms = useDms(state, dmCount);
   // Who can read it now but for the trash, null while an item's page is still being read, and what its page or the trash keeps from whom.
   const outside = item.kind === "page" ? shown : page === null ? null : readsNow(shown, page);
   const reads = trashed ? DMS_ALONE : outside;
   const kept = [trashed && outside !== null ? onceRestored(outside, item.kind) : null, page === null ? null : notYetWords(page, from, names)].filter((words) => words !== null).join(" ") || null;
-  const earlier = kept === null && ledTo(shown, changes[0] ?? null) ? changes.slice(1) : changes;
+  const earlier = reads !== null && kept === null && ledTo(shown, changes[0] ?? null) ? changes.slice(1) : changes;
   const noPlayers = state.players !== null && players.length === 0;
   // A chosen reader the members list no longer names stays listed, ticked, so the DM sees who the page names until they pick again.
   const listed: Array<Pick<CampaignMember, "accountId" | "displayName">> = [...players, ...(shown.readers ?? []).filter((r) => !players.some((p) => p.accountId === r.id)).map((r) => ({ accountId: r.id, displayName: r.displayName }))];
@@ -384,7 +400,9 @@ export function AudiencePicker({
       setFootHeight(box.offsetHeight);
       setFootStays(dialog.clientHeight - box.offsetHeight >= 180);
     };
-    const sizes = new ResizeObserver(measure);
+    // At once, or the foot would be drawn once at the end of a list that has just come, past the screen's edge. It changes
+    // no size that this observes.
+    const sizes = new ResizeObserver(() => flushSync(measure));
     sizes.observe(dialog);
     sizes.observe(box);
     return () => sizes.disconnect();
@@ -411,13 +429,13 @@ export function AudiencePicker({
           </h2>
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
             {named !== null && <p style={{ margin: 0, fontWeight: weight.strong, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{named}</p>}
-            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ item: item.kind, set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
+            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ item: item.kind, set: shown, reads, dmCount: dms, past: kept }, changes[0] ?? null, none)}</p>
           </div>
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>
         {ready && (
           <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
-            <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
+            <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dms)}>
               {AUDIENCE_WORDS.onlyYou}
             </Choice>
             <Choice name={titleId} kind="party" checked={kind === "party"} onPick={() => setKind("party")} line={AUDIENCE_WORDS.partySees}>
@@ -557,12 +575,13 @@ const DMS_ALONE: PageAudience = { kind: "dms", readers: [] };
 
 /** Who sees this, in the properties panel: the audience, its line, and for a DM the page's history. */
 export function WhoSeesThis({ page, dmCount, state }: { page: Page; dmCount: number; state: SharingState | null }): ReactNode {
+  const dms = useDms(state, dmCount);
   return (
     <>
       <AudienceWord kind={audienceLook(page.audience.kind)} body>
         {audienceInWords(page.audience)}
       </AudienceWord>
-      <p style={{ ...muted, overflowWrap: "anywhere" }}>{whoSeesWords(page.audience, dmCount, page.trashed)}</p>
+      <p style={{ ...muted, overflowWrap: "anywhere" }}>{whoSeesWords(page.audience, dms, page.trashed)}</p>
       {state !== null && <HistoryList state={state} audience={page.audience.kind} />}
     </>
   );

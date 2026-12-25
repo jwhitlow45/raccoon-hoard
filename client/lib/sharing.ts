@@ -37,6 +37,8 @@ export type SharingState = {
   /** The campaign's Players by display name, once read, for the picker's boxes. */
   players: readonly CampaignMember[] | null;
   playersError: string | null;
+  /** How many DMs the campaign had in the answer that brought `players`. */
+  dms: number;
 };
 
 /** How sharing reaches the server, each call under the page screen's session (client/lib/api.ts). */
@@ -184,7 +186,7 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
  * sign-in ended, or out of order for the history, are dropped.
  */
 export class Sharing {
-  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, playersError: null };
+  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, dms: 0, playersError: null };
   readonly #listeners = new Set<() => void>();
   readonly #deps: SharingDeps;
   /** Raised by each history read, so only the newest answer shows. */
@@ -243,11 +245,11 @@ export class Sharing {
     }
   }
 
-  /** Reads the campaign's Players for the picker, again each time it opens, so a Player who left is not offered. */
+  /** Reads the campaign's Players for the picker, and counts its DMs, again each time it opens, so a Player who left is not offered. */
   async readPlayers(): Promise<void> {
     try {
       const members = await this.#deps.transport.members();
-      if (this.#stands()) this.#set({ players: members.filter((m) => m.role === "player"), playersError: null });
+      if (this.#stands()) this.#set({ players: members.filter((m) => m.role === "player"), dms: members.filter((m) => m.role === "dm").length, playersError: null });
     } catch (err) {
       if (this.#stands()) this.#set({ playersError: pageReadWords(err) });
     }

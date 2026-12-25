@@ -7,7 +7,7 @@ import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, hurried, launchChrome, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -241,12 +241,9 @@ async function poll(check: () => Promise<void>): Promise<void> {
 
 /** The Players the picker has ticked. */
 async function ticked(picker: Locator): Promise<string[]> {
-  const out: string[] = [];
-  for (const name of PLAYER_NAMES) {
-    const box = picker.getByRole("checkbox", { name, exact: true });
-    if ((await box.count()) > 0 && (await box.isChecked())) out.push(name);
-  }
-  return out;
+  // Read at once, since a Player who left takes their box along between two reads.
+  const on = await picker.getByRole("checkbox").evaluateAll((boxes) => (boxes as unknown as Array<{ checked: boolean; labels: Array<{ textContent: string }> }>).filter((b) => b.checked).map((b) => b.labels[0]!.textContent));
+  return PLAYER_NAMES.filter((name) => on.includes(name));
 }
 
 function region(page: Page, name: "Reads now" | "No longer reads"): Locator {
@@ -385,6 +382,7 @@ describe("Share again asks first (D-261223-41)", () => {
       // Its history comes with an answer of its own, and moves the button until it stands.
       await picker.getByRole("checkbox", { name: "Bree", exact: true }).waitFor();
       await picker.getByText(/^Now: only you, since /).waitFor();
+      await draws(page);
       const button = await middle(picker.getByRole("button", { name: "Share with Bree", exact: true }));
       await page.touchscreen.tap(...button);
       assert.equal(sent, 0, "the tap came before the button takes one");
@@ -517,6 +515,13 @@ describe("Who knows what, refused and gated", () => {
       assert.equal(await picker.getByText(/^Now:/).count(), 0);
       answer();
       await picker.getByText("Now: only you. Corin can't read this page yet, so Corin sees this once you share the page.", { exact: true }).waitFor();
+      // Shared meanwhile from another screen, the page is read again with the list.
+      await share(w.dm, w.id, mira.id, { audience: "party" });
+      await page.evaluate(() => {
+        const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await picker.getByText(/^Now: Corin and you\. Hidden .+ · Bree may remember$/).waitFor();
     } finally {
       await done(context);
     }

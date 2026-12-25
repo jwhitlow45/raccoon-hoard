@@ -76,6 +76,7 @@ test("a share sends the audience picked, shows the answer, says what changed, an
   const { sharing, calls } = harness();
   await sharing.readPlayers();
   assert.deepEqual(sharing.snapshot().players?.map((p) => p.displayName), ["Bree", "Corin"], "the picker offers Players alone");
+  assert.equal(sharing.snapshot().dms, 1, "and its DMs are counted in the same answer");
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b", "c"] }), true);
   assert.deepEqual(calls.sent, [{ audience: "chosen", readers: ["b", "c"] }]);
   assert.deepEqual(calls.changed.at(-1), { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }, { id: "c", displayName: "Corin" }] });

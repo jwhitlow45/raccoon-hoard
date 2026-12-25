@@ -661,6 +661,30 @@ describe("what comes in while the audience picker is open", () => {
     }
   });
 
+  test("the picker counts the DMs and reads the history as it opens, so another DM and that DM's change are in its line", async () => {
+    const w = await smallTable();
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
+    try {
+      await boxButton(page, "Only you").waitFor();
+      const other = await signedUpAccount(server, { displayName: "Wren" });
+      await addMember(w.id, other.email, "dm");
+      assert.equal((await api(other, "POST", `/api/campaigns/${w.id}/pages/${w.made.id}/audience`, { audience: "chosen", readers: [w.players.Bree] })).status, 200);
+      // The page is read again, and its history as it was before that change.
+      const history = `**/api/campaigns/${w.id}/pages/${w.made.id}/history`;
+      await page.route(history, (route) => route.fulfill({ json: { changes: [], trimmed: false } }));
+      await page.evaluate(() => {
+        const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await boxButton(page, "Shared with Bree").waitFor();
+      await page.unroute(history);
+      const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
+      await picker.getByText(/^Now: Bree and the DMs, since .* Wren$/).waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
   test("in the trash the picker and the panel say that only the DMs read the page now, and who sees it once it is restored", async () => {
     const w = await smallTable();
     const at = `/api/campaigns/${w.id}/pages/${w.made.id}`;
