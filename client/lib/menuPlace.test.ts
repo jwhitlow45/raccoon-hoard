@@ -35,5 +35,6 @@ test("a phone's keyboard counts as the end of the window, and so does what scrol
 
 test("a line out of view, under a keyboard that just came or scrolled off, leaves the menu at that end of the view", () => {
   assert.deepEqual(menuPlace(line(700), { width: 390, height: 844, top: 0, bottom: 508 }, SIZE), { left: 100, width: 260, maxHeight: 280, bottom: 340 });
-  assert.deepEqual(menuPlace(line(-90), whole(1280, 800), SIZE), { left: 100, width: 260, maxHeight: 280, top: 4 });
+  assert.deepEqual(menuPlace(line(-90), whole(1280, 800), SIZE), { left: 100, width: 260, maxHeight: 280, top: 16 }, "off the window's top by its margin there too (WORDS-09)");
+  assert.deepEqual(menuPlace(line(-20), { width: 390, height: 844, top: 100, bottom: 608 }, SIZE), { left: 100, width: 260, maxHeight: 280, top: 116 });
 });
