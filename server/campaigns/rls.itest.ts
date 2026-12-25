@@ -209,6 +209,8 @@ async function seedPages(world: World): Promise<void> {
     // A deleted secret's stamps, the DMs' and a Player's (M4C2-SEC-05).
     await owner.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, null), ($1, $2, $3)", [campaign, dms, player]);
     await owner.query("insert into reader_cleanups (campaign_id, account_id) values ($1, $2)", [campaign, await insertAccount(owner)]);
+    // A deleted secret's ID, kept for the page's life (docs/design/m5-coediting.md, section 1).
+    await owner.query("insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) values ($1, $2, $3, 1)", [campaign, dms, randomUUID()]);
   }
 }
 
@@ -227,6 +229,7 @@ describe("no scope reads nothing", () => {
       "image_bytes",
       "image_files_gone",
       "page_bytes",
+      "page_deleted_secrets",
       "page_fields",
       "page_links",
       "page_owner_departures",
@@ -256,6 +259,9 @@ describe("no scope reads nothing", () => {
       "every column of a change but its time, which the database sets",
     );
     assert.deepEqual(await grantsOf("history_bytes"), { select: false, insert: null, update: null, delete: false });
+    // A deleted secret's ID is put in whole by a store and never changed or deleted, its page's purge taking it
+    // (docs/design/m5-coediting.md, section 1, D-261222-18).
+    assert.deepEqual(await grantsOf("page_deleted_secrets"), { select: true, insert: "campaign_id", update: null, delete: false });
     // Only the cleanup's definers read or write an open cleanup.
     assert.deepEqual(await grantsOf("reader_cleanups"), { select: false, insert: null, update: null, delete: false });
     // A secret, a true value, an order change and a deleted secret's stamp keep their campaign, page and ID, a true value
@@ -269,7 +275,7 @@ describe("no scope reads nothing", () => {
       [TEST_APP_ROLE],
     );
     assert.deepEqual(updatable.rows, [
-      { table: "page_secrets", columns: ["anchor", "at", "audience", "body", "place", "readers", "updated_at"] },
+      { table: "page_secrets", columns: ["anchor", "at", "audience", "body", "place", "readers", "secret_rev", "updated_at", "ydoc", "ydoc_build_structs", "ydoc_id", "ydoc_structs"] },
       { table: "page_true_values", columns: ["audience", "keys", "readers", "updated_at", "value"] },
       { table: "secret_order_changes", columns: ["changed_at"] },
       { table: "secret_stamps", columns: ["stamped_at"] },
@@ -279,7 +285,9 @@ describe("no scope reads nothing", () => {
       assert.deepEqual([grants.select, grants.insert, grants.delete], [true, "campaign_id", true], `${table} is read, put in whole and deleted under its policies`);
     }
     // A link row moves between its page's body, secrets and true values, with the server's label and marks, and a page's
-    // Yjs state is written by a save, so milestone 4c's columns join the writes milestone 3 granted (Appendix B).
+    // Yjs state is written by a save, so milestone 4c's columns join the writes milestone 3 granted (Appendix B). A store
+    // writes each document's history, struct counts and the secret action's revision (docs/design/m5-coediting.md,
+    // section 1).
     const writable = await owner.query<{ table: string; privilege: string; columns: string[] }>(
       `select c.relname as table, p.privilege, array_agg(a.attname::text order by a.attname) as columns
          from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
@@ -300,7 +308,25 @@ describe("no scope reads nothing", () => {
       {
         table: "pages",
         privilege: "UPDATE",
-        columns: ["audience", "body", "body_rev", "body_save", "body_ydoc", "readers", "text_bytes", "title", "title_keys", "trashed_at", "trashed_by", "type", "updated_at"],
+        columns: [
+          "audience",
+          "body",
+          "body_rev",
+          "body_save",
+          "body_ydoc",
+          "readers",
+          "secret_rev",
+          "text_bytes",
+          "title",
+          "title_keys",
+          "trashed_at",
+          "trashed_by",
+          "type",
+          "updated_at",
+          "ydoc_build_structs",
+          "ydoc_id",
+          "ydoc_structs",
+        ],
       },
     ]);
     // An image is put in whole and never changed or deleted by the app's role, a use is put in and deleted whole, a

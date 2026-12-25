@@ -97,17 +97,27 @@ describe("db/schema.sql's page tables", () => {
       (
         await pool.query<{ col: string; method: string }>(
           `select c.relname || '.' || a.attname as col, a.attcompression::text as method from pg_attribute a join pg_class c on c.oid = a.attrelid
-            where (c.relname, a.attname) in (('pages', 'body'), ('pages', 'body_ydoc'), ('page_secrets', 'body')) order by 1`,
+            where (c.relname, a.attname) in (('pages', 'body'), ('pages', 'body_ydoc'), ('page_secrets', 'body'), ('page_secrets', 'ydoc')) order by 1`,
         )
       ).rows.map((r) => [r.col, r.method]);
     try {
+      const lz4 = [
+        ["page_secrets.body", "l"],
+        ["page_secrets.ydoc", "l"],
+        ["pages.body", "l"],
+        ["pages.body_ydoc", "l"],
+      ];
       await runSchemaOn(pool, TEST_APP_ROLE);
-      assert.deepEqual(await methods(), [["page_secrets.body", "l"], ["pages.body", "l"], ["pages.body_ydoc", "l"]]);
+      assert.deepEqual(await methods(), lz4);
       // A restore's dump names no method, so its tables come back with the default, until the schema runs again.
       await pool.query("alter table pages alter column body set compression default, alter column body_ydoc set compression default");
-      await pool.query("alter table page_secrets alter column body set compression default");
+      await pool.query("alter table page_secrets alter column body set compression default, alter column ydoc set compression default");
       await runSchemaOn(pool, TEST_APP_ROLE);
-      assert.deepEqual(await methods(), [["page_secrets.body", "l"], ["pages.body", "l"], ["pages.body_ydoc", "l"]]);
+      assert.deepEqual(await methods(), lz4);
+      // A secret's state alone losing it is found too (docs/design/m5-coediting.md, section 1).
+      await pool.query("alter table page_secrets alter column ydoc set compression default");
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      assert.deepEqual(await methods(), lz4);
     } finally {
       await pool.end();
       await db.drop();

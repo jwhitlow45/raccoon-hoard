@@ -552,6 +552,54 @@ create index if not exists page_secrets_readers on page_secrets (campaign_id) wh
 -- the key's (LEAVE-AT-CAPS).
 create index if not exists page_secrets_unshared on page_secrets (campaign_id) where cardinality(readers) = 0;
 
+-- A page's body and each secret as documents the server checks and stores (docs/design/m5-coediting.md, section 1
+-- and Appendix E). Each document's state sits beside its history, a new ID each time the server builds the state from
+-- JSON, so nothing made against another history merges into it, and beside its struct counts, read from the state's
+-- bytes, so a room's heap is known before it loads. A history needs its state: no load takes a history whose state
+-- is gone. Any write of a document's JSON outside a store sets its state, history and counts to null together.
+alter table pages add column if not exists ydoc_id uuid;                      -- the body's history
+alter table pages add column if not exists secret_rev integer not null default 0;  -- the body_rev of the store whose secret action last took blocks from the body
+alter table pages add column if not exists ydoc_structs integer;              -- the struct count of body_ydoc
+alter table pages add column if not exists ydoc_build_structs integer;        -- the struct count when the body's history began, the base of its compaction bound
+alter table page_secrets add column if not exists ydoc bytea;                 -- the secret's Yjs state, null until its page is first opened live
+alter table page_secrets add column if not exists ydoc_id uuid;               -- the secret's history
+alter table page_secrets add column if not exists secret_rev integer not null default 0;  -- the body_rev of the store whose secret action last took blocks from this secret
+alter table page_secrets add column if not exists ydoc_structs integer;       -- the struct count of ydoc
+alter table page_secrets add column if not exists ydoc_build_structs integer; -- the struct count when the secret's history began
+-- A count sits only beside the state it counts, and a build count only beside the history it began, so no write
+-- that drops a state or a history can leave a count that names it. -1 marks a state the counting step could not
+-- decode (D-261225-7).
+-- `add constraint` has no `if not exists`, so each check goes in once, by its name.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.pages'::regclass and conname = 'pages_history_has_state') then
+    alter table pages add constraint pages_history_has_state check (ydoc_id is null or body_ydoc is not null);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_secrets'::regclass and conname = 'secrets_history_has_state') then
+    alter table page_secrets add constraint secrets_history_has_state check (ydoc_id is null or ydoc is not null);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.pages'::regclass and conname = 'pages_count_has_state') then
+    alter table pages add constraint pages_count_has_state
+      check ((ydoc_structs is null or body_ydoc is not null) and ydoc_structs >= -1 and (ydoc_build_structs is null or ydoc_id is not null) and ydoc_build_structs >= 0);
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_secrets'::regclass and conname = 'secrets_count_has_state') then
+    alter table page_secrets add constraint secrets_count_has_state
+      check ((ydoc_structs is null or ydoc is not null) and ydoc_structs >= -1 and (ydoc_build_structs is null or ydoc_id is not null) and ydoc_build_structs >= 0);
+  end if;
+end $$;
+
+-- The IDs of a page's deleted secrets, for the page's life, so a replayed add cannot bring one back (D-261222-18).
+-- `deleted_rev` is the body_rev of the store that deleted it. No cleanup deletes a row, since a device copy has no age
+-- limit: the page's purge takes them with it.
+create table if not exists page_deleted_secrets (
+  campaign_id uuid not null,
+  page_id uuid not null,
+  id uuid not null,
+  deleted_rev integer not null,
+  primary key (page_id, id),
+  foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade
+);
+
 -- Bodies, Yjs states and secrets are compressed with lz4 where the server has it. A write that hides a name writes
 -- every page that links the page again in one transaction, and lz4 does it in about two thirds of pglz's time, which
 -- keeps the worst case the bounds allow within Appendix A's 5 seconds (D-261206-43). A value keeps the method it was
@@ -565,8 +613,8 @@ begin
   if exists (select 1 from pg_attribute where attrelid = 'public.pages'::regclass and attname in ('body', 'body_ydoc') and attcompression <> 'l') then
     alter table pages alter column body set compression lz4, alter column body_ydoc set compression lz4;
   end if;
-  if exists (select 1 from pg_attribute where attrelid = 'public.page_secrets'::regclass and attname = 'body' and attcompression <> 'l') then
-    alter table page_secrets alter column body set compression lz4;
+  if exists (select 1 from pg_attribute where attrelid = 'public.page_secrets'::regclass and attname in ('body', 'ydoc') and attcompression <> 'l') then
+    alter table page_secrets alter column body set compression lz4, alter column ydoc set compression lz4;
   end if;
 exception when feature_not_supported then
   null;
@@ -1147,9 +1195,10 @@ create or replace function hoard_page_cap_lock(c uuid, owner uuid) returns bigin
 -- D-261208-107, docs/design/m4b-covers.md, section 1). Since milestone 4c also its body's Yjs state, each
 -- secret's body, each true value's value, 64 bytes for each order change and each deleted secret's stamp
 -- (M4C2-SEC-05), and each link row's sentence marks and label, a detached row's included, since hiding a name can grow a label alone (docs/design/m4-audiences.md,
--- section 1, M4D-ASTRA-17, M4-SEC-16). Only a write counts them, for a page its writer reads whole, since a
--- reader who is not O of a page reads only some of its link rows, and every DM reads a DM page's secrets and
--- true values.
+-- section 1, M4D-ASTRA-17, M4-SEC-16). Since milestone 5a also each secret's Yjs state and 64 bytes for each deleted
+-- secret's ID (docs/design/m5-coediting.md, section 1). Only a write counts them, for a page its writer reads whole,
+-- since a reader who is not O of a page reads only some of its link rows, and every DM reads a DM page's secrets, true
+-- values and deleted secrets.
 create or replace function hoard_page_bytes(page uuid) returns int language sql stable
   as $$ select (octet_length(p.body::text) + coalesce(octet_length(p.body_ydoc), 0)
               + coalesce((select sum(octet_length(f.value::text)) from public.page_fields f where f.page_id = p.id), 0)
@@ -1158,7 +1207,8 @@ create or replace function hoard_page_bytes(page uuid) returns int language sql 
                             from public.page_links l where l.source_page_id = p.id), 0)
               + coalesce((select sum(128 + octet_length(coalesce(u.description, ''))) from public.asset_uses u
                            where u.page_id = p.id), 0)
-              + coalesce((select sum(octet_length(s.body::text)) from public.page_secrets s where s.page_id = p.id), 0)
+              + coalesce((select sum(octet_length(s.body::text) + coalesce(octet_length(s.ydoc), 0)) from public.page_secrets s where s.page_id = p.id), 0)
+              + coalesce((select 64 * count(*) from public.page_deleted_secrets d where d.page_id = p.id), 0)
               + coalesce((select sum(octet_length(v.value::text)) from public.page_true_values v where v.page_id = p.id), 0)
               + coalesce((select 64 * count(*) from public.secret_order_changes o where o.page_id = p.id), 0)
               + coalesce((select 64 * count(*) from public.secret_stamps t where t.page_id = p.id), 0))::int
@@ -1801,6 +1851,25 @@ create policy secrets_delete on page_secrets for delete
                        and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
                        and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
                          or p.owner_id = (select hoard_account_id()))));
+
+-- A page's deleted secrets are read and written under the page's W alone, as secrets_make writes, so no Player who
+-- reads the page learns how many secrets went or when (docs/design/m5-coediting.md, section 2, D-261222-18). No policy
+-- deletes a row: the page's purge cascades.
+alter table page_deleted_secrets enable row level security;
+drop policy if exists deleted_read on page_deleted_secrets;
+create policy deleted_read on page_deleted_secrets for select using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_deleted_secrets.campaign_id and p.id = page_deleted_secrets.page_id
+                and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
+drop policy if exists deleted_make on page_deleted_secrets;
+create policy deleted_make on page_deleted_secrets for insert with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_deleted_secrets.campaign_id and p.id = page_deleted_secrets.page_id
+                and p.owner_id is null and p.campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+                and ((p.owner_id is null and (select hoard_role(hoard_campaign_id())) = 'dm')
+                  or p.owner_id = (select hoard_account_id()))));
 
 alter table page_true_values enable row level security;
 drop policy if exists true_values_read on page_true_values;
@@ -2542,7 +2611,8 @@ begin
   execute format('revoke all on pages, page_fields, page_links, page_owner_departures, page_bytes from %I', app);
   execute format('grant select, delete on pages, page_fields, page_links to %I', app);
   execute format('grant insert (id, campaign_id, type, title, title_keys, audience, owner_id, created_by, body, text_bytes), '
-                 'update (type, title, title_keys, audience, readers, body, body_rev, body_save, body_ydoc, text_bytes, updated_at, trashed_at, trashed_by) on pages to %I', app);
+                 'update (type, title, title_keys, audience, readers, body, body_rev, body_save, body_ydoc, ydoc_id, secret_rev, ydoc_structs, ydoc_build_structs, '
+                 'text_bytes, updated_at, trashed_at, trashed_by) on pages to %I', app);
   execute format('grant insert (campaign_id, page_id, key, value, match_keys, updated_at), update (value, match_keys, updated_at) on page_fields to %I', app);
   execute format('grant insert (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, '
                  'source_secret, source_value, sentence_marks, label), '
@@ -2553,7 +2623,11 @@ begin
   -- the As built of milestone 4c's commit 4). Every other column is the DMs' to write, under the policies.
   execute format('revoke all on page_secrets, page_true_values, secret_order_changes, secret_stamps from %I', app);
   execute format('grant select, delete, insert on page_secrets, page_true_values, secret_order_changes, secret_stamps to %I', app);
-  execute format('grant update (audience, readers, body, anchor, at, place, updated_at) on page_secrets to %I', app);
+  execute format('grant update (audience, readers, body, anchor, at, place, updated_at, ydoc, ydoc_id, secret_rev, ydoc_structs, ydoc_build_structs) '
+                 'on page_secrets to %I', app);
+  -- A deleted secret's ID is put in whole by the store that deletes it and kept for its page's life (D-261222-18).
+  execute format('revoke all on page_deleted_secrets from %I', app);
+  execute format('grant select, insert on page_deleted_secrets to %I', app);
   execute format('grant update (value, keys, audience, readers, updated_at) on page_true_values to %I', app);
   execute format('grant update (changed_at) on secret_order_changes to %I', app);
   execute format('grant update (stamped_at) on secret_stamps to %I', app);
