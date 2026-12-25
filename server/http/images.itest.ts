@@ -354,14 +354,17 @@ describe("uploads", () => {
     }
   });
 
-  test("a decode past 10 seconds spends 10 of the hour, whether it lands or is refused, and its wait for a turn counts nothing (B2-FABLE-1, D-261211-14)", async () => {
+  test("a decode past 10 seconds spends 10 of the hour, whether it lands or is refused, and its wait for a turn and its child's end count nothing (B2-FABLE-1, D-261211-14)", async () => {
     let now = Date.now();
     const hourly = new WindowLimiter(3_600_000, () => now);
     const real = new Decoder();
-    /** When the next decode moves the clock 11 seconds: while it waits its turn, or once it runs, which then ends refused if asked. */
-    let next: { when: "waiting" | "running"; refused: boolean } = { when: "running", refused: false };
+    /**
+     * When the next decode moves the clock 11 seconds: while it waits its turn, once it runs, which then ends refused
+     * if asked, or after its child replied, while the decoder waits for that child's exit.
+     */
+    let next: { when: "waiting" | "running" | "ending"; refused: boolean } = { when: "running", refused: false };
     const decoder: ImageDecoder = {
-      async decode(input, tmp, signal, started) {
+      async decode(input, tmp, signal, started, replied) {
         const { when, refused: refuse } = next;
         if (when === "waiting") now += 11_000;
         if (refuse) {
@@ -369,16 +372,25 @@ describe("uploads", () => {
           now += 11_000;
           throw new ImageError(422, "bad_image");
         }
-        return real.decode(input, tmp, signal, () => {
-          started?.();
-          if (when === "running") now += 11_000;
-        });
+        return real.decode(
+          input,
+          tmp,
+          signal,
+          () => {
+            started?.();
+            if (when === "running") now += 11_000;
+          },
+          () => {
+            replied?.();
+            if (when === "ending") now += 11_000;
+          },
+        );
       },
       close: async () => undefined,
     };
     const timed = await buildApp({ config: config(), pool, log, dist: null, images: { decoder, hourly, now: () => now } });
     try {
-      const spent = async (when: "waiting" | "running", refuse: boolean) => {
+      const spent = async (when: "waiting" | "running" | "ending", refuse: boolean) => {
         next = { when, refused: refuse };
         const w = await world();
         const res = await upload(w.dm, w.campaign, w.dmPage, await picture(), { on: timed });
@@ -390,6 +402,7 @@ describe("uploads", () => {
       assert.equal(await spent("running", false), 10, "a decode of 11 seconds");
       assert.equal(await spent("running", true), 10, "a slow decode that ends refused");
       assert.equal(await spent("waiting", false), 1, "11 seconds behind other decodes, then a quick one of its own");
+      assert.equal(await spent("ending", false), 1, "a quick decode whose child took 11 seconds to end");
     } finally {
       await timed.close();
       await real.close();

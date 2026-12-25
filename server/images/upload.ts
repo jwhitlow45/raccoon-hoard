@@ -265,16 +265,26 @@ export class Images {
    */
   async #add(actor: Actor, pageId: string, page: UploadPage, intake: string, received: Received, signal: AbortSignal | undefined, job: AddJob): Promise<UploadResult> {
     const decodeOnce = async (): Promise<Decoded> => {
-      // The decode's own run, from when it leaves the queue: the wait behind other accounts' decodes is theirs (D-261211-14).
+      // The decode's own run, from when it leaves the queue to the child's reply or the decode's failure: the wait behind
+      // other accounts' decodes is theirs (D-261211-14), and the wait for the child's exit after it the server's.
       let started: number | null = null;
+      let replied: number | null = null;
       try {
-        const decoded = await this.decoder.decode(intake, this.tmpDir, signal, () => {
-          started = this.#now();
-        });
+        const decoded = await this.decoder.decode(
+          intake,
+          this.tmpDir,
+          signal,
+          () => {
+            started = this.#now();
+          },
+          () => {
+            replied = this.#now();
+          },
+        );
         job.temps.push(decoded.full.path, ...(decoded.phone ? [decoded.phone.path] : []), decoded.small.path);
         return decoded;
       } finally {
-        if (started !== null && this.#now() - started > SLOW_DECODE_MS) job.slow = true;
+        if (started !== null && (replied ?? this.#now()) - started > SLOW_DECODE_MS) job.slow = true;
       }
     };
 
