@@ -15,8 +15,8 @@ const corin = { id: "c", displayName: "Corin" };
 const secret = (id: string, audience: PageSecret["audience"], readers: PageSecret["readers"] = []): PageSecret => ({ id, at: 0, body: {}, updatedAt: "", ...(audience === undefined ? {} : { audience, readers }) });
 const part = (name: string, audience: TrueValuePart["audience"], readers: TrueValuePart["readers"] = []): TrueValuePart => ({ part: name, audience, readers, valueAt: "1766620800.000001" });
 
-function page(secrets: PageSecret[], parts: TrueValuePart[] | null): Pick<Page, "secrets" | "values" | "type"> {
-  return { type: "person", secrets, ...(parts === null ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) };
+function page(secrets: PageSecret[], parts: TrueValuePart[] | null, audience: Page["audience"] = { kind: "party", readers: [] }): Pick<Page, "audience" | "secrets" | "values" | "type"> {
+  return { type: "person", audience, secrets, ...(parts === null ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) };
 }
 
 test("the counts say who reads what, one group for each audience, only you first, as Appendix C writes them", () => {
@@ -41,6 +41,17 @@ test("the counts say who reads what, one group for each audience, only you first
   assert.deepEqual(words(page([], [part("title", "chosen", [bree])])), ["Bree: real name"]);
   // A reader's answer names no item's audience, so a reader's page counts none.
   assert.deepEqual(words(page([secret("a", undefined)], null)), []);
+});
+
+test("a count ends in once shared where none of its readers can read the page yet, and says no more than that some of them can (D-261225-9)", () => {
+  const items = [[secret("a", "dms"), secret("b", "party"), secret("c", "chosen", [bree]), secret("d", "chosen", [corin])], [part("title", "chosen", [bree]), part("status", "party")]] as const;
+  const words = (audience: Page["audience"]) => itemCounts(page([...items[0]], [...items[1]], audience), 1).map((c) => c.words);
+  const waits = ["Only you: 1 secret", "Bree: 1 secret, real name, once shared", "Corin: 1 secret, once shared", "The party: 1 secret, 1 value, once shared"];
+  assert.deepEqual(words({ kind: "dms", readers: [] }), waits);
+  assert.deepEqual(words({ kind: "author", readers: [] }), waits);
+  // Bree reads the page, and is of the party.
+  assert.deepEqual(words({ kind: "chosen", readers: [bree] }), ["Only you: 1 secret", "Bree: 1 secret, real name", waits[2], "The party: 1 secret, 1 value"]);
+  assert.deepEqual(words({ kind: "party", readers: [] }), ["Only you: 1 secret", "Bree: 1 secret, real name", "Corin: 1 secret", "The party: 1 secret, 1 value"]);
 });
 
 test("the picker's lines name each item, and say who cannot read the page yet", () => {

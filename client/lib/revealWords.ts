@@ -1,6 +1,6 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { changeOf, type AudienceIds, type HistoryChange, type Page, type PageAudience, type RevealItem, type SharedAudience, type TrueValuePart } from "#shared/pages.ts";
-import { AUDIENCE_WORDS, fewChosen, playersWords, type Names } from "./audienceWords.ts";
+import { AUDIENCE_WORDS, fewChosen, playersWords, readsNow, type Names } from "./audienceWords.ts";
 import type { Audience as Look } from "./theme.ts";
 
 /*
@@ -152,7 +152,8 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * The words under a DM's title that count a page's items by who reads them
  * (section 5.12, Appendix C): "Only you: 2 secrets, 1 value", "Bree: 1
  * secret, real name", "The party: 1 secret". They tell an item's own
- * setting, which its page may still keep from its readers. The order is
+ * setting, and end in "once shared" where its page still keeps it from all
+ * of those it is set for (D-261225-9). The order is
  * only you, which more DMs read as "Only the DMs", chosen Players, the
  * party. A real name that chosen Players read
  * counts, while the alias's own words over these say the rest: "For
@@ -160,13 +161,13 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * real name" gives it to the party. Empty for a reader, whose answer names
  * no audience of an item, and for a page with none.
  */
-export function itemCounts(page: Pick<Page, "secrets" | "values">, dmCount: number): ItemCount[] {
-  const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; secrets: number; title: boolean; values: number }>();
+export function itemCounts(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: number): ItemCount[] {
+  const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; waits: boolean; secrets: number; title: boolean; values: number }>();
   const group = (audience: SharedAudience, readers: ReadonlyArray<{ id: string; displayName: string }>) => {
     const key = `${audience} ${readers.map((r) => r.id).sort().join()}`;
     let g = groups.get(key);
     if (g === undefined) {
-      g = { key, audience, names: readers.map((r) => r.displayName), secrets: 0, title: false, values: 0 };
+      g = { key, audience, names: readers.map((r) => r.displayName), waits: audience !== "dms" && readsNow({ kind: audience, readers: [...readers] }, page.audience).kind === "dms", secrets: 0, title: false, values: 0 };
       groups.set(key, g);
     }
     return g;
@@ -180,7 +181,7 @@ export function itemCounts(page: Pick<Page, "secrets" | "values">, dmCount: numb
   const who = (g: { audience: SharedAudience; names: string[] }) => (g.audience === "dms" ? (dmCount > 1 ? "Only the DMs" : AUDIENCE_WORDS.onlyYou) : g.audience === "party" ? AUDIENCE_WORDS.theParty : playersWords(g.names));
   return [...groups.values()]
     .sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))
-    .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value")].filter((part) => part !== null).join(", ")}` }));
+    .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value"), g.waits ? "once shared" : null].filter((part) => part !== null).join(", ")}` }));
 }
 
 /** "1 secret", "2 secrets", or null for none. */

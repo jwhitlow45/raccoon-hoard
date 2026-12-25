@@ -619,7 +619,7 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
     { audience: "dms", item: names, from: { kind: "chosen", readers: ["b"] } },
     { audience: "chosen", readers: ["b"], item: names, from: { kind: "dms", readers: [] } },
   ]);
-  const page = { type: "person" as const, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 } };
+  const page = { type: "person" as const, audience: { kind: "party" as const, readers: [] }, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 } };
   assert.equal(itemName(names, page), "Other names");
   assert.deepEqual(itemAudience(page, names), { kind: "dms", readers: [] });
   assert.deepEqual(itemCounts(page, 1).map((c) => c.words), ["Only you: 1 value"]);
