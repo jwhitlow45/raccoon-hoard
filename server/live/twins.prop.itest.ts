@@ -292,11 +292,11 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           }
           // A Player removed while connected: both sockets close alike, with nothing sent before.
           if (name === "corin") {
+            const sent = [p.a.messages.length, p.b.messages.length];
             await both((t, side) => call(t, dms[side], "10.9.0.1", "DELETE", `/api/campaigns/${c.campaign}/members/${c.viewer.account}`, { endSharedInvites: false }), "the Player's removal");
-            const [ca, cb] = await Promise.all([p.a.closed, p.b.closed]);
-            assert.deepEqual(cb, ca, "both close the removed Player's socket alike");
-            assert.equal(ca.code, CLOSE.ended, `the removal closes 4001: ${JSON.stringify(ca)}`);
-            compare("after the Player's removal");
+            const closes = await Promise.all([p.a.closed, p.b.closed]);
+            for (const closed of closes) assert.deepEqual(closed, { code: CLOSE.ended, reason: "ended" }, "the removal closes the Player's socket 4001, its reason naming nothing");
+            assert.deepEqual([p.a.messages.length, p.b.messages.length], sent, "nothing reaches the removed Player before its close");
           }
         } finally {
           p.a.ws.close();
