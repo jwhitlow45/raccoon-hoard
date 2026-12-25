@@ -135,7 +135,7 @@ describe("a DM's Members, end to end", () => {
     const corinDevice = await open(PHONE, `/c/${campaign.id}`, corin);
     const danaDevice = await open(PHONE, `/c/${campaign.id}`, dana);
     try {
-      await corinDevice.page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await corinDevice.page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       const list = page.getByRole("region", { name: "Members" });
       await roleButton(list, "Dana").waitFor();
       // The DM's own list has the three roles and no Remove.
@@ -179,7 +179,7 @@ describe("a DM's Members, end to end", () => {
       await corinList.getByRole("listitem").filter({ hasText: "Corin" }).getByText("Viewer", { exact: true }).waitFor();
       assert.equal(await corinList.getByRole("button", { name: /^Role of / }).count(), 0, "a Viewer picks no role");
       await tapIndex(corinDevice.page, PHONE, "Home");
-      await corinDevice.page.getByText("You're a Viewer, so you read what the party reads.").waitFor();
+      await corinDevice.page.getByText(/^You're a Viewer, so you read what the party reads\. It's in the sections /).waitFor();
 
       // Remove, with its box: ticked to start, its words when unticked, and the words for an invite for one person.
       // What a removed member left is listed under the members, by name too.

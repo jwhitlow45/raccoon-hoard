@@ -14,15 +14,16 @@ import { PageColumn, PageTitle } from "./PageColumn.tsx";
 
 /**
  * A Player's or Viewer's Home (docs/design/m2-campaigns.md, section 8,
- * Appendix F): the campaign's name and what their role reads, until
- * milestone 6 builds the homes.
+ * Appendix F): the campaign's name, what their role reads and where, until
+ * milestone 6 builds the homes. `pages` is how many pages they can read,
+ * their own included, so only none at all says that nothing is shared.
  */
-export function MemberHome({ campaign, role, narrow }: { campaign: Pick<Campaign, "name">; role: Exclude<Role, "dm">; narrow: boolean }) {
+export function MemberHome({ campaign, role, pages, narrow }: { campaign: Pick<Campaign, "name" | "archived">; role: Exclude<Role, "dm">; pages: number; narrow: boolean }) {
   return (
     <PageColumn narrow={narrow}>
       <PageTitle>{campaign.name}</PageTitle>
-      <p style={{ ...muted, color: color.text }}>{memberHomeWords(role)}</p>
-      <p style={muted}>{CAMPAIGN_WORDS.nothingShared}</p>
+      <p style={{ ...muted, color: color.text }}>{memberHomeWords(role, { narrow, archived: campaign.archived })}</p>
+      {pages === 0 && <p style={muted}>{CAMPAIGN_WORDS.nothingShared}</p>}
     </PageColumn>
   );
 }

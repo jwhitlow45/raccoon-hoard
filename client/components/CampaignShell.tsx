@@ -43,6 +43,7 @@ export function CampaignShell({
   counts = null,
   trash = false,
   whoKnows = false,
+  adds = false,
   preview = null,
   pathname,
   children,
@@ -66,6 +67,8 @@ export function CampaignShell({
   trash?: boolean;
   /** Whether the index shows **Who knows what**, as it does for a DM alone (docs/design/m4-audiences.md, section 5.5). */
   whoKnows?: boolean;
+  /** Whether the reader can add pages here, as a DM or Player of an open campaign can (docs/design/m3-pages.md, section 5.2). */
+  adds?: boolean;
   /** The preview's banner while the tab previews the campaign, else null (docs/design/m4-audiences.md, section 5.4). */
   preview?: ReactNode;
   pathname: string;
@@ -86,7 +89,7 @@ export function CampaignShell({
   if (section === "none" && shown !== null) setShown(null);
   const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
-  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? touch : "var(--hoard-side-row)"} counts={counts} trash={trash} whoKnows={whoKnows} own={preview === null} /> : null;
+  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? touch : "var(--hoard-side-row)"} counts={counts} trash={trash} whoKnows={whoKnows} adds={adds} own={preview === null} /> : null;
   const title = page ?? undefined;
   const within: Crumb[] = !campaign || current === null || (current.label === "Home" && title !== undefined) ? [] : [{ words: current.label, href: sectionPath(campaign.id, current) }];
   if (title !== undefined) within.push({ words: title });

@@ -20,6 +20,7 @@ import { ApiError, getCampaign, getSignedIn } from "./lib/api.ts";
 import { campaignAsk, campaignTold } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
+import { makesPages } from "./lib/newPage.ts";
 import { useLayoutFrom } from "./lib/scale.ts";
 import { layout } from "./lib/theme.ts";
 import { pageSessionNow, useSignInTakenOver } from "./lib/pageSession.ts";
@@ -328,6 +329,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   // Only the DM's view, which is ready from here on, draws the words.
   if (endedLine !== null && linePath === null) setLinePath(pathname);
   const { campaign, role, pageCounts, dmCount, onlyMePages } = view.membership;
+  const pages = Object.values(pageCounts).reduce((a, b) => a + b, 0);
   const opened = page?.kind === "page" ? shown : null;
   // **Who knows what** is the DMs' alone (docs/design/m4-audiences.md, section 5.5): anyone else at its path reads their Home, as at any other unknown section.
   // A preview shows none of the campaign's own screens, and makes no page, so their paths read the Home too (section 5.4).
@@ -346,6 +348,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
       counts={pageCounts}
       trash={previewing === null && role !== "viewer"}
       whoKnows={previewing === null && role === "dm"}
+      adds={previewing === null && makesPages(role, campaign.archived)}
       preview={previewBanner}
       pathname={pathname}
     >
@@ -376,9 +379,9 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
               // Keyed by the archive, so **Share again** shows or goes with it from a fresh read.
               <WhoKnows key={String(campaign.archived)} campaign={campaign} dmCount={dmCount} narrow={narrow} retry={retry} />
             ) : role === "dm" ? (
-              <DayOne campaign={campaign} pages={Object.values(pageCounts).reduce((a, b) => a + b, 0)} dmCount={dmCount} narrow={narrow} retry={retry} />
+              <DayOne campaign={campaign} pages={pages} dmCount={dmCount} narrow={narrow} retry={retry} />
             ) : (
-              <MemberHome campaign={campaign} role={role} narrow={narrow} />
+              <MemberHome campaign={campaign} role={role} pages={pages} narrow={narrow} />
             )}
           </DmCount>
         </>

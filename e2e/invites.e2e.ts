@@ -181,7 +181,7 @@ describe("inviting and joining, end to end", () => {
       await c.getByText(`You're signed in as Corin (${corin.email}).`).waitFor();
       await c.getByRole("button", { name: "Join campaign" }).tap();
       await c.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await c.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await c.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
 
       // Dana, signed out, types the code, signs in on the way, and joins.
       const danaOpen = await open(PHONE, "/join");
@@ -356,7 +356,7 @@ describe("inviting and joining, end to end", () => {
       await page.getByText(`You're signed in as Erin (${erin.email}).`).waitFor();
       await page.getByRole("button", { name: "Join campaign" }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await page.getByText("You're a Viewer, so you read what the party reads.").waitFor();
+      await page.getByText(/^You're a Viewer, so you read what the party reads\. It's in the sections /).waitFor();
 
       // The invite was for one person, so it no longer works.
       await page.goto(server.origin + pathOf(made.link));

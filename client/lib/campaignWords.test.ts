@@ -7,8 +7,11 @@ import { campaignLimitWords, createdWords, deletedWords, deleteWarning, initials
 
 test("roles, a member's Home and the index's member count say Appendix F's words", () => {
   assert.deepEqual([roleWord("dm"), roleWord("player"), roleWord("viewer")], ["DM", "Player", "Viewer"]);
-  assert.equal(memberHomeWords("player"), "You're a Player. What your DM shares with the party shows here.");
-  assert.equal(memberHomeWords("viewer"), "You're a Viewer, so you read what the party reads.");
+  const at = { narrow: false, archived: false };
+  assert.equal(memberHomeWords("player", at), "You're a Player. What your DM shares with you is in the sections on the left. You can write pages of your own there too, and only you see them.");
+  assert.equal(memberHomeWords("player", { narrow: true, archived: true }), "You're a Player. What your DM shares with you is in the sections under Menu.", "nobody writes in an archived campaign");
+  assert.equal(memberHomeWords("viewer", at), "You're a Viewer, so you read what the party reads. It's in the sections on the left.");
+  assert.equal(memberHomeWords("viewer", { ...at, narrow: true }), "You're a Viewer, so you read what the party reads. It's in the sections under Menu.");
   assert.equal(memberCountWords(1), "Just you so far");
   assert.equal(memberCountWords(4), "4 members");
   assert.equal(memberCountWords(1200), "1,200 members");

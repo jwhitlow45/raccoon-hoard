@@ -207,7 +207,7 @@ describe("on a server with email", () => {
       await o.getByLabel("Password", { exact: true }).fill(PASSWORD);
       await o.getByRole("button", { name: "Create account" }).tap();
       await o.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await o.getByText("You're a Viewer, so you read what the party reads.").waitFor();
+      await o.getByText(/^You're a Viewer, so you read what the party reads\. It's in the sections /).waitFor();
       assert.equal(await roleOf(campaign.id, email), "viewer");
     } finally {
       for (const ctx of contexts) await ctx.close();
@@ -236,7 +236,7 @@ describe("on a server with email", () => {
       await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
       await page.getByRole("button", { name: "Create account" }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       assert.equal(await roleOf(campaign.id, email), "player");
     } finally {
       await context.close();
@@ -451,7 +451,7 @@ describe("on a server without email", () => {
       await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
       await page.getByRole("button", { name: "Create account" }).tap();
       await page.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       assert.equal(await roleOf(campaign.id, email), "player");
       // The link was used, so the tab no longer holds it: Join, back in history, has nothing to check.
       await page.goBack();

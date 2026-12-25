@@ -412,7 +412,7 @@ describe("audiences", () => {
       await dming.page.getByText("This page isn't available. It may have been deleted.").waitFor();
       assert.equal(await dming.page.getByRole("link", { name: "Characters 0 pages", exact: true }).count(), 1, "the DM counts no character");
       assert.equal(await dming.page.getByRole("link", { name: "People 1 page", exact: true }).count(), 1);
-      await viewing.page.getByText("Nothing is shared yet.").waitFor();
+      await viewing.page.getByText("Nothing in this section is shared yet.", { exact: true }).waitFor();
       assert.equal(await viewing.page.getByRole("link", { name: "New person" }).count(), 0, "a Viewer makes nothing");
       await layoutOk(viewing.page, PHONE, "viewer-list");
     } finally {

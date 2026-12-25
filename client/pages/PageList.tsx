@@ -37,8 +37,8 @@ type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { s
  * its pages 100 at a time, by name or by last change, each with its Status
  * mark, its first Other name and when it last changed, and **New person**,
  * the type's own word, as the area's primary action for a writer. Empty,
- * it says what goes there to a writer and "Nothing is shared yet." to a
- * Viewer. `retry` asks for the campaign again, for a refusal that means
+ * it says what goes there to a writer and "Nothing in this section
+ * is shared yet." to a Viewer. `retry` asks for the campaign again, for a refusal that means
  * this account no longer reads it. The shell keys the list by the
  * account's role and the campaign's archive, so a change to either drops
  * the rows at once and reads them again, and the list is read again when

@@ -160,8 +160,14 @@ describe("membership as the page sees it", () => {
     const watching = await open(WIDE, `/c/${campaign.id}`, viewer);
     try {
       await watching.page.getByRole("heading", { level: 1, name: "The Long Road" }).waitFor();
-      await watching.page.getByText("You're a Viewer, so you read what the party reads.").waitFor();
-      await watching.page.getByText("Nothing is shared yet.").waitFor();
+      await watching.page.getByText(/^You're a Viewer, so you read what the party reads\. It's in the sections /).waitFor();
+      await watching.page.getByText("Nothing is shared yet.", { exact: true }).waitFor();
+      // A page shared with the party is in its section, so Home no longer says that nothing is.
+      await db.query("insert into pages (id, campaign_id, type, title, title_keys, audience, body) values (gen_random_uuid(), $1, 'place', 'The Docks', '{docks}', 'party', $2)", [campaign.id, { type: "doc", content: [{ type: "paragraph" }] }]);
+      await watching.page.reload();
+      await watching.page.getByRole("link", { name: "Places 1 page", exact: true }).waitFor();
+      await watching.page.getByText(/^You're a Viewer, /).waitFor();
+      assert.equal(await watching.page.getByText(/Nothing/).count(), 0, "nor do the words under the menu, which are for those who add pages");
     } finally {
       await watching.context.close();
     }
@@ -169,9 +175,10 @@ describe("membership as the page sees it", () => {
     const { context, page } = await open(WIDE, `/c/${campaign.id}`, player);
     try {
       await page.getByRole("heading", { level: 1, name: "The Long Road" }).waitFor();
-      await page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       const index = page.getByRole("navigation", { name: "Campaign" });
       await index.getByText("3 members").waitFor();
+      await index.getByText(/^Empty sections fill in as you add pages\./).waitFor();
       assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0, "no Day one for a Player");
       await index.getByRole("link", { name: /^People/ }).click();
       await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
@@ -370,10 +377,11 @@ describe("narrow screens", () => {
         if (size.phone) assert.equal(await crumbs.count(), 1, "the section alone");
         else assert.ok(((await crumbs.first().boundingBox())?.width ?? 0) > 30, "the campaign's crumb shows");
         await page.goto(`${server.origin}/c/${played}`);
-        await page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+        const where = `in the sections ${size.phone ? "under Menu" : "on the left"}.`;
+        await page.getByText(`You're a Player. What your DM shares with you is ${where} You can write pages of your own there too, and only you see them.`, { exact: true }).waitFor();
         await layoutOk(page, size, "player-home");
         await page.goto(`${server.origin}/c/${watched}`);
-        await page.getByText("You're a Viewer, so you read what the party reads.").waitFor();
+        await page.getByText(`You're a Viewer, so you read what the party reads. It's ${where}`, { exact: true }).waitFor();
         await layoutOk(page, size, "viewer-home");
         await page.goto(`${server.origin}/c/${randomUUID()}`);
         await page.getByText("This campaign isn't available to you. A DM may have removed you, or deleted it.").waitFor();

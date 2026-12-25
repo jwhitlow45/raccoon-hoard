@@ -49,9 +49,11 @@ export function roleWord(role: Role): string {
   return role === "dm" ? "DM" : role === "player" ? "Player" : "Viewer";
 }
 
-/** What a Player's or Viewer's Home says their role reads, until milestone 6 builds the homes. */
-export function memberHomeWords(role: Exclude<Role, "dm">): string {
-  return role === "player" ? "You're a Player. What your DM shares with the party shows here." : "You're a Viewer, so you read what the party reads.";
+/** What a Player's or Viewer's Home says their role reads and where that is, until milestone 6 builds the homes: in the index beside the page, or on a phone (`narrow`) in the one Menu opens. */
+export function memberHomeWords(role: Exclude<Role, "dm">, { narrow, archived }: { narrow: boolean; archived: boolean }): string {
+  const where = `in the sections ${narrow ? "under Menu" : "on the left"}`;
+  if (role === "viewer") return `You're a Viewer, so you read what the party reads. It's ${where}.`;
+  return `You're a Player. What your DM shares with you is ${where}.${archived ? "" : " You can write pages of your own there too, and only you see them."}`;
 }
 
 /** What New campaign says of a name it refuses before sending it. */

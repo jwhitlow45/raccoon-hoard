@@ -223,7 +223,7 @@ describe("on a server with email", () => {
       await p.getByText(`You're signed in as Corin (${corin.email}).`).waitFor();
       await p.getByRole("button", { name: "Join campaign" }).tap();
       await p.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await p.getByText("You're a Viewer, so you read what the party reads.").waitFor();
+      await p.getByText(/^You're a Viewer, so you read what the party reads\. It's in the sections /).waitFor();
       assert.equal(await roleOf(campaign.id, corin.email), "viewer");
 
       // Used once, the invite leaves the DM's list.
@@ -263,7 +263,7 @@ describe("on a server with email", () => {
       await v.getByLabel("Password", { exact: true }).fill(PASSWORD);
       await v.getByRole("button", { name: "Create account" }).tap();
       await v.waitForURL(`${server.origin}/c/${campaign.id}`);
-      await v.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await v.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       assert.equal(await roleOf(campaign.id, email), "player");
     } finally {
       for (const ctx of contexts) await ctx.close();

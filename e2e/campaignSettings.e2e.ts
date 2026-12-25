@@ -202,7 +202,7 @@ describe("a DM's Settings, end to end", () => {
       assert.equal((await row(campaign.id))?.archived, false);
       await watching.page.getByRole("button", { name: "Menu" }).tap();
       await watching.page.getByRole("dialog", { name: "Index" }).getByRole("link", { name: /^Home/ }).tap();
-      await watching.page.getByText("You're a Player. What your DM shares with the party shows here.").waitFor();
+      await watching.page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       // The move's answer takes the banner away.
       await watching.page.getByRole("region", { name: "Archived" }).waitFor({ state: "detached" });
 

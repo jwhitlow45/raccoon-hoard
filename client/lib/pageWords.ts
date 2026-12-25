@@ -17,7 +17,8 @@ export const PAGE_WORDS = {
   copiesDeletedAtSignOut: "This device is signed out, so the unsaved changes kept on it were deleted.",
   offline: "Connect to the internet to make a page.",
   shortOfSpace: "The server is short of space, so pages can't be made right now. Try again later.",
-  nothingShared: "Nothing is shared yet.",
+  /** An empty list, for somebody who writes none. Other lists may hold what is shared. */
+  nothingShared: "Nothing in this section is shared yet.",
   upToTen: "Up to 10 names.",
   // Words Appendix G leaves out.
   loading: "Loading the page…",
