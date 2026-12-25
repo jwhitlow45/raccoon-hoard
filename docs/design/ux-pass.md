@@ -243,6 +243,11 @@ something that can't be taken back. So:
   take one press for a double tap, so the menu it opened stays open. A line
   that opens and closes in place, such as **Details**, takes both, since
   nothing is lost with it.
+- A press leaves the field that had the focus as it goes down, and what the
+  field does then can move the rows under it, as a new name does that goes on
+  its list. The press would come up beside the button it went down on, and do
+  nothing. So the name goes on its list once the press is over
+  (`client/lib/useAfterPress.ts`).
 
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside

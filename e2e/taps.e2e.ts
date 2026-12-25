@@ -1854,6 +1854,24 @@ describe("what a press brings", () => {
       }
     });
 
+    test(`a press on what stands under a new name's field counts as the field is left, whether a name was typed or not, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page } = await open(size, `/c/${w.id}/pages/${(await newPage(w.dm, w.id, "person", "Mira Vell")).id}`, w.dm);
+      try {
+        for (const name of ["", "The Reeve"]) {
+          await page.reload();
+          const panel = await detailsOf(page);
+          await press(size, panel.getByRole("button", { name: "Add a name", exact: true }));
+          await panel.getByLabel("Other name", { exact: true }).fill(name);
+          await press(size, panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }));
+          await panel.getByLabel(valueWords.aliasLabel, { exact: true }).waitFor();
+          await panel.getByRole("button", { name: "Remove The Reeve from Other names", exact: true }).waitFor({ state: name === "" ? "detached" : "visible" });
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`a second tap where Try again brought the list opens no page of it, at ${size.width} px`, async () => {
       const w = await table();
       for (const title of ["Heron Tower", "The Docks", "Old Mill"]) await newPage(w.dm, w.id, "place", title);

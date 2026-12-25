@@ -15,6 +15,7 @@ import { itemName, partLead, partWords } from "../lib/revealWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
 import { onlyKey } from "../lib/typedEdits.ts";
+import { useAfterPress } from "../lib/useAfterPress.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
@@ -358,6 +359,7 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
   const add = useRef<HTMLButtonElement>(null);
   const { list, removes } = useRowFocus(names.length, add, guard.ref);
   const full = names.length >= 10;
+  const afterPress = useAfterPress();
   useOutcomeFocus(add, canEdit && draft === null && !full);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
@@ -391,7 +393,7 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
             value={draft.value}
             placeholder="Harbormaster"
             onChange={(e) => store.dispatch({ type: "typeName", value: e.target.value })}
-            onBlur={() => store.dispatch({ type: "submitName" })}
+            onBlur={() => afterPress(() => store.dispatch({ type: "submitName" }))}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
