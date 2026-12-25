@@ -5,7 +5,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
+import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
@@ -160,7 +160,7 @@ function longTitle(prefix: string): string {
   return title.endsWith(" ") ? `${title.slice(0, 79)}s` : title;
 }
 
-/** The DM, the five Players and a Viewer, made once and added to each campaign. */
+/** The DM, the five Players and a Viewer, made once and added to each campaign. The DM signs in anew for each, since the file asks for more than one session may in a minute. */
 let cast: { dm: TestAccount; players: TestAccount[]; viewer: TestAccount } | null = null;
 
 async function castOf(): Promise<NonNullable<typeof cast>> {
@@ -179,7 +179,7 @@ async function campaignWithCast(): Promise<{ id: string } & NonNullable<typeof c
   const campaign = await newCampaign(server, c.dm, longCampaignName());
   for (const p of c.players) await addMember(campaign.id, p.email, "player");
   await addMember(campaign.id, c.viewer.email, "viewer");
-  return { id: campaign.id, ...c };
+  return { id: campaign.id, ...c, dm: { ...c.dm, cookie: await signInCookie(server, c.dm) } };
 }
 
 /**
