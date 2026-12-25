@@ -220,6 +220,18 @@ test("the line tells when the sharing changed, and never since when somebody rea
   assert.equal(nowWords({ set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
 });
 
+test("the line says that they may remember an older value where the one the picker shows was written after the hide", () => {
+  const now = new Date(2026, 11, 24, 12, 0);
+  const only = { kind: "dms" as const, readers: [] };
+  const hidden = new Date(2026, 11, 22, 21, 41);
+  const last: HistoryChange = { id: "h", item: "field", at: hidden.toISOString(), by: "Ash", from: { kind: "chosen", readers: [bree] }, to: only };
+  const words = (kind: "title" | "field", seconds: number) => nowWords({ set: only, reads: only, dmCount: 1, value: { kind, valueAt: `${hidden.getTime() / 1_000 + seconds}.000001` } }, last, null, now).split("\u00a0").at(-1);
+  assert.equal(words("field", -1), "Bree may remember");
+  assert.equal(words("field", 0), "Bree may remember", "within the millisecond that the hide's time leaves out");
+  assert.equal(words("field", 1), "Bree may remember an older value");
+  assert.equal(words("title", 1), "Bree may remember an older name or cover");
+});
+
 test("a page in the trash is read by the DMs alone, and says who sees it once it is restored", () => {
   const party = { kind: "party" as const, readers: [] };
   const only = { kind: "dms" as const, readers: [] };

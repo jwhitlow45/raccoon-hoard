@@ -846,6 +846,8 @@ describe("Who knows what, refused and gated", () => {
       await again;
       await picker.getByText("Status: Missing", { exact: true }).waitFor();
       await list.getByText("Status: Missing", { exact: true }).waitFor();
+      // Bree read "Dead" and never this one.
+      for (const at of [picker, list]) await at.getByText(/may remember an older value$/).waitFor();
       await share.click();
       await picker.waitFor({ state: "hidden" });
       assert.deepEqual(await stored(), { value: "missing", audience: "chosen" });

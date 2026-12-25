@@ -1,7 +1,7 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { PageAudience } from "#shared/pages.ts";
 import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
-import { playersWords } from "./audienceWords.ts";
+import { MAY_REMEMBER, playersWords, rememberWords } from "./audienceWords.ts";
 import { DOT } from "./dot.ts";
 import { firstWords } from "./itemNamed.ts";
 import { fieldSaid } from "./pageWords.ts";
@@ -27,10 +27,6 @@ export const KNOWS_WORDS = {
   shareAgainLine: "Share again…",
   showMore: "Show more",
   beforeHistory: "Shared before the history kept",
-  mayRemember: "may remember",
-  // Of a hidden value or real name, once another than they read is stored. A name's time moves with its cover too, so its words name both.
-  olderValue: "may remember an older value",
-  olderName: "may remember an older name or cover",
   // Words Appendix C leaves out.
   loading: "Loading…",
   notRead: "Couldn't be read",
@@ -76,19 +72,14 @@ export function whoWords(who: KnowsWho): string {
  * older value" where the one its row shows was written after the hide.
  */
 export function entryWords(entry: Pick<KnowsEntry, "reads" | "trashed" | "audience" | "change" | "item" | "valueAt">, who: KnowsWho, now: Date = new Date()): string {
-  const { change } = entry;
+  const { change, item, valueAt } = entry;
   const day = change === null ? null : shortDayWords(change.at, now);
   if (entry.reads) return day === null ? KNOWS_WORDS.beforeHistory : sharedWords(entry.audience, who, day);
   const parts: string[] = [];
   if (change !== null && day !== null) parts.push(change.hidden ? `Hidden ${day}` : change.via === "party" ? sharedWords({ kind: "party" }, who, day) : `Shared ${day}`);
   if (entry.trashed) parts.push(KNOWS_WORDS.inTrash);
-  parts.push(!writtenSinceHidden(entry) ? KNOWS_WORDS.mayRemember : entry.item === "title" ? KNOWS_WORDS.olderName : KNOWS_WORDS.olderValue);
+  parts.push(change?.hidden === true && (item === "title" || item === "field") && valueAt !== undefined ? rememberWords({ kind: item, valueAt }, change.at) : MAY_REMEMBER);
   return parts.join(DOT);
-}
-
-/** Whether an entry's value was written after the hide that dates it. The two times are compared in whole milliseconds, the most the hide's own says. */
-function writtenSinceHidden({ change, valueAt }: Pick<KnowsEntry, "change" | "valueAt">): boolean {
-  return change?.hidden === true && valueAt !== undefined && Math.floor(Number(valueAt) * 1_000) > Date.parse(change.at);
 }
 
 /** That an entry was shared at `when`, and with whom where that is more than the list's own member: "Shared Dec 4" in Bree's list when Bree alone has it. */
@@ -109,7 +100,7 @@ function sharedWords(audience: PageAudience, who: KnowsWho, when: string): strin
 export function justNowWords(entry: Pick<KnowsEntry, "reads">, who: KnowsWho, given: PageAudience): { words: string; shared: boolean } | null {
   const shared = letsRead(given, who);
   if (shared === entry.reads) return null;
-  return { shared, words: shared ? sharedWords({ kind: given.kind }, who, JUST_NOW) : `Hidden ${JUST_NOW}${DOT}${KNOWS_WORDS.mayRemember}` };
+  return { shared, words: shared ? sharedWords({ kind: given.kind }, who, JUST_NOW) : `Hidden ${JUST_NOW}${DOT}${MAY_REMEMBER}` };
 }
 
 const JUST_NOW = "just now";

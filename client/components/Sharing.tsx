@@ -338,7 +338,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * yet, `holds` is a page's own, whose counts say what goes out with it, and
  * the line under them what stays with the DMs (D-261225-17), `trashed` says
  * that the page is in the trash, where only the DMs read it, `item` picks its history, and `valueAt` is which value the
- * screen shows of a real name or a field, which a share says with it.
+ * screen shows of a real name or a field, which a share says with it, and
+ * beside which those it was hidden from may remember an older one.
  * **Share again** opens it with its choice made (`start`, D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
@@ -490,6 +491,8 @@ export function AudiencePicker({
   const widestFirst = [...ids].sort((a, b) => (widths.get(b) ?? 0) - (widths.get(a) ?? 0));
   const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject, trashed ? item.kind : null);
   const line = what === null ? null : lineFor(to);
+  // Who read it before a hide may remember another value than the one said here.
+  const value = valueAt !== null && (item.kind === "title" || item.kind === "field") ? { kind: item.kind, valueAt } : null;
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
   const notYetHeld = page === null ? [] : notYetRoom(page, widestFirst, names);
@@ -601,7 +604,7 @@ export function AudiencePicker({
           </h2>
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
             {[named, on].map((name, i) => name !== null && <p key={i} style={{ margin: 0, fontWeight: i === 0 ? weight.strong : undefined, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</p>)}
-            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
+            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept, value }, changes[0] ?? null, none)}</p>
             {goes.length > 0 && <AudienceGroups groups={goes} />}
             {stays !== null && <p style={{ ...muted, overflowWrap: "anywhere" }}>{stays}</p>}
           </div>
