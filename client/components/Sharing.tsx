@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { startTransition, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
@@ -401,7 +401,9 @@ export function AudiencePicker({
       setPlace(pickerPlace(box, (content.current?.scrollHeight ?? 0) + 2, layoutView(), PICKER_WIDTH, space(4)));
     };
     follow();
-    const grows = new ResizeObserver(follow);
+    // As a transition, since the foot's own measuring below draws at once, and would draw any other change with it. The
+    // picker would then get another size in the very round that the browser told of the last one.
+    const grows = new ResizeObserver(() => startTransition(follow));
     if (content.current) grows.observe(content.current);
     addEventListener("resize", follow);
     addEventListener("scroll", follow, true);
