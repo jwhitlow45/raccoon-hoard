@@ -320,7 +320,7 @@ function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string;
           )}
           {(status !== null || also !== null) && (
             <span style={{ minWidth: 0, ...(narrow ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>
-              {status !== null && <Status words={status} {...statusSeen(row.statusAudience, dmCount)} />}
+              {status !== null && <Status words={status} {...statusSeen(row.audience ?? PARTYS, row.statusAudience, dmCount)} />}
               {status !== null && also !== null && " · "}
               {also}
             </span>
@@ -333,6 +333,9 @@ function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string;
     </Link>
   );
 }
+
+/** Who sees a page whose row doesn't say. */
+const PARTYS = { kind: "party" } as const;
 
 /** The height of a row's title. */
 const TITLE_LINE = 20;

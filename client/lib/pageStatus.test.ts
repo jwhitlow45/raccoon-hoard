@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FieldValue, PageAudience, TrueValuePart } from "#shared/pages.ts";
-import { pageStatus } from "./pageStatus.ts";
+import { pageStatus, statusSeen } from "./pageStatus.ts";
 
 /** The Status under a page's title, for a DM whose players may read another one (docs/design/m4-audiences.md, section 8). */
 
@@ -42,4 +42,26 @@ test("a Status some Players read names them, and only the others for the rest", 
   assert.deepEqual(pageStatus(person(party, "alive", shared), 1), { words: "Dead", mark: "dead", look: "chosen", heard: ", shared with Bree", others: "everyone else sees Alive" });
   assert.equal(pageStatus(person(chosen(bree, corin), "alive", shared), 1)?.others, "Corin sees Alive");
   assert.equal(pageStatus(person(chosen(bree), "alive", shared), 1)?.others, null);
+});
+
+test("a Status is said to be seen only by who can read its page too, under the title and in a list (MFL-SOL-03)", () => {
+  const dms: PageAudience = { kind: "dms", readers: [] };
+  const only = { look: "only", heard: ", only you see it" };
+  const everybody = { look: null, heard: "" };
+  for (const [page, seenBy, says, what] of [
+    [dms, chosen(bree), only, "a page only the DMs read"],
+    [chosen(corin), chosen(bree), only, "a page shared with somebody else"],
+    [chosen(corin, dana), chosen(bree, corin), { look: "chosen", heard: ", shared with Corin" }, "a page shared with some of them"],
+    [chosen(corin, bree), chosen(bree, corin), everybody, "a page shared with the same players"],
+    [chosen(bree), chosen(bree, corin), everybody, "a page shared with one of them alone"],
+    [party, chosen(bree, corin), { look: "chosen", heard: ", shared with Bree and Corin" }, "the party's page"],
+    [chosen(bree), dms, only, "a Status nobody else reads"],
+    [dms, party, everybody, "a Status everybody who reads the page does"],
+  ] as const) {
+    assert.deepEqual(statusSeen(page, seenBy, 1), says, what);
+    if (seenBy.kind === "party") continue;
+    const { look, heard } = pageStatus(person(page, "alive", { audience: seenBy.kind === "dms" ? "dms" : "chosen", readers: seenBy.readers ?? [] }), 1)!;
+    assert.deepEqual({ look, heard }, says, `${what}, under its title`);
+  }
+  assert.equal(pageStatus(person(chosen(corin), "alive", { audience: "chosen", readers: [bree] }), 1)?.others, "Corin sees Alive");
 });

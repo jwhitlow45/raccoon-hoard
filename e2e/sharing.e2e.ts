@@ -660,11 +660,21 @@ describe("what comes in while the audience picker is open", () => {
       await page.getByRole("main").getByText(", only you and the other DMs see it").waitFor();
       await page.goto(`${server.origin}/c/${w.id}/people`);
       await page.getByRole("link", { name: /Mira Vell/ }).getByText(", only you and the other DMs see it").waitFor();
-      // Shared with one Player, the list names her rather than say it as if everybody knew.
-      const shared = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/audience`, { audience: "chosen", readers: [w.players.Bree!], item: { kind: "field", key: "status" } });
-      assert.equal(shared.status, 200, await shared.clone().text());
-      await page.reload();
-      await page.getByRole("link", { name: /Mira Vell/ }).getByText(", shared with Bree").waitFor();
+      // Shared with one Player, the list names her rather than say it as if everybody knew, but not before she can read the page.
+      const shares = async (body: Record<string, unknown>) => {
+        const res = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/audience`, body);
+        assert.equal(res.status, 200, await res.clone().text());
+        await page.reload();
+      };
+      const row = page.getByRole("link", { name: /Mira Vell/ });
+      await shares({ audience: "chosen", readers: [w.players.Bree!], item: { kind: "field", key: "status" } });
+      await row.getByText(", only you and the other DMs see it").waitFor();
+      assert.equal(await row.getByText(/shared with/i).count(), 0, "Bree can't read the page, so she knows no Status of it");
+      await shares({ audience: "party" });
+      await row.getByText(", shared with Bree").waitFor();
+      await shares({ audience: "chosen", readers: [w.players.Bree!] });
+      await row.getByText("Shared with Bree", { exact: true }).waitFor();
+      assert.equal(await row.getByText(/, (shared with|only you)/).count(), 0, "everybody who sees the page sees its Status");
     } finally {
       await done(context);
     }
