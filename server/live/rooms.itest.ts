@@ -280,6 +280,9 @@ describe("a writer's open", () => {
     assert.deepEqual([lines[0]!.pageId, lines[0]!.code, lines[0]!.secretId], [broken, "unbuildable", undefined]);
     assert.ok(!log.lines.slice(from).join("").includes("nonsense"), "the line holds no content");
     assert.equal((await call(w, w.dm, "GET", `/pages/${broken}`)).statusCode, 200, "the page stays readable over HTTP");
+    const retried = dm.open(broken);
+    assert.equal((await answer(dm, retried)).why, "busy");
+    assert.equal(log.entries().filter((l) => l.msg === "document unbuildable" && l.pageId === broken).length, 1, "a tab's retry writes no second line");
 
     const withSecret = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Fine"))) });
     const bad = await insertSecret(owner, { campaign: w.campaign, page: withSecret, body: { type: "doc", content: [{ type: "nonsense" }] } });

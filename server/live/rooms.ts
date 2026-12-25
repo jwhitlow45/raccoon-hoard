@@ -88,6 +88,12 @@ export type RoomsDeps = {
 };
 
 export const ROOM_LEFT_MS = 60_000;
+
+/** How often a page whose JSON cannot be built writes its error line again, while its tabs retry the open. */
+export const UNBUILDABLE_LOG_MS = 600_000;
+
+/** The pages whose last line the load keeps the time of, past which it forgets the oldest, so the map stays small. */
+const UNBUILDABLE_KEPT = 1_000;
 export const ROOM_IDLE_MS = 600_000;
 
 type Held = { room: Room; left: ReturnType<typeof setTimeout> | null; idle: ReturnType<typeof setTimeout> };
@@ -328,7 +334,18 @@ function countOf(state: Uint8Array): number | null {
  * page's, the order opposite a load's, so without it the two deadlock
  * (ROOMS-OPUS-4).
  */
-export function loadRoom(pool: pg.Pool, log: RoomLog): RoomLoad {
+export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.now): RoomLoad {
+  const unbuildable = new Map<string, number>();
+  /** Whether an unbuildable page's line is due: once a while a page, since its tabs retry each open after `busy`. */
+  const due = (campaign: string, page: string): boolean => {
+    const at = now();
+    const last = unbuildable.get(key(campaign, page));
+    if (last !== undefined && at - last < UNBUILDABLE_LOG_MS) return false;
+    if (unbuildable.size >= UNBUILDABLE_KEPT) for (const [k, t] of unbuildable) if (at - t >= UNBUILDABLE_LOG_MS) unbuildable.delete(k);
+    if (unbuildable.size >= UNBUILDABLE_KEPT) unbuildable.clear();
+    unbuildable.set(key(campaign, page), at);
+    return true;
+  };
   return async (campaign, account, page) => {
     try {
       // In a request's context of its own: the load commits, and a socket's task runs in whatever request's context
@@ -393,7 +410,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog): RoomLoad {
     } catch (err) {
       if (err instanceof StoreRefused) return { refused: "busy" };
       if (!(err instanceof Unbuildable)) throw err;
-      log.error({ pageId: page, ...(err.doc === "body" ? {} : { secretId: err.doc }), code: "unbuildable" }, "document unbuildable");
+      if (due(campaign, page)) log.error({ pageId: page, ...(err.doc === "body" ? {} : { secretId: err.doc }), code: "unbuildable" }, "document unbuildable");
       return { refused: "busy" };
     }
   };
