@@ -40,7 +40,6 @@ import { actorOf } from "./pagePaths.ts";
 
 const DM_ONLY: readonly Role[] = ["dm"];
 
-
 function inviteParam(req: FastifyRequest): string {
   return (req.params as { inviteId: string }).inviteId;
 }

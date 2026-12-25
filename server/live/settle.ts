@@ -130,10 +130,6 @@ export class Settler {
     }
   }
 
-  get closed(): boolean {
-    return this.#closed;
-  }
-
   async close(): Promise<void> {
     this.#closed = true;
     const client = this.#client;

@@ -14,7 +14,6 @@ import type { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
 
-
 /**
  * Sharing a page and its history (docs/design/m4-audiences.md, sections 4,
  * 5.2, 5.5 and 5.12): the audience route, which a DM writer sends to share
