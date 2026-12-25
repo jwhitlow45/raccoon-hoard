@@ -6,12 +6,14 @@ import { afterCommit } from "../auth/tx.ts";
 import { changeAudience, retryIfLockedOut } from "../audiences/audiences.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
+import { SHORT_READ } from "../live/holds.ts";
 import type { PageDeps } from "../pages/pages.ts";
 import { projectHistory, projectItemAudience, projectKnowsMembers, projectWhoKnows } from "../pages/project.ts";
 import type { PageWrites } from "../pages/writes.ts";
+import { writerRole } from "../pages/writer.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
-import { writerRole } from "../pages/writer.ts";
+
 
 /**
  * Sharing a page and its history (docs/design/m4-audiences.md, sections 4,
@@ -38,7 +40,7 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
       // Only a writer shares, and any change may take another's access, so its page's hold narrows (section 5.9).
-      await withScope(pool, actor, (tx) => writerRole(tx, actor));
+      await withScope(pool, actor, (tx) => writerRole(tx, actor), SHORT_READ);
       const hold = { campaigns: [actor.campaign], page: pageId, narrows: "others" as const, record: input };
       return deps.holds.run(req, actor.account, hold, () => retryIfLockedOut(() =>
         withScope(pool, actor, async (tx) => {

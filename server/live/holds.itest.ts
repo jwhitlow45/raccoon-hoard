@@ -350,6 +350,32 @@ describe("a request refused before its hold takes no hold and no place in the qu
     noHoldTaken(campaign, dm.account);
   });
 
+  test("a removal and a trash that find no free connection once their hold starts answer 429 busy, their short reads having only read", async () => {
+    const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party" });
+    // A session's first request slides its expiry, a write, after which a full pool answers 500 as it must, so this one goes first.
+    assert.equal((await call("DELETE", `/api/campaigns/${campaign}/pages/${page}`, dm, { boundTo: randomUUID() })).status, 409);
+    const release = await stall(campaign);
+    const removal = call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false } });
+    const trash = call("DELETE", `/api/campaigns/${campaign}/pages/${page}`, dm);
+    assert.ok(await pending(removal), "the removal waits for the executor");
+    assert.ok(await pending(trash), "the trash waits for the executor");
+    const taken = await Promise.all(Array.from({ length: pool.options.max ?? 10 }, () => pool.connect()));
+    // The test's pool waits for a connection without end, and the server's gives up after 5 seconds, so this one gives up sooner.
+    const wait = pool.options.connectionTimeoutMillis;
+    pool.options.connectionTimeoutMillis = 300;
+    try {
+      release();
+      assert.deepEqual(await within(removal, "the removal"), { status: 429, error: "busy" });
+      assert.deepEqual(await within(trash, "the trash"), { status: 429, error: "busy" });
+    } finally {
+      pool.options.connectionTimeoutMillis = wait;
+      for (const client of taken) client.release();
+    }
+    assert.equal((await owner.query("select 1 from campaign_members where campaign_id = $1 and account_id = $2", [campaign, player.account])).rowCount, 1);
+    assert.equal((await owner.query("select 1 from pages where id = $1 and trashed_at is null", [page])).rowCount, 1);
+  });
+
   test("a Viewer's trash and a Player's removal are refused by the short read, with no hold", async () => {
     const { dm, player, viewer, campaign } = await table();
     const page = await insertPage(owner, { campaign, audience: "party" });

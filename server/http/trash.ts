@@ -4,6 +4,7 @@ import { requireBoundSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
+import { SHORT_READ } from "../live/holds.ts";
 import { projectPage, projectTrash } from "../pages/project.ts";
 import { deleteForGood, restorePage, trashPage } from "../pages/trash.ts";
 import { writerRole } from "../pages/writer.ts";
@@ -36,7 +37,7 @@ export async function registerTrashRoutes(app: FastifyInstance, deps: AuthDeps, 
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
-      const role = await withScope(pool, actor, (tx) => writerRole(tx, actor));
+      const role = await withScope(pool, actor, (tx) => writerRole(tx, actor), SHORT_READ);
       await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows: role === "dm" ? "others" : "own", record: null }, () =>
         withScope(pool, actor, async (tx) => {
           if (await trashPage(tx, actor, pageId)) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account }, "page trashed"));
@@ -50,7 +51,7 @@ export async function registerTrashRoutes(app: FastifyInstance, deps: AuthDeps, 
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
-      await withScope(pool, actor, (tx) => writerRole(tx, actor));
+      await withScope(pool, actor, (tx) => writerRole(tx, actor), SHORT_READ);
       return deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows: null, record: null }, () =>
         withScope(pool, actor, async (tx) => {
           if (await restorePage(tx, actor, pageId)) afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account }, "page restored"));
@@ -75,7 +76,7 @@ export async function registerTrashRoutes(app: FastifyInstance, deps: AuthDeps, 
       const actor = actorOf(session.accountId, req);
       const pageId = pageIdOf(req);
       writes.take(session.sessionId, req.log);
-      const role = await withScope(pool, actor, (tx) => writerRole(tx, actor));
+      const role = await withScope(pool, actor, (tx) => writerRole(tx, actor), SHORT_READ);
       await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows: role === "dm" ? "others" : "own", record: null }, () =>
         withScope(pool, actor, async (tx) => {
           await deleteForGood(tx, actor, pageId);

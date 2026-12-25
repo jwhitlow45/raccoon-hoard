@@ -14,6 +14,7 @@ import { afterRotation, endSessions } from "../auth/sessions.ts";
 import { afterCommit, withTx } from "../auth/tx.ts";
 import { afterKeepsADm, deletionCampaigns, keepsADmViolation, lockForDeletion, MemberSetGrew, OnlyDm, onlyDmCampaigns, retryIfMemberSetGrew } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
+import { SHORT_READ } from "../live/holds.ts";
 import { mailAccountKey, MAIL_BUDGETS, MAIL_CHANGES_KEY, mailDestKey } from "../mail/budgets.ts";
 import { answerThenQueue, emailChangeJob, noticeJob } from "../mail/jobs.ts";
 import { noteDeletedAccount } from "../restore.ts";
@@ -224,7 +225,7 @@ export async function registerAccountRoutes(app: FastifyInstance, deps: AuthDeps
         // since and tries again with it (docs/design/m5-coediting.md, section 5.2): a departure from each, then its
         // sockets close `4001`.
         campaigns = await retryIfMemberSetGrew(async () => {
-          const held = await withScope(pool, account, (tx) => deletionCampaigns(tx, session.accountId));
+          const held = await withScope(pool, account, (tx) => deletionCampaigns(tx, session.accountId), SHORT_READ);
           const write = () =>
             withScope(pool, account, async (tx) => {
               const locked = await lockForDeletion(tx, session.accountId, () => lockForChange(tx, session, by));

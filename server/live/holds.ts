@@ -130,8 +130,15 @@ export class HoldCapacity {
  * checks again under its locks.
  */
 export async function roleFirst(pool: pg.Pool, actor: { account: string; campaign: string }, roles?: readonly Role[]): Promise<Role> {
-  return withScope(pool, actor, (tx) => requireMember(tx, actor, roles));
+  return withScope(pool, actor, (tx) => requireMember(tx, actor, roles), SHORT_READ);
 }
+
+/**
+ * How every short read before a hold runs: as one that only reads, so a
+ * write that then finds no free connection answers `429 busy`, safe to try
+ * again, and not `500` for work it never did (POOL-BUSY).
+ */
+export const SHORT_READ = { readsOnly: true } as const;
 
 /** A hold refused for load: past the capacity, its account's bounds, its wait or its connection. */
 function busy(): HttpError {
