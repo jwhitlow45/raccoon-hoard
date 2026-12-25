@@ -21,6 +21,7 @@ function lists() {
   const asked: Array<{ of: string; answer: (a: KnowsEntriesAnswer | null) => Promise<void>; refuse: (e: unknown) => Promise<void> }> = [];
   const kept = new Set<string>();
   const touched = new Set<string>();
+  const said: unknown[] = [];
   const made = new KnowsLists({
     read: (key, after) =>
       new Promise((resolve, reject) => {
@@ -32,13 +33,14 @@ function lists() {
       }),
     kept: (key, id) => kept.has(`${key} ${id}`),
     touched: (key) => touched.has(key),
+    noMore: (error) => void said.push(error),
   });
   const ready = (key: string) => {
     const list = made.snapshot().get(key);
     assert.equal(list?.status, "ready", key);
     return list as Extract<KnowsList, { status: "ready" }>;
   };
-  return { made, asked, kept, touched, ready, ids: (key: string) => ready(key).entries.map((e) => e.entry), last: () => asked.at(-1)! };
+  return { made, asked, kept, touched, said, ready, ids: (key: string) => ready(key).entries.map((e) => e.entry), last: () => asked.at(-1)! };
 }
 
 /** The lists with the party's and two Players' read. */
@@ -122,7 +124,7 @@ test("a change brings a shut list's rows anew at once, and an open one's with th
   assert.equal(l.asked.length, 4, "nothing is behind any more");
 });
 
-test("an open list that a change left behind is read again after a read that failed or came before another change, and keeps the rows that Show more brought (MFL-SOL-02)", async () => {
+test("an open list that a change left behind is read again after a read that failed or came before another change, as deep as it shows, and its rows and its count change together (MFL-SOL-02, MFL-SOL-08)", async () => {
   const l = lists();
   l.made.start();
   await l.last().answer(answer([entry("a", true), entry("b", true)], "b"));
@@ -137,13 +139,57 @@ test("an open list that a change left behind is read again after a read that fai
   const early = l.last();
   l.made.changed("b", dms, new Set([PARTY]));
   await early.answer(answer([entry("x", true), entry("a", true)], "a"));
+  assert.equal(l.asked.length, 2, "nor does it go on from one that shows nothing");
   assert.deepEqual(l.ids(PARTY), ["a", "b", "c", "d"], "it doesn't hold the second change");
   l.made.rested();
-  await l.last().answer(answer([entry("x", true), entry("a", true)], "a"));
-  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after], [["x", "a", "b", "c", "d"], "d"]);
-  assert.equal(l.ready(PARTY).given.get("b"), dms, "a row the answer didn't reach says what was done to it since");
+  const counts = { reads: 5, hidden: 0 };
+  await l.last().answer({ ...answer([entry("x", true), entry("a", true)], "a"), counts });
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts], [["a", "b", "c", "d"], { reads: 2, hidden: 0 }], "nothing of it shows before all of it is read");
+  assert.equal(l.last().of, `${PARTY} after a`);
+  await l.last().answer({ ...answer([entry("c", true), entry("e", true)], "e"), counts });
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after, l.ready(PARTY).counts], [["x", "a", "c", "e"], "e", counts]);
+  assert.equal(l.ready(PARTY).given.size, 0);
   l.made.rested();
-  assert.equal(l.asked.length, 3);
+  assert.equal(l.asked.length, 4, "as many rows as it showed, and no more");
+});
+
+test("a list that somebody else changes between two of its reads is read from its start again, and one read again without its last rows has none left over (MFL-SOL-08)", async () => {
+  const l = lists();
+  l.made.start();
+  const [all, one] = [{ reads: 3, hidden: 0 }, { reads: 2, hidden: 0 }];
+  await l.last().answer({ ...answer([entry("a", true), entry("b", true)], "b"), counts: all });
+  void l.made.more(PARTY);
+  await l.last().answer({ ...answer([entry("c", true)]), counts: all });
+  assert.deepEqual(l.ids(PARTY), ["a", "b", "c"]);
+  l.asked.length = 0;
+  l.made.again();
+  await l.last().answer({ ...answer([entry("a", true), entry("b", true)], "b"), counts: all });
+  // Another DM hid a meanwhile, so the next rows and the count are not of the list that the first ones are.
+  await l.last().answer({ ...answer([entry("c", true)]), counts: one });
+  assert.deepEqual([l.last().of, l.ids(PARTY)], [PARTY, ["a", "b", "c"]]);
+  await l.last().answer({ ...answer([entry("b", true), entry("c", true)], "c"), counts: one });
+  // The row it goes on from is gone for good.
+  await l.last().refuse(new ApiError(400, "invalid_body", null, { field: "after" }));
+  assert.equal(l.last().of, PARTY);
+  await l.last().answer(answer([entry("b", true)]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts, l.ready(PARTY).after], [["b"], { reads: 1, hidden: 0 }, null]);
+  assert.equal(l.asked.length, 5);
+  assert.deepEqual(l.said, []);
+});
+
+test("a list read again keeps its rows and its count when a later part of it can't be read, and says nothing that nobody asked for", async () => {
+  const l = lists();
+  l.made.start();
+  await l.last().answer(answer([entry("a", true)], "a"));
+  void l.made.more(PARTY);
+  await l.last().refuse(new Error("away"));
+  assert.equal(l.said.length, 1, "Show more says that it brought nothing");
+  void l.made.more(PARTY);
+  await l.last().answer(answer([entry("b", true)], "b"));
+  l.made.again();
+  await l.last().answer(answer([entry("x", true)], "x"));
+  await l.last().refuse(new Error("away"));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after, l.said.length], [["a", "b"], "b", 1]);
 });
 
 test("an answer asked for before a change is thrown away and asked for again, as it may not hold it", async () => {
@@ -171,6 +217,19 @@ test("a list read again keeps what was shared from it where it stood, while that
   await l.last().answer(answer([entry("y", true), entry("a", true), entry("x", false), entry("z", false)]));
   assert.deepEqual(l.ids("bree"), ["a", "x", "y", "z"]);
   assert.equal(l.made.entry("bree", "y")!.audience, theParty);
+});
+
+test("an entry that somebody else changed since it was shared here goes where the list read again has it, as they left it", async () => {
+  for (const fresh of [{ audience: dms }, { audience: theParty, valueAt: "2.000001" }]) {
+    const l = await read([], [entry("a", true), { ...entry("x", false), valueAt: "1.000001" }, entry("z", false)], []);
+    l.kept.add("bree x");
+    l.made.changed("x", theParty, new Set(["bree"]));
+    l.made.again();
+    while (l.last().of !== "bree" || l.asked.length < 2) await l.last().answer(answer([]));
+    await l.last().answer(answer([{ ...entry("x", true), valueAt: "1.000001", ...fresh }, entry("a", true), entry("z", false)]));
+    assert.deepEqual([l.ids("bree"), l.ready("bree").counts], [["x", "a", "z"], { reads: 2, hidden: 1 }]);
+    assert.equal(l.made.entry("bree", "x")!.audience, fresh.audience);
+  }
 });
 
 test("Show more goes on from the last entry, waits for its answer, and starts again where that entry has gone", async () => {

@@ -1,7 +1,8 @@
 import type { PageAudience } from "#shared/pages.ts";
 import { PARTY, type KnowsEntriesAnswer, type KnowsEntry } from "#shared/whoKnows.ts";
 import { ApiError } from "./api.ts";
-import { appendEntries, countsOver, keepEntries, withFurther } from "./whoKnows.ts";
+import { idsOf, sameAudience } from "./sharing.ts";
+import { appendEntries, countsOver, keepEntries } from "./whoKnows.ts";
 
 /*
  * The lists of **Who knows what** as one page holds them
@@ -35,12 +36,17 @@ export type KnowsListsDeps = {
   kept: (key: string, entry: string) => boolean;
   /** Whether a finger or the focus is on a row of the list, which would move under it. */
   touched: (key: string) => boolean;
+  /** The entries that **Show more** asked for couldn't be read. */
+  noMore: (error: unknown) => void;
 };
 
 /** Whether a list shows what a read brings as it comes, or only while nobody is at its rows. */
 type Wanted = "now" | "atRest";
 
 const NOTHING: ReadonlyMap<string, PageAudience> = new Map();
+
+/** The entry a read goes on from no longer has a place in the list, as when its page went for good. */
+const lostPlace = (error: unknown) => error instanceof ApiError && error.code === "invalid_body" && error.detail.field === "after";
 
 /** The lists as an external store for React (`useSyncExternalStore`). */
 export class KnowsLists {
@@ -140,10 +146,10 @@ export class KnowsLists {
       const answer = await this.#deps.read(key, list.after);
       settle((now) => (answer === null ? { ...now, asking: false } : { ...now, entries: appendEntries(now.entries, answer.entries), after: answer.after, asking: false }));
     } catch (error) {
-      // The last entry shown no longer has a place in the list, as when its page went for good: read it again from the start.
-      if (error instanceof ApiError && error.code === "invalid_body" && error.detail.field === "after") {
-        if (life === this.#life) this.#want([key], "now");
-      } else settle((now) => ({ ...now, asking: false }));
+      if (life !== this.#life) return;
+      if (lostPlace(error)) return this.#want([key], "now");
+      settle((now) => ({ ...now, asking: false }));
+      this.#deps.noMore(error);
     }
   }
 
@@ -207,14 +213,41 @@ export class KnowsLists {
       else show();
       this.#next();
     };
-    void this.#deps.read(key).then(
-      (answer) => settled(() => (answer === null ? this.#kept(key) : this.#landed(key, what, answer))),
+    void this.#whole(key, () => life === this.#life && changes === this.#changes).then(
+      (answer) => settled(() => (answer === null ? this.#kept(key) : this.#landed(key, answer))),
       (error: unknown) =>
         settled(() => {
           if (what === "atRest") this.#later(key);
           this.#kept(key, { status: "failed", error });
         }),
     );
+  }
+
+  /**
+   * A list from its start and as deep as it shows now, so its rows and its
+   * counts change together: a count newer than the rows that **Show more**
+   * brought would contradict them. One that another DM changes between two
+   * of its reads is read from the start again. It goes no deeper once
+   * `wanted` says that nothing will show it.
+   */
+  async #whole(key: string, wanted: () => boolean): Promise<KnowsEntriesAnswer | null> {
+    let answer = await this.#deps.read(key);
+    while (wanted() && answer !== null && answer.after !== null && answer.entries.length < this.#depth(key)) {
+      const { entries, after, counts } = answer;
+      const next: KnowsEntriesAnswer | null | "moved" = await this.#deps.read(key, after).catch((error: unknown) => {
+        if (lostPlace(error)) return "moved";
+        throw error;
+      });
+      if (next === "moved" || (next !== null && (next.counts.reads !== counts.reads || next.counts.hidden !== counts.hidden))) answer = await this.#deps.read(key);
+      else answer = next && { ...next, entries: appendEntries(entries, next.entries) };
+    }
+    return answer;
+  }
+
+  /** How many rows a list shows. */
+  #depth(key: string): number {
+    const list = this.#lists.get(key);
+    return list?.status === "ready" ? list.entries.length : 0;
   }
 
   /** Leaves a list for `rested()`, unless its next read waits already. */
@@ -229,24 +262,26 @@ export class KnowsLists {
     else if (otherwise !== undefined) this.#put(key, otherwise);
   }
 
-  #landed(key: string, what: Wanted, read: KnowsEntriesAnswer): void {
+  #landed(key: string, answer: KnowsEntriesAnswer): void {
     const list = this.#lists.get(key);
-    if (list?.status !== "ready") return this.#put(key, { ...read, status: "ready", asking: false, given: NOTHING });
-    const answer = what === "atRest" ? withFurther(list, read) : read;
-    const kept = new Set(list.entries.map((e) => e.entry).filter((entry) => this.#deps.kept(key, entry)));
-    const entries = keepEntries(list.entries, answer.entries, kept);
-    /** What the answer didn't bring says what was done to it here since, and so does a row that holds its place. */
-    const older = new Set(entries.filter((e) => kept.has(e.entry) || !read.entries.includes(e)).map((e) => e.entry));
+    if (list?.status !== "ready") return this.#put(key, { ...answer, status: "ready", asking: false, given: NOTHING });
+    const held = list.entries.filter((e) => this.#deps.kept(key, e.entry) && !this.#changedSince(key, e, answer));
+    const kept = new Set(held.map((e) => e.entry));
     this.#put(key, {
       ...answer,
       status: "ready",
-      entries,
-      counts: countsOver(
-        answer,
-        list.entries.filter((e) => kept.has(e.entry)),
-      ),
+      entries: keepEntries(list.entries, answer.entries, kept),
+      counts: countsOver(answer, held),
       asking: false,
-      given: new Map([...list.given].filter(([entry]) => older.has(entry))),
+      // A row that holds its place still says what was done to it here since.
+      given: new Map([...list.given].filter(([entry]) => kept.has(entry))),
     });
+  }
+
+  /** Whether an answer has an entry with another audience or value than its row shows, which somebody else gave it, so its **Undo** is about it no more. */
+  #changedSince(key: string, { entry, valueAt }: KnowsEntry, answer: KnowsEntriesAnswer): boolean {
+    const now = answer.entries.find((e) => e.entry === entry);
+    const shown = this.entry(key, entry);
+    return now !== undefined && shown !== null && (now.valueAt !== valueAt || !sameAudience(idsOf(now.audience), idsOf(shown.audience)));
   }
 }

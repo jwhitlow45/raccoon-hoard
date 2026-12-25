@@ -51,17 +51,6 @@ export function appendEntries(shown: readonly KnowsEntry[], more: readonly Knows
 }
 
 /**
- * An answer that holds a list's first 100 entries, with those shown after
- * them, which **Show more** brought: a list that stands open gets no
- * shorter by itself.
- */
-export function withFurther(shown: { entries: readonly KnowsEntry[]; after: string | null }, answer: KnowsEntriesAnswer): KnowsEntriesAnswer {
-  const at = answer.after === null ? -1 : shown.entries.findIndex((e) => e.entry === answer.after);
-  if (at < 0 || at === shown.entries.length - 1) return answer;
-  return { ...answer, entries: appendEntries(answer.entries, shown.entries.slice(at + 1)), after: shown.after };
-}
-
-/**
  * A list read again, with the entries of `kept` as they were and where they
  * stood, each after the entry it followed among those no longer read. They
  * were shared again a moment ago, so the new answer has them elsewhere, and

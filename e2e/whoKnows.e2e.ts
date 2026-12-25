@@ -905,11 +905,10 @@ describe("Who knows what, refused and gated", () => {
       const cursor = href.split("/").at(-1)!;
       assert.equal((await db.query("delete from pages where id = $1", [cursor])).rowCount, 1);
       await press(PHONE, more);
-      // The list starts again from the top: the first 100, with Show more to go on.
-      await entries.nth(100).waitFor({ state: "detached" });
-      assert.equal(await entries.count(), 100);
+      // The list is read again from the top, as deep as it stood open, with Show more to go on.
+      await page.locator(`a[href$="${cursor}"]`).waitFor({ state: "detached" });
+      assert.equal(await entries.count(), 200);
       await more.waitFor();
-      assert.equal(await page.locator(`a[href$="${cursor}"]`).count(), 0);
       await layoutOk(page, PHONE, "who-knows-what-more");
     } finally {
       await done(context);

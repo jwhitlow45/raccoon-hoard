@@ -95,11 +95,11 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
               left(key);
               return null;
             }
-            if (after !== undefined && !(error instanceof ApiError && error.code === "invalid_body")) say(pageReadWords(error));
             throw error;
           }
         },
         kept: (key, entry) => (sharingsRef.current.get(`${key} ${entry}`)?.snapshot().notice?.undo ?? null) !== null,
+        noMore: (error) => say(pageReadWords(error)),
         touched: (key) => [finger.current, document.activeElement].some((at) => at?.closest("li") != null && document.getElementById(partOfKey(key))?.contains(at)),
       }),
   );
@@ -321,6 +321,10 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
     };
   }, [campaign.id]);
 
+  // Before a list read again is painted, so no row offers **Undo** beside what another DM made of it.
+  useLayoutEffect(() => {
+    for (const sharing of sharings.values()) sharing.shows();
+  }, [sharings, shown]);
   // A refused **Undo** whose entry the list no longer holds has no row left to say why.
   useEffect(() => {
     for (const [row, sharing] of sharings) {
