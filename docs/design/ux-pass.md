@@ -278,6 +278,9 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   stand and opens the choice of it, or that shows and hides more right here.
   Nothing has both. A Remove has no dots, since its red already says that a
   question or an Undo follows.
+- **The arrow of a box is bright,** in one color whatever the words before it
+  have, so two boxes side by side open alike. A quieter one, or one in an
+  audience's color, stands only at words without a box.
 - **An icon alone** is a shape a kind can take, not a kind. It has a name for
   a screen reader and a target of 44 px.
 - **An Act that helps a value beside it,** such as copying it, may stand

@@ -5,10 +5,16 @@ import { Spinner } from "./Button.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Words } from "./Words.tsx";
 
-/** The arrow of what opens right here: down while shut, up while open. It comes last, after the words and any value or count. */
-export function OpenArrow({ open = false, size = 16, own = false }: { open?: boolean; size?: number; /** In the color of the words before it, as on an audience, rather than one step back. */ own?: boolean }) {
+/**
+ * The arrow of what opens right here: down while shut, up while open. It
+ * comes last, after the words and any value or count. `on` is what it
+ * stands on: every `box` has the same bright one, whatever its words'
+ * color, and among `words` without a box it is one step back, or in `their`
+ * color where that says something, as an audience's does.
+ */
+export function OpenArrow({ open = false, size = 16, on = "words" }: { open?: boolean; size?: number; on?: "box" | "words" | "their" }) {
   return (
-    <span data-arrow={open ? "up" : "down"} style={{ flex: "0 0 auto", display: "inline-flex", color: own ? "inherit" : color.textMuted }}>
+    <span data-arrow={open ? "up" : "down"} style={{ flex: "0 0 auto", display: "inline-flex", color: on === "box" ? color.text : on === "their" ? "inherit" : color.textMuted }}>
       <Icon name={open ? "chevron-up" : "chevron-down"} size={size} />
     </span>
   );
@@ -53,7 +59,8 @@ export function OpenButton({
     >
       {sign !== undefined && <Icon name={sign} size={16} />}
       <Words style={{ overflow: "hidden", textOverflow: "ellipsis", ...(end ? { flex: 1 } : {}), ...(end || sign !== undefined ? { textAlign: "start" } : {}) }}>{children}</Words>
-      <OpenArrow open={open} />
+      {/* One that is off is as dim as its words. */}
+      <OpenArrow open={open} on={words ? "words" : disabled ? "their" : "box"} />
     </button>
   );
 }

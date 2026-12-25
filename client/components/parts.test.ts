@@ -17,6 +17,7 @@ import { html, loadTsx, tags } from "./componentTesting.ts";
 const here = (file: string) => new URL(file, import.meta.url);
 const { Add, AddLine } = await loadTsx<typeof import("./Add.tsx")>(here("./Add.tsx"));
 const { AskTwiceIcon } = await loadTsx<typeof import("./AskTwice.tsx")>(here("./AskTwice.tsx"));
+const { AudienceBox, AudienceOpen } = await loadTsx<typeof import("./Audience.tsx")>(here("./Audience.tsx"));
 const { Button, ButtonLink, Spinner } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
 const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
@@ -86,6 +87,16 @@ describe("OpenButton", () => {
     assert.equal(attributes["aria-disabled"], "true");
     assert.ok(!("disabled" in attributes));
     assert.equal(style.color, color.textDisabled);
+  });
+
+  test("every box has the same bright arrow, whatever its words' color, and a quieter one stands only among words without a box (MEMBERS-FIRST-FABLE-13)", () => {
+    const arrow = (markup: string) => /data-arrow="down" style="([^"]*)"/.exec(markup)![1]!.split(";").find((rule) => rule.startsWith("color:"));
+    const bright = `color:${color.text}`;
+    assert.equal(arrow(html(OpenButton, { open: false, children: "For players: The Ferrywarden" })), bright);
+    for (const kind of ["only", "party", "chosen"] as const) assert.equal(arrow(html(AudienceBox, { kind, open: false, children: "Only you" })), bright, kind);
+    assert.equal(arrow(html(OpenButton, { open: false, words: true, children: "Earlier changes" })), `color:${color.textMuted}`);
+    assert.equal(arrow(html(AudienceOpen, { kind: "only", open: false, children: "Only you" })), "color:inherit", "a label's is in its audience's color");
+    assert.equal(arrow(html(OpenButton, { open: false, disabled: true, children: "Wren" })), "color:inherit", "as dim as its words");
   });
 });
 

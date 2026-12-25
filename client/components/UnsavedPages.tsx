@@ -28,7 +28,7 @@ export function UnsavedPages({ account, narrow }: { account: string; narrow: boo
         <>
           <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} style={{ ...lineLink, gap: space(1), textDecoration: "none", cursor: "pointer", border: 0, background: "transparent", padding: 0, font: "inherit" }}>
             {words}
-            <OpenArrow open={open} own />
+            <OpenArrow open={open} on="their" />
           </button>
           {open && (
             <ul style={{ flexBasis: "100%", listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
