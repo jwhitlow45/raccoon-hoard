@@ -967,6 +967,12 @@ function itemAudienceOf(w: World, account: number, campaign: number, pageId: str
   return { kind: "party" };
 }
 
+/** Who sees the Status of a list's row, as a DM is told where that is not everyone who sees the page. */
+function statusAudienceOf(w: World, account: number, campaign: number, p: PageModel): { statusAudience?: PageAudience } {
+  const seenBy = roleOf(w, account, campaign) === "dm" ? itemAudienceOf(w, account, campaign, p.id, { kind: "field", key: "status" }) : null;
+  return seenBy === null || seenBy.kind === "party" ? {} : { statusAudience: seenBy };
+}
+
 /** Accounts by display name, then by ID, as a DM reads chosen Players. */
 function byName(readers: readonly number[]): number[] {
   return [...readers].sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : accounts[a]! < accounts[b]! ? -1 : 1));
@@ -1040,9 +1046,9 @@ function listOf(w: World, account: number, campaign: number, type: PageType, sor
     otherName: namesOf(w, account, campaign, p)[0] ?? null,
     updatedAt: new Date(at(p)).toISOString(),
     cover: listCoverOf(w, p),
-    // A DM's alone: who sees a page that is not the party's, and a Status only the DMs read (docs/design/m4-audiences.md, section 5.3).
+    // A DM's alone: who sees a page that is not the party's, and who sees a Status that only some do (docs/design/m4-audiences.md, section 5.3).
     ...(roleOf(w, account, campaign) === "dm" && p.audience !== "party" ? { audience: audienceOf(w, account, campaign, p) } : {}),
-    ...(roleOf(w, account, campaign) === "dm" && truthRead(w, account, campaign, p, "status")?.audience === "dms" ? { statusOnlyDms: true as const } : {}),
+    ...statusAudienceOf(w, account, campaign, p),
   }));
   return { pages, after: rows.length > PAGE_LIST_SIZE ? (pages.at(-1)?.id ?? null) : null };
 }

@@ -16,11 +16,12 @@ import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
-import { audienceInWords, audienceLook, onlyDms } from "../lib/audienceWords.ts";
+import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
+import { statusSeen } from "../lib/pageStatus.ts";
 import { newPagePath, pagePath } from "../lib/router.ts";
 import type { Section } from "../lib/sections.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
@@ -292,7 +293,7 @@ const wordsStart = (covers: boolean) => (covers ? ROW.coverSide + AVATAR.list : 
  * A row, the whole of which goes to the page: its cover or its type's
  * mark, then the title with its Status mark, and under it who sees a page
  * that is not the party's, which only a DM is told, its Status word, with
- * a lock where only the DMs read that Status, and its first Other name.
+ * a lock or an eye where only some see that Status, and its first Other name.
  * When it changed stands before the arrow, or on a phone after the rest,
  * where the title takes a second line too. In a list with a cover in it
  * every row keeps the cover's slot, so the names line up
@@ -319,7 +320,7 @@ function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string;
           )}
           {(status !== null || also !== null) && (
             <span style={{ minWidth: 0, ...(narrow ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>
-              {status !== null && (row.statusOnlyDms ? <OnlyYourStatus words={status} dmCount={dmCount} /> : status)}
+              {status !== null && <Status words={status} {...statusSeen(row.statusAudience, dmCount)} />}
               {status !== null && also !== null && " · "}
               {also}
             </span>
@@ -336,13 +337,14 @@ function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string;
 /** The height of a row's title. */
 const TITLE_LINE = 20;
 
-/** A Status only the DMs read, with the lock and the color of only you, so the list never says it as if everybody knew. */
-function OnlyYourStatus({ words, dmCount }: { words: string; dmCount: number }) {
+/** A Status, with the sign and the color of who sees it where only some do, so the list never says it as if everybody knew. */
+function Status({ words, look, heard }: { words: string } & ReturnType<typeof statusSeen>) {
+  if (look === null) return <>{words}</>;
   return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), color: audience.only.text }}>
-      <Icon name={audience.only.icon} size={12} />
+    <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), color: audience[look].text }}>
+      <Icon name={audience[look].icon} size={12} />
       <Words>{words}</Words>
-      <span style={visuallyHidden}>{`, ${onlyDms(dmCount)} see it`}</span>
+      <span style={visuallyHidden}>{heard}</span>
     </span>
   );
 }

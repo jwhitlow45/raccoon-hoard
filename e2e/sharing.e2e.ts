@@ -644,7 +644,7 @@ describe("what comes in while the audience picker is open", () => {
     await waitFor("a tap that counts", async () => (await names(picker, ":checked")).includes(now) !== before.includes(now) || null);
   }
 
-  test("with another DM, the box keeps its short label, and its spoken name, the picker, the Status under the title and a list's Status name that DM too (D-261224-3)", async () => {
+  test("with another DM, the box keeps its short label, and its spoken name, the picker, the Status under the title and a list's Status name that DM too, and a list names the player a Status is shared with (D-261224-3)", async () => {
     const w = await smallTable();
     const other = await signedUpAccount(server, { displayName: "Wren" });
     await addMember(w.id, other.email, "dm");
@@ -660,6 +660,11 @@ describe("what comes in while the audience picker is open", () => {
       await page.getByRole("main").getByText(", only you and the other DMs see it").waitFor();
       await page.goto(`${server.origin}/c/${w.id}/people`);
       await page.getByRole("link", { name: /Mira Vell/ }).getByText(", only you and the other DMs see it").waitFor();
+      // Shared with one Player, the list names her rather than say it as if everybody knew.
+      const shared = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/audience`, { audience: "chosen", readers: [w.players.Bree!], item: { kind: "field", key: "status" } });
+      assert.equal(shared.status, 200, await shared.clone().text());
+      await page.reload();
+      await page.getByRole("link", { name: /Mira Vell/ }).getByText(", shared with Bree").waitFor();
     } finally {
       await done(context);
     }

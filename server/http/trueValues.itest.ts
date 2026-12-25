@@ -1097,19 +1097,21 @@ describe("a value only the DMs see", () => {
     await bytesHold(t.campaign);
   });
 
-  test("a DM's list says who sees a page that isn't the party's and that a Status is only the DMs', and no Player's, no Viewer's and no preview's list says either", async () => {
+  test("a DM's list says who sees a page that isn't the party's and a Status that only some see, and no Player's, no Viewer's and no preview's list says either", async () => {
     const t = await aliased();
     const [hidden, chosen] = [await made(t.dm, t.campaign, "Ty"), await made(t.dm, t.campaign, "Una")];
     const audience = (page: string, body: unknown) => call("POST", `/api/campaigns/${t.campaign}/pages/${page}/audience`, t.dm, body);
     assert.equal((await audience(chosen.id, { audience: "chosen", readers: [t.bree.id] })).statusCode, 200);
     for (const page of [t.mira, hidden, chosen]) await written(t.dm, t.campaign, page.id, { fields: { status: "alive" }, trueValues: { status: "dead" } });
     const own = await made(t.bree, t.campaign, "Bree's own");
-    const facts = (row: PageListRow | undefined) => (row === undefined ? "no row" : { audience: row.audience && { kind: row.audience.kind, readers: ("readers" in row.audience ? row.audience.readers : undefined)?.map((r) => r.id) }, statusOnlyDms: row.statusOnlyDms });
+    const byId = (of: PageListRow["audience"]) => of && { kind: of.kind, readers: ("readers" in of ? of.readers : undefined)?.map((r) => r.id) };
+    const facts = (row: PageListRow | undefined) => (row === undefined ? "no row" : { audience: byId(row.audience), status: byId(row.statusAudience) });
+    const dms = { kind: "dms", readers: [] };
     for (const dm of [t.dm, t.codm]) {
       const rows = await rowsOf(dm, t.campaign);
-      assert.deepEqual(facts(rows.get(t.mira.id)), { audience: undefined, statusOnlyDms: true }, "the party's page says nothing of who sees it");
-      assert.deepEqual(facts(rows.get(hidden.id)), { audience: { kind: "dms", readers: [] }, statusOnlyDms: true });
-      assert.deepEqual(facts(rows.get(chosen.id)), { audience: { kind: "chosen", readers: [t.bree.id] }, statusOnlyDms: true });
+      assert.deepEqual(facts(rows.get(t.mira.id)), { audience: undefined, status: dms }, "the party's page says nothing of who sees it");
+      assert.deepEqual(facts(rows.get(hidden.id)), { audience: dms, status: dms });
+      assert.deepEqual(facts(rows.get(chosen.id)), { audience: { kind: "chosen", readers: [t.bree.id] }, status: dms });
     }
     // Read as anyone else, no row has either fact, in its keys or in its values.
     const others: Array<[string, Map<string, PageListRow>, string[]]> = [
@@ -1123,12 +1125,17 @@ describe("a value only the DMs see", () => {
       assert.deepEqual([...rows.keys()].filter((id) => [t.mira.id, hidden.id, chosen.id, own.id].includes(id)).sort(), [...ids].sort(), whose);
       for (const row of rows.values()) assert.deepEqual(Object.keys(row).sort(), ["cover", "id", "otherName", "status", "title", "type", "updatedAt"], whose);
     }
-    // A Status shared with a player is no longer only the DMs', and one taken away is none.
+    // A Status shared with a player names them, to a DM alone, one shared with the party is everybody's, and one taken away is none.
     assert.equal((await audience(t.mira.id, { audience: "chosen", readers: [t.bree.id], item: { kind: "field", key: "status" } })).statusCode, 200);
     await written(t.dm, t.campaign, hidden.id, { trueValues: { status: null } });
     const after = await rowsOf(t.dm, t.campaign);
-    assert.deepEqual(facts(after.get(t.mira.id)), { audience: undefined, statusOnlyDms: undefined });
-    assert.deepEqual(facts(after.get(hidden.id)), { audience: { kind: "dms", readers: [] }, statusOnlyDms: undefined });
+    assert.deepEqual(facts(after.get(t.mira.id)), { audience: undefined, status: { kind: "chosen", readers: [t.bree.id] } });
+    assert.deepEqual(facts(after.get(hidden.id)), { audience: dms, status: undefined });
+    const brees = (await rowsOf(t.bree, t.campaign)).get(t.mira.id)!;
+    assert.equal(brees.status, "dead");
+    assert.ok(!("statusAudience" in brees));
+    assert.equal((await audience(t.mira.id, { audience: "party", item: { kind: "field", key: "status" } })).statusCode, 200);
+    assert.deepEqual(facts((await rowsOf(t.dm, t.campaign)).get(t.mira.id)), { audience: undefined, status: undefined });
   });
 
   test("a field with only a value the DMs see shows to them alone, and its change moves only their time", async () => {

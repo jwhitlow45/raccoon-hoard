@@ -13,7 +13,17 @@ import type { Audience } from "./theme.ts";
  * `others` what the rest reads, "the party sees Alive", so no Status only
  * some see is said as if everybody knew it.
  */
-export type PageStatus = { words: string; mark: StatusMark | null; look: Audience | null; heard: string; others: string | null };
+export type PageStatus = { words: string; mark: StatusMark | null; others: string | null } & Seen;
+
+/** The color and sign of who reads a Status, null where everybody who reads the page does, and what a screen reader hears of it. */
+type Seen = { look: Audience | null; heard: string };
+
+/** How a Status says who sees it, on its page and in a DM's list. */
+export function statusSeen(seenBy: PageAudience | null | undefined, dmCount: number): Seen {
+  if (seenBy == null || seenBy.kind === "party") return { look: null, heard: "" };
+  if (seenBy.kind === "dms") return { look: "only", heard: `, ${onlyDms(dmCount)} see it` };
+  return { look: "chosen", heard: `, shared with ${playersWords((seenBy.readers ?? []).map((r) => r.displayName))}` };
+}
 
 export function pageStatus(page: Pick<Page, "type" | "fields" | "values" | "secrets" | "audience">, dmCount: number): PageStatus | null {
   const read = page.fields.status;
@@ -21,15 +31,14 @@ export function pageStatus(page: Pick<Page, "type" | "fields" | "values" | "secr
   if (words === null) return null;
   const mark = markOf(page.type, read as string);
   const seenBy = itemAudience(page, { kind: "field", key: "status" });
-  if (seenBy === null || seenBy.kind === "party") return { words, mark, look: null, heard: "", others: null };
+  if (seenBy === null || seenBy.kind === "party") return { words, mark, ...statusSeen(seenBy, dmCount), others: null };
   const wide = pageWideFields(page).status;
   const wideWords = statusWords(page.type, typeof wide === "string" ? wide : null);
   const rest = theRest(page.audience, seenBy);
   return {
     words,
     mark,
-    look: seenBy.kind === "chosen" ? "chosen" : "only",
-    heard: seenBy.kind === "chosen" ? `, shared with ${playersWords((seenBy.readers ?? []).map((r) => r.displayName))}` : `, ${onlyDms(dmCount)} see it`,
+    ...statusSeen(seenBy, dmCount),
     others: wideWords === null || rest === null ? null : `${rest} ${wideWords}`,
   };
 }
