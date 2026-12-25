@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import net from "node:net";
 import type pg from "pg";
 import WebSocket from "ws";
@@ -41,6 +41,8 @@ export async function signedIn(owner: pg.Pool, opts: { displayName?: string } = 
 /** A socket a test drives: every message and the close it met, as they come. */
 export type TestSocket = {
   ws: WebSocket;
+  /** The headers of the server's answer to the upgrade. */
+  upgradeHeaders: IncomingHttpHeaders;
   messages: Array<Record<string, unknown>>;
   /** Resolves with the close code and reason once the socket closed. */
   closed: Promise<{ code: number; reason: string }>;
@@ -79,10 +81,16 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
     });
     ws.on("error", () => undefined);
     ws.once("unexpected-response", (_req, res) => reject(new Error(`refused ${res.statusCode}`)));
+    // Heard before `open`, which resolves the socket with them.
+    let upgradeHeaders: IncomingHttpHeaders = {};
+    ws.once("upgrade", (res: IncomingMessage) => (upgradeHeaders = res.headers));
     const taken = new WeakSet<object>();
     let opens = 0;
     const socket: TestSocket = {
       ws,
+      get upgradeHeaders() {
+        return upgradeHeaders;
+      },
       messages,
       closed,
       next(t, ms = 5_000) {
@@ -125,7 +133,22 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
  * `error`, once the server has closed the refused connection, which it
  * must do within a moment.
  */
-export function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error: string | null; cap?: string }> {
+export async function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error: string | null; cap?: string }> {
+  const { status, body } = await refusedUpgradeWhole(opts);
+  try {
+    const parsed = JSON.parse(body) as { error?: string; cap?: string };
+    return { status, error: parsed.error ?? null, ...(parsed.cap === undefined ? {} : { cap: parsed.cap }) };
+  } catch {
+    return { status, error: null };
+  }
+}
+
+/**
+ * An upgrade the server must refuse, whole: its status, its headers and
+ * its body as sent, once the server has closed the refused connection,
+ * which it must do within a moment.
+ */
+export function refusedUpgradeWhole(opts: OpenOpts): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url(opts), { headers: headersOf(opts), perMessageDeflate: false });
     ws.on("error", () => undefined);
@@ -140,24 +163,15 @@ export function refusedUpgrade(opts: OpenOpts): Promise<{ status: number; error:
       const closed = socket.destroyed ? Promise.resolve(true) : new Promise<boolean>((done) => socket.once("close", () => done(true)));
       const late = new Promise<boolean>((done) => setTimeout(() => done(false), 2_000));
       res.on("end", () => {
-        let error: string | null = null;
-        let cap: string | undefined;
-        try {
-          const parsed = JSON.parse(body) as { error?: string; cap?: string };
-          error = parsed.error ?? null;
-          cap = parsed.cap;
-        } catch {
-          error = null;
-        }
         void Promise.race([closed, late]).then((inTime) => {
-          if (inTime) resolve({ status: res.statusCode ?? 0, error, ...(cap === undefined ? {} : { cap }) });
+          if (inTime) resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
           else {
             socket.destroy();
-            reject(new Error(`the server left a refused upgrade's connection open (${res.statusCode} ${error})`));
+            reject(new Error(`the server left a refused upgrade's connection open (${res.statusCode} ${body})`));
           }
         });
       });
-      res.on("error", () => resolve({ status: res.statusCode ?? 0, error: null }));
+      res.on("error", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: "" }));
     });
   });
 }

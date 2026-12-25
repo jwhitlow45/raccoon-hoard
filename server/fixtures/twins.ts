@@ -1430,31 +1430,7 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
   if (kind === "truth") return hiddenTruth(c, b, owner, rand);
   if (kind === "reveal") return hiddenReveal(c, b, owner, rand);
   if (kind === "stamp") return hiddenStamp(c, b, owner, rand);
-  if (kind === "secret") {
-    // A secret the viewer cannot read rewritten with its time moved, or one added to a DM page they cannot read
-    // (docs/design/m4-audiences.md, section 5.9), so its text is a canary from here on.
-    const unread = (b.secrets ?? []).filter((sc) => !readsSecret(b, v, sc));
-    const words = `Changed secret ${tag()}`;
-    if (unread.length > 0 && rand() < 0.6) {
-      const sc = pick(rand, unread);
-      sc.body = doc(paragraph(text(words)));
-      sc.updatedAt = minute(1_500 + Math.floor(rand() * 100));
-      await owner.query("update page_secrets set body = $3, updated_at = $4 where page_id = $1 and id = $2", [sc.page, sc.id, JSON.stringify(sc.body), sc.updatedAt]);
-      return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
-    }
-    if (page.owner !== null) return { campaign: page.campaign, text: [], ids: [], readers: [] };
-    const sc: SeedSecret = { campaign: page.campaign, page: page.id, id: randomUUID(), audience: "dms", readers: [], body: doc(paragraph(text(words))), at: 0, place: 50, createdAt: minute(1_600), updatedAt: minute(1_601) };
-    (b.secrets ??= []).push(sc);
-    await owner.query("insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place, created_at, updated_at) values ($1, $2, $3, 'dms', '{}', $4, '\\x01', 0, 50, $5, $6)", [
-      sc.campaign,
-      sc.page,
-      sc.id,
-      JSON.stringify(sc.body),
-      sc.createdAt,
-      sc.updatedAt,
-    ]);
-    return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
-  }
+  if (kind === "secret") return hiddenSecret(c, b, owner, rand, page);
   if (kind === "cover") {
     // The page's cover moved and described anew, or a cover of an image the viewer cannot read put on a page with none
     // (docs/design/m4b-covers.md, section 12, Twins), so its point and words are canaries from here on.
@@ -1520,10 +1496,10 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
  * alone as the owner, so its names are canaries from here on. A DM reads
  * every such value, so nothing changes for one.
  */
-async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange> {
+async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand, on?: ReadonlySet<string>): Promise<HiddenChange> {
   const v = c.viewer.reader;
   const truths = (b.trueValues ??= []);
-  const unread = truths.filter((tv) => !readsTrueValue(b, v, tv));
+  const unread = truths.filter((tv) => !readsTrueValue(b, v, tv) && (on?.has(tv.page) ?? true));
   const nothing = { campaign: c.campaign, text: [], ids: [], readers: [] };
   let tv: SeedTrueValue;
   if (unread.length > 0 && rand() < 0.5) {
@@ -1533,7 +1509,7 @@ async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand
     Object.assign(tv, tv.part === "location" ? {} : truthOf(rand, page.type as PageType, tv.part, tv.value, true), { updatedAt: minute(1_800 + Math.floor(rand() * 100)) });
     await owner.query("update page_true_values set value = $3, keys = $4, updated_at = $5 where page_id = $1 and part = $2", [tv.page, tv.part, JSON.stringify(tv.value), tv.keys, tv.updatedAt]);
   } else {
-    const dmPages = b.pages.filter((p) => p.owner === null && (rand() < 0.4 || readsPage(b, v, p)));
+    const dmPages = b.pages.filter((p) => p.owner === null && (on ? on.has(p.id) : rand() < 0.4 || readsPage(b, v, p)));
     const open = dmPages.flatMap((p) => truthParts(p.type as PageType).flatMap((part) => (truths.some((x) => x.page === p.id && x.part === part) ? [] : [[p, part] as const])));
     if (open.length === 0) return nothing;
     const [page, part] = pick(rand, open);
@@ -1574,14 +1550,14 @@ async function hiddenTruth(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand
  * viewer cannot read, and its ID, its time and the readers it names are
  * canaries from here on.
  */
-async function hiddenReveal(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange> {
+async function hiddenReveal(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand, on?: ReadonlySet<string>): Promise<HiddenChange> {
   const v = c.viewer.reader;
   const nothing = { campaign: c.campaign, text: [], ids: [], readers: [] };
   type Item = { kind: "secret"; row: SeedSecret } | { kind: "value"; row: SeedTrueValue };
   const items: Item[] = [
     ...(b.secrets ?? []).filter((sc) => !readsSecret(b, v, sc)).map((row) => ({ kind: "secret" as const, row })),
     ...(b.trueValues ?? []).filter((tv) => !readsTrueValue(b, v, tv)).map((row) => ({ kind: "value" as const, row })),
-  ];
+  ].filter((item) => on?.has(item.row.page) ?? true);
   if (items.length === 0) return nothing;
   const item = pick(rand, items);
   const row = item.row;
@@ -1613,14 +1589,79 @@ async function hiddenReveal(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Ran
  * owner, so a page time that took it would part the twins' answers and its
  * time is a canary from here on.
  */
-async function hiddenStamp(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand): Promise<HiddenChange> {
+async function hiddenStamp(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand, on?: ReadonlySet<string>): Promise<HiddenChange> {
   const v = c.viewer.reader;
-  const hidden = (b.stamps ?? []).filter((t) => !readsStamp(b, v, t));
+  const hidden = (b.stamps ?? []).filter((t) => !readsStamp(b, v, t) && (on?.has(t.page) ?? true));
   if (hidden.length === 0) return { campaign: c.campaign, text: [], ids: [], readers: [] };
   const t = pick(rand, hidden);
   t.at = new Date(BASE + 1_395 * 60_000 + Math.floor(rand() * 50_000) * 2 + 1);
   await owner.query("update secret_stamps set stamped_at = $3 where page_id = $1 and reader is not distinct from $2", [t.page, t.reader, t.at]);
   return { campaign: t.campaign, text: [], ids: [t.at.toISOString()], readers: [] };
+}
+
+/**
+ * A secret the viewer cannot read rewritten with its time moved, or one
+ * only the DMs read added to `page`, a DM page, where the viewer is no DM
+ * (docs/design/m4-audiences.md, section 5.9), so its text is a canary
+ * from here on. With `on` only the secrets of those pages are rewritten.
+ */
+async function hiddenSecret(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand, page: SeedPage, on?: ReadonlySet<string>): Promise<HiddenChange> {
+  const v = c.viewer.reader;
+  const unread = (b.secrets ?? []).filter((sc) => !readsSecret(b, v, sc) && (on?.has(sc.page) ?? true));
+  const words = `Changed secret ${tag()}`;
+  if (unread.length > 0 && rand() < 0.6) {
+    const sc = pick(rand, unread);
+    sc.body = doc(paragraph(text(words)));
+    sc.updatedAt = minute(1_500 + Math.floor(rand() * 100));
+    await owner.query("update page_secrets set body = $3, updated_at = $4 where page_id = $1 and id = $2", [sc.page, sc.id, JSON.stringify(sc.body), sc.updatedAt]);
+    return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
+  }
+  const sc: SeedSecret = { campaign: page.campaign, page: page.id, id: randomUUID(), audience: "dms", readers: [], body: doc(paragraph(text(words))), at: 0, place: 50, createdAt: minute(1_600), updatedAt: minute(1_601) };
+  // A DM reads a DM page's every secret, so on a page it reads nothing is added for one.
+  if (page.owner !== null || readsSecret(b, v, sc)) return { campaign: page.campaign, text: [], ids: [], readers: [] };
+  (b.secrets ??= []).push(sc);
+  await owner.query("insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place, created_at, updated_at) values ($1, $2, $3, 'dms', '{}', $4, '\\x01', 0, 50, $5, $6)", [
+    sc.campaign,
+    sc.page,
+    sc.id,
+    JSON.stringify(sc.body),
+    sc.createdAt,
+    sc.updatedAt,
+  ]);
+  return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
+}
+
+/**
+ * One change to a row the viewer cannot read on a page it reads and holds
+ * open, among `pages`, in twin B alone as the owner: a secret, a value, a
+ * deleted secret's stamp or an item's audience with its history row, as
+ * `hiddenChange()` makes them. Each kind is tried in an order `rand`
+ * picks, and `wrote()` tells the caller whether the kind wrote a row, so
+ * the next is tried when none did. Answers what it planted, or null when
+ * no kind wrote.
+ */
+export async function hiddenChangeOn(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Rand, pages: readonly string[], wrote: () => number): Promise<HiddenChange | null> {
+  const on = new Set(pages);
+  const shown = b.pages.filter((p) => on.has(p.id) && readsPage(b, c.viewer.reader, p));
+  if (shown.length === 0) return null;
+  const order = ["secret", "truth", "reveal", "stamp"] as Array<"secret" | "truth" | "reveal" | "stamp">;
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [order[i], order[j]] = [order[j]!, order[i]!];
+  }
+  for (const kind of order) {
+    const before = wrote();
+    const change =
+      kind === "secret"
+        ? await hiddenSecret(c, b, owner, rand, pick(rand, shown.filter((p) => p.owner === null).concat(shown)), on)
+        : kind === "truth"
+          ? await hiddenTruth(c, b, owner, rand, on)
+          : kind === "reveal"
+            ? await hiddenReveal(c, b, owner, rand, on)
+            : await hiddenStamp(c, b, owner, rand, on);
+    if (wrote() > before) return change;
+  }
+  return null;
 }
 
 /** A true value's words as a canary holds them: a name, each name of a list, a field's text, or each pages field entry's text. */
@@ -2200,7 +2241,7 @@ export class TwinRun {
 }
 
 /** What an image the viewer cannot read is planted as, which the log check reads too. */
-const IMAGE_CANARY = "the ID of an image it cannot read";
+export const IMAGE_CANARY = "the ID of an image it cannot read";
 
 /**
  * The image a cover write sent, when both twins refused it as `400

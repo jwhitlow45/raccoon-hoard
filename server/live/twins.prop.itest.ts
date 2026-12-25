@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { runSettings } from "#core/testing/property.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
-import { closeTwin, buildCase, canariesFor, hiddenChange, hiddenTwin, plant, readsPage, readsSecret, seeded, VIEWERS, VIEWER_LABELS, type Canaries, type Device, type TwinCase, type ViewerName } from "../fixtures/twins.ts";
-import { insertSession, openSocket, refusedUpgrade, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import type pg from "pg";
+import { CLOSE } from "#shared/live/limits.ts";
+import { closeTwin, buildCase, canariesFor, hiddenChange, hiddenChangeOn, hiddenTwin, IMAGE_CANARY, plant, readsPage, readsSecret, seeded, VIEWERS, VIEWER_LABELS, type Canaries, type Device, type TwinCase, type ViewerName } from "../fixtures/twins.ts";
+import { insertSession, openSocket, refusedUpgradeWhole, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { openLiveTwin, type LiveTwin, type TwinClock } from "../fixtures/liveTwins.ts";
 import { seedWorld, type SeedPage, type SeedWorld } from "../itesting.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
@@ -23,9 +25,13 @@ import { liveOf } from "./socket.ts";
  * between steps and the 60-second check runs in both. Then the same
  * writes it can see run in both, a secret hidden from it, a page it reads
  * sent to the trash, and a page of its own sent to the trash and back,
- * and a hidden page's narrowing hold in twin B alone. Its stream of
- * messages, or its refused upgrade, must be equal in both, and no canary
- * planted in a row it cannot read may reach a message, nor a log line.
+ * and a hidden page's narrowing hold in twin B alone, and a Player is
+ * removed while connected. Every other step's hidden change is on a page
+ * the viewer holds open, where one is left to make. Its stream of
+ * messages, the headers of its accepted upgrade and the close it met, or
+ * its whole refused upgrade, must be equal in both, and no canary planted
+ * in a row it cannot read may reach a message or a header, nor its text
+ * or a hidden image's ID a log line.
  * The catalog test then holds that every message type has a class, and
  * that the twins sent each type. FC_SEED picks other worlds and orders,
  * and FC_RUNS runs that many seeds.
@@ -94,6 +100,35 @@ function clean(where: string, messages: ReadonlyArray<Record<string, unknown>>, 
   }
 }
 
+/** Headers as both twins must send them alike: all but `Date` and what the handshake derives from the client's random key. */
+function comparable(headers: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const { date: _date, "sec-websocket-accept": _accept, ...rest } = headers;
+  return rest;
+}
+
+/** That no header or refusal holds a canary, as `clean()` holds a message. */
+function cleanText(where: string, text: string, canaries: Canaries, campaign: string): void {
+  for (const map of [canaries.text, canaries.ids, canaries.readers.get(campaign) ?? new Map<string, string>()]) {
+    for (const [canary, what] of map) assert.ok(!text.includes(canary), `${where} holds ${what} (${canary})`);
+  }
+}
+
+/** The owner's pool, counting the rows its writes touched, so a hidden change that wrote nothing counts for nothing. */
+function counting(pool: pg.Pool): { pool: pg.Pool; rows: () => number } {
+  let rows = 0;
+  const counted = new Proxy(pool, {
+    get(target, prop, receiver) {
+      if (prop !== "query") return Reflect.get(target, prop, receiver);
+      return async (...args: unknown[]) => {
+        const res = (await (target.query as (...a: unknown[]) => Promise<pg.QueryResult>).apply(target, args)) as pg.QueryResult;
+        if (typeof args[0] === "string" && /^\s*(insert|update|delete)\b/i.test(args[0])) rows += res.rowCount ?? 0;
+        return res;
+      };
+    },
+  });
+  return { pool: counted, rows: () => rows };
+}
+
 /** A route called the same way on a twin, as `device` signed in as `session`. */
 async function call(t: LiveTwin, session: TestSession, ip: string, method: "POST" | "DELETE", path: string, body?: unknown): Promise<number> {
   const res = await t.app.inject({
@@ -143,11 +178,14 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           headers: { "cf-connecting-ip": device.ip },
           ...(device.session === null ? {} : { cookie: `hoard=${device.session.token}` }),
         });
-        // No session, or a member who left: both refuse the upgrade alike.
+        a.log.lines.length = 0;
+        b.log.lines.length = 0;
+        // No session, or a member who left: both refuse the upgrade alike, its status, headers and body whole.
         if (name === "none" || name === "lee") {
-          const [ra, rb] = [await refusedUpgrade(opts(a)), await refusedUpgrade(opts(b))];
-          assert.deepEqual(rb, ra, "both refuse the upgrade alike");
+          const [ra, rb] = [await refusedUpgradeWhole(opts(a)), await refusedUpgradeWhole(opts(b))];
+          assert.deepEqual({ ...rb, headers: comparable(rb.headers) }, { ...ra, headers: comparable(ra.headers) }, "both refuse the upgrade alike");
           assert.ok(ra.status >= 400, `refused: ${JSON.stringify(ra)}`);
+          for (const r of [ra, rb]) cleanText(`${VIEWER_LABELS[name]}: the refused upgrade`, JSON.stringify(r), canaries, c.campaign);
           return;
         }
         const session = sessionOf(device, c.viewer.account!);
@@ -161,12 +199,16 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           for (const msg of p.a.messages) seen.add(String(msg.t));
         };
         try {
+          assert.deepEqual(comparable(p.b.upgradeHeaders), comparable(p.a.upgradeHeaders), `${VIEWER_LABELS[name]}: the upgrades' headers are alike`);
+          for (const s of [p.a, p.b]) cleanText(`${VIEWER_LABELS[name]}: the upgrade's headers`, JSON.stringify(s.upgradeHeaders), canaries, c.campaign);
           await p.a.hello(session);
           await p.b.hello(session);
           compare("after hello");
           const held: string[] = [];
           const pages = pagesToOpen(c, twin, rand);
+          const owner = counting(b.owner);
           let changes = 0;
+          let onHeld = 0;
           for (let at = 0; at < pages.length; at += 4) {
             // The socket holds 4 pages, so the last step's go first, and nothing about them may come after.
             for (const page of held.splice(0)) {
@@ -179,17 +221,23 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               await answered(p, o);
               if (p.a.messages.some((m) => m.t === "opened" && m.o === o)) held.push(page);
             }
-            const change = await hiddenChange(c, twin, b.owner, rand);
-            if (change !== null) {
-              changes++;
-              plant(canaries, change);
-            }
+            // Every other step's change is on a page the viewer holds open, so the 60-second check reads it again on a
+            // subscription, and only a change that wrote a row counts.
+            const before = owner.rows();
+            const aimed = (at / 4) % 2 === 0 ? await hiddenChangeOn(c, twin, owner.pool, rand, held, owner.rows) : null;
+            if (aimed !== null) onHeld++;
+            const change = aimed ?? (await hiddenChange(c, twin, owner.pool, rand));
+            if (change !== null) plant(canaries, change);
+            if (owner.rows() > before) changes++;
             await Promise.all([liveOf(a.app).rechecks.checkNow(c.campaign), liveOf(b.app).rechecks.checkNow(c.campaign)]);
             await settle(p);
             clock.ms += 5_000;
             compare(`after step ${at / 4}`);
           }
           assert.ok(changes >= 3, `rows the viewer cannot read changed between steps (${changes})`);
+          const role = c.world.members.find((m) => m.campaign === c.campaign && m.account === c.viewer.account)?.role;
+          const readerOnly = role !== "dm" || device.preview !== undefined;
+          if (readerOnly) assert.ok(onHeld > 0, "a row the viewer cannot read changed on a page it held open");
           assert.ok(
             p.a.messages.some((m) => m.t === "opened"),
             "the viewer opened some pages",
@@ -201,8 +249,6 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             p.b.send({ t: "close", page });
           }
           const dms = [await insertSession(a.owner, c.accounts.ash), await insertSession(b.owner, c.accounts.ash)] as const;
-          const role = c.world.members.find((m) => m.campaign === c.campaign && m.account === c.viewer.account)?.role;
-          const readerOnly = role !== "dm" || device.preview !== undefined;
           const shown = (pg: SeedPage) => pg.campaign === c.campaign && pg.owner === null && pg.trashedAt === null && pg.audience === "party" && readsPage(c.world, c.viewer.reader, pg);
           const secret = readerOnly ? (c.world.secrets ?? []).find((sc) => sc.campaign === c.campaign && sc.audience !== "dms" && readsSecret(c.world, c.viewer.reader, sc) && shown(c.world.pages.find((pg) => pg.id === sc.page)!)) : undefined;
           const hide = readerOnly ? c.world.pages.find((pg) => shown(pg) && pg.id !== secret?.page) : undefined;
@@ -235,6 +281,23 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           compare("after the writes it can see");
           if (readerOnly && name !== "ashAsParty") assert.ok(secret && hide, "a Player, a Viewer and a preview of a Player meet a secret and a page hidden from them");
           if (role === "dm" && device.preview === undefined) assert.ok(own && hidden === undefined, "a DM sends a page to the trash, and reads every page");
+          // Both twins alike could keep what the viewer lost, so each loss must have reached it.
+          if (hide) {
+            const last = p.a.messages.filter((m) => m.page === hide.id).at(-1);
+            assert.deepEqual(last && { t: last.t, why: last.why }, { t: "closed", why: "gone" }, "the page sent to the trash closed gone");
+          }
+          if (secret) {
+            const removed = p.a.messages.some((m) => m.t === "update" && m.page === secret.page && ((m.secrets as { remove?: string[] }).remove ?? []).includes(secret.id));
+            assert.ok(removed, "an update took the hidden secret away");
+          }
+          // A Player removed while connected: both sockets close alike, with nothing sent before.
+          if (name === "corin") {
+            await both((t, side) => call(t, dms[side], "10.9.0.1", "DELETE", `/api/campaigns/${c.campaign}/members/${c.viewer.account}`, { endSharedInvites: false }), "the Player's removal");
+            const [ca, cb] = await Promise.all([p.a.closed, p.b.closed]);
+            assert.deepEqual(cb, ca, "both close the removed Player's socket alike");
+            assert.equal(ca.code, CLOSE.ended, `the removal closes 4001: ${JSON.stringify(ca)}`);
+            compare("after the Player's removal");
+          }
         } finally {
           p.a.ws.close();
           p.b.ws.close();
@@ -242,6 +305,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
         }
         const logs = `${a.log.text}\n${b.log.text}`;
         for (const [canary, what] of canaries.text) assert.ok(!logs.includes(canary), `${VIEWER_LABELS[name]}: a log line holds ${what} (${canary})`);
+        for (const [canary, what] of canaries.ids) if (what === IMAGE_CANARY) assert.ok(!logs.includes(canary), `${VIEWER_LABELS[name]}: a log line holds ${what} (${canary})`);
       });
     }
   }
