@@ -420,6 +420,10 @@ describe("who knows what", () => {
     );
     assert.equal(last.after, null);
     assert.deepEqual(last.counts, { reads: 205, hidden: 25 });
+    // Nothing follows a cursor that is the last entry left, as when those after it went for good since (MFL-SOL-01).
+    const none = await knows(dm, campaign, { member: bree.id, after: all.at(-1)!.pageId });
+    assert.equal(none.statusCode, 200, none.body);
+    assert.deepEqual(none.json(), { entries: [], after: null, counts: { reads: 205, hidden: 25 } });
     // A page deleted for good, a page of no list and a made-up ID no longer place.
     await owner.query("delete from pages where id = $1", [made[50]]);
     const outside = await insertPage(owner, { campaign });

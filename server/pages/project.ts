@@ -837,9 +837,12 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     // The cursor's own row comes back first when it still places, so a page after it reads one more.
     KNOWS_PAGE_SIZE + (after === undefined ? 1 : 2),
   ]);
-  if (answered[0]?.player !== true) return "not_a_player";
+  const first = answered[0];
+  if (first?.player !== true) return "not_a_player";
+  // Every row carries the counts, the cursor's own too, which may be the last one left.
+  const counts = { reads: first.count_reads, hidden: first.count_hidden };
   // A Player with nothing listed comes back as the one row that carries the check, with no entry.
-  const rows = answered[0].entry === null ? [] : answered;
+  const rows = first.entry === null ? [] : answered;
   if (after !== undefined) {
     if (rows[0]?.entry !== after) return "no_cursor";
     rows.shift();
@@ -867,7 +870,7 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     change: r.at === null || r.hidden === null || r.via === null ? null : { at: r.at.toISOString(), hidden: r.hidden, via: r.via },
     cover: listCover(r),
   }));
-  return { entries, after: more ? (entries.at(-1)?.entry ?? null) : null, counts: { reads: answered[0].count_reads, hidden: answered[0].count_hidden } };
+  return { entries, after: more ? (entries.at(-1)?.entry ?? null) : null, counts };
 }
 
 /** How much of a secret's words its entry in Who knows what carries, so the DM tells two secrets of a page apart. */
