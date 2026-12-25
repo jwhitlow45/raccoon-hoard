@@ -87,6 +87,23 @@ test("a page no longer read says the change that took it or gave it, the trash, 
   assert.equal(words({ change: null }, bree), "may remember");
 });
 
+test("a hidden value or real name written after its hide says that they may remember an older one, since its row shows the new one", () => {
+  const hiddenAt = new Date(2026, 11, 5, 9, 41, 7, 123);
+  const seconds = (ms: number, micros = 0) => `${Math.floor(ms / 1_000)}.${String((ms % 1_000) * 1_000 + micros).padStart(6, "0")}`;
+  const words = (item: "field" | "title" | "secret", valueAt: string | undefined, over: Partial<KnowsEntry> = {}) =>
+    plain(entryWords(entry({ item, reads: false, audience: { kind: "dms", readers: [] }, change: { at: hiddenAt.toISOString(), hidden: true, via: "chosen" }, ...(valueAt === undefined ? {} : { valueAt }), ...over }), bree, now));
+  const [before, after] = [seconds(hiddenAt.getTime() - 1), seconds(hiddenAt.getTime() + 1)];
+  assert.equal(words("field", before), "Hidden Dec 5 · may remember");
+  assert.equal(words("field", after), "Hidden Dec 5 · may remember an older value");
+  assert.equal(words("title", before), "Hidden Dec 5 · may remember");
+  assert.equal(words("title", after), "Hidden Dec 5 · may remember an older name or cover");
+  assert.equal(words("field", after, { trashed: true }), "Hidden Dec 5 · In the trash · may remember an older value");
+  assert.equal(words("field", seconds(hiddenAt.getTime(), 999)), "Hidden Dec 5 · may remember", "within the millisecond that the hide's time leaves out");
+  // A share dates the row of a member who left and came back, and nothing says when they stopped reading.
+  assert.equal(words("field", after, { change: { at: hiddenAt.toISOString(), hidden: false, via: "chosen" } }), "Shared Dec 5 · may remember");
+  assert.equal(words("secret", undefined), "Hidden Dec 5 · may remember");
+});
+
 test("no line of an entry ends on a dot, which goes with the words after it (MEMBERS-FIRST-FABLE-10)", () => {
   const all = [entryLine(entry({ reads: false, trashed: true, change: { at: dec(5), hidden: true, via: "party" } }), party, now), ...sharedRoom(bree), justNowWords({ reads: true }, bree, { kind: "dms", readers: [] })!.words];
   for (const words of all) assert.ok(!/·[ ]/.test(words) && !/\u00a0·/.test(words), words);
