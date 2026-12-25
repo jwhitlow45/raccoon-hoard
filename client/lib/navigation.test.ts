@@ -225,6 +225,28 @@ test("a page that replaces one with a sheet open takes the place of both its ste
   }
 });
 
+test("a page that replaces one with lines open takes the place of their steps too, under a sheet or not (MFL-SOL-09)", async () => {
+  for (const lines of [["invite"], ["email", "password"]]) {
+    for (const under of [true, false]) {
+      const page = await load();
+      page.subscribe(() => undefined);
+      for (const line of lines) page.toggleLine(line);
+      const sheet = under ? sheetOn(page) : null;
+      page.navigate("/campaigns", { replace: true });
+      assert.equal(location.pathname, "/campaigns");
+      sheet?.shut();
+      settle();
+      assert.deepEqual([at, location.pathname, entries[at]?.over, page.openLines()], [1, "/campaigns", 0, []]);
+      asked.push(1);
+      settle();
+      assert.deepEqual([at, location.pathname, page.openLines()], [1, "/campaigns", []], "Forward finds none of them");
+      asked.push(-1);
+      settle();
+      assert.equal(at, 0, "and one step back leaves it");
+    }
+  }
+});
+
 test("where the page is asked to go while a sheet's step is still being taken back, it goes once that is done, and one step back is the page it left", async () => {
   for (const go of ["navigate", "goBack"] as const) {
     const page = await load();

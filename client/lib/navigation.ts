@@ -49,8 +49,13 @@ function moved(event: Event): void {
     // Nobody pressed Back for this step, so a menu that has opened meanwhile stays open (components/Menu.tsx).
     event.stopImmediatePropagation();
     const { over = 0 } = entry();
-    // Two lines shut within that moment leave two entries to go back.
-    if (over > settling.over) return history.go(settling.over - over);
+    if (over > settling.over) {
+      // Two lines shut within that moment leave two entries to go back.
+      if (settling.path === undefined) return history.go(settling.over - over);
+      // A page that was replaced takes each of its steps along, as those of a shut sheet, so Forward finds none of them.
+      history.replaceState({ ...entry(), lines: [], sheet: true }, "", settling.path);
+      return history.back();
+    }
     settled(over);
   } else if (entry().sheet === true && sheets.length === 0) {
     // Forward, onto the step of a sheet that was shut. Nothing brings the sheet back, so the step is taken back too, or the
@@ -105,8 +110,9 @@ export function subscribe(listener: () => void): () => void {
  * that a trip to the sign-in provider began on (lib/ssoTrip.ts). A page
  * opened from a sheet, as from the index on a phone, takes the place of the
  * sheet's entry, or Back would come to one with nothing open. One that
- * replaces the page, as when a session ends, takes the place of both, or
- * Back would come to the page that was replaced.
+ * replaces the page, as when a session ends, takes the place of all of its
+ * entries, those of its lines too, or Back would come to the page that was
+ * replaced.
  */
 export function navigate(path: string, options: { replace?: boolean; line?: string | undefined } = {}): void {
   if (settling !== null) {
@@ -117,9 +123,10 @@ export function navigate(path: string, options: { replace?: boolean; line?: stri
   const here = path === location.pathname + location.search;
   const lines = options.line !== undefined ? { lines: [options.line] } : here && open !== undefined ? { lines: open } : {};
   if (options.replace || here) {
-    history.replaceState({ came, over, ...lines, ...(sheet ? { sheet } : {}) }, "", path);
-    if (sheet && !here && !reloading) {
-      settling = { over: over - 1, kept: lines.lines ?? [], opened: [], path };
+    const steps = over > 0 && !here && !reloading;
+    history.replaceState({ came, over, ...lines, ...(sheet || steps ? { sheet: true } : {}) }, "", path);
+    if (steps) {
+      settling = { over: 0, kept: lines.lines ?? [], opened: [], path };
       history.back();
     }
   }
