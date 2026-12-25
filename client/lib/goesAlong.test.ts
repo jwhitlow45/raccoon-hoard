@@ -3,7 +3,8 @@ import { test } from "node:test";
 import type { AudienceInput, Page, PageAudience, TrueValuePart } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { idsOf } from "./audienceIds.ts";
-import { alongBody, alongKnown, alongOf, itemKey, type Own } from "./goesAlong.ts";
+import { alongBody, alongKnown, alongNews, alongOf, itemKey, type Own } from "./goesAlong.ts";
+import { pageNewsWords, REVEAL_WORDS } from "./revealWords.ts";
 import { Sharing } from "./sharing.ts";
 
 /**
@@ -61,6 +62,21 @@ test("what is gone or hidden since goes to nobody and is no news, but for a real
   assert.deepEqual(said(holds([])), []);
 });
 
+test("what changed names each item that goes out in another way, and the alias where the real name came or went with it", () => {
+  const base = [secret("s1", "party"), secret("s2", "dms")];
+  const knew = alongOf(holds(base, part("title", "1.000000", "dms"), part("status", "2.000000", "party"), part("class", "3.000000", "dms")));
+  const news = (...page: Parameters<typeof holds>) => alongNews(knew, alongOf(holds(...page))).map((item) => (item.kind === "alias" ? "alias" : itemKey(item)));
+  const [title, status] = [part("title", "1.000000", "dms"), part("status", "2.000000", "party")];
+  assert.deepEqual(news(base, title, status, part("class", "4.000000", "dms")), [], "what only the DMs read goes to nobody, written anew too");
+  assert.deepEqual(news(base, title, part("status", "5.000000", "party")), ["field/status"]);
+  assert.deepEqual(news(base, title, part("status", "2.000000", "chosen", [bree])), ["field/status"], "set for fewer");
+  assert.deepEqual(news([secret("s1", "party"), secret("s2", "chosen", [bree])], title, status), ["secret/s2"]);
+  assert.deepEqual(news([secret("s2", "dms")], title), ["secret/s1", "field/status"], "gone");
+  assert.deepEqual(news(base, part("title", "6.000000", "dms"), status), ["title"], "another real name");
+  assert.deepEqual(news(base, status), ["alias"]);
+  assert.deepEqual(alongNews(alongOf(holds(base)), alongOf(holds(base, title))), [{ kind: "alias" }]);
+});
+
 /** A page's sharing over a screen whose page changes, and the body of each change. */
 function share(first: Holds, refuse = false) {
   const sent: AudienceInput[] = [];
@@ -83,10 +99,11 @@ function share(first: Holds, refuse = false) {
     changed: (next) => void (audience = next),
     moved: () => undefined,
     stands: () => true,
+    stale: { words: (news, shares) => (news === null ? REVEAL_WORDS.stalePage : pageNewsWords(news, shares, { type: "person" })) },
     signedOut: () => undefined,
     settle: { stored: () => Promise.resolve(before()).then(() => true), words: "unsaved" },
   });
-  return { sharing, sent, did, reads: (next: Holds) => void (page = next), whileSaving: (then: () => void) => void (before = then), named: () => sent.at(-1)?.along?.items.map((a) => `${itemKey(a.item)} ${a.from.kind} ${a.valueAt ?? ""}`.trim()) };
+  return { sharing, sent, did, reads: (next: Holds, sees: PageAudience = audience) => void ([page, audience] = [next, sees]), whileSaving: (then: () => void) => void (before = then), named: () => sent.at(-1)?.along?.items.map((a) => `${itemKey(a.item)} ${a.from.kind} ${a.valueAt ?? ""}`.trim()) };
 }
 
 test("a share of the page says what its screen showed, with the DM's own write it waited for, and a hide says nothing of it", async () => {
@@ -123,6 +140,33 @@ test("Undo of a page's hide brings back what went out before it, with what this 
   h.reads(holds([secret("s2", "party"), secret("s3", "party")]));
   h.sharing.shows();
   assert.equal(h.sharing.snapshot().notice, null, "another DM shared a secret, which Undo would show");
+});
+
+test("a refused share of the page names what changed once the page is read again, never what this screen wrote, and no more after the next press", async () => {
+  const h = share(holds([], part("status", "1.000000", "party")), true);
+  const error = () => h.sharing.snapshot().error;
+  assert.equal(await h.sharing.share({ kind: "party", readers: [] }), false);
+  assert.equal(error(), REVEAL_WORDS.stalePage);
+  h.sharing.shows();
+  assert.equal(error(), REVEAL_WORDS.stalePage, "drawn again before the read has answered");
+  h.did.wrote.add("status 2.000000");
+  h.reads(holds([], part("status", "2.000000", "party")));
+  h.sharing.shows();
+  assert.equal(error(), REVEAL_WORDS.stalePage, "the DM's own value is no news to them");
+  h.reads(holds([], part("status", "3.000000", "party")));
+  h.sharing.shows();
+  assert.equal(error(), "Status changed while this was open. Check it, then share again.");
+  h.reads(holds([], part("status", "3.000000", "party")), { kind: "chosen", readers: [bree] });
+  h.sharing.shows();
+  assert.equal(error(), "Who sees this page, and what it holds for them, changed while this was open. Check them, then share again.");
+  h.sharing.dismiss();
+  h.sharing.shows();
+  assert.equal(error(), null, "the picker opened again");
+  // A hide says nothing of what goes along, so only who sees the page can refuse it.
+  assert.equal(await h.sharing.share({ kind: "dms", readers: [] }), false);
+  h.reads(holds([], part("status", "3.000000", "party")), party);
+  h.sharing.shows();
+  assert.equal(error(), "Who sees this page changed while this was open. Check it, then try again.");
 });
 
 test("the picker's guard takes no press for a value this screen wrote, and does for another DM's (MEMBERS-FIRST-OPUS-15)", () => {

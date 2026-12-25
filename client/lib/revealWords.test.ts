@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryChange, Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
-import { everShared, goesAlongCounts, itemAudience, itemCounts, itemName, notYetRoom, notYetWords, partLead, partWords, staysWords } from "./revealWords.ts";
+import { everShared, goesAlongCounts, itemAudience, itemCounts, itemName, notYetRoom, notYetWords, pageNewsWords, partLead, partWords, staysWords } from "./revealWords.ts";
 
 /**
  * The words of revealing a page's items (docs/design/m4-audiences.md,
@@ -67,6 +67,18 @@ test("a page's picker says what goes out with it and for whom, and what stays wi
   // Nothing stays, so nothing is said, as on a page with no such item at all.
   assert.deepEqual(says([secret("a", "party")], [part("title", "party")]), [["The party: 1 secret, real name"], null]);
   assert.deepEqual(says([], null), [[], null]);
+});
+
+test("a refused share of the page names up to two things that changed, and counts more", () => {
+  const secret = (id: string) => ({ kind: "secret" as const, id });
+  const field = (key: string) => ({ kind: "field" as const, key });
+  const says = (...items: Parameters<typeof pageNewsWords>[0]["items"]) => pageNewsWords({ audience: false, items }, true, { type: "character" });
+  assert.equal(says(field("class")), "Class and level changed while this was open. Check it, then share again.");
+  assert.equal(says({ kind: "alias" }), "The alias changed while this was open. Check it, then share again.");
+  assert.equal(says({ kind: "title" }, field("status")), "The real name and Status changed while this was open. Check them, then share again.");
+  assert.equal(says(secret("a"), field("class")), "A secret, and Class and level changed while this was open. Check them, then share again.");
+  assert.equal(says(secret("a"), secret("b")), "2 secrets changed while this was open. Check them, then share again.");
+  assert.equal(says(secret("a"), secret("b"), field("class")), "3 things on this page changed while this was open. Check them, then share again.");
 });
 
 test("the picker's lines name each item, and say who cannot read the page yet", () => {

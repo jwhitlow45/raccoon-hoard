@@ -3,9 +3,9 @@ import { alongInput, changeOf, widens, type Audience, type AudienceIds, type Aud
 import { ApiError } from "./api.ts";
 import { idsOf, sameAudience } from "./audienceIds.ts";
 import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
-import { alongBody, alongKnown, alongOf, type Along, type Own } from "./goesAlong.ts";
+import { alongBody, alongKnown, alongNews, alongOf, type Along, type Own } from "./goesAlong.ts";
 import { pageReadWords, pageRefusal } from "./pageWords.ts";
-import { partName } from "./revealWords.ts";
+import { partName, type PageNews } from "./revealWords.ts";
 
 /*
  * Sharing a page and hiding it again, as one page screen does it
@@ -98,8 +98,8 @@ export type SharingDeps = {
   holds?: () => Pick<Page, "secrets" | "values"> | null;
   /** What this screen did itself. A widening waits for the page's writes, so what it goes out with can be newer than its picker's drawing, and still what the DM did. Absent where no page is on screen, as in **Who knows what**. */
   own?: Own;
-  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. */
-  stale?: { words: () => string; then: () => void };
+  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. Of the page itself they are asked for again, with what changed, once the screen shows it. */
+  stale?: { words: (news: PageNews | null, shares: boolean) => string; then?: () => void };
   /**
    * Sends the page's last writes and waits for them before a widening,
    * answering whether all are stored, and the words for when they are not
@@ -210,6 +210,8 @@ export class Sharing {
   /** The same for the Players and the DMs, so an answer that comes late brings back nobody who has left. */
   #playersAsk = 0;
   #ended = false;
+  /** The change of the page that `409 audience_changed` refused and whose `error` stands: what it was made on, for the words once the page is read again. */
+  #outdated: { from: AudienceIds | null; knew: Shows; shares: boolean } | null = null;
 
   constructor(deps: SharingDeps) {
     this.#deps = deps;
@@ -275,6 +277,7 @@ export class Sharing {
 
   /** Clears the line under the box, as when the picker opens again. */
   dismiss(): void {
+    this.#outdated = null;
     this.#set({ notice: null, error: null });
   }
 
@@ -284,10 +287,13 @@ export class Sharing {
    * change was about, and what goes out with a page no other than then, but
    * for what this screen did. Once one of them is another, **Undo** is gone
    * for good. It would otherwise come back with an audience that somebody
-   * else set again, or stand beside a value it was never about.
+   * else set again, or stand beside a value it was never about. A change
+   * refused because the page had changed then says what did.
    */
   shows(): void {
-    const { busy, notice, answered } = this.#state;
+    const { busy, notice, answered, error } = this.#state;
+    const words = this.#newsWords();
+    if (words !== null && words !== error) this.#set({ error: words });
     if (busy || answered === null || notice === null || notice.undo === null) return;
     const now = this.#deps.audience();
     if (now !== null && sameAudience(idsOf(now), idsOf(answered)) && (this.#deps.valueAt?.() ?? null) === notice.shows.valueAt && !this.#newsAlong(notice.shows, this.#now())) return;
@@ -344,6 +350,16 @@ export class Sharing {
     return alongKey(this.#known(was, now).along) !== alongKey(now.along);
   }
 
+  /** What changed of the page since the refused change was made on it, in words, or null while the screen shows nothing else. */
+  #newsWords(): string | null {
+    const { stale, audience } = this.#deps;
+    if (this.#outdated === null || stale === undefined) return null;
+    const { from, knew, shares } = this.#outdated;
+    const [is, now] = [audience(), this.#now()];
+    const news = { audience: from !== null && is !== null && !sameAudience(from, idsOf(is)), items: now.along === null ? [] : alongNews(this.#known(knew, now).along ?? [], now.along) };
+    return news.audience || news.items.length > 0 ? stale.words(news, shares) : null;
+  }
+
   /** Whether the change is of one of the page's items. */
   #ofItem(): boolean {
     const item = this.#deps.item;
@@ -377,11 +393,12 @@ export class Sharing {
     // An item's change with no audience on screen could not say what it was built on, so it is refused, never sent
     // without `from`, and the page reads again (M4C4-OPUS-7).
     if (shown === null && this.#ofItem()) {
-      this.#set({ error: this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title(), this.#deps.item) });
-      this.#deps.stale?.then();
+      this.#set({ error: this.#deps.stale?.words(null, false) ?? audienceChangedWords(this.#deps.title(), this.#deps.item) });
+      this.#deps.stale?.then?.();
       return false;
     }
     const names = this.#names(this.#deps.audience());
+    this.#outdated = null;
     this.#set({ busy: true, error: null });
     const shares = shown !== null && widens(idsOf(shown), to);
     try {
@@ -408,10 +425,11 @@ export class Sharing {
       // What the last change left is no longer what stands, so there is nothing to undo.
       const gone = err instanceof ApiError && err.code === "audience_changed" ? { notice: null } : {};
       this.left = leftIds(err);
+      if (err instanceof ApiError && err.code === "audience_changed" && !this.#ofItem()) this.#outdated = { from: shown === null ? null : idsOf(shown), knew: about(), shares };
       this.#set({ busy: false, error: this.#refusal(err, names), ...gone });
       if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
       else if (err instanceof ApiError && err.code === "readers_changed") void this.readPlayers();
-      else if (err instanceof ApiError && err.code === "audience_changed") this.#deps.stale?.then();
+      else if (err instanceof ApiError && err.code === "audience_changed") this.#deps.stale?.then?.();
       else if (err instanceof ApiError && MOVED.includes(err.code ?? "")) this.#deps.moved();
       return false;
     }
@@ -422,7 +440,7 @@ export class Sharing {
       return pickedGoneWords(leftIds(err), names);
     }
     if (err instanceof ApiError && err.code === "read_only") return AUDIENCE_WORDS.readOnly;
-    if (err instanceof ApiError && err.code === "audience_changed") return this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title(), this.#deps.item);
+    if (err instanceof ApiError && err.code === "audience_changed") return this.#deps.stale?.words(null, false) ?? audienceChangedWords(this.#deps.title(), this.#deps.item);
     return pageRefusal(err, { change: true });
   }
 }

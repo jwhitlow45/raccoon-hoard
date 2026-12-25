@@ -561,7 +561,7 @@ describe("a page's share, and what goes out with it", () => {
         await change(wren, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
-        await picker.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
+        await picker.getByText("Status changed while this was open. Check it, then share again.", { exact: true }).waitFor();
         assert.equal(await breeReads(), 404, "the page is still only the DMs'");
         await picker.getByText("The party: 1 value, once they see the page", { exact: true }).waitFor();
         await picker.getByText("1 secret and the real name stay with the DMs.", { exact: true }).waitFor();
@@ -926,7 +926,7 @@ test("an Undo that is refused says why beside the label, the page's, a value's, 
     // Shared with Corin on another device, which this screen hasn't heard of. Undo would share it with the whole party over that.
     await ok(await api(w.dm, "POST", audience, { audience: "chosen", readers: [w.corinId] }));
     await press(LAPTOP, hidden);
-    await dm.page.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
+    await dm.page.getByText("Who sees this page changed while this was open. Check it, then share again.", { exact: true }).waitFor();
     await says("Shared with Corin");
     await hidden.waitFor({ state: "detached" });
     await waitFor("the focus on the page's box", async () => (await box.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement)) || null);

@@ -1,6 +1,6 @@
 import type { AlongItem, AudienceIds, Page, RevealItem } from "#shared/pages.ts";
 import { idsOf } from "./audienceIds.ts";
-import { partName } from "./revealWords.ts";
+import { partName, type PageNews } from "./revealWords.ts";
 
 /*
  * What goes out with a page (docs/design/m4-audiences.md, D-261225-17):
@@ -60,6 +60,21 @@ export function alongKnown(shown: readonly Along[], now: readonly Along[], own: 
     // Without its alias the page shows its real name itself. Any other item that is gone goes to nobody.
     ...(name === undefined || name.valueAt === null || own.unaliased(name.valueAt) || now.some((a) => a.item.kind === "title") ? [] : [name]),
   ];
+}
+
+/**
+ * What goes out with a page `now` in another way than the DM `knew`: set
+ * for others, with another value, there no more or new. A share names the
+ * real name whoever reads it, so that one comes and goes with its alias.
+ */
+export function alongNews(knew: readonly Along[], now: readonly Along[]): PageNews["items"] {
+  const [was, is] = [knew, now].map((items) => new Map(alongBody(items).map((a) => [itemKey(a.item), a]))) as [Map<string, AlongItem>, Map<string, AlongItem>];
+  return [...new Set([...is.keys(), ...was.keys()])].flatMap((key): PageNews["items"] => {
+    const [a, b] = [was.get(key), is.get(key)];
+    const item = (b ?? a)?.item;
+    if (item === undefined || JSON.stringify(a) === JSON.stringify(b)) return [];
+    return item.kind === "title" && (a === undefined || b === undefined) ? [{ kind: "alias" }] : [item];
+  });
 }
 
 /**

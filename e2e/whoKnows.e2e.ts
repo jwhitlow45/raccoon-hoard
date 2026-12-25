@@ -798,7 +798,7 @@ describe("Who knows what, refused and gated", () => {
       await change(w, idOf, made.id);
       const changed = await readers();
       await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
-      const refused = picker.getByText(`Who sees ${title}, or what it holds for them, changed since this list was read. Check it, then share it again.`, { exact: true });
+      const refused = picker.getByText("Who sees this page changed while this was open. Check it, then share again.", { exact: true });
       await refused.waitFor();
       // The refused share wrote nothing.
       assert.deepEqual(await readers(), changed);
@@ -871,7 +871,7 @@ describe("Who knows what, refused and gated", () => {
       await share(w.dm, w.id, mira.id, { audience: "chosen", readers: [bree], item: { kind: "field", key: "status" } });
       const press = picker.getByRole("button", { name: "Share with Bree", exact: true });
       await press.click();
-      await picker.getByText("Who sees Mira Vell, or what it holds for them, changed since this list was read. Check it, then share it again.", { exact: true }).waitFor();
+      await picker.getByText("Status changed while this was open. Check it, then share again.", { exact: true }).waitFor();
       assert.deepEqual(await stored(mira.id), { audience: "dms", readers: 0 });
       await goes.waitFor();
       await press.click();

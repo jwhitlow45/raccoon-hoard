@@ -5,7 +5,6 @@ import sharp from "sharp";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown } from "../server/fixtures/asShown.ts";
-import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -723,7 +722,7 @@ describe("what comes in while the audience picker is open", () => {
       await by(other, { audience: "dms" });
       await press(LAPTOP, picker.getByRole("checkbox", { name: "Bree", exact: true }));
       await press(LAPTOP, picker.getByRole("button", { name: "Hide from the others", exact: true }));
-      await picker.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
+      await picker.getByText("Who sees this page changed while this was open. Check it, then try again.", { exact: true }).waitFor();
       assert.deepEqual(await stored(w.made.id), { audience: "dms", readers: 0 }, "the other DM's choice stands");
       await picker.getByText(/^Now: only you and the other DMs\. /).waitFor();
       assert.deepEqual(await names(picker, ":checked"), ["Bree"], "what was picked is still picked");

@@ -15,9 +15,9 @@ import type { Audience as Look } from "./theme.ts";
 export const REVEAL_WORDS = {
   /** A change refused because the item changed since the screen read it (`409 audience_changed`). */
   stale: "Who sees this changed since this page was read. Check it, then try again.",
+  /** Of the page itself, whose secrets, real name and values go out with it, until the page is read again and `pageNewsWords()` can name what changed. */
+  stalePage: "Who sees this page, or what it holds for them, changed while this was open. Check it, then try again.",
   /** The same of a real name or a field's value, which another DM may have written anew instead. */
-  /** Of the page itself, whose secrets, real name and values go out with it. */
-  stalePage: "Who sees this page, or what it holds for them, changed since it was read. Check it, then try again.",
   staleValue: "This, or who sees it, changed since this page was read. Check it, then try again.",
   /** A reveal while the page's last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
   unsaved: "Your last changes to this page aren't saved, so it isn't revealed yet.",
@@ -41,6 +41,29 @@ export function itemName(item: RevealItem, page: Pick<Page, "type">): string {
 export function itemSubject(item: RevealItem, page: Pick<Page, "type">): string {
   const name = itemName(item, page);
   return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** What changed of a page while a share of it was open: who sees it, and which of its items go out with it in another way (`alongNews()`). */
+export type PageNews = { audience: boolean; items: ReadonlyArray<Exclude<RevealItem, { kind: "page" }> | { kind: "alias" }> };
+
+/**
+ * Why a change of who sees the page was refused, once the page is read
+ * again (D-261225-17): it names up to two things that changed, since the
+ * picker shows only how many go along, and counts more. `shares` says
+ * whether the change showed the page to somebody.
+ */
+export function pageNewsWords({ audience, items }: PageNews, shares: boolean, page: Pick<Page, "type">): string {
+  const secrets = items.filter((item) => item.kind === "secret").length;
+  const others = items.flatMap((item) => (item.kind === "secret" ? [] : [item.kind === "alias" ? "the alias" : itemName(item, page)]));
+  const names = [...(secrets === 0 ? [] : [secrets === 1 ? "a secret" : `${secrets} secrets`]), ...others];
+  const what = audience
+    ? `who sees this page${items.length === 0 ? "" : ", and what it holds for them,"}`
+    : items.length > 2
+      ? `${items.length} things on this page`
+      : // A label may hold an "and" itself, as "Class and level" does.
+        names.join(names.some((name) => name.includes(" and ")) ? ", and " : " and ");
+  const check = items.length + (audience ? 1 : 0) > 1 ? "them" : "it";
+  return `${what.charAt(0).toUpperCase()}${what.slice(1)} changed while this was open. Check ${check}, then ${shares ? "share" : "try"} again.`;
 }
 
 /**

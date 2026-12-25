@@ -11,7 +11,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
-import { goesAlongCounts, notYetRoom, notYetWords, REVEAL_WORDS, staysWords } from "../lib/revealWords.ts";
+import { goesAlongCounts, notYetRoom, notYetWords, pageNewsWords, REVEAL_WORDS, staysWords } from "../lib/revealWords.ts";
 import { idsOf, sameAudience } from "../lib/audienceIds.ts";
 import { alongOf } from "../lib/goesAlong.ts";
 import { alongKey, choiceOn, historyOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState, type Shows } from "../lib/sharing.ts";
@@ -87,7 +87,7 @@ export function useSharing({
       // Sharing the page publishes what it stores, so a widening waits for its writes, as a reveal does (B4-FABLE-2).
       settle: { stored: () => latest.current.settle(), words: AUDIENCE_WORDS.unsaved },
       stale: {
-        words: () => REVEAL_WORDS.stalePage,
+        words: (news, shares) => (news === null || latest.current.page === null ? REVEAL_WORDS.stalePage : pageNewsWords(news, shares, latest.current.page)),
         then: () => {
           latest.current.store?.dispatch({ type: "read" });
           void made.readHistory();

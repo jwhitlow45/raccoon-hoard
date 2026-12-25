@@ -12,12 +12,13 @@ import { MARK, PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { AudiencePicker, ChangeHeard, ChangeRefused, ChangeUndo, useDms } from "../components/Sharing.tsx";
 import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
+import { audienceChangedWords } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { KnowsLists, type KnowsList } from "../lib/knowsLists.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
-import { itemName } from "../lib/revealWords.ts";
+import { itemName, pageNewsWords } from "../lib/revealWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { Sharing } from "../lib/sharing.ts";
 import { color, font, gap, leading, space, touch, weight, wholeLine } from "../lib/theme.ts";
@@ -250,6 +251,8 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
           if (who.kind === "player" && !all.some((m) => m.accountId === who.id && m.role === "player")) left(key);
           else {
             held = page;
+            // A share refused over what goes out with the page can say what changed now.
+            made.shows();
             setPicking((now) => (now !== null && rowOf(now.who, now.entry) === row ? { ...now, page } : now));
           }
           return all;
@@ -261,7 +264,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
       // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
       item,
       valueAt: () => lists.entry(key, entry.entry)?.valueAt ?? null,
-      ...(item.kind === "page" ? { holds: () => held } : {}),
+      ...(item.kind === "page" ? { holds: () => held, stale: { words: (news, shares) => (news === null ? audienceChangedWords(entry.title) : pageNewsWords(news, shares, entry)) } } : {}),
       title: () => entry.title,
       changed: (audience) => {
         lists.changed(entry.entry, audience, openRef.current);
