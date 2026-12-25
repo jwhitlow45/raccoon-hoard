@@ -133,7 +133,7 @@ export const CHECK_MS = 60_000;
  * as unknown, which the caller treats as narrowing. Each read on the
  * settle's own connection, and each connect, gives up after `queryMs`.
  */
-export const SETTLE = { endAfterMs: 10_000, unknownAfterMs: 20_000, queryMs: 2_000, pollMs: 100 } as const;
+export const SETTLE = { endAfterMs: 10_000, unknownAfterMs: 20_000, queryMs: 2_000, pollMs: 100, lateFirstMs: 1_000, lateMaxMs: 60_000 } as const;
 
 /** A rate: tokens a second and the burst, as RaccoonVTT's token buckets count them. */
 export type Rate = { readonly perSec: number; readonly burst: number };

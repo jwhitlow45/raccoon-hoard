@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import net, { type AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import { appPoolConfig } from "../db.ts";
+import { appPoolConfig, CLOSE_MS } from "../db.ts";
 import { watchCommits, withTx, type CommitRecord } from "../auth/tx.ts";
 import { ownerPool, prepareTestDatabase, scratchDatabase, testPool, testSettings } from "../itesting.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
@@ -64,7 +64,7 @@ async function runningWrite(): Promise<{ client: pg.PoolClient; record: CommitRe
 }
 
 /** A TCP relay to the database whose connections the test can cut, or a listener that takes connections and never answers. */
-async function relay(silent: boolean): Promise<{ port: number; taken: () => number; cut: () => void; close: () => Promise<void> }> {
+async function relay(silent: boolean): Promise<{ port: number; taken: () => number; cut: () => void; hush: () => void; close: () => Promise<void> }> {
   const sockets = new Set<net.Socket>();
   let taken = 0;
   const target = { host: String(config.host ?? "localhost"), port: Number(config.port ?? 5432) };
@@ -81,7 +81,9 @@ async function relay(silent: boolean): Promise<{ port: number; taken: () => numb
     inbound.on("close", () => outbound.destroy());
     outbound.on("close", () => inbound.destroy());
     inbound.pipe(outbound).pipe(inbound);
+    pairs.push([inbound, outbound]);
   });
+  const pairs: Array<[net.Socket, net.Socket]> = [];
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const cut = () => {
     for (const s of sockets) s.destroy();
@@ -90,6 +92,15 @@ async function relay(silent: boolean): Promise<{ port: number; taken: () => numb
     port: (server.address() as AddressInfo).port,
     taken: () => taken,
     cut,
+    // Each connection stays open and passes nothing more either way, as a peer that stopped answering.
+    hush: () => {
+      for (const [inbound, outbound] of pairs) {
+        inbound.unpipe(outbound);
+        outbound.unpipe(inbound);
+        inbound.pause();
+        outbound.pause();
+      }
+    },
     close: async () => {
       cut();
       await new Promise((resolve) => server.close(resolve));
@@ -199,6 +210,43 @@ describe("settling a COMMIT whose answer was lost", () => {
       client.release();
       await s.close();
       await r.close();
+    }
+  });
+
+  test("closes within its bound when its connection's peer has stopped answering", async () => {
+    const r = await relay(false);
+    const s = settler({ host: "127.0.0.1", port: r.port });
+    try {
+      assert.equal((await s.settle(await committedWrite())).outcome, "committed");
+      r.hush();
+      const started = Date.now();
+      await s.close();
+      assert.ok(Date.now() - started < CLOSE_MS + 1_000, "the close cut the socket past its bound");
+    } finally {
+      await r.close();
+    }
+  });
+
+  test("follows a transaction a settle left running until it reads final, and stops once the settler closes", async () => {
+    const s = settler({}, { lateFirstMs: 20, lateMaxMs: 80 });
+    const { client, record } = await runningWrite();
+    try {
+      const following = s.follow(record);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await client.query("commit");
+      assert.equal(await following, "committed");
+      const again = await runningWrite();
+      try {
+        const stopped = s.follow(again.record);
+        await s.close();
+        assert.equal(await stopped, null);
+      } finally {
+        await again.client.query("rollback");
+        again.client.release();
+      }
+    } finally {
+      client.release();
+      await s.close();
     }
   });
 

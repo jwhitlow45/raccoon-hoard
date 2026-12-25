@@ -48,7 +48,12 @@ const PASSWORD = "otter-lantern-maple-harbor-kettle";
  * Only a transaction a hold watches is touched, so the session's own reads
  * before the hold commit as they always do.
  */
-let loseCommit: "landed" | "unsent" | null = null;
+let loseCommit: "landed" | "unsent" | "late" | null = null;
+/**
+ * A COMMIT `late` kept back, its transaction left open on its connection,
+ * which `land()` sends and `drop()` abandons by ending the connection.
+ */
+let kept: { land: () => Promise<void>; drop: () => void } | null = null;
 /** While set, the settle's clock runs a minute a reading, so a settle reads nothing within its bound and answers unknown. */
 let settleBlind = false;
 let blindClock = 0;
@@ -62,8 +67,11 @@ function losing(inner: pg.Pool): pg.Pool {
         const client = await target.connect();
         // Set once this transaction read its record for a hold's watch, just before its COMMIT.
         let watched = false;
+        // Set once its COMMIT was kept back, so the connection, its transaction open, outlives the release.
+        let held = false;
         return new Proxy(client, {
           get(c, p, r) {
+            if (p === "release") return (...args: unknown[]) => (held ? undefined : (c.release as (...a: unknown[]) => unknown).apply(c, args));
             if (p !== "query") return Reflect.get(c, p, r);
             return async (...qargs: unknown[]) => {
               const [text] = qargs;
@@ -76,6 +84,16 @@ function losing(inner: pg.Pool): pg.Pool {
               loseCommit = null;
               watched = false;
               if (lose === "landed") await c.query("commit");
+              if (lose === "late") {
+                held = true;
+                kept = {
+                  land: async () => {
+                    await c.query("commit");
+                    c.release(true);
+                  },
+                  drop: () => c.release(true),
+                };
+              }
               throw new Error("connection lost before the COMMIT's answer");
             };
           },
@@ -99,7 +117,7 @@ before(async () => {
     live: {
       caps: { floorAccounts: 20, total: 1_000 },
       checkMs: CHECK_TEST_MS,
-      settle: { pollMs: 20, now: () => (settleBlind ? (blindClock += 60_000) : Date.now()) },
+      settle: { pollMs: 20, lateFirstMs: 20, lateMaxMs: 100, now: () => (settleBlind ? (blindClock += 60_000) : Date.now()) },
     },
   });
   await app.listen({ port: 0, host: "127.0.0.1" });
@@ -119,6 +137,8 @@ let releases: Array<() => void> = [];
 afterEach(async () => {
   loseCommit = null;
   settleBlind = false;
+  kept?.drop();
+  kept = null;
   for (const release of releases) release();
   releases = [];
   for (const s of opened.splice(0)) s.ws.terminate();
@@ -494,6 +514,28 @@ describe("a hold's COMMIT whose answer was lost", () => {
     // The archive never committed, and every member is one still.
     assert.equal((await owner.query("select 1 from campaigns where id = $1 and archived_at is null", [campaign])).rowCount, 1);
     await stillOpen(await socket(player, campaign));
+  });
+
+  test("that lands after the hold answered is rechecked once it lands, closing a socket that connected meanwhile", async () => {
+    const { dm, player, campaign } = await table();
+    const first = await socket(player, campaign);
+    const before = log.entries().length;
+    loseCommit = "late";
+    settleBlind = true;
+    assert.equal((await call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false } })).status, 500);
+    settleBlind = false;
+    await endedNow(first);
+    // Until the removal lands the player is a member still, and connects again.
+    const again = await socket(player, campaign);
+    await stillOpen(again);
+    await kept!.land();
+    kept = null;
+    await endedNow(again);
+    const late = log.entries().slice(before).filter((e) => e.msg === "commit settled" && e.late === true);
+    assert.deepEqual(
+      late.map((e) => [e.campaignId, e.outcome]),
+      [[campaign, "committed"]],
+    );
   });
 });
 

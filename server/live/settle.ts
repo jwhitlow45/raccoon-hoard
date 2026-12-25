@@ -1,6 +1,7 @@
 import pg from "pg";
 import { SETTLE } from "#shared/live/limits.ts";
 import type { CommitRecord } from "../auth/tx.ts";
+import { closeClient } from "../db.ts";
 
 /**
  * Settling a COMMIT whose answer was lost (docs/design/m5-coediting.md,
@@ -25,7 +26,14 @@ import type { CommitRecord } from "../auth/tx.ts";
  * read gives up after 2 seconds, a lost connection is opened again at the
  * next read, and a settle that has read no final status after 20 seconds
  * answers `unknown`. The caller treats an unknown outcome as one that
- * narrowed: it never leaves a socket a document it may have lost.
+ * narrowed: it never leaves a socket a document it may have lost. Its
+ * caller then follows that transaction in the background with `follow()`,
+ * at pauses growing from 1 second to a minute, until its status reads
+ * final or the server stops, so a write that lands late is rechecked then
+ * and not only at the 60-second check (D-261223-134).
+ *
+ * Each connection it ends is ended with `closeClient()`, so a peer that
+ * stops answering never holds the server's shutdown.
  *
  * The backend is ended only while it still runs that transaction, as
  * `pg_stat_activity` names it, so a process ID the system gave another
@@ -41,6 +49,9 @@ export type SettleLog = { warn(fields: Record<string, unknown>, msg: string): vo
  * with the app.
  */
 export type Settled = { outcome: "committed" | "aborted" | "unknown"; terminated: boolean; tookMs: number };
+
+/** One read of a transaction's status: final, still running, or no longer kept, which only a long-finished one is. */
+type Status = "committed" | "aborted" | "running" | "forgotten";
 
 /** The settle's waits, as `SETTLE` gives them. */
 export type SettleLimits = { readonly [K in keyof typeof SETTLE]: number };
@@ -75,16 +86,16 @@ export class Settler {
       if (this.#closed || this.#now() - started >= this.#limits.unknownAfterMs) return done("unknown");
       try {
         const client = await this.#connection();
-        const { rows } = await client.query<{ status: string | null }>("select pg_xact_status($1::xid8) as status", [record.xid]);
-        const status = rows[0]?.status ?? null;
+        const status = await this.#status(client, record);
         if (status === "committed" || status === "aborted") return done(status);
-        if (status === null) return done("unknown");
+        if (status === "forgotten") return done("unknown");
         if (!asked && this.#now() - started >= this.#limits.endAfterMs) {
-          asked = true;
           const { rows: ended } = await client.query<{ ended: boolean }>(
             "select pg_terminate_backend(a.pid) as ended from pg_stat_activity a where a.pid = $1 and a.backend_xid = xid($2::xid8)",
             [record.pid, record.xid],
           );
+          // Asked only once the asking answered, so a read that failed asks again at the next.
+          asked = true;
           terminated = ended[0]?.ended === true;
         }
       } catch (err) {
@@ -95,11 +106,46 @@ export class Settler {
     }
   }
 
+  /**
+   * Follows a transaction a settle left unknown, at pauses growing from
+   * `lateFirstMs` to `lateMaxMs`, and answers its outcome once a read
+   * finds it no longer running, or null once the settler closes. A status
+   * Postgres no longer keeps answers `unknown`: it finished long ago, so
+   * whatever reads the database next reads what it left.
+   */
+  async follow(record: CommitRecord): Promise<Settled["outcome"] | null> {
+    let pause = this.#limits.lateFirstMs;
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, pause).unref());
+      if (this.#closed) return null;
+      pause = Math.min(pause * 2, this.#limits.lateMaxMs);
+      try {
+        const status = await this.#status(await this.#connection(), record);
+        if (status === "committed" || status === "aborted") return status;
+        if (status === "forgotten") return "unknown";
+      } catch (err) {
+        this.#drop();
+        this.#log.warn({ err }, "commit status unread");
+      }
+    }
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
   async close(): Promise<void> {
     this.#closed = true;
     const client = this.#client;
     this.#client = null;
-    await client?.end().catch(() => undefined);
+    if (client) await closeClient(client);
+  }
+
+  async #status(client: pg.Client, record: CommitRecord): Promise<Status> {
+    const { rows } = await client.query<{ status: string | null }>("select pg_xact_status($1::xid8) as status", [record.xid]);
+    const status = rows[0]?.status ?? null;
+    if (status === "committed" || status === "aborted") return status;
+    return status === null ? "forgotten" : "running";
   }
 
   async #connection(): Promise<pg.Client> {
@@ -115,11 +161,11 @@ export class Settler {
       try {
         await client.connect();
       } catch (err) {
-        await client.end().catch(() => undefined);
+        await closeClient(client);
         throw err;
       }
       if (this.#closed) {
-        await client.end().catch(() => undefined);
+        await closeClient(client);
         throw new Error("the settler closed");
       }
       this.#client = client;
@@ -133,6 +179,6 @@ export class Settler {
   #drop(): void {
     const client = this.#client;
     this.#client = null;
-    void client?.end().catch(() => undefined);
+    if (client) void closeClient(client);
   }
 }

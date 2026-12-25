@@ -48,7 +48,9 @@ import type { Settler } from "./settle.ts";
  * the campaign runs (server/live/settle.ts), and its recheck reads what it
  * left once its outcome is known. An outcome that stays unknown narrows:
  * every seat a campaign hold covers ends, since the write may still land
- * after any read (D-261223-134).
+ * after any read, and the settler then follows that write in the
+ * background and queues one recheck on the campaign's executor once its
+ * outcome reads final (D-261223-134).
  *
  * A route calls `run()` only once its session and its binding are checked
  * and its short read let the caller in, so a request answered `401` or
@@ -73,6 +75,8 @@ export type HoldRequest = {
 
 /** What a hold rechecks once its write is done: for a campaign hold every seat of the campaign with its membership, ended without reading when the outcome stayed unknown. A page hold reads nothing until pages open on a socket. */
 export type Recheck = (campaign: string, page: string | null, outcome: Outcome) => Promise<void>;
+
+type HoldsLog = { info(fields: Record<string, unknown>, msg: string): void; error(fields: Record<string, unknown>, msg: string): void };
 
 /** Which part of the capacity a hold took. */
 type Part = "common" | "others" | "own";
@@ -177,10 +181,19 @@ export class Holds {
    * reserve takes as many accounts as it has holds to fill (D-261223-136).
    */
   readonly #reserved: Record<Exclude<Part, "common">, Set<string>> = { others: new Set(), own: new Set() };
+  /**
+   * Each campaign's writes whose outcome a settle left unknown, followed
+   * until each reads final and then rechecked once, with what the recheck
+   * covers: a page, or the whole campaign once a second write joins. One
+   * watch a campaign, whose list grows by at most one write for each 20
+   * seconds of its executor's time, since each unknown outcome holds the
+   * executor that long.
+   */
+  readonly #late = new Map<string, { records: CommitRecord[]; page: string | null }>();
 
-  readonly #log: { info(fields: Record<string, unknown>, msg: string): void };
+  readonly #log: HoldsLog;
 
-  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: { info(fields: Record<string, unknown>, msg: string): void }; capacity?: HoldCapacity; waitMs?: number }) {
+  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number }) {
     this.#log = opts.log;
     this.#executors = opts.executors;
     this.#settler = opts.settler;
@@ -238,8 +251,11 @@ export class Holds {
       const last = records.at(-1);
       if (err instanceof CommitOutcomeUnknown && last !== undefined) {
         const settled = await this.#settler.settle(last);
-        if (settled.outcome === "unknown") outcome = "unknown";
         this.#log.info({ campaignId: need.campaigns[0], task: "hold", ...settled }, "commit settled");
+        if (settled.outcome === "unknown") {
+          outcome = "unknown";
+          for (const campaign of need.campaigns) this.#follow(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, last);
+        }
       }
       throw err;
     } finally {
@@ -247,6 +263,31 @@ export class Holds {
         for (const campaign of need.campaigns) await this.#recheck(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, outcome);
       }
     }
+  }
+
+  /** Follows a write whose outcome stayed unknown, and rechecks what it covered on the campaign's executor once its outcome reads final. */
+  #follow(campaign: string, page: string | null, record: CommitRecord): void {
+    const waiting = this.#late.get(campaign);
+    if (waiting) {
+      waiting.records.push(record);
+      waiting.page = null;
+      return;
+    }
+    const watch = { records: [record], page };
+    this.#late.set(campaign, watch);
+    const started = Date.now();
+    void (async () => {
+      let outcome: Awaited<ReturnType<Settler["follow"]>> = null;
+      while (watch.records.length > 0) {
+        outcome = await this.#settler.follow(watch.records[0]!);
+        if (outcome === null) break;
+        watch.records.shift();
+      }
+      this.#late.delete(campaign);
+      if (outcome === null) return;
+      this.#log.info({ campaignId: campaign, task: "hold", outcome, late: true, tookMs: Date.now() - started }, "commit settled");
+      await this.#executors.run(campaign, SYSTEM, 0, () => this.#recheck(campaign, watch.page, "known"));
+    })().catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */

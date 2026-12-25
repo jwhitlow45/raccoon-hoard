@@ -35,6 +35,12 @@ const NO_HOLD = "POST /api/campaigns";
 
 /** One turn of the event loop, after which a released executor has started its next task. */
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** Waits, a turn at a time, until `done` says so, failing after 100 turns. */
+async function until(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !done(); i++) await turn();
+  assert.ok(done(), "the condition came within 100 turns");
+}
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A request's connection, which closes as a socket does: destroyed first, then "close". */
@@ -81,17 +87,23 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partial<ExecutorLimits>; recheck?: Recheck; settles?: "committed" | "aborted" | "unknown" } = {}) {
+function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partial<ExecutorLimits>; recheck?: Recheck; settles?: "committed" | "aborted" | "unknown"; follows?: Promise<"committed" | "aborted" | "unknown" | null> } = {}) {
   const executors = new Executors({ limits: opts.limits ?? {} });
   const order: string[] = [];
   const rechecks: Array<[string, string | null, string]> = [];
   const settled: CommitRecord[] = [];
+  const followed: CommitRecord[] = [];
   const logged: string[] = [];
   const settler = {
     settle: async (record: CommitRecord) => {
       settled.push(record);
       order.push("settle");
       return { outcome: opts.settles ?? "committed", terminated: false, tookMs: 0 };
+    },
+    // A settler that closes before the outcome reads final, unless the test says when it does.
+    follow: async (record: CommitRecord) => {
+      followed.push(record);
+      return (await opts.follows) ?? null;
     },
   } as unknown as Settler;
   const recheck: Recheck =
@@ -100,8 +112,8 @@ function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partia
       rechecks.push([campaign, page, outcome]);
       order.push(`recheck ${campaign}`);
     });
-  const holds = new Holds({ executors, settler, recheck, log: { info: (_fields, msg) => logged.push(msg) }, capacity: opts.capacity, waitMs: opts.waitMs });
-  return { executors, holds, order, rechecks, settled, logged };
+  const holds = new Holds({ executors, settler, recheck, log: { info: (_fields, msg) => logged.push(msg), error: (_fields, msg) => logged.push(msg) }, capacity: opts.capacity, waitMs: opts.waitMs });
+  return { executors, holds, order, rechecks, settled, followed, logged };
 }
 
 /** Holds a campaign's executor with a system task until the answer is called, so a hold queued behind it waits. */
@@ -607,6 +619,33 @@ describe("a hold's recheck", () => {
     );
     assert.deepEqual(order, ["settle", "recheck c1"]);
     assert.deepEqual(rechecks, [["c1", null, "unknown"]]);
+  });
+
+  test("a write left unknown is followed, and rechecked once on its executor when its outcome reads final, a second one widening it to the campaign", async () => {
+    let land!: (outcome: "committed") => void;
+    const follows = new Promise<"committed">((resolve) => (land = resolve));
+    const { executors, holds, rechecks, followed, logged } = setup({ settles: "unknown", follows });
+    for (const xid of ["98", "99"]) {
+      const { pool } = fakePool({ xid, commitFails: true });
+      await assert.rejects(holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", "p1"), () => withTx(pool, async () => "x")), CommitOutcomeUnknown);
+    }
+    assert.deepEqual(rechecks, [
+      ["c1", "p1", "unknown"],
+      ["c1", "p1", "unknown"],
+    ]);
+    const release = await block(executors, "c1");
+    land("committed");
+    await turn();
+    await turn();
+    assert.deepEqual(
+      followed.map((r) => r.xid),
+      ["98", "99"],
+    );
+    assert.equal(rechecks.length, 2, "the late recheck waits its turn on the executor");
+    release();
+    await until(() => rechecks.length === 3);
+    assert.deepEqual(rechecks[2], ["c1", null, "known"]);
+    assert.equal(logged.filter((m) => m === "commit settled").length, 3);
   });
 
   test("a lost COMMIT that settles as committed or aborted rechecks as known", async () => {

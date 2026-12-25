@@ -1004,8 +1004,10 @@ can't be read after 20 seconds, the line says `unknown`, and for a write
 to a whole campaign, such as a removal or an archive, every socket of the
 campaign closes, with a warn line, `sockets closed for a commit whose
 outcome is unknown`. The tabs connect again and read what the database
-holds. Several such lines mean the database is unreachable or
-overloaded.
+holds. The server goes on asking how that write ended, and once it knows
+writes a second `commit settled` line with `late` true and reads the
+campaign's members again. Several such lines mean the database is
+unreachable or overloaded.
 Image uploads also answer `503 busy` with a retry while the container's
 memory the kernel cannot reclaim passes 574 MiB, so a decode never runs
 the container out of memory.
