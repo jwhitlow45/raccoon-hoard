@@ -9,6 +9,7 @@ import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { TryAgain } from "../components/TryAgain.tsx";
 import { navigate } from "../lib/navigation.ts";
 import { makePage, makesPages } from "../lib/newPage.ts";
+import { pageMade } from "../lib/pageMade.ts";
 import { useBoundScreen } from "../lib/pageSession.ts";
 import { newPageAudienceWords, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
@@ -51,7 +52,10 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
     );
     setBusy(false);
     if (page === "stopped") setStopped(true);
-    else if (page) navigate(pagePath(campaign.id, page.id));
+    else if (page) {
+      pageMade(page.id);
+      navigate(pagePath(campaign.id, page.id));
+    }
   }
 
   const writer = makesPages(role, campaign.archived);

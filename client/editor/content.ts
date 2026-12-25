@@ -128,13 +128,25 @@ export function removeMentions(editor: Editor, handles: ReadonlySet<string>): bo
   return true;
 }
 
-/** **Add text**: an empty paragraph at the end of the body, with the cursor in it. */
+/** Whether the top-level block is an empty line, which waits for whatever comes next. */
+export function isEmptyLine(node: ProseMirrorNode | null | undefined): boolean {
+  return node?.type.name === "paragraph" && node.content.size === 0;
+}
+
+/** Whether the body ends in text of the page's own, which a letter typed at its end goes on with. */
+export function endsInText(doc: ProseMirrorNode): boolean {
+  const last = doc.lastChild;
+  return last !== null && !last.isAtom && last.type.name !== "secret" && last.type.name !== "table";
+}
+
+/** **Add text**: an empty paragraph at the end of the body, with the cursor in it. One that stands there already is used, or a new page would begin with an empty line. */
 export function addTextAtEnd(editor: Editor): boolean {
-  const end = editor.state.doc.content.size;
+  const { doc } = editor.state;
+  const waits = isEmptyLine(doc.lastChild);
+  const end = doc.content.size - (waits ? doc.lastChild!.nodeSize : 0);
   const paragraph: JSONContent = { type: "paragraph" };
-  const done = editor
-    .chain()
-    .insertContentAt(end, paragraph)
+  const chain = editor.chain();
+  const done = (waits ? chain : chain.insertContentAt(end, paragraph))
     .focus(end + 1)
     .scrollIntoView()
     .run();

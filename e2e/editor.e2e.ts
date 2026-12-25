@@ -1136,6 +1136,93 @@ describe("autosave", () => {
     }
   });
 
+  for (const size of [PHONE, LAPTOP])
+    test(`a new page says where to write, Add text and Add a secret use its empty line, and a click under the text goes to its end, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const { context, page } = await open(size, `/c/${campaign.id}/places`, dm);
+      const inText = () => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label") === "Page text");
+      /** What the page draws on its first line in place of text. */
+      const drawnThere = () =>
+        editorOf(page)
+          .locator("> p")
+          .first()
+          .evaluate((el) => (globalThis as unknown as { getComputedStyle(el: unknown, part: string): { content: string } }).getComputedStyle(el, "::before").content);
+      const make = async (name: string) => {
+        await page.goto(`${server.origin}/c/${campaign.id}/places`);
+        await page.getByRole("link", { name: "New place" }).click();
+        await page.getByLabel("Name", { exact: true }).fill(name);
+        await page.getByRole("button", { name: "Create page" }).click();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        return { id: new URL(page.url()).pathname.split("/").at(-1)! };
+      };
+      /** The body's top-level blocks as the server holds them, each with its text. */
+      const blocks = async (id: string) => {
+        const { content } = (await stored(id)).body as { content: Array<{ type: string; content?: unknown }> };
+        return content.map((b) => `${b.type}: ${[...JSON.stringify(b.content ?? []).matchAll(/"text":"([^"]*)"/g)].map((m) => m[1]).join("")}`);
+      };
+      try {
+        const docks = await make("The Docks");
+        assert.equal(await drawnThere(), '"Write here"');
+        await shots.take(page, `m3c-new-page-${size.width}`);
+        // A laptop's keyboard is at hand, so the cursor stands in the text. A phone's would have to come up first.
+        if (size.phone) {
+          assert.equal(await inText(), false);
+          await page.getByRole("button", { name: "Add text", exact: true }).tap();
+        } else await waitFor("the cursor in the text", async () => (await inText()) || null);
+        await page.keyboard.type("Tar and rope.");
+        assert.notEqual(await drawnThere(), '"Write here"');
+        await saved(page);
+        assert.deepEqual(await blocks(docks.id), ["paragraph: Tar and rope."], "no empty line above the first words");
+
+        // With words on the last line, Add text gives a line of its own, once.
+        const addText = page.getByRole("button", { name: "Add text", exact: true });
+        for (let i = 0; i < 2; i++) {
+          await addText.click();
+          await sleep(600);
+        }
+        await page.keyboard.type("Gulls.");
+        await saved(page);
+        assert.deepEqual(await blocks(docks.id), ["paragraph: Tar and rope.", "paragraph: Gulls."]);
+
+        // Under everything the page holds, in line with its text.
+        await page.getByRole("heading", { level: 1 }).or(page.getByRole("textbox", { name: "Title" })).first().click();
+        await waitFor("the text left", async () => !(await inText()) || null);
+        // A phone's bar stands at the bottom of the window until the text has been left for a moment.
+        if (size.phone) await page.getByRole("toolbar", { name: "Formatting" }).waitFor({ state: "hidden" });
+        const text = (await editorOf(page).boundingBox())!;
+        const at = { x: text.x + 200, y: size.height - 20 };
+        if (size.phone) await page.touchscreen.tap(at.x, at.y);
+        else await page.mouse.click(at.x, at.y);
+        await sleep(200);
+        assert.equal(await inText(), !size.phone, size.phone ? "a tap there puts a phone's keyboard away" : "a click there goes to the text");
+        if (!size.phone) {
+          await page.keyboard.type(" Rats.");
+          await saved(page);
+          assert.deepEqual(await blocks(docks.id), ["paragraph: Tar and rope.", "paragraph: Gulls. Rats."]);
+          // Text chosen by a drag that ends down there stays chosen.
+          const line = (await editorOf(page).getByText("Tar and rope.").boundingBox())!;
+          await page.mouse.move(line.x + 2, line.y + line.height / 2);
+          await page.mouse.down();
+          await page.mouse.move(at.x, at.y, { steps: 5 });
+          await page.mouse.up();
+          await sleep(200);
+          assert.match(await page.evaluate(() => String((globalThis as unknown as { getSelection(): unknown }).getSelection())), /^Tar and rope\.\s+Gulls\. Rats\.$/);
+        }
+
+        await make("The Cellar");
+        await page.getByRole("button", { name: "Add a secret", exact: true }).click();
+        await page.keyboard.type("A door behind the casks.");
+        await saved(page);
+        await page.reload();
+        await editorOf(page).getByText("A door behind the casks.").waitFor();
+        assert.match(await editorOf(page).locator("> *").first().innerText(), /A door behind the casks\.$/, "no gap above the secret");
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    });
+
   test("Saving… keeps to the line Saved stands on, so a save moves none of the text, at every width a phone has", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

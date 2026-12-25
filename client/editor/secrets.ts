@@ -4,6 +4,7 @@ import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tip
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceAroundStep } from "@tiptap/pm/transform";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
+import { isEmptyLine } from "./content.ts";
 import { renewSharedHandles, type HandleTargets, type Renewed } from "./sharedHandles.ts";
 
 /*
@@ -362,13 +363,17 @@ export function showKept(state: EditorState, kept: ReadonlyArray<{ id: string; a
 /**
  * An empty secret, one empty paragraph, as the top-level node at `index`,
  * with the cursor in it: **Add a secret** at the end, `/secret` after the
- * cursor's top-level block. Null when the page holds 100 already.
+ * cursor's top-level block. An empty line right before it gives it its
+ * place, or that line would stay above the secret as a gap that players
+ * see. Null when the page holds 100 already.
  */
 export function addSecret(state: EditorState, index: number, id: string): Transaction | null {
   if (!roomForSecret(state.doc)) return null;
-  const pos = blockStart(state.doc, index);
+  const before = index > 0 ? state.doc.child(index - 1) : null;
+  const end = blockStart(state.doc, index);
+  const pos = isEmptyLine(before) ? end - before!.nodeSize : end;
   const node = secretType(state.schema).create({ id }, state.schema.nodes.paragraph!.create());
-  const tr = state.tr.insert(pos, node);
+  const tr = state.tr.replaceWith(pos, end, node);
   // Inside the secret's paragraph: past the secret's start and the paragraph's.
   tr.setSelection(TextSelection.create(tr.doc, pos + 2)).scrollIntoView();
   return outsideHistory(tr);

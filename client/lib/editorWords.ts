@@ -24,6 +24,8 @@ export const EDITOR_WORDS = {
   notSavedYet: "Not saved yet",
   hint: (touch: boolean) => `${touch ? "Tap" : "Click"} any text to edit it. Type / for blocks, @ to link a page`,
   addText: "Add text",
+  /** On the one empty line of a page without text. */
+  writeHere: "Write here",
   noLocks: "This browser can't edit pages. Open this page in a current Chrome, Edge, Firefox or Safari to edit it.",
   otherTab: "This page is open for editing in another tab.",
   editHere: "Edit here",

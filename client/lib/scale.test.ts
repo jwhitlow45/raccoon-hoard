@@ -137,6 +137,12 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
       uses: ["const at = () => element.getBoundingClientRect();", "previews.enter(pageId, link.getBoundingClientRect())", "previews.enter(pageId, link.getBoundingClientRect(), true)"],
     },
   ],
+  "editor/useClickBelow.ts": [
+    {
+      why: "whether a click landed under the text, all of it on the screen",
+      uses: ["const box = text.getBoundingClientRect();", "return e.clientY > box.bottom && e.clientX >= box.left && e.clientX <= box.right;"],
+    },
+  ],
   "editor/slash.ts": [{ why: "where the menu of blocks opens, which divides as it is placed", uses: ["const rect = props.clientRect?.();"] }],
   "editor/plugins.ts": [
     { why: "the editor finds what is there on the screen", uses: ["view.posAtCoords({ left: event.clientX, top: event.clientY })", "view.posAtCoords({ left: event.clientX, top: event.clientY })"] },

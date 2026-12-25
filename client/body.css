@@ -196,6 +196,15 @@
   vertical-align: middle;
 }
 
+/* "Write here", on the one line of a page without text. It takes no room, so the first letter stands where the line began. */
+[data-write-here] .hoard-editor > p:only-child::before {
+  content: var(--hoard-write-here);
+  float: left;
+  height: 0;
+  color: #a7a5ad;
+  pointer-events: none;
+}
+
 /* The place **Show** went to, where the text says the name an alias stands in for (editor/nameSpots.ts). An outline, so no word moves. */
 .hoard-editor .hoard-name-shown {
   border-radius: 2px;

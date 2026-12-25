@@ -162,6 +162,22 @@ test("Add a secret puts an empty one at the end with the cursor in it, /secret a
   assert.equal(checkDocument(after.doc.toJSON()).ok, true);
 });
 
+test("an empty line right before a new secret gives it its place, so none stays above it as a gap, and a line with text stays", () => {
+  const empty = { type: "paragraph" };
+  const types = (s: EditorState) => s.doc.content.content.map((n) => n.type.name);
+  const add = (s: EditorState, index: number) => s.apply(addSecret(s, index, NEW)!);
+  const alone = add(state(doc(empty)), 1);
+  assert.deepEqual(types(alone), ["secret"], "a page without text");
+  assert.equal(alone.selection.$from.node(1).type.name, "secret");
+  const bare = alone.apply(deleteSecret(alone, NEW)!.tr);
+  assert.deepEqual(types(bare), ["paragraph"], "and deleted again, the empty line is back");
+  assert.deepEqual(types(add(state(doc(p("a"), empty)), 2)), ["paragraph", "secret"], "at the end");
+  const between = add(state(doc(p("a"), empty, p("b"))), 2);
+  assert.deepEqual(types(between), ["paragraph", "secret", "paragraph"], "/secret on an empty line");
+  assert.equal(between.selection.$from.node(1).type.name, "secret");
+  assert.deepEqual(types(add(state(doc(empty, p("a"))), 2)), ["paragraph", "paragraph", "secret"], "an empty line elsewhere is the writer's");
+});
+
 test("Make secret moves the top-level blocks the selection touches whole, a list or a table included, and none from inside a secret", () => {
   const start = state(doc(p("before"), list("one", "two", "three"), p("after")));
   // From the list's second item into the paragraph after: the whole list moves, and the paragraph.

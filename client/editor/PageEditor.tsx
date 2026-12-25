@@ -2,7 +2,7 @@ import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
@@ -38,6 +38,7 @@ import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
+import { takePageMade } from "../lib/pageMade.ts";
 import { strays, TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
@@ -45,7 +46,7 @@ import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius, touch, wholeLine } from "../lib/theme.ts";
 import { addUnsaved, useUnsaved } from "../live/reload.ts";
 import "../editor.css";
-import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
+import { addTextAtEnd, isEmptyLine, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { DeletedSecret, deletedIndex, forgetDeleted, markDeleted } from "./deletedSecret.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
@@ -66,6 +67,7 @@ import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
 import { SecretFacts } from "./secretFacts.ts";
+import { useClickBelow } from "./useClickBelow.ts";
 import { usePageText } from "./usePageText.ts";
 import { secretExtension } from "./secretNode.tsx";
 import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, showKept, type RemovedSecret, type Returned } from "./secrets.ts";
@@ -1189,6 +1191,9 @@ type Deleted = { id: string; secret: RemovedSecret; targets: Map<string, LinkBac
  */
 type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean };
 
+/** The words that client/body.css draws on the empty line of a page without text. */
+const writeHere = { "--hoard-write-here": JSON.stringify(EDITOR_WORDS.writeHere) } as CSSProperties;
+
 /** The editor itself, made again with a new history whenever the page's body is loaded again. */
 function EditorSurface({
   body,
@@ -1521,12 +1526,19 @@ function EditorSurface({
     [],
   );
   const empty = useEditorState({ editor, selector: ({ editor: e }) => e.isEmpty });
+  const oneEmptyLine = useEditorState({ editor, selector: ({ editor: e }) => e.state.doc.childCount === 1 && isEmptyLine(e.state.doc.firstChild) });
 
   useEffect(() => {
     if (editor.isEditable !== editable) editor.setEditable(editable);
   }, [editor, editable]);
 
   usePageText(editor, secrets.facts);
+  useClickBelow(editor, editable);
+
+  // A page just made opens with the cursor in it, where a keyboard is at hand and nobody has gone on to something else.
+  useEffect(() => {
+    if (editable && takePageMade(pageId) && !touchScreen && (document.activeElement === null || document.activeElement === document.body)) editor.commands.focus("start");
+  }, [editor, editable, pageId, touchScreen]);
 
   // The secret is back, by its **Undo** or by Ctrl+Z, so nothing stands in its place.
   useLayoutEffect(() => {
@@ -1683,7 +1695,7 @@ function EditorSurface({
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
         {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} status={barStatus} cover={coverBy} />}
-        <div role="region" aria-label="Page text" data-reads={reads ? "" : undefined} style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
+        <div role="region" aria-label="Page text" data-reads={reads ? "" : undefined} data-write-here={editable && oneEmptyLine ? "" : undefined} style={{ minHeight: 96, color: color.text, lineHeight: leading.body, ...writeHere }}>
           <EditorContent editor={editor} />
         </div>
       </div>
