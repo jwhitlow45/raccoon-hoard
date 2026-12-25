@@ -144,6 +144,11 @@ async function written(who: Who, campaign: string, page: string, body: unknown, 
   return res.json<{ properties: PageProperties }>().properties;
 }
 
+/** **Remove alias** as a DM's screen sends it, with the real name it shows. */
+async function unaliased(who: Who, campaign: string, page: string): Promise<object> {
+  return asShown(await read(who, campaign, page), { alias: null });
+}
+
 async function share(dm: Who, campaign: string, page: string): Promise<void> {
   const res = await call("POST", `/api/campaigns/${campaign}/pages/${page}/audience`, dm, { audience: "party" });
   assert.equal(res.statusCode, 200, res.body);
@@ -542,7 +547,7 @@ describe("an alias", () => {
     assert.equal((await cover("Older", true)).statusCode, 200);
     assert.deepEqual(await parts(), [["true_cover", "Older"]]);
     const from = log.lines.length;
-    const answer = await written(t.dm, t.campaign, t.mira.id, { alias: null });
+    const answer = await written(t.dm, t.campaign, t.mira.id, await unaliased(t.dm, t.campaign, t.mira.id));
     assert.equal(answer.title, t.real);
     assert.deepEqual(answer.values, { alias: null, fields: {}, parts: [], linkedFrom: 1 });
     assert.deepEqual(await parts(), [["cover", "Older"]]);
@@ -616,6 +621,39 @@ describe("an alias", () => {
     assert.equal((await read(t.dm, t.campaign, t.mira.id)).values?.linkedFrom, 1);
   });
 
+  test("Remove alias names the real name its screen showed, and one that another DM renamed or gave a face since is refused whole (D-261225-16)", async () => {
+    const t = await aliased();
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
+    const shown = await unaliased(t.dm, t.campaign, t.mira.id);
+    const remove = async (body: object) => {
+      const res = await properties(t.dm, t.campaign, t.mira.id, body);
+      return [res.statusCode, res.json<{ error?: string }>().error];
+    };
+    const refused = [409, "audience_changed"];
+    const bree = async () => {
+      const page = await read(t.bree, t.campaign, t.mira.id);
+      return [page.title, page.cover?.id ?? null];
+    };
+    assert.deepEqual(await remove({ alias: null }), refused, "one that names none");
+    await written(t.codm, t.campaign, t.mira.id, { title: "Mira Vayne", sawAlias: true });
+    assert.deepEqual(await remove(shown), refused, "another DM's name");
+    assert.deepEqual(await remove({ ...shown, title: "Mira at Last" }), refused, "and nothing beside it is written");
+    assert.deepEqual(await bree(), [ALIAS, null]);
+    const renamed = await unaliased(t.dm, t.campaign, t.mira.id);
+    const face = await insertImage(owner, { campaign: t.campaign, createdBy: t.codm.id });
+    assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/cover`, t.codm, { cover: { image: face, x: 0.5, y: 0.5, description: "A face" }, sawAlias: true })).statusCode, 200);
+    assert.deepEqual(await remove(renamed), refused, "another DM's face");
+    assert.deepEqual(await bree(), [ALIAS, null]);
+    // An alias written over the one there shows nobody the name, so it needs none, and none goes with it.
+    assert.deepEqual(await remove({ alias: "The Keeper" }), [200, undefined]);
+    assert.deepEqual((await remove({ alias: "The Keeper", valueAt: "1.000000" }))[0], 400);
+    assert.deepEqual(await remove(await unaliased(t.dm, t.campaign, t.mira.id)), [200, undefined]);
+    assert.deepEqual(await bree(), ["Mira Vayne", face]);
+    // A page without an alias has nothing to show anyone, whatever the screen saw.
+    assert.deepEqual(await remove(shown), [200, undefined]);
+    assert.deepEqual(await remove({ alias: null }), [200, undefined]);
+  });
+
   test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {
     const t = await aliased();
     const later = await made(t.dm, t.campaign, "Zed");
@@ -673,7 +711,7 @@ describe("an alias", () => {
     assert.deepEqual([edited.cover, edited.values?.parts], [now.cover, now.values?.parts]);
     assert.equal(edited.cover?.id, face);
     // The other way: a screen that saw the alias after another DM removed it.
-    await written(t.codm, t.campaign, t.mira.id, { alias: null });
+    await written(t.codm, t.campaign, t.mira.id, await unaliased(t.codm, t.campaign, t.mira.id));
     const late = await properties(t.dm, t.campaign, t.mira.id, { title: "The Old Name", sawAlias: true });
     assert.deepEqual([late.statusCode, late.json()], [409, { error: "alias_changed" }]);
     assert.deepEqual([(await cover(true)).statusCode, (await cover(true)).json()], [409, { error: "alias_changed" }]);
@@ -685,7 +723,7 @@ describe("an alias", () => {
     const known = await properties(t.dm, t.campaign, t.mira.id, { title: "Mira Kept", sawAlias: true, base: { title: [ALIAS] } });
     assert.deepEqual([known.statusCode, known.json()], [409, { error: "title_changed" }]);
     assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira Kept", sawAlias: true, base: { title: ["Mira Vell Again"] } })).title, "Mira Kept");
-    await written(t.codm, t.campaign, t.mira.id, { alias: null });
+    await written(t.codm, t.campaign, t.mira.id, await unaliased(t.codm, t.campaign, t.mira.id));
     // A title sent with an alias decides which name it is, whatever the screen saw.
     assert.equal((await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS, title: "Mira at Last", sawAlias: false })).title, "Mira at Last");
   });
@@ -959,7 +997,7 @@ describe("an alias", () => {
     const refused = await properties(t.dm, t.campaign, page.id, { alias: "One more" });
     assert.deepEqual([refused.statusCode, refused.json()], [429, { error: "rate_limited", max: NAMES_HIDE_PER_HOUR, limit: "names:hide" }]);
     assert.equal((await written(t.dm, t.campaign, page.id, { title: "A new real name", sawAlias: true })).title, "A new real name", "a title hides nothing");
-    assert.equal((await written(t.dm, t.campaign, page.id, { alias: null })).values?.alias, null, "Remove alias hides nothing");
+    assert.equal((await written(t.dm, t.campaign, page.id, await unaliased(t.dm, t.campaign, page.id))).values?.alias, null, "Remove alias hides nothing");
     assert.equal((await written(t.codm, t.campaign, page.id, { alias: "Another DM's" })).values?.alias, "Another DM's", "each account counts its own");
   });
 

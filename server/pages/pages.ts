@@ -598,7 +598,8 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * moving its cover to the real name's, or changes an alias that stands,
  * and null gives the page its real name back, moving the cover back first
  * and then deleting the real name, so no write leaves a true cover with no
- * real name. While an alias stands, `title` changes the real name. Each of
+ * real name. That shows the name to everyone who reads the page, so it says
+ * which name its screen showed, or is refused (D-261225-16). While an alias stands, `title` changes the real name. Each of
  * `trueValues` writes or deletes a field's value only the DMs see,
  * raising its own time and never the page's. A DM's write that hides a
  * name (`hidesName()`), its slot spent by `spendHide()` and `hide` set,
@@ -652,6 +653,9 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // saw the other state, an alias set or removed elsewhere since, is refused rather than landing on the wrong name. An
   // alias written with it decides which name it is, and a flag that is absent reads as no alias (B3-FABLE-17).
   if (input.title !== undefined && input.alias === undefined && (input.sawAlias ?? false) !== (names?.realName != null)) throw new HttpError(409, "alias_changed");
+  // The real name goes to everyone who reads the page, so a screen that showed another one, or says none, is refused
+  // (D-261225-16). Its cover, which goes with it, moves the same time.
+  if (input.alias === null && names?.realName != null && input.valueAt !== names.realNameAt) throw new HttpError(409, "audience_changed");
   // A device's copy names the titles it knows of, so one sent long after it was typed never goes over a newer name
   // without a word (D-261223-47). Read under the page's lock, so a rename either came before or waits.
   const knownTitles = input.title === undefined ? undefined : input.base?.title;

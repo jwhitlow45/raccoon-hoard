@@ -4,6 +4,8 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { asShown } from "../server/fixtures/asShown.ts";
+import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
@@ -156,6 +158,13 @@ async function editorReady(page: Page): Promise<void> {
 
 async function status(page: Page): Promise<string> {
   return ((await page.getByRole("status", { name: "Autosave" }).textContent()) ?? "").trim();
+}
+
+/** What a DM's own screen reads of a page. */
+async function readBy(account: TestAccount, campaignId: string, pageId: string): Promise<PageAnswer> {
+  const res = await api(account, "GET", `/api/campaigns/${campaignId}/pages/${pageId}`);
+  await ok(res.clone());
+  return ((await res.json()) as { page: PageAnswer }).page;
 }
 
 async function storedParts(pageId: string): Promise<string[]> {
@@ -584,11 +593,37 @@ describe("where the alias and value controls show", () => {
         // Taken away by another DM while a name was being typed.
         await press(size, aliasBox(page, "The Lamplighter"));
         await name.fill("The Ferr");
-        await change(w, { alias: null });
+        await change(w, asShown(await readBy(w.dm, w.id, w.mira.id), { alias: null }));
         await page.evaluate(() => (globalThis as unknown as { document: { dispatchEvent(event: unknown): boolean }; Event: new (type: string) => unknown }).document.dispatchEvent(new (globalThis as unknown as { Event: new (type: string) => unknown }).Event("visibilitychange")));
         await card.waitFor({ state: "hidden" });
         await sleep(300);
         assert.equal((await storedOf(w)).alias, null);
+      } finally {
+        await done(context);
+      }
+    });
+
+    test(`Remove alias is refused over a real name another DM wrote since, says so, and shows the new one once its question names it, at ${size.width} px (D-261225-16)`, async () => {
+      const w = await world(size);
+      const cass = await signedUpAccount(server, { displayName: "Cass" });
+      await addMember(w.id, cass.email, "dm");
+      await change(w, { alias: ALIAS });
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(page);
+        const card = await aliasOf(page, (box) => press(size, box));
+        await press(size, card.getByRole("button", { name: valueWords.removeAlias, exact: true }));
+        const step = (name: string) => card.getByRole("group", { name: valueWords.removeStep(name) });
+        await step(w.mira.title).waitFor();
+        await ok(await api(cass, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { title: "Mira Vell, the Duke's daughter", sawAlias: true }));
+        await press(size, step(w.mira.title).getByRole("button", { name: valueWords.removeAlias, exact: true }));
+        await step("Mira Vell, the Duke's daughter").getByText(REVEAL_WORDS.staleValue, { exact: true }).waitFor();
+        assert.equal((await storedOf(w)).alias, ALIAS, "the players still read the alias");
+        assert.equal((await readBy(w.bree, w.id, w.mira.id)).title, ALIAS);
+        await layoutOk(page, size, "remove-alias-stale");
+        await press(size, step("Mira Vell, the Duke's daughter").getByRole("button", { name: valueWords.removeAlias, exact: true }));
+        await card.waitFor({ state: "detached" });
+        assert.equal((await readBy(w.bree, w.id, w.mira.id)).title, "Mira Vell, the Duke's daughter");
       } finally {
         await done(context);
       }

@@ -2,6 +2,7 @@ import { textFieldProblem, type Page, type PagesFieldEntry, type PropertiesInput
 import { ApiError } from "./api.ts";
 import { SETTLE_MS, type PageStore } from "./pageStore.ts";
 import { pageRefusal, textProblemWords } from "./pageWords.ts";
+import { REVEAL_WORDS } from "./revealWords.ts";
 import { valueWords } from "./valueWords.ts";
 
 /*
@@ -39,8 +40,12 @@ export type TrueValuesDeps = {
   title: () => string;
   /** The page as the screen shows it now, null while it shows none. */
   page: () => Page | null;
-  /** The write was stored: the page reads itself again. */
+  /** The page reads itself again, after a write that was stored or one refused because the page holds something else. */
   changed: () => void;
+  /** Sends the page's last writes and answers whether all are stored, before a write that shows players what they left. */
+  stored: () => Promise<boolean>;
+  /** Whether a real name was written on this screen, by which one it is (`TrueValuePart.valueAt`). */
+  wrote: (valueAt: string) => boolean;
   /** A refusal that means the page or the campaign changed: both read again and show why. */
   moved: () => void;
   /** Whether an answer still belongs to the sign-in and the screen it was asked under. */
@@ -56,8 +61,8 @@ export type TrueValuesDeps = {
  * a field's own control, shows an older value after a newer one is
  * stored (M4C3-ASTRA-12).
  */
-export function storeWrites(store: Pick<PageStore, "sendValues" | "dispatch">): Pick<TrueValuesDeps, "write" | "changed"> {
-  return { write: (body) => store.sendValues(body), changed: () => store.dispatch({ type: "read" }) };
+export function storeWrites(store: Pick<PageStore, "sendValues" | "dispatch" | "settle" | "wrote">): Pick<TrueValuesDeps, "write" | "changed" | "stored" | "wrote"> {
+  return { write: (body) => store.sendValues(body), changed: () => store.dispatch({ type: "read" }), stored: () => store.settle(), wrote: (valueAt) => store.wrote(TITLE_PART, valueAt) };
 }
 
 /** The refusals that mean the page or the campaign changed under the screen. */
@@ -65,6 +70,11 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
 
 /** The part an alias's write is about, for the line under it. */
 export const TITLE_PART = "title";
+
+/** Which real name the page has, as its question and its picker say it, or null for a page without an alias. */
+export function realNameAt(page: Pick<Page, "values"> | null): string | null {
+  return page?.values?.parts.find((p) => p.part === TITLE_PART)?.valueAt ?? null;
+}
 
 /** A write that waits for the one out: its body, and who waits on its outcome. */
 type Waiting = { body: PropertiesInput; settle: Array<(stored: boolean) => void> };
@@ -221,9 +231,22 @@ export class TrueValues {
     return this.#send(TITLE_PART, { alias });
   }
 
-  /** **Remove alias**: the page's real name back for every reader of the page. */
-  removeAlias(): Promise<boolean> {
-    return this.#send(TITLE_PART, { alias: null });
+  /**
+   * **Remove alias**: the page's real name back for every reader of the
+   * page. It goes as a share does (D-261225-16): the page's own writes
+   * first, so a name typed just before is the one that goes out, and with
+   * `valueAt`, which name the question showed, so one that another DM wrote
+   * since is refused.
+   */
+  async removeAlias(valueAt: string | null): Promise<boolean> {
+    this.dismiss();
+    if (!(await this.#deps.stored().catch(() => false))) {
+      if (this.#stands()) this.#set({ error: { part: TITLE_PART, words: valueWords.notRemovedUnsaved } });
+      return false;
+    }
+    const now = realNameAt(this.page());
+    const about = now !== null && this.#deps.wrote(now) ? now : valueAt;
+    return this.#send(TITLE_PART, { alias: null, ...(about === null ? {} : { valueAt: about }) });
   }
 
   /** A field's value only the DMs see, a pages field's as its entries, or null to delete it. */
@@ -271,6 +294,7 @@ export class TrueValues {
         this.end();
         return false;
       }
+      if (err instanceof ApiError && err.code === "audience_changed") this.#deps.changed();
       if (err instanceof ApiError && MOVED.includes(err.code ?? "")) this.#deps.moved();
     }
     this.#next();
@@ -308,6 +332,7 @@ export class TrueValues {
  * the page, or no room to change the links to it (D-261206-47), each
  * naming the limit and never the page that met it, a server too busy to
  * save it, another hide in the campaign among the causes (WAITING-OPUS-7),
+ * an alias taken away over a real name the screen had not shown,
  * a removal the free-disk floor stopped, a value's text
  * the server refused, in the words the page-wide field's own check gives
  * it with the field's limit, and the page's own words for the rest,
@@ -316,6 +341,7 @@ export class TrueValues {
  */
 export function refusal(err: unknown, title: string, body: PropertiesInput = {}): string {
   if (err instanceof ApiError && err.code === "busy") return valueWords.hideBusy;
+  if (err instanceof ApiError && err.code === "audience_changed") return REVEAL_WORDS.staleValue;
   if (err instanceof ApiError && err.code === "storage_full" && Object.values(body.trueValues ?? {}).includes(null)) return valueWords.notRemovedShortOfSpace;
   const field = err instanceof ApiError && err.code === "invalid_body" && typeof err.detail.field === "string" ? err.detail.field : "";
   // A value's field checks its text first, so this is for what the server counts another way.

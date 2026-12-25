@@ -8,7 +8,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, font, gap, layout, leading, radius } from "../lib/theme.ts";
-import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
+import { FieldDraft, realNameAt, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
 import { audienceLook } from "../lib/audienceWords.ts";
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { titleProblemWords } from "../lib/pageWords.ts";
@@ -195,11 +195,14 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
   const [going, setGoing] = useState(false);
   const bin = useRef<HTMLButtonElement>(null);
   const error = state.error?.part === TITLE_PART ? state.error.words : null;
-  // The step puts its own **Remove alias**, which shows players the real name, near what stood there before.
-  const guard = usePressGuard([asking ? "asking" : "", error ?? ""]);
+  // The step puts its own **Remove alias**, which shows players the real name, near what stood there before, and another
+  // DM's rename puts another name in its question.
+  const name = realNameAt(page);
+  const guard = usePressGuard([asking ? "asking" : "", error ?? "", name ?? ""]);
   const remove = () => {
+    if (going) return;
     setGoing(true);
-    void values.removeAlias().then((done) => {
+    void values.removeAlias(name).then((done) => {
       setGoing(false);
       // The box and its card go, and the page comes up.
       if (done) guardPage();

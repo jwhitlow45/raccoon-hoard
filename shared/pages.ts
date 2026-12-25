@@ -284,6 +284,9 @@ const RevealItemBody = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("field"), key: z.string().regex(/^[a-z_]{1,32}$/).refine((key) => key !== "title") }),
 ]);
 
+/** Which value a screen showed, as `TrueValuePart` carries it. */
+const ValueAt = z.string().regex(/^\d{1,12}\.\d{6}$/);
+
 /**
  * `POST .../pages/:pageId/audience` (docs/design/m4-audiences.md, sections
  * 5.2 and 5.12): the audience the item should have, with its Players for
@@ -308,7 +311,7 @@ export const AudienceBody = z
     readers: ReaderIds.optional(),
     from: z.object({ kind: z.enum(AUDIENCES), readers: ReaderIds }).optional(),
     item: RevealItemBody.optional(),
-    valueAt: z.string().regex(/^\d{1,12}\.\d{6}$/).optional(),
+    valueAt: ValueAt.optional(),
   })
   .refine((body) => body.valueAt === undefined || body.item?.kind === "title" || body.item?.kind === "field", { message: "valueAt goes with a real name or a value alone", path: ["valueAt"] })
   .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
@@ -607,7 +610,10 @@ export const TITLE_BASE_MAX = 10;
  * Since milestone 4c, for a DM (docs/design/m4-audiences.md, section
  * 5.10): `alias`, the title players see, which keeps the page's title as
  * its real name only the DMs read, changes an alias already set, and for
- * null gives the page its real name back. While an alias stands, `title`
+ * null gives the page its real name back. That shows the name to everyone
+ * who reads the page, so it goes with `valueAt`, which real name the
+ * asker's screen showed, and one with none, or with another than the one
+ * stored, answers `409 audience_changed` (D-261225-16). While an alias stands, `title`
  * changes the real name. `trueValues` writes a field's value only the DMs
  * see, by key, null deleting it, a true Other names list under
  * `other_names` with `trueNamesBase` as Other names take their base.
@@ -636,6 +642,7 @@ export const PropertiesBody = z
       .refine((fields) => !(OTHER_NAMES in fields), "Other names come in otherNames")
       .optional(),
     alias: PageTitle.nullable().optional(),
+    valueAt: ValueAt.optional(),
     trueValues: z
       // A true Other names list comes as a list of names, as `otherNames` does, and the type's check takes one under `other_names` alone.
       .record(z.string().regex(/^[a-z_]{1,32}$/), z.union([FieldInput, z.array(z.string().max(1_024)).max(10)]))
@@ -643,6 +650,7 @@ export const PropertiesBody = z
       .optional(),
     trueNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
   })
+  .refine((body) => body.valueAt === undefined || body.alias === null, { message: "valueAt goes with an alias taken away alone", path: ["valueAt"] })
   .refine((body) => (body.otherNames === undefined) === (body.otherNamesBase === undefined), { message: "Other names come with their base", path: ["otherNamesBase"] })
   .refine((body) => (body.trueValues?.[OTHER_NAMES] === undefined) === (body.trueNamesBase === undefined), { message: "Other names come with their base", path: ["trueNamesBase"] });
 export type PropertiesInput = z.input<typeof PropertiesBody>;

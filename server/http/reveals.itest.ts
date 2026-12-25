@@ -465,7 +465,7 @@ describe("the alias's steps in history", () => {
     assert.equal((await props({ alias: canary("The Factor") })).statusCode, 200);
     assert.equal((await changes(t.dm, t.campaign, plainPage)).length, 1);
     await revealed(t.dm, t.campaign, plainPage, chosen({ kind: "title" }, t.bree));
-    assert.equal((await props({ alias: null })).statusCode, 200);
+    assert.equal((await props(asShown(await page(t.dm, t.campaign, plainPage), { alias: null }))).statusCode, 200);
     list = await changes(t.dm, t.campaign, plainPage);
     assert.deepEqual(
       list.map((c) => [c.item, c.from.kind, c.from.readers.map((r) => r.displayName), c.to.kind]),
@@ -483,12 +483,12 @@ describe("the alias's steps in history", () => {
     await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [mine]);
     const props = (body: unknown) => call("POST", `/api/campaigns/${t.campaign}/pages/${mine}/properties`, t.dm, body);
     assert.equal((await props({ alias: canary("Harbormaster") })).statusCode, 200);
-    assert.equal((await props({ alias: null })).statusCode, 200);
+    assert.equal((await props(asShown(await page(t.dm, t.campaign, mine), { alias: null }))).statusCode, 200);
     assert.deepEqual(await changes(t.dm, t.campaign, mine), []);
     await revealed(t.dm, t.campaign, t.page, party({ kind: "title" }));
     await revealed(t.dm, t.campaign, t.page, { audience: "party" });
     const before = (await changes(t.dm, t.campaign, t.page)).length;
-    assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { alias: null })).statusCode, 200);
+    assert.equal((await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, asShown(await page(t.dm, t.campaign, t.page), { alias: null }))).statusCode, 200);
     assert.equal((await changes(t.dm, t.campaign, t.page)).length, before);
   });
 });
@@ -610,7 +610,7 @@ describe("a revealed value removed", () => {
     assert.equal(after.total, after.rows);
     // The real name's own changes stay, and Remove alias records its reveal beside them.
     assert.deepEqual((await changes(t.dm, t.campaign, t.page)).filter((c) => c.item === "title").map((c) => c.to.kind), ["chosen"]);
-    const unaliased = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, { alias: null });
+    const unaliased = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm, asShown(await page(t.dm, t.campaign, t.page), { alias: null }));
     assert.equal(unaliased.statusCode, 200, unaliased.body);
     assert.deepEqual((await changes(t.dm, t.campaign, t.page)).filter((c) => c.item === "title").map((c) => c.to.kind), ["party", "chosen"]);
   });

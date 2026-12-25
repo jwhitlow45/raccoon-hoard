@@ -21,6 +21,9 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
   let standing = true;
   let title = "Mira Vell";
   let page: Page | null = null;
+  let stored = async () => true;
+  /** The real names written on this screen, by which one each is. */
+  const mine = new Set<string>();
   const deps: TrueValuesDeps = {
     write: (body) => {
       sent.push(body);
@@ -32,6 +35,8 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
     moved: () => void calls.moved++,
     stands: () => standing,
     signedOut: () => void calls.signedOut++,
+    stored: () => stored(),
+    wrote: (valueAt) => mine.has(valueAt),
   };
   const values = new TrueValues(deps);
   return {
@@ -41,16 +46,18 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
     fall: () => (standing = false),
     rename: (next: string) => (title = next),
     shows: (next: Page | null) => (page = next),
+    settles: (next: () => Promise<boolean>) => (stored = next),
+    mine,
   };
 }
 
 test("Use alias, Remove alias and a value only you see each send one properties write, and a stored one reads the page again", async () => {
   const h = harness();
   assert.equal(await h.values.setAlias("The Harbormaster"), true);
-  assert.equal(await h.values.removeAlias(), true);
+  assert.equal(await h.values.removeAlias("1.000000"), true);
   assert.equal(await h.values.setValue("status", "dead"), true);
   assert.equal(await h.values.setValue("status", null), true);
-  assert.deepEqual(h.sent, [{ alias: "The Harbormaster" }, { alias: null }, { trueValues: { status: "dead" } }, { trueValues: { status: null } }]);
+  assert.deepEqual(h.sent, [{ alias: "The Harbormaster" }, { alias: null, valueAt: "1.000000" }, { trueValues: { status: "dead" } }, { trueValues: { status: null } }]);
   assert.equal(h.calls.changed, 4);
   assert.deepEqual(h.values.snapshot(), { busy: false, error: null, problems: {} });
 });
@@ -196,7 +203,7 @@ test("a refusal that means the page or the campaign changed reads both again, an
   const out = harness(async () => {
     throw new ApiError(401, "no_session", null);
   });
-  assert.equal(await out.values.removeAlias(), false);
+  assert.equal(await out.values.removeAlias("1.000000"), false);
   assert.deepEqual([out.calls.moved, out.calls.signedOut], [0, 1]);
 });
 
@@ -492,6 +499,40 @@ test("a widening's wait for the values ends false after its bound, and at once w
   assert.equal(await h.values.settle(), false, "a closed screen widens nothing");
 });
 
+test("Remove alias waits for the page's own writes, sends the real name its question showed, or the one written here since, and one refused for another reads the page again (D-261225-16)", async () => {
+  let refuse = false;
+  const h = harness(async () => {
+    if (refuse) throw new ApiError(409, "audience_changed", null);
+    return {};
+  });
+  const named = (valueAt: string): Page => ({ ...dmPage(), values: { alias: "The Harbormaster", fields: {}, parts: [{ part: "title", audience: "dms", readers: [], valueAt }], linkedFrom: 0 } });
+  h.shows(named("1.000000"));
+  // The name typed just before is written first, and is the one that goes out.
+  let stored!: (ok: boolean) => void;
+  h.settles(() => new Promise((r) => (stored = r)));
+  const typed = h.values.removeAlias("1.000000");
+  assert.deepEqual(h.sent, []);
+  h.shows(named("2.000000"));
+  h.mine.add("2.000000");
+  stored(true);
+  assert.equal(await typed, true);
+  assert.deepEqual(h.sent.shift(), { alias: null, valueAt: "2.000000" });
+  // Another DM's, read while it waited, is not what the question said.
+  h.settles(async () => {
+    h.shows(named("3.000000"));
+    return true;
+  });
+  refuse = true;
+  const reads = h.calls.changed;
+  assert.equal(await h.values.removeAlias("2.000000"), false);
+  assert.deepEqual(h.sent.shift(), { alias: null, valueAt: "2.000000" });
+  assert.deepEqual([h.values.snapshot().error, h.calls.changed], [{ part: TITLE_PART, words: "This, or who sees it, changed since this page was read. Check it, then try again." }, reads + 1]);
+  // Nothing goes while the page's writes aren't stored.
+  h.settles(async () => false);
+  assert.equal(await h.values.removeAlias("3.000000"), false);
+  assert.deepEqual([h.sent, h.values.snapshot().error], [[], { part: TITLE_PART, words: valueWords.notRemovedUnsaved }]);
+});
+
 test("the values count for Reload's question while a write is out or waits, or a field on screen shows text not stored", async () => {
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const answers: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
@@ -502,7 +543,7 @@ test("the values count for Reload's question while a write is out or waits, or a
   status.typed("Dead");
   assert.equal(h.values.unsaved(), true, "typed and not sent");
   void h.values.setValue("status", "dead").then(status.sent());
-  void h.values.removeAlias();
+  void h.values.removeAlias("1.000000");
   assert.equal(h.values.unsaved(), true, "one out and one waiting");
   answers.shift()!.resolve();
   await tick();

@@ -1184,16 +1184,18 @@ export async function bodyRowTargets(q: Queryable, campaignId: string, pageId: s
  * What a properties write reads of its page's names to decide on them,
  * under the page's lock (docs/design/m4-audiences.md, section 5.10): the
  * page row title, which an alias first set keeps as the real name, and the
- * real name, the true value of `title`, or null. Never for an answer.
+ * real name, the true value of `title`, with which one it is
+ * (`TrueValuePart.valueAt`), or null. Never for an answer.
  */
-export async function writeTitles(q: Queryable, campaignId: string, pageId: string): Promise<{ title: string; realName: string | null }> {
-  const { rows } = await q.query<{ title: string; real_name: unknown }>(
-    `select p.title, (select v.value from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as real_name
-       from pages p where p.campaign_id = $1 and p.id = $2`,
+export async function writeTitles(q: Queryable, campaignId: string, pageId: string): Promise<{ title: string; realName: string | null; realNameAt: string | null }> {
+  const { rows } = await q.query<{ title: string; real_name: unknown; real_name_at: string | null }>(
+    `select p.title, v.value as real_name, ${VALUE_AT("v")} as real_name_at
+       from pages p left join page_true_values v on v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title'
+      where p.campaign_id = $1 and p.id = $2`,
     [campaignId, pageId],
   );
   const row = rows[0];
-  return { title: row?.title ?? "", realName: typeof row?.real_name === "string" ? row.real_name : null };
+  return { title: row?.title ?? "", realName: typeof row?.real_name === "string" ? row.real_name : null, realNameAt: row?.real_name_at ?? null };
 }
 
 /** A page's values only some of its readers read, by part, the title's left out, as a DM writer reads them to decide a write on them. Never for an answer. */

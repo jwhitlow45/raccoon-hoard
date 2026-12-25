@@ -44,6 +44,8 @@ export const valueWords = {
   /** Under the field of a first alias, which saves by itself: where players see the name, with the count of other DM pages that link to this one (B3-FABLE-7), and who may remember the real one. */
   aliasLine: (title: string, pages: number) =>
     `Players see this name in place of ${title}${pages === 0 ? "" : `, on this page and on the ${pages === 1 ? "one that links" : `${pages.toLocaleString("en-US")} that link`} to it`}. Anyone who already read ${title} may remember it.`,
+  /** **Remove alias** refused because the page's own writes, the real name's among them, aren't stored. */
+  notRemovedUnsaved: "Your last changes to this page aren't saved, so the alias isn't removed yet.",
   /** The step before an alias is removed. */
   removeStep: (title: string) => `Remove this alias? Players who read this page see ${title} from now on.`,
   /** The words under a DM's title while an alias stands, and once the party reads the real name as well. They say what is set, as the counts beside them do, since no player may read the page yet. */

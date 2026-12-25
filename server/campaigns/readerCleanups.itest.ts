@@ -834,7 +834,7 @@ describe("every answer reads a list through the current Players while a cleanup 
     await cutOff(c, l.id, { pages: [page] });
     const props = (body: unknown) => call("POST", `/api/campaigns/${c}/pages/${page}/properties`, dm, body);
     for (const alias of ["The Harbormaster", null]) {
-      const res = await props({ alias });
+      const res = await props(asShown(((await call("GET", `/api/campaigns/${c}/pages/${page}`, dm)).json() as { page: Page }).page, { alias }));
       assert.equal(res.statusCode, 200, res.body);
     }
     assert.equal((await owner.query("select 1 from reveals where page_id = $1", [page])).rowCount, 0, "no history");
@@ -861,7 +861,7 @@ describe("every answer reads a list through the current Players while a cleanup 
     assert.equal((await call("DELETE", `/api/campaigns/${c}/members/${l.id}`, dm, {}, paused)).statusCode, 204);
     const value = (await owner.query<{ id: string }>("select id from page_true_values where page_id = $1 and part = 'title'", [page])).rows[0]!.id;
     await cutOff(c, l.id, { values: [value] });
-    assert.equal((await props({ alias: null })).statusCode, 200);
+    assert.equal((await props(asShown(await read(), { alias: null }))).statusCode, 200);
     const { rows } = await owner.query("select from_audience, from_readers, to_audience from reveals where page_id = $1 order by seq desc limit 1", [page]);
     assert.deepEqual(rows, [{ from_audience: "chosen", from_readers: [y.id], to_audience: "party" }]);
   });

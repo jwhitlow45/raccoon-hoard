@@ -2629,6 +2629,7 @@ export async function sweep(
 
   /** The answers to the run's alias writes and writes of values only the DMs see, which a DM stores and no one else ever does. */
   const aliasOutcomes: number[] = [];
+  const unaliasOutcomes: number[] = [];
   const truthOutcomes: number[] = [];
   for (const [i, id] of shuffled(rand, narrow ? targets.slice(0, 2) : targets).entries()) {
     const page = pageOf(id);
@@ -2685,14 +2686,18 @@ export async function sweep(
     // A Player's own page takes neither, and a page they read or cannot read refuses both, after the spend.
     if (i % 3 === 0) {
       const path = `/api/campaigns/${C}/pages/${id}/properties`;
-      const { a: aliased } = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), { alias: `${pick(rand, WORDS)} alias ${tag()}` });
-      aliasOutcomes.push(aliased.statusCode);
+      const aliased = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), { alias: `${pick(rand, WORDS)} alias ${tag()}` });
+      aliasOutcomes.push(aliased.a.statusCode);
       const choices = statuses(type);
       const truth = choices.length > 0 ? { trueValues: { status: pick(rand, choices) } } : { trueValues: { other_names: [`${pick(rand, WORDS)} true ${tag()}`] }, trueNamesBase: readTrueNames };
       const trueWrite = await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), truth);
       namesBaseHeld(`${v.label}: the run's own true names base was refused on ${id}`, trueWrite);
       truthOutcomes.push(trueWrite.a.statusCode);
-      if (i % 6 === 0) await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), { alias: null });
+      if (i % 6 === 0) {
+        // Each world's own real name, as its DM's screen shows it, and a guess where the viewer reads none.
+        const [goneA, goneB] = [aliased.a, aliased.b].map((res) => ({ valueAt: "1.000000", ...asShown(res.statusCode === 200 ? res.json<{ properties: Pick<Page, "values"> }>().properties : null, { alias: null }) })) as [object, object];
+        unaliasOutcomes.push((await run.call("POST /api/campaigns/:id/pages/:pageId/properties", path, writer(), new OwnTimes(goneA, goneB))).a.statusCode);
+      }
     }
     await run.call("POST /api/campaigns/:id/pages/:pageId/type", `/api/campaigns/${C}/pages/${id}/type`, writer(), { type: type === "person" ? "character" : type === "character" ? "person" : type === "lore" ? "handout" : "lore" });
     await covers(id, page, i, await uploads(id));
@@ -2722,7 +2727,7 @@ export async function sweep(
   // A DM's reveals changed items, met stale reads and items no page holds, and no one else's changed any (section 5.12).
   if (!narrow && v.reads.preview === undefined && roleOf(a, v.reader, C) === "dm") for (const status of [200, 404, 409]) assert.ok(itemOutcomes.includes(status), `${v.label}: a DM's reveals met ${status} (${[...new Set(itemOutcomes)].join(", ")})`);
   else assert.ok(!itemOutcomes.includes(200), `${v.label}: no one but a DM revealed an item`);
-  for (const [what, outcomes] of [["an alias", aliasOutcomes], ["a value only the DMs see", truthOutcomes]] as const) {
+  for (const [what, outcomes] of [["an alias", aliasOutcomes], ["an alias taken away", unaliasOutcomes], ["a value only the DMs see", truthOutcomes]] as const) {
     if (v.reads.preview === undefined && roleOf(a, v.reader, C) === "dm") assert.ok(outcomes.includes(200), `${v.label}: a DM stored ${what} (${outcomes.join(", ")})`);
     else assert.ok(outcomes.length > 0 && !outcomes.includes(200), `${v.label}: no one but a DM stored ${what} (${outcomes.join(", ")})`);
   }
