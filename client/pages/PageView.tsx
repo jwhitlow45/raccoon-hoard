@@ -21,11 +21,11 @@ import { PreviewAsMenu } from "../components/Preview.tsx";
 import { DetailsFold, PageFacts } from "../components/PageFacts.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../components/Sharing.tsx";
-import { ItemCounts, ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
+import { ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage } from "../components/rowsInPlace.ts";
 import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
-import { AudienceWord } from "../components/Audience.tsx";
+import { AudienceGroups, AudienceWord } from "../components/Audience.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Words } from "../components/Words.tsx";
 import { useLook } from "../lib/look.ts";
@@ -385,6 +385,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const aliased = page.values?.alias != null;
   // The box that changes the alias, for a DM who writes it here. It stands from the first frame, as the page's own does.
   const names = aliased && writesValues(page) && !archived && !preview;
+  // The alias is told among them where no box beside the page's own says it.
+  const forWhom = [...(aliased && !names ? [{ key: "alias", look: "party" as const, words: aliasWords(page) }] : []), ...itemCounts(page, dmCount)];
   if (aliasOpen && !names) setAliasOpen(false);
   // A DM's menu holds **Preview as** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
@@ -525,14 +527,9 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             <AliasCard page={page} values={namesValues} state={valuesState} />
           </div>
         )}
-        {((aliased && !names) || itemCounts(page).length > 0) && (
-          <div style={{ marginTop: gap.within - gap.between, minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
-            {aliased && !names && (
-              <AudienceWord kind="party" quiet>
-                {aliasWords(page)}
-              </AudienceWord>
-            )}
-            <ItemCounts page={page} />
+        {forWhom.length > 0 && (
+          <div style={{ marginTop: gap.within - gap.between, minWidth: 0 }}>
+            <AudienceGroups groups={forWhom} />
           </div>
         )}
         {/* An archived campaign's DM still reads the history, but hears of no change there, as a share answered after the archive would tell. */}

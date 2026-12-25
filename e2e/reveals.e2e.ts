@@ -178,12 +178,17 @@ async function world(size: Size) {
   return { id: campaign.id, dm, bree, corin, mira, real: mira.title, secret, breeId: idOf(bree), corinId: idOf(corin) };
 }
 
-/** The lines that the words beside the page's box, or under it, stand in. */
-async function countLines(page: Page): Promise<Array<{ top: number; bottom: number }>> {
-  const boxes = await page.getByText("1 secret only you see", { exact: true }).evaluate((words) => {
-    type Drawn = { getBoundingClientRect(): { top: number; bottom: number } };
-    const group = (words as unknown as { parentElement: { parentElement: { children: ArrayLike<Drawn> } } }).parentElement.parentElement;
-    return Array.from(group.children).map((child) => child.getBoundingClientRect()).map((box) => ({ top: Math.round(box.top), bottom: Math.round(box.bottom) }));
+/** The lines that the counts under the page's boxes stand in: how far each reaches, and how far in from the column's edge its first sign stands. */
+async function countLines(page: Page): Promise<Array<{ top: number; bottom: number; edge: number }>> {
+  const boxes = await page.getByText(/^Only you: /).evaluate((words) => {
+    type Box = { top: number; bottom: number; left: number };
+    type Drawn = { parentElement: Drawn; children: ArrayLike<Drawn>; getBoundingClientRect(): Box; querySelector(selector: string): Drawn };
+    const line = (words as unknown as Drawn).parentElement.parentElement.parentElement;
+    const column = line.parentElement.getBoundingClientRect().left;
+    return Array.from(line.children, (group) => {
+      const { top, bottom } = group.getBoundingClientRect();
+      return { top: Math.round(top), bottom: Math.round(bottom), edge: Math.round(group.querySelector("svg").getBoundingClientRect().left - column) };
+    });
   });
   return boxes.filter((box, i) => i === 0 || box.top !== boxes[i - 1]!.top);
 }
@@ -230,13 +235,11 @@ describe("revealing and hiding again", () => {
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         await editorReady(dm.page);
-        // Words under the title count each kind by audience (Appendix C).
-        for (const words of ["1 secret only you see", "1 value only you see", valueWords.forPlayers(ALIAS)]) await dm.page.getByText(words, { exact: true }).first().waitFor();
+        // Words under the title say what is only hers (Appendix C).
+        for (const words of ["Only you: 1 secret, 1 value", valueWords.forPlayers(ALIAS)]) await dm.page.getByText(words, { exact: true }).first().waitFor();
         await layoutOk(dm.page, size, "counts");
         assert.deepEqual(await checkOverlaps(dm.page), [], `the counts at ${size.width} px`);
-        const lines = await countLines(dm.page);
-        if (size.width === 320) assert.equal(lines.length, 2, `the counts wrap: ${JSON.stringify(lines)}`);
-        for (const [i, line] of lines.entries()) if (i > 0) assert.equal(line.top - lines[i - 1]!.bottom, 4, `the counts stand in close lines: ${JSON.stringify(lines)}`);
+        assert.equal((await countLines(dm.page)).length, 1);
 
         // The secret, from its label.
         const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
@@ -257,7 +260,14 @@ describe("revealing and hiding again", () => {
           const before = row[i - 1];
           if (i > 0) assert.ok(before && box && Math.abs(before.y + before.height / 2 - (box.y + box.height / 2)) <= 1 && before.x + before.width <= box.x, `one line, in order: ${JSON.stringify(row)}`);
         }
-        await dm.page.getByText(`1 secret shared with ${LONG_NAME}`, { exact: true }).first().waitFor();
+        await dm.page.getByText(`${LONG_NAME}: 1 secret`, { exact: true }).waitFor();
+        // One group for each audience, which stands on the next line whole where the first has no room for it (MEMBERS-FIRST-FABLE-8).
+        const lines = await countLines(dm.page);
+        assert.equal(lines.length, size.width < 1024 ? 2 : 1, JSON.stringify(lines));
+        for (const [i, line] of lines.entries()) {
+          assert.equal(line.edge, 0, `each line starts with a sign on the column's edge: ${JSON.stringify(lines)}`);
+          if (i > 0) assert.equal(line.top - lines[i - 1]!.bottom, 4, `close lines: ${JSON.stringify(lines)}`);
+        }
         await layoutOk(dm.page, size, "reveal-secret-done");
 
         // The real name and the Status, from their labels.
@@ -425,7 +435,7 @@ describe("a secret the DM just made", () => {
         const made = dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "The lamps are signals." });
         await made.waitFor();
         await waitFor("Saved", async () => (await status(dm.page)).startsWith("Saved") || null, 20_000);
-        await dm.page.getByText("2 secrets only you see", { exact: true }).first().waitFor();
+        await dm.page.getByText("Only you: 2 secrets, 1 value", { exact: true }).first().waitFor();
         await press(size, labelOf(made, "this secret"));
         const picker = pickerOf(dm.page);
         await picker.getByRole("heading", { name: "Who sees this secret" }).waitFor();

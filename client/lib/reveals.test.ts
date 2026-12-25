@@ -321,7 +321,7 @@ test("a secret the DM just saved has its audience at once, only you, for its lab
   await save([block("Docks."), secretNode(x, "Old."), secretNode(y, "New.")]);
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: x }), { kind: "party", readers: [] }, "a secret the page held keeps what the last read said");
-  assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see", "1 secret shared with the party"]);
+  assert.deepEqual(itemCounts(server(), 1).map((c) => c.words), ["Only you: 1 secret", "The party: 1 secret"]);
   // A save of text alone leaves the secrets as they were, the same array.
   const before = server().secrets;
   await save([block("Docks at dawn."), secretNode(x, "Old."), secretNode(y, "New.")]);
@@ -329,7 +329,7 @@ test("a secret the DM just saved has its audience at once, only you, for its lab
   // Delete secret: the save names it, and it goes from the counts and can't be revealed.
   await save([block("Docks at dawn."), secretNode(y, "New.")], [x]);
   assert.equal(itemAudience(server(), { kind: "secret", id: x }), null);
-  assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see"]);
+  assert.deepEqual(itemCounts(server(), 1).map((c) => c.words), ["Only you: 1 secret"]);
   // A stored secret the document leaves out without deleting it stays, as the server keeps it.
   await save([block("Docks at dawn.")]);
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
@@ -474,7 +474,7 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
   const page = { type: "person" as const, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [] }], linkedFrom: 0 } };
   assert.equal(itemName(names, page), "Other names");
   assert.deepEqual(itemAudience(page, names), { kind: "dms", readers: [] });
-  assert.deepEqual(itemCounts(page).map((c) => c.words), ["1 value only you see"]);
+  assert.deepEqual(itemCounts(page, 1).map((c) => c.words), ["Only you: 1 value"]);
 });
 
 test("an item or a page with none of its changes kept says what is true: shared before the history kept while shared now, and while only the DMs read it not shared yet until the campaign's history is trimmed, and not shared in the history kept after, whatever the count kept (B4-FABLE-12, M4C4-ASTRA-12, B4-FABLE-20)", () => {

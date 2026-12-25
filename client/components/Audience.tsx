@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
 import { audienceKinds, drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
-import { audience, type Audience, color, font, space, weight } from "../lib/theme.ts";
+import { audience, type Audience, color, font, gap, space, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 import { OpenArrow } from "./OpenButton.tsx";
 import { Words } from "./Words.tsx";
@@ -27,6 +27,37 @@ export function AudienceWord({ kind, quiet = false, body = false, cuts = false, 
       <Icon name={look.icon} size={body ? 14 : 12} />
       <Words style={cuts ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : { overflowWrap: "anywhere" }}>{children}</Words>
     </span>
+  );
+}
+
+/** The room of the dot between two groups of a line. */
+const DOT = space(4);
+
+/**
+ * What a page holds for whom, one group for each audience, in one line that
+ * flows on where the column is too narrow: "Only you: 2 secrets, 1 value ·
+ * Bree: 1 secret". It tells and does nothing, so its weight is that of the
+ * text, or it would read as a row of links. A new line starts with a group,
+ * whose dot then stands left of the edge, where nothing is drawn, and a
+ * group breaks only where it is wider than the column.
+ */
+export function AudienceGroups({ groups }: { groups: ReadonlyArray<{ key: string; look: Audience; words: string }> }) {
+  return (
+    <div style={{ overflow: "hidden", minWidth: 0, fontSize: font.small }}>
+      <div data-hangs="" style={{ display: "flex", flexWrap: "wrap", rowGap: gap.line, marginLeft: -DOT }}>
+        {groups.map(({ key, look, words }) => (
+          <span key={key} style={{ display: "inline-flex", alignItems: "center", minWidth: 0, maxWidth: "100%", color: look === "party" ? color.textMuted : audience[look].text }}>
+            <span aria-hidden="true" style={{ flex: `0 0 ${DOT}px`, textAlign: "center", color: color.textMuted }}>
+              ·
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minWidth: 0 }}>
+              <Icon name={audience[look].icon} size={12} />
+              <Words style={{ overflowWrap: "anywhere" }}>{words}</Words>
+            </span>
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 

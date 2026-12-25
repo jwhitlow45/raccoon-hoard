@@ -19,24 +19,28 @@ function page(secrets: PageSecret[], parts: TrueValuePart[] | null): Pick<Page, 
   return { type: "person", secrets, ...(parts === null ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) };
 }
 
-test("the counts name each kind by audience, only you first, as Appendix C writes them", () => {
+test("the counts say who reads what, one group for each audience, only you first, as Appendix C writes them", () => {
+  const words = (of: Parameters<typeof itemCounts>[0], dmCount = 1) => itemCounts(of, dmCount).map((c) => c.words);
+  const some = page([secret("a", "dms"), secret("b", "dms"), secret("c", "chosen", [bree]), secret("d", "party")], [part("title", "dms"), part("status", "dms")]);
   assert.deepEqual(
-    itemCounts(page([secret("a", "dms"), secret("b", "dms"), secret("c", "chosen", [bree]), secret("d", "party")], [part("title", "dms"), part("status", "dms")])).map((c) => [c.look, c.words]),
+    itemCounts(some, 1).map((c) => [c.look, c.words]),
     [
-      ["only", "2 secrets only you see"],
-      ["only", "1 value only you see"],
-      ["chosen", "1 secret shared with Bree"],
-      ["party", "1 secret shared with the party"],
+      ["only", "Only you: 2 secrets, 1 value"],
+      ["chosen", "Bree: 1 secret"],
+      ["party", "The party: 1 secret"],
     ],
   );
-  assert.deepEqual(
-    itemCounts(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])).map((c) => c.words),
-    ["Real name shared with Bree", "2 secrets shared with Bree and Corin", "2 values shared with the party"],
-  );
+  assert.equal(words(some, 2)[0], "Only the DMs: 2 secrets, 1 value");
+  assert.deepEqual(words(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree]), secret("c", "chosen", [bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])), [
+    "Bree: 1 secret, real name",
+    "Bree and Corin: 2 secrets",
+    "The party: 2 values",
+  ]);
   // The alias's own words say who sees the real name when that is the DMs or the party.
-  for (const audience of ["dms", "party"] as const) assert.deepEqual(itemCounts(page([], [part("title", audience)])), []);
+  for (const audience of ["dms", "party"] as const) assert.deepEqual(words(page([], [part("title", audience)])), []);
+  assert.deepEqual(words(page([], [part("title", "chosen", [bree])])), ["Bree: real name"]);
   // A reader's answer names no item's audience, so a reader's page counts none.
-  assert.deepEqual(itemCounts(page([secret("a", undefined)], null)), []);
+  assert.deepEqual(words(page([secret("a", undefined)], null)), []);
 });
 
 test("the picker's lines name each item, and say who cannot read the page yet", () => {
@@ -104,13 +108,13 @@ test("a value's reveal history goes with it when it was ever shared: shared now,
 test("counts that read alike, two lists of three players or two Players of one name, keep keys of their own (B4-FABLE-9)", () => {
   const other = { id: "b2", displayName: "Bree" };
   const [dana, eve] = [{ id: "d", displayName: "Dana" }, { id: "e", displayName: "Eve" }];
-  const counts = itemCounts(page([secret("a", "chosen", [bree]), secret("b", "chosen", [other]), secret("c", "chosen", [bree, corin, dana]), secret("d", "chosen", [corin, dana, eve])], [part("status", "chosen", [bree]), part("location", "chosen", [other])]));
+  const counts = itemCounts(page([secret("a", "chosen", [bree]), secret("b", "chosen", [other]), secret("c", "chosen", [bree, corin, dana]), secret("d", "chosen", [corin, dana, eve])], [part("status", "chosen", [bree]), part("location", "chosen", [other])]), 1);
   assert.deepEqual(
     counts.map((c) => c.words),
-    ["1 secret shared with Bree", "1 value shared with Bree", "1 secret shared with Bree", "1 value shared with Bree", "1 secret shared with 3 players", "1 secret shared with 3 players"],
+    ["Bree: 1 secret, 1 value", "Bree: 1 secret, 1 value", "3 players: 1 secret", "3 players: 1 secret"],
   );
   assert.equal(new Set(counts.map((c) => c.key)).size, counts.length, "each has a key of its own");
   // A group's key is its audience and Players' IDs, whatever order the answer lists them in, so a count keeps its key.
-  const again = itemCounts(page([secret("x", "chosen", [dana, corin, bree])], null));
-  assert.equal(again[0]?.key, counts[4]?.key);
+  const again = itemCounts(page([secret("x", "chosen", [dana, corin, bree])], null), 1);
+  assert.equal(again[0]?.key, counts[2]?.key);
 });

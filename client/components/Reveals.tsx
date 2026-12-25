@@ -7,7 +7,7 @@ import { itemNamed } from "../lib/itemNamed.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { ItemReveals, itemKey, storeReveals, type OpenItem } from "../lib/reveals.ts";
-import { itemAudience, itemCounts, itemName, itemSubject, REVEAL_WORDS } from "../lib/revealWords.ts";
+import { itemAudience, itemName, itemSubject, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { pastPageWords } from "../lib/secretWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { sharesPage, type SharingState } from "../lib/sharing.ts";
@@ -108,23 +108,6 @@ export const RevealingContext = createContext<Revealing | null>(null);
 const noSubscribe = () => () => undefined;
 const noCurrent = () => null;
 const noState = (): SharingState | null => null;
-
-/**
- * The words under a DM's title that count the page's items by audience
- * (section 8, Appendix C), each with its color and its icon. A reader's
- * answer names no item's audience, so they show nothing.
- */
-export function ItemCounts({ page }: { page: Page }) {
-  return (
-    <>
-      {itemCounts(page).map((count) => (
-        <AudienceWord key={count.key} kind={count.look} quiet>
-          {count.words}
-        </AudienceWord>
-      ))}
-    </>
-  );
-}
 
 /** What a reveal or a hide of an item did, for a screen reader. */
 export function ItemHeard({ reveals }: { reveals: ItemReveals | null }) {
