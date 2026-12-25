@@ -1,0 +1,23 @@
+import { space, touch } from "./theme.ts";
+
+/** A button of a row as it stands with no more room between them than they need: where it begins in the row, and its width. */
+type Placed = { at: number; wide: number };
+
+/**
+ * How much further apart the buttons of a row must stand, in whole px, so
+ * that the row's end, `width` from its start, falls inside one of them with
+ * half a target of it on either side, which is the middle of a button of
+ * one target. None where all of them fit, or where the end falls inside a
+ * wide one already.
+ */
+export function cutInside(buttons: readonly Placed[], width: number): number {
+  const last = buttons.at(-1);
+  if (last === undefined || last.at + last.wide + space(1) <= width) return 0;
+  const half = touch / 2;
+  const ways = buttons.flatMap(({ at, wide }, before) => {
+    const [least, most] = [Math.max(0, width + half - at - wide), width - half - at];
+    // The first stands where the row begins, whatever is between the others.
+    return before === 0 || least > most ? [] : [least / before];
+  });
+  return ways.length === 0 ? 0 : Math.round(Math.min(...ways));
+}

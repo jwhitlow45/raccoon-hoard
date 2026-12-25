@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Children, Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
@@ -15,6 +15,7 @@ import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
 import { Words } from "../components/Words.tsx";
+import { cutInside } from "../lib/cutInside.ts";
 import { linkProblemWords } from "../lib/editorWords.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
@@ -23,7 +24,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
-import { color, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
+import { color, fade, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
@@ -332,34 +333,42 @@ const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
  * button.
  */
 function IconRow({ narrow, oneRow, children }: { narrow: boolean; oneRow: boolean; children: ReactNode }) {
-  if (oneRow) return <OneRow style={{ gap: 0 }}>{children}</OneRow>;
+  if (oneRow) return <OneRow apart={0}>{children}</OneRow>;
   return <div style={{ ...buttonRow, flex: "0 0 auto", gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` }}>{children}</div>;
 }
-
-/**
- * How far in from its end a row that goes on fades out: over all of the last
- * button in view and part of the one before it, or an edge that falls
- * between two of them would look like the end.
- */
-const FADE = space(14);
 
 /**
  * Buttons in one row that scrolls sideways, where they would take so many
  * lines that little of the text is left above the keyboard. It fades out at
  * its end while more come, and no more once the last is there. An arrow in
- * its place would look like a button, and one to the right means Go.
+ * its place would look like a button, and one to the right means Go. The
+ * buttons stand `apart`, and so much further that the row ends inside one
+ * and never between two, which would look like the end. That one's icon
+ * begins only a few px from there, so the fade leaves a quarter of it.
  */
-function OneRow({ style, children }: { style?: CSSProperties; children: ReactNode }) {
+function OneRow({ apart, children }: { apart: number; children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
+  const [further, setFurther] = useState(0);
   const look = () => {
     const el = row.current;
     if (el !== null) setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
   };
+  /** Reads where the buttons stand without the room given them, so it comes to the same however often it is asked. */
+  const lay = () => {
+    const el = row.current;
+    if (el === null) return;
+    const given = parseFloat(getComputedStyle(el).columnGap) - apart;
+    const buttons = Array.from(el.children as HTMLCollectionOf<HTMLElement>);
+    const first = buttons[0]?.offsetLeft ?? 0;
+    setFurther(cutInside(buttons.map((b, i) => ({ at: space(1) + b.offsetLeft - first - i * given, wide: b.offsetWidth })), el.clientWidth));
+  };
   useLayoutEffect(() => {
-    look();
-    return watchSize(row.current!, look);
-  }, []);
+    lay();
+    return watchSize(row.current!, lay);
+  }, [Children.count(children)]);
+  useLayoutEffect(look, [further]);
+  useEffect(() => watchSize(row.current!, look), []);
   return (
     // The room at its sides is also what a focus ring needs when the row scrolls to a button, which stands clear of the fade.
     <div
@@ -370,7 +379,7 @@ function OneRow({ style, children }: { style?: CSSProperties; children: ReactNod
       onFocus={(e) => {
         if (e.target.matches(":focus-visible")) e.target.scrollIntoView({ block: "nearest", inline: "nearest" });
       }}
-      style={{ ...buttonRow, ...style, flex: "0 0 auto", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${FADE}px`, maskImage: more ? `linear-gradient(to left, transparent, #000 ${FADE}px)` : undefined }}
+      style={{ ...buttonRow, gap: apart + further, flex: "0 0 auto", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.25), #000 ${fade}px)` : undefined }}
     >
       {children}
     </div>
@@ -767,7 +776,7 @@ function TableRow({ editor, over, oneRow }: { editor: Editor; over: boolean; one
   if (oneRow) {
     return (
       <div role="group" aria-label="Table" style={edge(over)}>
-        <OneRow>
+        <OneRow apart={space(1)}>
           {those("add")}
           {/* Between what adds and what deletes, as the lines of the wider menu are. */}
           <span style={{ flex: "0 0 auto", width: 1, alignSelf: "stretch", marginInline: gap.within, background: color.border }} />

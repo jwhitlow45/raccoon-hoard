@@ -1036,6 +1036,15 @@ describe("the controls at every interface size", () => {
         const bar = page.getByRole("toolbar", { name: "Formatting" });
         await newLine(page);
         await bar.waitFor();
+        /** How much of the button at the row's end shows and how much doesn't, in px of the layout. */
+        const cutAt = (name: string) =>
+          bar.getByRole("button", { name, exact: true }).evaluate((button, by) => {
+            type El = { querySelectorAll(s: string): ArrayLike<El>; closest(s: string): El; getBoundingClientRect(): { left: number; right: number } };
+            const row = (button as unknown as El).closest("[data-scrolls-sideways]");
+            const end = row.getBoundingClientRect().right;
+            const cut = Array.from(row.querySelectorAll("button, select"), (one) => one.getBoundingClientRect()).find((one) => one.left < end && one.right > end);
+            return cut === undefined ? null : { shows: (end - cut.left) / by, hidden: (cut.right - end) / by };
+          }, scale / 100);
         /** The row that holds the button of this name: the tops of all its buttons, and whether it fades out at its end. */
         const rowOf = (name: string) =>
           bar.getByRole("button", { name, exact: true }).evaluate((button) => {
@@ -1053,7 +1062,9 @@ describe("the controls at every interface size", () => {
           });
         if (scale === 130) {
           assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
-          /** The buttons that stand in the fade, 56 px of the layout, once the keyboard has come to them from the row's start. */
+          const cut = await cutAt("Undo");
+          assert.ok(cut !== null && Math.abs(cut.shows - cut.hidden) <= 8, `the row ends in the middle of a button: ${JSON.stringify(cut)}`);
+          /** The buttons that stand in the fade, 24 px of the layout, once the keyboard has come to them from the row's start. */
           const faded = await bar.getByRole("button", { name: "Undo", exact: true }).evaluate((button, by) => {
             type El = { focus(): void; textContent: string; ariaLabel: string | null; querySelectorAll(s: string): ArrayLike<El>; getBoundingClientRect(): { right: number }; scrollLeft: number; scrollWidth: number; clientWidth: number };
             const row = (button as unknown as { closest(s: string): El }).closest("[data-scrolls-sideways]");
@@ -1063,7 +1074,7 @@ describe("the controls at every interface size", () => {
               return { name: one.ariaLabel ?? one.textContent, in: more && one.getBoundingClientRect().right > row.getBoundingClientRect().right - by + 1 };
             });
             return { reached: reached.length, scrolled: row.scrollLeft > 0, in: reached.filter((one) => one.in).map((one) => one.name) };
-          }, 56 * 1.3);
+          }, 24 * 1.3);
           assert.ok(faded.reached >= 6 && faded.scrolled, JSON.stringify(faded));
           assert.deepEqual(faded.in, []);
           await toEnd("Undo");
@@ -1079,6 +1090,8 @@ describe("the controls at every interface size", () => {
         await sleep(600);
         assert.deepEqual(await rowOf("Add row above"), { tops: 1, more: true });
         assert.ok((await box(menu)).height < 60 * (scale / 100), "the table's buttons take one line");
+        const cut = await cutAt("Add row above");
+        assert.ok(cut !== null && cut.shows >= 18 && cut.hidden >= 18, `and end inside one: ${JSON.stringify(cut)}`);
         await toEnd("Add row above");
         await waitFor("the fade gone at the table's end", async () => (await rowOf("Add row above"))?.more === false);
         await shots.take(page, `bar-rows-${scale}`, { fullPage: false });
