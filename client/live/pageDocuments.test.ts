@@ -288,7 +288,7 @@ test("close sends close and gives up the page's documents, and an open while the
 });
 
 /** A page as `GET` answers it, holding `words` in its body, with only what this test reads. */
-const textOf = (words: string) => ({ id: PAGE, body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] } }) as unknown as Page;
+const textOf = (words: string) => ({ id: PAGE, body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] }, secrets: [], links: {}, images: [] }) as unknown as Page;
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 const EMPTY_SV = b64(Y.encodeStateVector(new Y.Doc()));
 /** An `opened` whose body comes with no state, as before any writer's open built it. */
@@ -528,6 +528,100 @@ test("a read gets a signal that aborts once the read is of no use, and one that 
     slow.answer(textOf(`The traitor is ${NAME}`));
     await settled();
     assert.equal(h.store.page(PAGE)?.text, null);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a secret hidden, saved and shown again never shows its words from the text read before: an update's add leaves the text as its remove does (TAB-OPUS-1)", async () => {
+  const h = harness();
+  const secretText = (words: string) => ({ id: SECRET, at: 1, body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] }, updatedAt: "2026-12-25T00:00:00.000Z" });
+  h.store.open(PAGE);
+  // 1. The body and the secret both come with no state, and the read answers.
+  h.store.receive(unbuilt(0, [{ id: SECRET, history: HISTORY, sv: EMPTY_SV, state: null }]));
+  h.reads[0]!.answer({ ...textOf("The harbor"), secrets: [secretText(`The traitor is ${NAME}`)] } as unknown as Page);
+  await settled();
+  const shownBefore = h.shown.length;
+  // 2. The secret is hidden.
+  h.store.receive({ t: "update", page: PAGE, secrets: { remove: [SECRET], order: [] } });
+  // 3. A DM saves it with the name taken out, which sends this tab nothing. 4. It is shown again, with no state.
+  h.store.receive({ t: "update", page: PAGE, secrets: { add: [{ id: SECRET, history: NEW_HISTORY, sv: EMPTY_SV, state: null }], order: [SECRET] } });
+  assert.deepEqual(h.store.page(PAGE)?.text?.secrets, [], "nothing of the secret from before its hide");
+  assert.ok(h.shown.slice(shownBefore).every((t) => !t.includes(NAME)), "its old words never showed after the hide");
+  // The read the hide began answers after the add, so it reads again, and only that read shows the secret.
+  h.reads[1]!.answer({ ...textOf("The harbor"), secrets: [] } as unknown as Page);
+  await settled();
+  assert.equal(h.reads.length, 3);
+  h.reads[2]!.answer({ ...textOf("The harbor"), secrets: [secretText("The traitor is hidden")] } as unknown as Page);
+  await settled();
+  assert.deepEqual(h.store.page(PAGE)?.text?.secrets.map((x) => x.id), [SECRET], "shown from the read after the add");
+  assert.ok(h.shown.slice(shownBefore).every((t) => !t.includes(NAME)));
+});
+
+test("facts a message brings give the read text its links and images, so a page hidden since is no link in it (TAB-OPUS-2)", async () => {
+  const h = harness();
+  const P = "8c9d0e1f-2a3b-4c4d-8e5f-6a7b8c9d0e1f";
+  h.store.open(PAGE);
+  h.store.receive(unbuilt(0));
+  h.reads[0]!.answer({ ...textOf("Ask the keeper"), links: { [P]: { page: P, title: "Hidden Heron" } } } as unknown as Page);
+  await settled();
+  assert.deepEqual(Object.keys(h.store.page(PAGE)!.text!.links), [P]);
+  h.store.receive({ t: "update", page: PAGE, secrets: { order: [] }, facts: FACTS });
+  assert.deepEqual(h.store.page(PAGE)!.text!.links, {}, "an update's facts");
+  assert.ok(!h.shown.at(-1)!.includes("Hidden Heron"), "at the very onChange");
+  h.reads.at(-1)!.answer({ ...textOf("Ask the keeper"), links: { [P]: { page: P, title: "Hidden Heron" } } } as unknown as Page);
+  await settled();
+  h.store.receive({ t: "mode", page: PAGE, mode: "read", m: 3, facts: { links: {}, images: [] } });
+  assert.deepEqual(h.store.page(PAGE)!.text!.links, {}, "a mode's facts");
+});
+
+test("a new open ends the old read, its retry and its count of failures, so its first failure waits 2 seconds (TAB-OPUS-4)", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const h = harness();
+    h.store.open(PAGE);
+    h.store.receive(unbuilt(0));
+    for (const wait of [2_000, 4_000, 8_000]) {
+      h.reads.at(-1)!.answer(null);
+      await settled();
+      mock.timers.tick(wait);
+    }
+    const before = h.reads.at(-1)!;
+    h.store.connected();
+    assert.equal(before.signal.aborted, true, "the old read ends");
+    h.store.receive(unbuilt(1));
+    const reads = h.reads.length;
+    h.reads.at(-1)!.answer(null);
+    await settled();
+    mock.timers.tick(2_000);
+    assert.equal(h.reads.length, reads + 1, "the first failure of the new open waits the first step");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("dispose ends every page with nothing sent: reads, retries and waits after busy end, and the documents go (TAB-OPUS-5)", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const h = harness();
+    h.store.open(PAGE);
+    h.store.open(OTHER);
+    h.store.receive(unbuilt(0));
+    h.store.receive({ t: "opened", page: OTHER, o: 1, mode: "read", body: sent(docOf("Other")), secrets: [], facts: FACTS });
+    const held = h.store.page(OTHER)!;
+    h.store.receive({ t: "closed", page: OTHER, o: 1, why: "busy", retry: 2 });
+    const sentBefore = h.out.length;
+    const read = h.reads[0]!;
+    h.store.dispose();
+    assert.equal(h.out.length, sentBefore, "nothing sent");
+    assert.equal(read.signal.aborted, true, "the read ends");
+    assert.equal(held.body!.doc.isDestroyed, true, "the documents go");
+    assert.equal(h.store.page(PAGE), null);
+    mock.timers.tick(120_000);
+    assert.equal(h.out.length, sentBefore, "no wait after busy opens anything");
+    assert.equal(h.reads.length, 1, "no retry reads");
+    h.store.connected();
+    assert.equal(h.out.length, sentBefore, "and a welcome opens nothing");
   } finally {
     mock.timers.reset();
   }

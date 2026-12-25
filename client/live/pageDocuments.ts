@@ -32,14 +32,18 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS } from "../lib/autosave.ts";
  * and only if no message about the page came while it was on its way. Any
  * message that changes the page while a document still has no state has
  * the page read again, whether a read is on its way or one has answered,
- * so a text from before a hide that landed meanwhile never shows, and a
- * secret an `update` removes leaves the text in the same step. A document
+ * so a text from before a hide that landed meanwhile never shows. A secret
+ * an `update` removes or adds leaves the text in the same step, so a secret
+ * with no state never shows from a text read before the message that sent
+ * it, and new `facts` give the text its links and images, so a page hidden
+ * since is no link in it. A document
  * held with a state shows from it: a `reset` wins over any text, read or
  * on its way, and once every document has a state the text goes. A read
  * that fails, or has not answered in 30 seconds, leaves the page as it was
  * and is asked again after the waits a save's retry takes, and a read of
  * no more use, for a page closed or opened again or whose every document
- * has a state, is aborted (TABS-ASTRA-01, TABS-ASTRA-02).
+ * has a state, is aborted (TABS-ASTRA-01, TABS-ASTRA-02, TAB-OPUS-1,
+ * TAB-OPUS-2).
  */
 
 /** How long a read of the page waits for its answer before it counts as failed, as a save of the page's text waits. */
@@ -130,6 +134,21 @@ export class PageDocuments {
     this.#send({ t: "close", page });
   }
 
+  /**
+   * Ends every page with nothing sent, for whoever ends the connection for good: its reads, their retries and every
+   * wait after `busy` end with it, and the documents go (TAB-OPUS-5).
+   */
+  dispose(): void {
+    for (const wanted of this.#wanted.values()) {
+      if (wanted.retry !== null) clearTimeout(wanted.retry);
+      this.#stopReading(wanted);
+      if (wanted.page) destroy(wanted.page);
+    }
+    this.#wanted.clear();
+    for (const kept of this.#kept.values()) destroy(kept);
+    this.#kept.clear();
+  }
+
   /** The socket's `welcome`: every page the tab wants opens again, with the documents it holds. */
   connected(): void {
     for (const page of this.#wanted.keys()) this.#ask(page);
@@ -198,17 +217,18 @@ export class PageDocuments {
           if (s) s.anchor = anchor;
         }
         held.order = change.order;
-        if (msg.facts !== undefined) held.facts = msg.facts as LiveFacts;
-        // A secret its viewer may no longer read leaves the text before anything hears of the change.
-        const removed = new Set(change.remove ?? []);
-        if (held.text && removed.size > 0) held.text = { ...held.text, secrets: held.text.secrets.filter((s) => !removed.has(s.id)) };
+        if (msg.facts !== undefined) this.#takeFacts(held, msg.facts as LiveFacts);
+        // A secret its viewer may no longer read, or one that comes again and may have changed meanwhile, leaves the
+        // text before anything hears of the change, so it shows only from a read after this message.
+        const gone = new Set([...(change.remove ?? []), ...(change.add ?? []).map((s) => s.id)]);
+        if (held.text && gone.size > 0) held.text = { ...held.text, secrets: held.text.secrets.filter((s) => !gone.has(s.id)) };
         this.#changed(page, wanted, held);
         break;
       }
       case "mode": {
         if (!wanted.page) return;
         wanted.page.mode = msg.mode as LiveMode;
-        if (msg.facts !== undefined) wanted.page.facts = msg.facts as LiveFacts;
+        if (msg.facts !== undefined) this.#takeFacts(wanted.page, msg.facts as LiveFacts);
         this.#changed(page, wanted, wanted.page);
         break;
       }
@@ -318,6 +338,12 @@ export class PageDocuments {
     this.#stopReading(wanted);
   }
 
+  /** A message's `facts`, which the text read over HTTP takes its links and images from too (TAB-OPUS-2). */
+  #takeFacts(held: HeldPage, facts: LiveFacts): void {
+    held.facts = facts;
+    if (held.text) held.text = { ...held.text, links: facts.links, images: facts.images };
+  }
+
   /** Aborts the read on its way, which can no longer answer for anything. */
   #endRead(wanted: Wanted): void {
     const reading = wanted.reading;
@@ -358,9 +384,11 @@ export class PageDocuments {
     const o = this.#o++;
     if (!this.#send(openMessage({ page, o }, held ? haveOf(held) : []))) return;
     wanted.o = o;
-    // An answer to the open before this one changes nothing, and what the page held stays the base of this one's.
+    // An answer to the open before this one changes nothing, and what the page held stays the base of this one's. Its
+    // read, retry and count of failures end with it, so the new open's first failure waits the first step (TAB-OPUS-4).
     if (wanted.page) this.#kept.set(page, wanted.page);
     wanted.page = null;
+    this.#stopReading(wanted);
   }
 }
 
