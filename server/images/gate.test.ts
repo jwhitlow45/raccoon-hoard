@@ -269,7 +269,7 @@ describe("a child told to end, and one that cannot start", () => {
     }
   });
 
-  test("a start that throws, one that fails as an event and a child that exits before it is ready each answer 503 busy, log the end and leave no timer", async () => {
+  test("a start that throws, one that fails as an event and a child that exits before it is ready each answer 503 busy, log why and leave no timer", async () => {
     const timers = new CountedTimers();
     const warned: Array<[string, Record<string, unknown>]> = [];
     let n = 0;
@@ -291,8 +291,8 @@ describe("a child told to end, and one that cannot start", () => {
         assert.equal(timers.live.size, 0, `${job}: no timer is left to end another job's child`);
       }
       assert.deepEqual(warned, [
-        ["image decoder ended", { code: null, signal: null }],
-        ["image decoder ended", { code: null, signal: null }],
+        ["image decoder not started", { code: "ENOMEM" }],
+        ["image decoder not started", { code: "EAGAIN" }],
         ["image decoder ended", { code: 3, signal: null }],
       ]);
       assert.equal(await outcome(decoder.decode("/nowhere/b", "/nowhere")), "ok", "the next start works");
@@ -319,6 +319,103 @@ describe("a child told to end, and one that cannot start", () => {
     } finally {
       await decoder.close();
     }
+  });
+
+  test("a signal refused with an `error`, as node reports EPERM, is sent once and heard by no handler that signals again, and the child counts until its exit", async () => {
+    for (const sendFails of [true, false]) {
+      const children: HeldChild[] = [];
+      const decoder = new Decoder({ start: () => children[children.push(new HeldChild({ pid: 4242, sendFails, killFails: true })) - 1]!, gate: async () => undefined });
+      try {
+        const job = outcome(decoder.decode("/nowhere/a", "/nowhere"));
+        await until(() => children[0]?.killed != null, job);
+        let settled = false;
+        void job.then(() => (settled = true));
+        for (let i = 0; i < 5; i++) await flush();
+        assert.deepEqual([children[0]!.kills, settled, decoder.childAlive], [1, false, true], `one signal, and the job waits for the exit, send fails: ${sendFails}`);
+        children[0]!.exit();
+        assert.equal(await job, sendFails ? "422 bad_image" : "ok");
+        assert.equal(decoder.childAlive, false);
+      } finally {
+        await decoder.close();
+      }
+    }
+  });
+
+  test("a child that never started, ended by a close before its `error` came, stops counting at that `error`, since no exit follows", async () => {
+    const children: HeldChild[] = [];
+    const decoder = new Decoder({ start: () => children[children.push(new HeldChild({ ready: false })) - 1]! });
+    const probing = outcome(decoder.probe());
+    await until(() => children.length === 1, probing);
+    await decoder.close();
+    assert.equal(await probing, "503 busy");
+    assert.equal(decoder.childAlive, true, "told to end, and not yet known never to have started");
+    children[0]!.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+    assert.equal(decoder.childAlive, false);
+  });
+
+  test("a probe has the job's time, its child's start included, and its child is ended past it and waited for, as is one that fails after it started", async () => {
+    for (const child of [{ ready: false }, { answers: false }]) {
+      const children: HeldChild[] = [];
+      const decoder = new Decoder({ start: () => children[children.push(new HeldChild({ ...child, exitsAtKill: true })) - 1]!, jobMs: 30 });
+      try {
+        assert.equal(await outcome(decoder.probe()), "503 busy", JSON.stringify(child));
+        assert.equal(children[0]!.killed, "SIGKILL");
+        assert.equal(decoder.childAlive, false, "gone by the answer");
+      } finally {
+        await decoder.close();
+      }
+    }
+    const children: HeldChild[] = [];
+    const warned: string[] = [];
+    const decoder = new Decoder({ start: () => children[children.push(new HeldChild({ pid: 4242, sendFails: true })) - 1]!, exitMs: 50, log: { warn: (_f, msg) => void warned.push(msg) } });
+    try {
+      assert.equal(await outcome(decoder.probe()), "422 bad_image", "a child that fails at the probe's send, and never exits, holds the queue 50 ms at most");
+      assert.deepEqual(warned, ["image decoder not gone"]);
+      assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "503 busy", "and counts until its exit");
+      children[0]!.exit();
+      assert.equal(decoder.childAlive, false);
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a close that lands between the gate's read and the child's start, from a microtask queued as the gate opens or as the job leaves the queue, starts no child", async () => {
+    const nest = (depth: number, fn: () => void): void => {
+      if (depth === 0) fn();
+      else queueMicrotask(() => nest(depth - 1, fn));
+    };
+    // Some depth lands in the turn between the last check of the read and the start, the others before or after it.
+    let before = 0;
+    for (let depth = 0; depth <= 6; depth++) {
+      let started = 0;
+      let startedAtClose: number | null = null;
+      let decoder: Decoder | null = null;
+      decoder = new Decoder({
+        start: () => {
+          started++;
+          return new HeldChild({ exitsAtKill: true });
+        },
+        gate: async () =>
+          nest(depth, () => {
+            startedAtClose = started;
+            void decoder?.close();
+          }),
+      });
+      assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "503 busy", `a close ${depth} microtasks after the gate opened`);
+      assert.equal(started, startedAtClose, `no start after a close ${depth} microtasks after the gate opened`);
+      if (startedAtClose === 0) before++;
+    }
+    assert.ok(before >= 2, "the closes before the start reach both checks, the read's and the start's");
+    let started = 0;
+    const decoder: Decoder = new Decoder({
+      start: () => {
+        started++;
+        return new HeldChild();
+      },
+      gate: async () => undefined,
+    });
+    assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere", undefined, () => void decoder.close())), "503 busy");
+    assert.equal(started, 0, "a close as the job leaves the queue");
   });
 
   test("no child starts after a close, for a probe either, and a probe waiting on its child's start ends with the close", async () => {
@@ -402,24 +499,28 @@ function idleChildCounted(exitMs?: number, keepChild = true): { decoder: Decoder
 /**
  * A child that is ready at once and answers each job as written, whose exit comes only when the test calls `exit()`,
  * unless told otherwise: never ready, never answering, failing at start as an `error` event or an exit, failing at
- * a send as an `error` event, or exiting at its kill.
+ * a send as an `error` event, refusing its signal as node reports it, with an `error` before kill() returns, or
+ * exiting at its kill.
  */
 class HeldChild extends EventEmitter implements DecoderChild {
   killed: NodeJS.Signals | null = null;
   exited = false;
   readonly pid: number | undefined;
+  kills = 0;
   readonly #answers: boolean;
   readonly #exitsAtKill: boolean;
   readonly #sendFails: boolean;
+  readonly #killFails: boolean;
 
-  constructor(opts: { pid?: number; ready?: boolean; answers?: boolean; fails?: "error" | "exit"; exitsAtKill?: boolean; sendFails?: boolean } = {}) {
+  constructor(opts: { pid?: number; ready?: boolean; answers?: boolean; fails?: "error" | "exit"; exitsAtKill?: boolean; sendFails?: boolean; killFails?: boolean } = {}) {
     super();
     this.pid = opts.pid;
     this.#answers = opts.answers ?? true;
     this.#exitsAtKill = opts.exitsAtKill ?? false;
     this.#sendFails = opts.sendFails ?? false;
+    this.#killFails = opts.killFails ?? false;
     setImmediate(() => {
-      if (opts.fails === "error") this.emit("error", new Error("spawn EAGAIN"));
+      if (opts.fails === "error") this.emit("error", Object.assign(new Error("spawn EAGAIN"), { code: "EAGAIN" }));
       else if (opts.fails === "exit") {
         this.exited = true;
         this.emit("exit", 3, null);
@@ -439,6 +540,12 @@ class HeldChild extends EventEmitter implements DecoderChild {
 
   kill(signal?: NodeJS.Signals): boolean {
     this.killed = signal ?? "SIGTERM";
+    this.kills++;
+    // As node's own does when the signal is refused: the `error` comes before kill() returns.
+    if (this.#killFails) {
+      this.emit("error", Object.assign(new Error("kill EPERM"), { code: "EPERM" }));
+      return false;
+    }
     if (this.#exitsAtKill) setImmediate(() => this.exit());
     return true;
   }

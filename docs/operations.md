@@ -737,8 +737,10 @@ container out near the limit. The decoder sets its own `oom_score_adj` to
 1000, so if the container nears that limit anyway, the kernel ends the
 decoder, not the server. The decode fails, the server logs `image decoder
 ended` at warn with its exit code and signal, and the next image starts a
-new decoder. A decoder that cannot start answers busy too. Each upload
-waits for its decoder's exit, and a decoder still there 2 seconds after it
+new decoder. A decoder that cannot start answers busy too, and writes
+`image decoder not started` at warn with the system's error code, such as
+`ENOMEM` or `EAGAIN`, so a cause that lasts shows. Each upload waits for
+its decoder's exit, and a decoder still there 2 seconds after it
 was ended writes `image decoder not gone` at warn with its process ID, and
 every upload answers busy until it is gone, since the container still
 counts its memory.

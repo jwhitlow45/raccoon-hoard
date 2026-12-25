@@ -21,7 +21,8 @@ import { ProcessingQueue } from "./queue.ts";
  * and ends the child. A child that ends during a job answers `422
  * bad_image` and logs `image decoder ended`, and one that cannot start, or
  * ends before it is ready, answers `503 busy`, since the image is not to
- * blame. However a job ends, it is answered once, and its outputs are
+ * blame, one that cannot start logging `image decoder not started` with
+ * the system's error code, so a cause that lasts shows. However a job ends, it is answered once, and its outputs are
  * deleted unless it succeeded, so no temporary file outlives its job.
  *
  * A child told to end stays counted until its exit, as the container's
@@ -132,12 +133,15 @@ export class Decoder {
   readonly #exitMs: number;
   readonly #keepChild: boolean;
   #live: Live | null = null;
-  /** Children told to end whose exit has not come, each still counted by the cgroup, so no child starts beside one. */
-  readonly #ending = new Set<DecoderChild>();
+  /**
+   * Children told to end whose exit has not come, each still counted by the cgroup, so no child starts beside one, with
+   * what settles at that exit.
+   */
+  readonly #ending = new Map<DecoderChild, Promise<void>>();
   #nextId = 1;
   /** The running job's handlers, which the child's messages and exit reach. `ready` says whether the child had said it was ready. */
   #onReply: ((reply: DecodeReply | ProbeReply) => void) | null = null;
-  #onEnd: ((code: number | null, signal: NodeJS.Signals | null, ready: boolean) => void) | null = null;
+  #onEnd: ((code: number | null, signal: NodeJS.Signals | null, ready: boolean, logged: boolean) => void) | null = null;
   /** Ends the running job with an answer of its own, for a close that cannot wait for it. */
   #onClose: (() => void) | null = null;
   #closed = false;
@@ -178,24 +182,42 @@ export class Decoder {
     return this.queue.run(() => this.#job(input, tmpDir, started, replied), { signal });
   }
 
-  /** The child's own state, for the tests (section 12, The decoder). A close ends it with `503 busy`, as it does a job. */
+  /**
+   * The child's own state, for the tests (section 12, The decoder). It
+   * answers as a job does: `503 busy` past the job's time, its child's
+   * start included, or at a close, its child ended past that time and
+   * waited for. A child it started and heard from stays idle for the next.
+   */
   probe(): Promise<ProbeReply> {
     if (this.#closed) return Promise.reject(REFUSALS.busy());
     return this.queue.run(async () => {
-      const live = await this.#child();
-      return new Promise<ProbeReply>((resolve, reject) => {
-        // Ended before it was ready, or by a close: either way the child is not to blame, as for a job.
-        if (live.ended) {
-          reject(REFUSALS.busy());
-          return;
-        }
-        this.#onReply = (reply) => {
-          if ("probe" in reply) resolve(reply);
-        };
-        this.#onEnd = () => reject(REFUSALS.bad_image());
-        this.#onClose = () => reject(REFUSALS.busy());
-        live.child.send({ probe: true });
-      }).finally(() => this.#settled());
+      let late = false;
+      let timer: unknown = null;
+      let mine: DecoderChild | null = null;
+      try {
+        return await new Promise<ProbeReply>((resolve, reject) => {
+          timer = this.#timers.set(() => {
+            late = true;
+            reject(REFUSALS.busy());
+          }, this.jobMs);
+          this.#onReply = (reply) => {
+            if ("probe" in reply) resolve(reply);
+          };
+          this.#onEnd = (_code, _signal, ready) => reject(ready ? REFUSALS.bad_image() : REFUSALS.busy());
+          this.#onClose = () => reject(REFUSALS.busy());
+          const child = this.#child();
+          mine = this.#live?.child ?? null;
+          child.then((live) => {
+            // Ended before it was ready, or by a close: either way the child is not to blame, as for a job.
+            if (live.ended) reject(REFUSALS.busy());
+            else live.child.send({ probe: true });
+          }, reject);
+        });
+      } finally {
+        this.#timers.clear(timer);
+        this.#settled();
+        await this.#release(mine, late);
+      }
     });
   }
 
@@ -223,6 +245,7 @@ export class Decoder {
     // So the timer touches no child, and one left by a job that failed to start cannot end the next job's.
     let late = false;
     let timer: unknown = null;
+    let mine: DecoderChild | null = null;
     try {
       const reply = await new Promise<DecodeReply>((resolve, reject) => {
         timer = this.#timers.set(() => {
@@ -232,12 +255,14 @@ export class Decoder {
         this.#onReply = (reply) => {
           if ("id" in reply && reply.id === id) resolve(reply);
         };
-        this.#onEnd = (code, signal, ready) => {
-          this.#log.warn({ code, signal }, "image decoder ended");
+        this.#onEnd = (code, signal, ready, logged) => {
+          if (!logged) this.#log.warn({ code, signal }, "image decoder ended");
           reject(ready ? REFUSALS.bad_image() : REFUSALS.busy());
         };
         this.#onClose = () => reject(REFUSALS.busy());
-        this.#child().then((live) => {
+        const child = this.#child();
+        mine = this.#live?.child ?? null;
+        child.then((live) => {
           if (!live.ended) live.child.send(request);
         }, reject);
       });
@@ -259,7 +284,7 @@ export class Decoder {
       // The child goes once it answered, so the memory a decode leaves behind never adds to the next one's peak, a kept
       // one too once its job ran past its time, and the next job leaves the queue only after its exit, or `#exitMs`,
       // since the gate counts a process until it is gone.
-      if (this.#live !== null && (!this.#keepChild || late)) await this.#endChild();
+      await this.#release(mine, !this.#keepChild || late);
       // The child deletes what it wrote when a job fails, but one killed or crashed midway cannot.
       const gone = answered ? [request.copy] : [request.copy, request.full, request.phone, request.small];
       await Promise.all(gone.map((p) => unlink(p).catch(() => undefined)));
@@ -297,11 +322,32 @@ export class Decoder {
     if (this.#ending.size > 0) throw REFUSALS.busy();
   }
 
-  /** Ends the live child and resolves at its exit, or after `#exitMs` with a warning naming it when none comes. */
+  /**
+   * After a job or probe: its child ended when `end` says so, or already
+   * told to end, as at an `error` from it, and either way waited for. A
+   * close's own ending is not waited for, since the close answers at once.
+   */
+  async #release(mine: DecoderChild | null, end: boolean): Promise<void> {
+    if (mine === null) return;
+    if (this.#live?.child === mine) {
+      if (end) await this.#endChild();
+    } else if (!this.#closed) {
+      await this.#waitGone(mine);
+    }
+  }
+
+  /** Ends the live child and resolves at its exit, or after `#exitMs`. */
   async #endChild(): Promise<void> {
     const child = this.#live?.child;
-    const gone = this.#stop("SIGKILL");
-    if (gone === null || child === undefined) return;
+    if (child === undefined) return;
+    void this.#stop("SIGKILL");
+    await this.#waitGone(child);
+  }
+
+  /** Resolves at the exit of a child told to end, or after `#exitMs` with a warning naming it when none comes. */
+  async #waitGone(child: DecoderChild): Promise<void> {
+    const gone = this.#ending.get(child);
+    if (gone === undefined) return;
     let timer: unknown = null;
     const exited = await Promise.race([gone.then(() => true), new Promise<boolean>((resolve) => (timer = this.#timers.set(() => resolve(false), this.#exitMs)))]);
     this.#timers.clear(timer);
@@ -320,9 +366,9 @@ export class Decoder {
     let child: DecoderChild;
     try {
       child = this.#start();
-    } catch {
+    } catch (err) {
       // A fork that throws, as at ENOMEM, is the server's trouble, not the image's, and leaves no child to count.
-      this.#log.warn({ code: null, signal: null }, "image decoder ended");
+      this.#log.warn({ code: codeOf(err) }, "image decoder not started");
       return Promise.reject(REFUSALS.busy());
     }
     const live: Live = { child, ready: Promise.resolve(), readied: () => undefined, isReady: false, idle: null, ended: false };
@@ -338,7 +384,7 @@ export class Decoder {
       }
       this.#onReply?.(message as DecodeReply | ProbeReply);
     });
-    const ended = (code: number | null, signal: NodeJS.Signals | null) => {
+    const ended = (code: number | null, signal: NodeJS.Signals | null, logged = false) => {
       if (live.ended) return;
       live.ended = true;
       child.removeAllListeners();
@@ -347,15 +393,23 @@ export class Decoder {
       if (this.#live === live) this.#live = null;
       // A child that ends before it is ready ends the job waiting on it.
       live.readied();
-      this.#onEnd?.(code, signal, live.isReady);
+      this.#onEnd?.(code, signal, live.isReady, logged);
     };
     child.on("exit", ended);
     // A child that could not start at all, as at EAGAIN, has no process ID and no exit to come, and answers as one that
-    // ended before it was ready. One that did start, and failed later, as at a send on a closed channel, is killed and
-    // stays the live one until its exit, so its memory is never left uncounted.
-    child.on("error", () => {
-      if (child.pid === undefined) ended(null, null);
-      else child.kill("SIGKILL");
+    // ended before it was ready. One that did start, and failed later, as at a send on a closed channel, goes as every
+    // other ending does: counted until its exit, its handlers replaced before its one signal, since a refused signal
+    // comes back as another `error`, which must not reach this handler again.
+    child.on("error", (err) => {
+      if (child.pid === undefined) {
+        this.#log.warn({ code: codeOf(err) }, "image decoder not started");
+        ended(null, null, true);
+        return;
+      }
+      if (this.#live !== live) return;
+      const ready = live.isReady;
+      void this.#stop("SIGKILL");
+      this.#onEnd?.(null, null, ready, false);
     });
     return live.ready.then(() => live);
   }
@@ -386,17 +440,29 @@ export class Decoder {
     this.#timers.clear(live.idle);
     const { child } = live;
     child.removeAllListeners();
-    // An error from a child already gone must not reach the process as an unhandled event.
-    child.on("error", () => undefined);
-    this.#ending.add(child);
-    const gone = new Promise<void>((resolve) =>
-      child.on("exit", () => {
+    let left = (): void => undefined;
+    const gone = new Promise<void>((resolve) => {
+      left = () => {
         this.#ending.delete(child);
         resolve();
-      }),
-    );
+      };
+    });
+    this.#ending.set(child, gone);
+    child.on("exit", () => left());
+    // An `error` must not reach the process as an unhandled event, and one from a refused signal starts no other, while
+    // the exit is still heard. A child that never started, with no process ID, has no exit to come: its `error` is its
+    // end, so no child stays counted for good.
+    child.on("error", () => {
+      if (child.pid === undefined) left();
+    });
     live.readied();
     child.kill(signal);
     return gone;
   }
+}
+
+/** A start's failure as a log line has it: the system's error code, never a message, which can name a path. */
+function codeOf(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "unknown";
 }
