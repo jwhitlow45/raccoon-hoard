@@ -201,8 +201,9 @@ function ArchiveCard({ campaign, session, change }: { campaign: Campaign; sessio
     <Card id="settings-archive" title="Archive">
       {!campaign.archived && <p style={muted}>{CAMPAIGN_WORDS.archiveHint}</p>}
       <StatusLine message={shown?.text ?? null} drawn={shown !== null} tone={shown?.tone ?? "info"} statusRef={statusRef} />
+      {/* A plain box both ways. The banner over an archived campaign's page has the main **Reopen**, and the same step twice in yellow reads as two. */}
       <Foot>
-        <Button {...guard} kind={campaign.archived ? "main" : "act"} aria-busy={busy || undefined} onClick={() => void act(!campaign.archived)}>
+        <Button {...guard} aria-busy={busy || undefined} onClick={() => void act(!campaign.archived)}>
           {campaign.archived ? "Reopen campaign" : "Archive campaign"}
         </Button>
       </Foot>
