@@ -23,7 +23,7 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
 /** The page the drafts are of, as the header names it. */
 type PageNamed = Pick<CopyListing, "campaign" | "page" | "title">;
 
-const kept = new Map<string, { page: PageNamed; drafts: CopyDrafts; stays: boolean; alone: () => boolean }>();
+const kept = new Map<string, { page: PageNamed; drafts: CopyDrafts; stays: boolean }>();
 const listeners = new Set<() => void>();
 let listed: readonly CopyListing[] = [];
 
@@ -50,14 +50,10 @@ export function pageKey(campaignId: string, pageId: string): string {
 
 const current = (key: string): boolean => key.startsWith(`${sessionGeneration()}:`) && !signInTakenOver();
 
-/**
- * Keeps `drafts` as all the page's screen holds, null for nothing. `stays`:
- * that screen has closed and sends nothing more, so they wait for the page's
- * next one. `alone` says whether no copy on the device is about to take them.
- */
-export function keepTyped(key: string, page: PageNamed, drafts: CopyDrafts | null, stays: boolean, alone: () => boolean = () => true): void {
+/** Keeps `drafts` as all the page's screen holds, null for nothing. `stays`: that screen has closed and sends nothing more, so they wait for the page's next one. */
+export function keepTyped(key: string, page: PageNamed, drafts: CopyDrafts | null, stays: boolean): void {
   if (drafts === null || !current(key)) kept.delete(key);
-  else kept.set(key, { page, drafts, stays, alone });
+  else kept.set(key, { page, drafts, stays });
   changed();
 }
 
@@ -72,14 +68,9 @@ export function dropTyped(key: string): void {
   changed();
 }
 
-/** Whether this tab keeps any, for **Reload**'s question (client/live/reload.ts), since a reload takes it. */
+/** Whether this tab keeps any, for **Reload**'s question (client/live/reload.ts) and the browser's own, since a reload takes it. */
 export function typedUnsaved(): boolean {
   return [...kept.keys()].some(current);
-}
-
-/** Whether a reload or a closed tab would lose any, since this tab alone has it: a second tab of the page, a full device, or one that keeps no copy. */
-export function typedAlone(): boolean {
-  return [...kept].some(([key, { alone }]) => current(key) && alone());
 }
 
 /** Hears each time a page's texts come to this tab's memory or leave it. */

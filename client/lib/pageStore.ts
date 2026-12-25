@@ -70,8 +70,6 @@ export type CopyHooks = {
   sending: (req: SaveRequest) => Promise<boolean>;
   /** Whether the copy is still its hold's, checked just before its properties go again (M3D-SEC-03). */
   current: () => Promise<boolean>;
-  /** Whether the device took the copy's last write, or was asked for none yet. Absent for one that always does. */
-  takes?: () => boolean;
 };
 
 export type PageStoreDeps = {
@@ -122,7 +120,7 @@ export type PageStoreDeps = {
    * (client/lib/keptTyped.ts): what the last screen left, which this one
    * takes up, and what this one holds. Unset, as in a preview, nothing.
    */
-  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, title: string, ended: boolean, alone: () => boolean) => void };
+  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, title: string, ended: boolean) => void };
   /**
    * Whether writes wait now: true while the tab previews a campaign, when
    * only reads go (docs/design/m4-audiences.md, section 5.4, OPUS-13).
@@ -798,7 +796,7 @@ export class PageStore {
 
   /** Tells this tab's memory what this screen holds that the device has not recorded, once it took up what the last one left there. */
   #tellTyped(): void {
-    if (this.#tookTyped) this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), this.#state.server?.title ?? "", this.#state.ended, () => this.#copy === null || this.#copy.takes?.() === false);
+    if (this.#tookTyped) this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), this.#state.server?.title ?? "", this.#state.ended);
   }
 
   #set(next: PageState): void {
@@ -1365,7 +1363,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.amend(fence.account, fence.epoch, pageId, (edits) => withoutEdits(edits, stored));
       },
       after: preview ? null : drainingStore(key),
-      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts: CopyDrafts | null, title: string, ended: boolean, alone: () => boolean) => keepTyped(key, { campaign: campaignId, page: pageId, title }, drafts, ended, alone) } }),
+      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts: CopyDrafts | null, title: string, ended: boolean) => keepTyped(key, { campaign: campaignId, page: pageId, title }, drafts, ended) } }),
       held,
       onReleased,
     });

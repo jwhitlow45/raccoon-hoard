@@ -1475,10 +1475,6 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await first.reload();
       await editorReady(first);
       await waitFor("the text the copy kept, stored", async () => (await field(first).inputValue()) === "Duelist 5" && (await w.stored()).class === "Duelist 5");
-      // Nor before its copy's next write, which goes as the page is asked to go.
-      await field(first).fill("Duelist 6");
-      await first.reload();
-      await editorReady(first);
       assert.deepEqual(asked, []);
     } finally {
       await done(context);
