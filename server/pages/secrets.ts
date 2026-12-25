@@ -258,20 +258,40 @@ export function buildAnchors(body: BodyJson, secrets: ReadonlyArray<{ id: string
   return { state, anchors };
 }
 
+/** A stored secret's index among the public blocks and its anchor, as a save finds them. */
+export type StoredAnchor = { at: number; anchor: Uint8Array };
+
 /**
  * Each secret's anchor into a body's stored state, by ID, which a save
  * that leaves the body's JSON as it is keeps, with its history, so every
  * anchor resolves in the state a room then loads (docs/design/m5-coediting.md,
- * section 1, D-261225-6). Throws for bytes that do not apply.
+ * section 1, D-261225-6). A stored secret keeps its stored anchor while its
+ * `at` stays and that anchor still resolves to it there. A room can leave
+ * an anchor on a deleted block that resolves to its index, where a new one
+ * would sit on the live block before it, so a save that changed only
+ * secrets a reader cannot read would send that reader other bytes for a
+ * secret it reads (DOCSTORE-SOL-04, STORED-DOCS-OPUS-7). Throws for bytes
+ * that do not apply.
  */
-export function anchorsInState(state: Uint8Array, secrets: ReadonlyArray<{ id: string; at: number }>): Map<string, Uint8Array> {
+export function anchorsInState(state: Uint8Array, secrets: ReadonlyArray<{ id: string; at: number }>, stored: ReadonlyMap<string, StoredAnchor> = new Map()): Map<string, Uint8Array> {
   const ydoc = new Y.Doc();
   try {
     Y.applyUpdate(ydoc, state);
-    return anchorsIn(ydoc, secrets);
+    const anchors = anchorsIn(ydoc, secrets);
+    for (const s of secrets) {
+      const old = stored.get(s.id);
+      if (old !== undefined && old.at === s.at && indexIn(ydoc, old.anchor) === s.at) anchors.set(s.id, old.anchor);
+    }
+    return anchors;
   } finally {
     ydoc.destroy();
   }
+}
+
+/** The page's stored secrets' indexes and anchors, by ID, which a save that keeps the body's state keeps where they still hold. */
+export async function storedAnchors(tx: Queryable, campaignId: string, pageId: string): Promise<Map<string, StoredAnchor>> {
+  const { rows } = await tx.query<{ id: string; at: number; anchor: Buffer }>("select id, at, anchor from page_secrets where campaign_id = $1 and page_id = $2", [campaignId, pageId]);
+  return new Map(rows.map((r) => [r.id, { at: r.at, anchor: new Uint8Array(r.anchor) }]));
 }
 
 /** Each secret's anchor into a body's document, by ID, encoded: a relative position after the top-level block before it, `assoc` −1. */
@@ -285,12 +305,24 @@ export function anchorsIn(body: Y.Doc, secrets: ReadonlyArray<{ id: string; at: 
 /** The top-level index an anchor resolves to in a body's Yjs state, or null when it resolves nowhere: what milestone 5 reads, and the tests. */
 export function anchorIndex(state: Uint8Array, anchor: Uint8Array): number | null {
   const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, state);
-  const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
-  const at = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor), ydoc);
-  const index = at !== null && at.type === fragment ? at.index : null;
-  ydoc.destroy();
-  return index;
+  try {
+    Y.applyUpdate(ydoc, state);
+    return indexIn(ydoc, anchor);
+  } finally {
+    ydoc.destroy();
+  }
+}
+
+/** The top-level index an anchor resolves to in a body's document, or null when it resolves nowhere or does not decode. */
+function indexIn(body: Y.Doc, anchor: Uint8Array): number | null {
+  // Defined before the position resolves, so a fragment applied from bytes has its own type, not a placeholder.
+  const fragment = body.getXmlFragment(BODY_FRAGMENT);
+  try {
+    const at = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor), body);
+    return at !== null && at.type === fragment ? at.index : null;
+  } catch {
+    return null;
+  }
 }
 
 function hex(bytes: Uint8Array): string {

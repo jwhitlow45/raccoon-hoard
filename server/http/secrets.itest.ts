@@ -16,8 +16,8 @@ import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import { freshIp, insertAccount, insertImage, insertPage, insertSecret, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
-import { projectImage } from "../pages/project.ts";
-import { anchorIndex, BODY_FRAGMENT, buildAnchors, STAMP_BYTES } from "../pages/secrets.ts";
+import { projectImage, projectLive } from "../pages/project.ts";
+import { anchorIndex, anchorsInState, BODY_FRAGMENT, buildAnchors, STAMP_BYTES } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -588,6 +588,55 @@ describe("saving secrets", () => {
     assert.deepEqual(await secretState(page.id, held), NO_STATE, "so its state goes with its old JSON");
     assert.deepEqual(await secretState(page.id, other), otherBefore, "another kept secret keeps its own");
     assert.deepEqual(await bodyState(page.id), bodyBefore, "and so does the body, whose JSON stayed");
+    await anchorsHold(page.id);
+  });
+
+  test("a save that leaves the body equal keeps each stored anchor whose at stays and that still resolves to it in the kept state, one a room left on a deleted block included, so a Player's view of a secret it reads stays byte for byte, and makes a new one for a secret put in or moved and for one whose anchor resolves elsewhere (DOCSTORE-SOL-04, STORED-DOCS-OPUS-7)", async () => {
+    const { dm, bree, campaign } = await table();
+    const page = await made(dm, campaign);
+    const [shared, hidden, moved, stray, added] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [harbor, docks, gate] = [paragraph("Harbor"), paragraph("Docks"), paragraph("Gate")];
+    const first = doc(harbor, secret(moved, paragraph("moves")), docks, secret(shared, paragraph("for the party")), secret(hidden, paragraph("for the DMs")), gate, secret(stray, paragraph("strays")));
+    assert.equal((await save(dm, campaign, page.id, newSave(0, first))).statusCode, 200);
+    await setAudience(page.id, "party");
+    await owner.query("update page_secrets set audience = 'party', readers = '{}' where id = $1", [shared]);
+
+    // The body's state as a room leaves it: built as another client, its middle block deleted and typed again. The
+    // shared secret's anchor stays on the deleted block, where it resolves to 2 as a new one on the live block does.
+    const ydoc = new Y.Doc();
+    ydoc.clientID = 7;
+    const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
+    prosemirrorJSONToYXmlFragment(editorSchema, doc(harbor, docks, gate), fragment);
+    const onDeleted = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(fragment, 2, -1));
+    const elsewhere = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(fragment, 1, -1));
+    fragment.delete(1, 1);
+    const typed = new Y.XmlElement("paragraph");
+    typed.insert(0, [new Y.XmlText("Docks")]);
+    fragment.insert(1, [typed]);
+    const state = Y.encodeStateAsUpdate(ydoc);
+    ydoc.destroy();
+    assert.equal(anchorIndex(state, onDeleted), 2);
+    assert.notDeepEqual(anchorsInState(state, [{ id: shared, at: 2 }]).get(shared), onDeleted, "a new anchor at 2 has other bytes");
+    await owner.query("update pages set body_ydoc = $2, ydoc_id = $3, ydoc_structs = $4, ydoc_build_structs = $4 where id = $1", [page.id, Buffer.from(state), randomUUID(), structCount(state)]);
+    await owner.query("update page_secrets set anchor = $2 where id = $1", [shared, Buffer.from(onDeleted)]);
+    await owner.query("update page_secrets set anchor = $2 where id = $1", [stray, Buffer.from(elsewhere)]);
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page.id]);
+    const viewOf = () => withScope(pool, { account: bree.id, campaign }, (tx) => projectLive(tx, campaign, [page.id]));
+    const [viewBefore, readBefore, bodyBefore] = [await viewOf(), await read(bree, campaign, page.id), await bodyState(page.id)];
+    assert.deepEqual(viewBefore.get(page.id)?.secrets, [{ id: shared, anchor: Buffer.from(onDeleted).toString("base64") }]);
+
+    // The DMs' save: a hidden secret put in before the shared one at its index, with new text, a secret added, one
+    // moved to the end, and the stray one left at its index, the public body equal.
+    const second = doc(harbor, secret(added, paragraph("new")), docks, secret(hidden, paragraph("for the DMs, changed")), secret(shared, paragraph("for the party")), gate, secret(moved, paragraph("moves")), secret(stray, paragraph("strays")));
+    assert.equal((await save(dm, campaign, page.id, newSave(1, second))).statusCode, 200);
+    assert.deepEqual(await bodyState(page.id), bodyBefore, "the body keeps its state");
+    const after = new Map((await storedSecrets(page.id)).map((row) => [row.id, row]));
+    assert.deepEqual(new Uint8Array(after.get(shared)!.anchor), onDeleted, "the shared secret keeps its anchor bytes");
+    assert.deepEqual(await viewOf(), viewBefore, "so the Player's live view is as it was");
+    assert.deepEqual(await read(bree, campaign, page.id), readBefore, "and so is the Player's read");
+    assert.notDeepEqual(new Uint8Array(after.get(stray)!.anchor), elsewhere, "an anchor that resolved elsewhere is made again");
+    assert.deepEqual([after.get(moved)!.at, after.get(stray)!.at, after.get(added)!.at], [3, 3, 1]);
+    // Each anchor, the moved, added and stray ones' new ones included, resolves to its at in the kept state.
     await anchorsHold(page.id);
   });
 

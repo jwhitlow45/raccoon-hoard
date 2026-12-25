@@ -8,7 +8,7 @@ import { relabelDoc } from "./labels.ts";
 import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTargets, renameHandles, sharedWithKept, type LinkPlan, type LinkRow, type LinkSource } from "./links.ts";
 import { bodyRowTargets, projectConflict, projectKeptBodyState, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
-import { anchorsInState, buildAnchors, checkState, DELETED_SECRET_BYTES, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type SecretPlan } from "./secrets.ts";
+import { anchorsInState, buildAnchors, checkState, DELETED_SECRET_BYTES, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedAnchors, storedSecrets, writeOrderChanges, writeSecrets, type SecretPlan } from "./secrets.ts";
 import { contentTime } from "./time.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
@@ -289,16 +289,18 @@ function setLabels(plan: SecretPlan, labels: ReadonlyMap<string, string>): void 
 
 /**
  * Each secret's anchor: in the body's stored state when the save leaves the
- * body's JSON as it is and so keeps that state, else in a build of the body,
- * which is not stored, since the body's state goes with its old JSON and a
- * room's first load builds it again, each anchor from its `at`
- * (docs/design/m5-coediting.md, section 1, M5D-FABLE-27, D-261225-6).
+ * body's JSON as it is and so keeps that state, a stored anchor kept while
+ * it still holds there, else in a build of the body, which is not stored,
+ * since the body's state goes with its old JSON and a room's first load
+ * builds it again, each anchor from its `at` (docs/design/m5-coediting.md,
+ * section 1, M5D-FABLE-27, D-261225-6, DOCSTORE-SOL-04).
  */
 async function saveAnchors(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan): Promise<Map<string, Uint8Array>> {
   const kept = await projectKeptBodyState(tx, campaignId, pageId, doc);
   if (kept !== null) {
+    const stored = await storedAnchors(tx, campaignId, pageId);
     try {
-      return anchorsInState(kept, secrets.secrets);
+      return anchorsInState(kept, secrets.secrets, stored);
     } catch {
       // Bytes that counted and do not apply: a room builds that body again from its JSON at its load, anchors and all.
     }
