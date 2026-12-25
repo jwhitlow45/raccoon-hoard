@@ -412,8 +412,9 @@ one somebody came for.
   gives it back to the button that asked. A step that opens past the
   window's edge scrolls into view, with none of its controls where the finger
   is (`client/lib/stepScroll.ts`). What deletes the most stands last on its
-  page, which then has nothing more to scroll, so the step takes empty room
-  under itself for it. Where the window is too short for the question and the
+  page, which then has nothing more to scroll, so the page gets empty room
+  under its last card for it. The step takes room under itself only where it
+  holds what follows away from the finger. Where the window is too short for the question and the
   button that acts, the question stays in sight and the button waits under
   the finger's place.
 - **A Remove that asks on its own spot** says "Revoke?" with a red edge, as

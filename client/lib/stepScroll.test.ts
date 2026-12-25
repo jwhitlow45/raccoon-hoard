@@ -17,13 +17,13 @@ const inView = (at: ReturnType<typeof under>, by: number) => at.controls.every((
 
 describe("how far the page scrolls for a step", () => {
   test("not at all while the step is in view", () => {
-    assert.deepEqual(stepScroll(under(300)), { by: 0, under: 0 });
-    assert.deepEqual(stepScroll(under(800 - 16 - 52 - 160)), { by: 0, under: 0 });
+    assert.deepEqual(stepScroll(under(300)), { by: 0, under: 0, end: 0 });
+    assert.deepEqual(stepScroll(under(800 - 16 - 52 - 160)), { by: 0, under: 0, end: 0 });
   });
 
   test("until all of the step is in view, where that leaves the finger on none of its controls", () => {
     const at = under(700, box(300, 700, 74));
-    assert.deepEqual(stepScroll(at), { by: at.step.bottom + 16 - 800, under: 0 });
+    assert.deepEqual(stepScroll(at), { by: at.step.bottom + 16 - 800, under: 0, end: 0 });
   });
 
   test("the finger that opened it never finds a control of the step, and each control shows, where the page ends too", () => {
@@ -32,7 +32,7 @@ describe("how far the page scrolls for a step", () => {
         const at = { ...under(top), room };
         const shown = stepScroll(at);
         const where = `opened at ${top} with ${room} px to scroll: ${JSON.stringify(shown)}`;
-        assert.ok(shown.by >= 0 && shown.by <= room + shown.under, where);
+        assert.ok(shown.by >= 0 && shown.by <= room + shown.under + shown.end, where);
         assert.equal(apart(at, shown.by).length, 2, where);
         assert.ok(inView(at, shown.by), where);
         assert.ok(at.step.bottom - shown.by + shown.under >= at.finger.bottom, `nor what stands after the step, ${where}`);
@@ -52,8 +52,13 @@ describe("how far the page scrolls for a step", () => {
     }
   });
 
-  test("it takes no room of its own where the page has more to scroll and the finger stays on the step", () => {
-    for (let top = 300; top <= 640; top++) assert.equal(stepScroll(under(top)).under, 0, `opened at ${top}`);
+  test("it takes no room of its own where the finger stays on the step, and none at the page's end where the page has more to scroll", () => {
+    for (let top = 300; top <= 640; top++) {
+      assert.deepEqual([stepScroll(under(top)).under, stepScroll(under(top)).end], [0, 0], `opened at ${top}`);
+      // What the page lacks to scroll stands after its last card, not in the step's own (MEMBERS-FIRST-FABLE-18).
+      const last = stepScroll({ ...under(top), room: 0 });
+      assert.deepEqual([last.under, last.end], [0, last.by], `opened last on its page at ${top}`);
+    }
   });
 
   test("a step at the window's edge shows its question, though not all of it", () => {
@@ -67,7 +72,7 @@ describe("how far the page scrolls for a step", () => {
   });
 
   test("a step taller than the window starts at its top", () => {
-    assert.deepEqual(stepScroll({ finger: box(16, 200, 100), step: box(16, 252, 358, 900), controls: [], view, room: 5_000, back: 0 }), { by: 252, under: 0 });
+    assert.deepEqual(stepScroll({ finger: box(16, 200, 100), step: box(16, 252, 358, 900), controls: [], view, room: 5_000, back: 0 }), { by: 252, under: 0, end: 0 });
   });
 
   test("where the finger is on a menu's line and not on what the step stands under, the step makes way for it too", () => {

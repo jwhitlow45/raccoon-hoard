@@ -103,18 +103,34 @@ function keepShown(step: HTMLElement, opener: HTMLElement): () => void {
     cancelAnimationFrame(frame);
     for (const type of TOUCHES) window.removeEventListener(type, stop, true);
   };
+  const page = step.closest("main");
   showStep(step, finger);
   grown.observe(step);
   for (const type of TOUCHES) window.addEventListener(type, stop, { capture: true, passive: true });
-  return stop;
+  return () => {
+    stop();
+    roomAtEnd(step, page, 0);
+  };
+}
+
+/** What each open step needs at its page's end to scroll. */
+const ends = new Map<HTMLElement, number>();
+
+function roomAtEnd(step: HTMLElement, page: HTMLElement | null, room: number): void {
+  if (page === null) return;
+  if (room > 0) ends.set(step, Math.ceil(room));
+  else ends.delete(step);
+  page.style.paddingBottom = ends.size === 0 ? "" : `${Math.max(...ends.values())}px`;
 }
 
 /** Scrolls the page until the step shows, with none of its controls where the finger is. */
 function showStep(step: HTMLElement, finger: LayoutBox): void {
   const seen = window.visualViewport;
   const top = inLayout(seen?.offsetTop ?? 0);
+  const page = step.closest("main");
   step.style.marginBottom = "";
-  const { by, under } = stepScroll({
+  roomAtEnd(step, page, 0);
+  const { by, under, end } = stepScroll({
     finger,
     step: layoutBox(step.getBoundingClientRect()),
     controls: [...step.querySelectorAll("button, input, select, label, a")].map((el) => layoutBox(el.getBoundingClientRect())),
@@ -123,6 +139,7 @@ function showStep(step: HTMLElement, finger: LayoutBox): void {
     back: inLayout(window.scrollY),
   });
   if (under > 0) step.style.marginBottom = `${Math.ceil(under)}px`;
+  roomAtEnd(step, page, end);
   if (by !== 0) window.scrollBy(0, onScreen(by));
 }
 

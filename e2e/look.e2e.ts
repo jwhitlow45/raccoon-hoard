@@ -869,22 +869,24 @@ describe("the controls at every interface size", () => {
     assert.deepEqual(apart, { account: [16, 16], settings: [16, 16, 16] });
   });
 
-  for (const scale of [85, 130] as const) {
-    test(`a step that opens at the window's edge comes up until it shows with 16 px under it, or its nearest control stands 4 px from the finger, at ${scale}%`, async () => {
-      const { context, page } = await openContext({ width: 390, height: 640, phone: true });
+  for (const [width, tall, scale] of [[390, 640, 85], [390, 640, 130], [1440, 900, 100]] as const) {
+    test(`a step that opens at the window's edge comes up until it shows with 16 px under it, or its nearest control stands 4 px from the finger, at ${width} px and ${scale}%`, async () => {
+      const phone = width === 390;
+      const { context, page } = await openContext({ width, height: tall, phone });
       try {
         await opened(page, "settings", scale);
         const ask = page.getByRole("button", { name: "Delete campaign", exact: true }).first();
-        const low = 640 - 4;
+        const low = tall - 4;
         const { y, height } = await box(ask);
         await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), y + height - low);
         const at = await box(ask);
-        assert.ok(Math.abs(at.y + at.height - low) < 1, "the button stands at the window's edge");
-        await ask.tap();
+        // All of Settings fits the wide window, so there the button stands where the page ends.
+        assert.ok(phone ? Math.abs(at.y + at.height - low) < 1 : at.y + at.height < low, `the button stands at the window's edge, or above it: ${JSON.stringify(at)}`);
+        await (phone ? ask.tap() : ask.click());
         const step = page.getByRole("group", { name: /^Delete / });
         await step.getByRole("button", { name: "Cancel", exact: true }).waitFor();
         const now = await box(step);
-        const under = (640 - (now.y + now.height)) / (scale / 100);
+        const under = (tall - (now.y + now.height)) / (scale / 100);
         const beside = (await Promise.all((await step.locator("button, input, label").all()).map(box))).filter((b) => b.x < at.x + at.width && b.x + b.width > at.x);
         const away = Math.min(...beside.map((b) => Math.max(b.y - (at.y + at.height), at.y - (b.y + b.height)) / (scale / 100)));
         const seen = JSON.stringify({ under, away, step: now, finger: at });
@@ -892,6 +894,13 @@ describe("the controls at every interface size", () => {
         // Safari scrolls by whole pixels, so there it can stand up to one further away.
         const rounds = (page.context().browser()!.browserType().name() === "webkit" ? 1 : 0) / (scale / 100);
         assert.ok(away > 3.6 && (away < 4.4 + rounds || Math.abs(under - 16) < 0.6), seen);
+        // What the page lacked to scroll stands after its last card, and in the step's own only what holds that card's end off the finger.
+        const room = await step.evaluate((el) => {
+          const w = globalThis as unknown as { getComputedStyle(e: unknown): { marginBottom: string; paddingBottom: string } };
+          return { step: w.getComputedStyle(el).marginBottom, page: w.getComputedStyle((el as unknown as { closest(s: string): unknown }).closest("main")).paddingBottom };
+        });
+        assert.equal(room.step !== "0px", now.y + now.height < at.y + at.height, `${JSON.stringify(room)} under the step and the page: ${seen}`);
+        if (!phone) assert.notEqual(room.page, "0px", `Settings ends with it, so its page has too little to scroll: ${seen}`);
       } finally {
         await context.close();
       }
