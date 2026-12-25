@@ -177,6 +177,51 @@ test("a list that somebody else changes between two of its reads is read from it
   assert.deepEqual(l.said, []);
 });
 
+test("a list that ends with fewer rows than its counts say is read again, by itself and after Show more, and three times at most (MFL-SOL-15)", async () => {
+  const l = lists();
+  l.made.start();
+  const counts = { reads: 3, hidden: 0 };
+  const [first, rest] = [
+    { ...answer([entry("a", true), entry("b", true)], "b"), counts },
+    { ...answer([entry("c", true)]), counts },
+  ];
+  await l.last().answer(first);
+  void l.made.more(PARTY);
+  // Another DM's change put c before a since, so what follows b is nothing, and there are three still.
+  await l.last().answer({ ...answer([]), counts });
+  assert.equal(l.last().of, PARTY);
+  await l.last().answer({ ...answer([entry("c", true), entry("a", true)], "a"), counts });
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after], [["c", "a"], "a"], "as deep as it showed, with the rest to come");
+  void l.made.more(PARTY);
+  await l.last().answer({ ...answer([entry("b", true)]), counts });
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after], [["c", "a", "b"], null]);
+  // The same between two reads of the refresh. The next is right.
+  l.asked.length = 0;
+  l.made.again();
+  await l.last().answer(first);
+  await l.last().answer({ ...answer([]), counts });
+  await l.last().answer(first);
+  await l.last().answer(rest);
+  assert.deepEqual([l.ids(PARTY), l.asked.length], [["a", "b", "c"], 4]);
+  // One that never settles shows what it brought last, and nothing more is asked.
+  l.asked.length = 0;
+  l.made.again();
+  for (let i = 0; i < 4; i++) {
+    assert.equal(l.asked.length, 2 * i + 1);
+    await l.last().answer(first);
+    await l.last().answer({ ...answer([]), counts });
+  }
+  assert.deepEqual([l.ids(PARTY), l.asked.length], [["a", "b"], 8]);
+  // Neither does one whose counts change each time, which in the end shows as deep as it did.
+  l.made.again();
+  for (let i = 0; i < 4; i++) {
+    await l.last().answer({ ...answer([entry("a", true)], "a"), counts });
+    await l.last().answer({ ...answer(i < 3 ? [entry("b", true)] : [], "b"), counts: { reads: 4 + i, hidden: 0 } });
+  }
+  await l.last().answer({ ...answer([entry("c", true)], "c"), counts: { reads: 7, hidden: 0 } });
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after, l.ready(PARTY).counts.reads, l.asked.length], [["a", "c"], "c", 7, 17]);
+});
+
 test("a list read again keeps its rows and its count when a later part of it can't be read, and says nothing that nobody asked for", async () => {
   const l = lists();
   l.made.start();

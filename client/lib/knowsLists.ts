@@ -45,6 +45,16 @@ type Wanted = "now" | "atRest";
 
 const NOTHING: ReadonlyMap<string, PageAudience> = new Map();
 
+/** How often one read of a list starts over because something moved while it went on. */
+const STARTS_OVER = 3;
+
+/**
+ * Whether a list read to its end has as many rows as its counts say. One
+ * entry that moved between two of its reads can be in neither, while the
+ * counts are the same in both.
+ */
+const whole = ({ entries, after, counts }: Readonly<{ entries: readonly KnowsEntry[]; after: string | null; counts: KnowsEntriesAnswer["counts"] }>) => after !== null || entries.length === counts.reads + counts.hidden;
+
 /** The entry a read goes on from no longer has a place in the list, as when its page went for good. */
 const lostPlace = (error: unknown) => error instanceof ApiError && error.code === "invalid_body" && error.detail.field === "after";
 
@@ -145,6 +155,8 @@ export class KnowsLists {
     try {
       const answer = await this.#deps.read(key, list.after);
       settle((now) => (answer === null ? { ...now, asking: false } : { ...now, entries: appendEntries(now.entries, answer.entries), after: answer.after, asking: false }));
+      const now = this.#lists.get(key);
+      if (answer !== null && life === this.#life && now?.status === "ready" && !whole(now)) this.#want([key], "now");
     } catch (error) {
       if (life !== this.#life) return;
       if (lostPlace(error)) return this.#want([key], "now");
@@ -227,21 +239,26 @@ export class KnowsLists {
    * A list from its start and as deep as it shows now, so its rows and its
    * counts change together: a count newer than the rows that **Show more**
    * brought would contradict them. One that another DM changes between two
-   * of its reads is read from the start again. It goes no deeper once
-   * `wanted` says that nothing will show it.
+   * of its reads is read from the start again, `STARTS_OVER` times at most,
+   * and then shown as it came. It goes no deeper once `wanted` says that
+   * nothing will show it.
    */
   async #whole(key: string, wanted: () => boolean): Promise<KnowsEntriesAnswer | null> {
-    let answer = await this.#deps.read(key);
-    while (wanted() && answer !== null && answer.after !== null && answer.entries.length < this.#depth(key)) {
-      const { entries, after, counts } = answer;
-      const next: KnowsEntriesAnswer | null | "moved" = await this.#deps.read(key, after).catch((error: unknown) => {
-        if (lostPlace(error)) return "moved";
-        throw error;
-      });
-      if (next === "moved" || (next !== null && (next.counts.reads !== counts.reads || next.counts.hidden !== counts.hidden))) answer = await this.#deps.read(key);
-      else answer = next && { ...next, entries: appendEntries(entries, next.entries) };
+    for (let left = STARTS_OVER; ; left--) {
+      let answer = await this.#deps.read(key);
+      let moved = false;
+      while ((!moved || left === 0) && wanted() && answer !== null && answer.after !== null && answer.entries.length < this.#depth(key)) {
+        const { entries, after, counts } = answer;
+        const next = await this.#deps.read(key, after).catch((error: unknown) => {
+          if (lostPlace(error)) return "lost" as const;
+          throw error;
+        });
+        moved ||= next === "lost" || (next !== null && (next.counts.reads !== counts.reads || next.counts.hidden !== counts.hidden));
+        if (next === "lost") break;
+        answer = next && { ...next, entries: appendEntries(entries, next.entries) };
+      }
+      if (left === 0 || !wanted() || answer === null || (!moved && whole(answer))) return answer;
     }
-    return answer;
   }
 
   /** How many rows a list shows. */
