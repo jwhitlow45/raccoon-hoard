@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import type { LiveDocState } from "#shared/live/messages.ts";
-import { withScope } from "../campaigns/scope.ts";
+import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, buildDocument, documentHolds, storedAnchors } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
@@ -17,7 +17,8 @@ import { SYSTEM, type Executors } from "./executor.ts";
  * whose write policies read the actor alone (PREVIEW-WRITE-POLICIES).
  *
  * The load takes each document by Appendix J's rule, in one transaction
- * that holds the page's row as a save does: a state with a history as
+ * that takes the campaign's lock in shared mode and holds the page's row,
+ * as a save does: a state with a history as
  * stored, a state with none under a new history written at once with its
  * build count, the state's own count, and a document with no state, or
  * one the counting step marked unreadable, built from its JSON under a new
@@ -292,15 +293,20 @@ function countOf(state: Uint8Array): number | null {
 
 /**
  * The room's load from the database (Appendix J): under the writer's
- * scope, one transaction reads every document with its JSON while holding
- * the page's row, takes or builds each, and stores what it built or gave a
- * history before it commits, so a reader never takes a history that is
- * not stored.
+ * scope, one transaction takes the campaign's lock in shared mode, reads
+ * every document with its JSON while holding the page's row, takes or
+ * builds each, and stores what it built or gave a history before it
+ * commits, so a reader never takes a history that is not stored. The
+ * campaign's lock comes first, as a save's does (section 6, rule 1): the
+ * reader cleanup takes it alone and then secrets' rows before their
+ * page's, the order opposite a load's, so without it the two deadlock
+ * (ROOMS-OPUS-4).
  */
 export function loadRoom(pool: pg.Pool, log: RoomLog): RoomLoad {
   return async (campaign, account, page) => {
     try {
       return await withScope(pool, { account, campaign }, async (tx) => {
+        await lockCampaignShared(tx, campaign);
         const stored = await projectDocuments(tx, campaign, page, { json: true, secrets: null, lock: true });
         if (stored === null) return { refused: "gone" } as const;
         const taken: Array<[string, Taken]> = [];

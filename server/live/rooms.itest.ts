@@ -12,7 +12,7 @@ import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { contentOf, decoded } from "../fixtures/liveStates.ts";
-import { freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { freshIp, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
@@ -369,6 +369,47 @@ describe("a writer's open", () => {
     const again = (await answer(dm, dm.open(page))).body as Doc;
     assert.equal(again.history, body.history);
     assert.equal(log.entries().filter((l) => l.msg === "document state differs from its JSON").length, 2);
+  });
+
+  test("takes the campaign's lock in shared mode before the page's row, so a leave's reader cleanup, which takes it alone and a secret's row before its page's, never deadlocks with it (ROOMS-OPUS-4)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    // A secret for the Player alone on the page, a stamp of the Player's there, and a value for the Player on another page.
+    await insertSecret(owner, { campaign: w.campaign, page, audience: "chosen", readers: [w.player.account], at: 1, body: doc(paragraph(text("For one Player"))) });
+    await owner.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, $3)", [w.campaign, page, w.player.account]);
+    const other = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    const value = await insertTrueValue(owner, { campaign: w.campaign, page: other, part: "title", value: "Mira Vell", audience: "chosen", readers: [w.player.account] });
+    const waiting = async () => Number((await owner.query<{ n: string }>("select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0]!.n);
+    // Another session holds the value's row, so the Player's leave, whose cleanup runs in its own transaction, stops
+    // there holding the secret's row, as a slow one would.
+    const holder = await owner.connect();
+    const leaver = await owner.connect();
+    let leaving: Promise<string> | null = null;
+    try {
+      await holder.query("begin");
+      await holder.query("select 1 from page_true_values where id = $1 for update", [value]);
+      await leaver.query("begin");
+      leaving = leaver.query("delete from campaign_members where campaign_id = $1 and account_id = $2", [w.campaign, w.player.account]).then(
+        () => "done",
+        (err: unknown) => String((err as { code?: string }).code),
+      );
+      await until("the cleanup waits for the value's row", async () => (await waiting()) >= 1);
+      const dm = await connect(w, w.dm);
+      const o = dm.open(page);
+      await until("the load waits too", async () => (await waiting()) >= 2);
+      await holder.query("rollback");
+      const left = await leaving;
+      await leaver.query(left === "done" ? "commit" : "rollback");
+      assert.equal(left, "done", "the leave ran to its end");
+      assert.equal((await answer(dm, o)).t, "opened", "and so did the load");
+      assert.equal((await owner.query("select 1 from reader_cleanups where campaign_id = $1", [w.campaign])).rowCount, 0, "the cleanup finished");
+    } finally {
+      await holder.query("rollback").catch(() => undefined);
+      await leaving?.catch(() => undefined);
+      await leaver.query("rollback").catch(() => undefined);
+      holder.release();
+      leaver.release();
+    }
   });
 
   test("loads nothing for a preview or a page in the trash, and stores nothing for them", async () => {
