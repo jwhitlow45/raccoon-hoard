@@ -231,6 +231,18 @@ export function countReads(sql: string): string | null {
   return null;
 }
 
+/**
+ * The one thing of a count the counting step's walk selects: whether a
+ * stored state has none, beside whether there is a state, as `due`, read
+ * straight from its scan by key (DOCSTORE-SOL-06).
+ */
+const COUNTING_DUE = /\b(?:body_)?ydoc is not null and ydoc_structs is null as due\b/;
+
+/** countReads() for the counting step, which may select its flag once a statement and no other count. */
+export function countingReads(sql: string): string | null {
+  return countReads(sql.replace(COUNTING_DUE, "true as due"));
+}
+
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
 const IMAGES = path.join(SERVER, "images");
 /** The body save's use sync, which reads the IDs a save checks and nothing else of an image (docs/design/m4b-images.md, section 5.7). */
@@ -463,7 +475,8 @@ describe("the projection's reads", () => {
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
       if (COUNT_READERS.some((r) => file === r || file.startsWith(`${r}${path.sep}`))) continue;
-      for (const sql of statements(readFileSync(file, "utf8"))) assert.equal(countReads(sql), null, `${path.relative(SERVER, file)}: ${sql}`);
+      const reads = file === COUNTING ? countingReads : countReads;
+      for (const sql of statements(readFileSync(file, "utf8"))) assert.equal(reads(sql), null, `${path.relative(SERVER, file)}: ${sql}`);
     }
     const shapes = [...sources(SHARED), ...sources(CLIENT)];
     assert.ok(shapes.length > 0, "the scan reaches shared/ and client/");
@@ -477,6 +490,19 @@ describe("the projection's reads", () => {
       assert.equal(countReads(sql), null, sql);
     }
     assert.notEqual(countReads("with s as (update page_secrets set ydoc = null returning page_id, coalesce(ydoc_structs, 0) as n) select 1"), null);
+    // The counting step's flag, and nothing more of a count.
+    assert.equal(countingReads("select id, body_ydoc is not null and ydoc_structs is null as due from public.pages order by id limit $1"), null);
+    assert.equal(countingReads("select page_id, id, ydoc is not null and ydoc_structs is null as due from public.page_secrets order by page_id, id limit $1"), null);
+    assert.notEqual(countReads("select id, body_ydoc is not null and ydoc_structs is null as due from public.pages"), null, "only the counting step");
+    for (const sql of [
+      "select id, ydoc_structs from public.pages",
+      "select id, body_ydoc is not null and ydoc_structs is null as due, ydoc_build_structs from public.pages",
+      "select id, body_ydoc is not null and ydoc_structs < 0 as due from public.pages",
+      "select id, body_ydoc is not null and ydoc_structs is null as due, body_ydoc is not null and ydoc_structs is null as again from public.pages",
+      "update public.pages set ydoc_structs = 1 returning body_ydoc is not null and ydoc_structs is null as due, ydoc_structs",
+    ]) {
+      assert.notEqual(countingReads(sql), null, sql);
+    }
     for (const name of ["ydocStructs", "ydocBuildStructs", "buildStructs", "ydoc_structs"]) assert.match(name, STRUCT_COUNTS, name);
   });
 

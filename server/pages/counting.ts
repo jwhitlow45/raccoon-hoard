@@ -18,7 +18,10 @@ import { structCount, UNREADABLE_STRUCTS } from "./structs.ts";
  * which finds none (DOCSTORE-SOL-02). A partial index on the rows to count
  * would make that walk cheaper, but it names `ydoc_structs`, so no store
  * of a live page's state could stay a HOT update. Each row's flag comes
- * from a join, so no statement here selects a struct count (M5D-OPUS-63). A
+ * straight from the walk's scan by key, as a join would let the planner
+ * scan its other side whole (DOCSTORE-SOL-06), so whether a state has no
+ * count is the one thing of a count any statement here selects, which
+ * the source rules allow this file alone (M5D-OPUS-63). A
  * state whose bytes do not decode keeps them, as the JSON beside it stays
  * the record, and is marked with UNREADABLE_STRUCTS, so no later start
  * tries it again and no room takes it: its page opens from its JSON. Each
@@ -57,10 +60,8 @@ type Kind = {
 };
 
 const BODIES: Kind = {
-  first: `select w.id, d.id is not null as due from (select id from public.pages order by id limit $1) w
-            left join public.pages d on d.id = w.id and d.body_ydoc is not null and d.ydoc_structs is null order by w.id`,
-  after: `select w.id, d.id is not null as due from (select id from public.pages where id > $1 order by id limit $2) w
-            left join public.pages d on d.id = w.id and d.body_ydoc is not null and d.ydoc_structs is null order by w.id`,
+  first: "select id, body_ydoc is not null and ydoc_structs is null as due from public.pages order by id limit $1",
+  after: "select id, body_ydoc is not null and ydoc_structs is null as due from public.pages where id > $1 order by id limit $2",
   read: "select body_ydoc as state from public.pages where id = $1 and ydoc_structs is null",
   write: `update public.pages set ydoc_structs = $2::int,
                  ydoc_build_structs = case when ydoc_id is not null and $2::int >= 0 then coalesce(ydoc_build_structs, $2::int) else ydoc_build_structs end
@@ -70,12 +71,8 @@ const BODIES: Kind = {
 };
 
 const SECRETS: Kind = {
-  first: `select w.page_id, w.id, d.id is not null as due from (select page_id, id from public.page_secrets order by page_id, id limit $1) w
-            left join public.page_secrets d on d.page_id = w.page_id and d.id = w.id and d.ydoc is not null and d.ydoc_structs is null
-           order by w.page_id, w.id`,
-  after: `select w.page_id, w.id, d.id is not null as due from (select page_id, id from public.page_secrets where (page_id, id) > ($1, $2) order by page_id, id limit $3) w
-            left join public.page_secrets d on d.page_id = w.page_id and d.id = w.id and d.ydoc is not null and d.ydoc_structs is null
-           order by w.page_id, w.id`,
+  first: "select page_id, id, ydoc is not null and ydoc_structs is null as due from public.page_secrets order by page_id, id limit $1",
+  after: "select page_id, id, ydoc is not null and ydoc_structs is null as due from public.page_secrets where (page_id, id) > ($1, $2) order by page_id, id limit $3",
   read: "select ydoc as state from public.page_secrets where page_id = $1 and id = $2 and ydoc_structs is null",
   write: `update public.page_secrets set ydoc_structs = $3::int,
                  ydoc_build_structs = case when ydoc_id is not null and $3::int >= 0 then coalesce(ydoc_build_structs, $3::int) else ydoc_build_structs end

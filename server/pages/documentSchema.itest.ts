@@ -498,7 +498,7 @@ describe("the counting step (D-261225-7)", () => {
       };
       assert.deepEqual(await countStates(watched, warnings(), 2), { counted: 0, unreadable: 0 });
       assert.equal(texts.length, 5 + 3, "a run with every state counted walks the rows and reads no state");
-      assert.ok(texts.every((t) => / order by [^)]* limit \$\d\) w\s/.test(t)), "and each walk reads one batch by key");
+      assert.ok(texts.every((t) => !/\bjoin\b/.test(t) && / from public\.(?:pages|page_secrets)(?: where .+?)? order by (?:page_id, )?id limit \$\d$/.test(t)), "and each walk scans one batch by key, its flag read in the same scan (DOCSTORE-SOL-06)");
     } finally {
       client.release();
       await pool.end();
