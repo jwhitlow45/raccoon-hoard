@@ -391,6 +391,8 @@ function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | n
   for (const [key, value] of Object.entries(drafts.fields ?? {})) {
     if ("gone" in parseDraft(page.type, key, value)) {
       if (value !== "") copy.keep([{ key, label: keptLabel(key), value }]);
+      // This screen may hold the same text, which shows once.
+      store.dispatch({ type: "drop", key });
       continue;
     }
     // It is the edit it was typed as, and says what its own screen showed, never this one's (M4C3-ASTRA-08).

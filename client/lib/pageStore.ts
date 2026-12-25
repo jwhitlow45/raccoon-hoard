@@ -1235,9 +1235,9 @@ function writing(state: PageState): boolean {
  * closed still counts when it sent everything first. A refused type or
  * names write counts only when it was one of those waited on, since the
  * screen then shows the server's type and names again, which the copy
- * holds anyway. A draft refused with no words is a field another tab's
- * **Change type** took away, which the page no longer has, unless its field
- * asks first (`asksOf()`).
+ * holds anyway. A draft refused with no words is one whose write another
+ * tab's **Change type** met, which the panel's notice says, unless it waits
+ * for its answer or its field (`asksOf()`, `strays()`).
  */
 function stored(state: PageState, waited: ReadonlySet<Op["kind"]>): boolean {
   if (state.sessionChanged || state.held.length > 0) return false;

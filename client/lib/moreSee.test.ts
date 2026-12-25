@@ -9,7 +9,7 @@ import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
 import { dropTyped, keepTyped, pageKey, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { asksWords, saveWords } from "./moreSeeWords.ts";
-import { asksOf, textOf, textWaits, TITLE } from "./pageState.ts";
+import { asksOf, strays, textOf, textWaits, TITLE } from "./pageState.ts";
 import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { signedOut } from "./session.ts";
 import { editsIn, onlyKey } from "./typedEdits.ts";
@@ -38,14 +38,17 @@ class Server {
   readonly set: Record<Part, PageAudience> = { title: dms, status: dms };
   /** The page-wide values, of which the last stored stands. */
   readonly plain: Record<string, unknown> = {};
+  /** What another DM's **Change type** makes it. A Lore page has no Status. */
+  type: "character" | "lore" = "character";
   /** Hears each text stored, before it is. */
   stores: (part: Part, text: string, base: readonly string[] | undefined) => void = () => undefined;
   #at = 1;
   readonly #valueAt: Record<Part, number> = { title: 1, status: 1 };
 
   page(): Page {
-    const parts = PARTS.map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
-    return { id: "p1", type: "character", title: this.stored.title, audience: party, fields: { ...this.plain, status: this.stored.status }, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } } as unknown as Page;
+    const has = (part: Part) => part === "title" || this.type === "character";
+    const parts = PARTS.filter(has).map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
+    return { id: "p1", type: this.type, title: this.stored.title, audience: party, fields: has("status") ? { ...this.plain, status: this.stored.status } : {}, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } } as unknown as Page;
   }
 
   /** Another DM writes `text` on a screen of their own. */
@@ -57,6 +60,7 @@ class Server {
   /** The route: a value more people read than the write's screen showed is refused, as is one that holds another than the write names, and one that stays the same is not. */
   write(body: PropertiesInput): object {
     const texts = [["title", body.title], ["status", body.trueValues?.status]] as const;
+    if (this.type === "lore" && (body.fields ?? body.trueValues) !== undefined) throw new ApiError(400, "invalid_body", null, { field: "fields.status" });
     for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
       const other = body.base?.[part] !== undefined && !body.base[part].includes(this.stored[part]);
@@ -467,6 +471,78 @@ test("a text refused on a closed page whose tab kept no copy waits in the tab, c
     await settled();
     assert.deepEqual([server.stored[part], typedUnsaved()], ["alive", false]);
     last.store.close();
+  }
+});
+
+test("a text whose field another DM's Change type takes away waits apart, asking nothing, for its copy, its tab and its page's next screen, until it is discarded or the field is back (SOL-10, SAY-OPUS-7)", async () => {
+  const status = keyOf("status");
+  const typed = [[status, "alive"], ["class", "Rogue 3"]] as const;
+  for (const keeps of [false, true]) {
+    const server = new Server();
+    const key = pageKey("c1", `type-${keeps}`);
+    const s = keeps ? await copied(server, undefined, { key }) : { ...(await opened(server, { key })), device: null };
+    const waiting = () => strays(s.store.snapshot());
+    // One asks, one is typed on, and one picked is stored.
+    s.type("status", "alive");
+    server.set.status = party;
+    s.save("status");
+    await settled();
+    assert.notEqual(s.asks("status"), null);
+    s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
+    assert.deepEqual(waiting(), []);
+    server.type = "lore";
+    s.read();
+    await settled();
+    assert.deepEqual([waiting(), s.asks("status"), textWaits(s.store.snapshot()), s.store.snapshot().notice, s.writes.length], [typed, null, true, null, 1]);
+    if (s.device !== null) assert.deepEqual([s.device.held.drafts?.fields, s.device.held.drafts?.asks], [Object.fromEntries(typed), { [status]: true, class: true }], "the header leads there from another page");
+    else assert.deepEqual(typedLeft(key)?.fields, { [status]: "alive" });
+    // The field left, as it leaves the page, and another read change nothing.
+    s.store.dispatch({ type: "leave", key: "class" });
+    s.read();
+    await settled();
+    assert.deepEqual([waiting(), s.writes.length], [typed, 1]);
+    s.drop("status");
+    s.store.dispatch({ type: "drop", key: "class" });
+    assert.deepEqual([waiting(), textWaits(s.store.snapshot()), s.device?.held.drafts ?? null, typedUnsaved()], [[], false, null, false]);
+    s.store.end();
+  }
+});
+
+test("a text whose field is back is saved, or asks again, and one its page's copy or its tab held is shown once as the page opens again", async () => {
+  const status = keyOf("status");
+  for (const asks of [false, true]) {
+    const server = new Server();
+    const key = pageKey("c1", `back-${asks}`);
+    const s = await copied(server, undefined, { key });
+    s.type("status", "alive");
+    server.type = "lore";
+    s.read();
+    await settled();
+    assert.deepEqual(strays(s.store.snapshot()), [[status, "alive"]]);
+    if (asks) server.set.status = party;
+    server.type = "character";
+    s.read();
+    await settled();
+    assert.deepEqual([server.stored.status, s.more("status"), s.text("status"), strays(s.store.snapshot())], asks ? ["dead", { kind: "party" }, "alive", []] : ["alive", null, "alive", []]);
+    s.store.end();
+  }
+  for (const keeps of [false, true]) {
+    const server = new Server();
+    const key = pageKey("c1", `again-${keeps}`);
+    const s = keeps ? await copied(server, undefined, { key }) : { ...(await opened(server, { key })), device: null };
+    s.type("status", "alive");
+    server.type = "lore";
+    s.read();
+    await settled();
+    const left = s.device?.held.drafts ?? null;
+    closeStore(key, s.store);
+    await settled();
+    const next = keeps ? await copied(server, { props: null, drafts: left }, { key }) : { ...(await opened(server, { key })), device: null };
+    const shown = [...strays(next.store.snapshot()), ...(next.device?.held.kept ?? []).map((field) => [field.key, field.value])];
+    assert.deepEqual([shown, server.stored.status], [[[status, "alive"]], "dead"]);
+    next.drop("status");
+    next.store.end();
+    dropTyped(key);
   }
 });
 

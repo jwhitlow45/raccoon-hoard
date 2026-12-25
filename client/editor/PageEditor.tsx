@@ -25,7 +25,7 @@ import { Hold } from "../lib/hold.ts";
 import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords } from "../lib/editorWords.ts";
 import { deletesInCopy, dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
 import type { SecretDeletes } from "../lib/secretDeletes.ts";
-import { holdsDeletionsAlone, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
+import { holdsDeletionsAlone, keptLabel, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
@@ -38,7 +38,8 @@ import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
-import { TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
+import { fieldGoneWords } from "../lib/pageWords.ts";
+import { strays, TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
@@ -967,7 +968,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       reads={reads}
       narrow={narrow}
       session={mode === "edit" ? session : null}
-      notice={notice}
+      notice={
+        <>
+          {notice}
+          <StrayTexts store={store} type={latest.type} onDevice={copyRef.current !== null && copyKept} />
+        </>
+      }
       copyLine={copyLine}
       lines={[...lines, ...unlinked, ...(keptBack === null ? [] : [keptBack])]}
       kept={shownKept}
@@ -1699,8 +1705,14 @@ function EditorSurface({
   );
 }
 
-/** A field value the page's type no longer has, kept on this device, with **Copy my text** and **Discard** (Appendix G). */
-function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; drop: ((key: string) => void) | null }) {
+/** The texts typed on this screen whose fields the page's type no longer has, each as a copy's kept value shows. */
+function StrayTexts({ store, type, onDevice }: { store: PageStore; type: PageType; onDevice: boolean }) {
+  const state = useSyncExternalStore(store.subscribe, store.snapshot);
+  return strays(state).map(([key, value]) => <KeptLine key={key} field={{ key, label: keptLabel(key), value }} type={type} onDevice={onDevice} drop={() => store.dispatch({ type: "drop", key })} />);
+}
+
+/** A field value the page's type no longer has, kept on this device or in this tab alone, with **Copy my text** and **Discard** (Appendix G). */
+function KeptLine({ field, type, onDevice = true, drop }: { field: KeptField; type: PageType; onDevice?: boolean; drop: ((key: string) => void) | null }) {
   const [copied, setCopied] = useState(false);
   // A refused clear has no text to copy, only **Discard** (M3D-ASTRA-20).
   const cleared = field.value === null;
@@ -1709,7 +1721,9 @@ function KeptLine({ field, type, drop }: { field: KeptField; type: PageType; dro
   const words =
     field.key === TITLE && typeof field.value === "string" && field.why !== undefined
       ? keptTitleWords(field.value, field.why)
-      : keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled);
+      : onDevice
+        ? keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled)
+        : fieldGoneWords(field.label, type);
   const copy = !cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
   return (
     <Line actions={copy} removes={drop === null ? null : { word: EDITOR_WORDS.discard, question: EDITOR_WORDS.discardKeptStep(field.label), act: EDITOR_WORDS.discard, onAct: () => drop(field.key) }}>

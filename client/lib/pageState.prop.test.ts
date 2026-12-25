@@ -8,7 +8,7 @@ import { cleanTitle, EMPTY_BODY, fieldValue, keptFields, type FieldValue, type P
 import { fieldOf, type PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { editable, initialPage, namesOf, nextToSend, reducePage, requestOf, shownPage, textOf, typeChanging, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
+import { editable, initialPage, namesOf, nextToSend, reducePage, requestOf, shownPage, strays, textOf, typeChanging, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
 import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 
@@ -182,7 +182,7 @@ class Harness {
   step = 0;
   lastDrop = 0;
   typed: Partial<Record<Key, string>> = {};
-  /** Fields typed while a type change was on its way, which that change may take away with their drafts. */
+  /** Fields typed while a type change was on its way, which that change may take away, or whose text waits apart since one did, and goes by itself once the field is back (`strays()`). */
   typedUnsure: Partial<Record<Key, boolean>> = {};
   /** Each field's last submission: `bad` the server refuses, `unsure` sent before the store saw another tab's type change. */
   submitted: Partial<Record<Key, { value: string; bad: boolean; unsure: boolean; writable: boolean; step: number }>> = {};
@@ -840,7 +840,15 @@ class Harness {
       this.nameIntent = null;
     }
     if (s.nameDraft === null) this.nameIntent = null;
-    if (s.server !== null) for (const key of ["class", "status"] as const) if (fieldOf(s.server.type, key) === undefined) delete this.typed[key];
+    if (s.server !== null) {
+      for (const key of ["class", "status"] as const) {
+        const typed = this.typed[key];
+        if (typed === undefined || fieldOf(s.server.type, key) !== undefined) continue;
+        if (typed !== "" && !this.typedUnsure[key]) assert.deepEqual(strays(s).find(([k]) => k === key), [key, typed], `${key} lost what was typed with its field`);
+        delete this.typed[key];
+        this.typedUnsure[key] = true;
+      }
+    }
     // Once no store intends a list and no names write waits or is out, every edit so far either went or was dropped
     // with the writes: the server's names are what they made, those made before a drop applied or not, and none is
     // left to match, so a later edit of the same name is matched to its own write.

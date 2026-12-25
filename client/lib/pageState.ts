@@ -638,7 +638,23 @@ function unseen(state: PageState, key: string, draft: Draft): Asks | null {
 /** What the field of `key` asks (`unseen()`), or null for nothing. The question goes by itself once there is nothing left to ask, and the text is then saved (`answeredItself()`). */
 export function asksOf(state: PageState, key: string): Asks | null {
   const draft = state.drafts[key];
-  return draft?.waited !== true || draft.state === "submitted" || !editable(state) ? null : unseen(state, key, draft);
+  return draft?.waited !== true || draft.state === "submitted" || !editable(state) || (state.server !== null && fieldless(state.server, key)) ? null : unseen(state, key, draft);
+}
+
+/** Whether the page's type has no field for the text of `key`, as after another DM's **Change type**. */
+function fieldless(page: Pick<Page, "type">, key: string): boolean {
+  return key !== TITLE && !["text", "number", "date", "choice"].includes(fieldOf(page.type, partOf(key))?.kind ?? "");
+}
+
+/** `draft` once the page has no field for it, which waits to be copied or discarded, or saved once the field is back. One with nothing unsaved goes. */
+function stray(draft: Draft): Draft | null {
+  return draft.state === "saved" || draft.value === "" ? null : { ...draft, state: "refused", error: null, waited: true };
+}
+
+/** The texts typed here whose fields the page's type no longer has, by their keys, for its lines with **Copy my text** and **Discard**. */
+export function strays(state: PageState): Array<[string, string]> {
+  const { server } = state;
+  return server === null ? [] : Object.entries(state.drafts).flatMap(([key, { value }]): Array<[string, string]> => (fieldless(server, key) ? [[key, value]] : []));
 }
 
 /** Whether a text of this screen is not stored and did not go as it was submitted: it was refused, its field asks, or it is on its way after it waited. */
@@ -763,7 +779,7 @@ function withDraftOf(state: PageState, drafts: CopyDrafts | null, key: string, d
   // One whose write is out or met no answer may be stored, and is no other DM's to its page's next screen.
   const sent = draft.state === "submitted" && state.server !== null ? canonical(state.server.type, key, draft.value) : null;
   const base = key === TITLE ? knownTitles(state) : draft.base === undefined || sent === null ? draft.base : withTitle(draft.base, sent);
-  const asks = draft.waited === true && (draft.refused !== undefined || unseen(state, key, draft) !== null);
+  const asks = draft.waited === true && (draft.refused !== undefined || (state.server !== null && fieldless(state.server, key)) || unseen(state, key, draft) !== null);
   return withDraft(drafts, key, draft.value, { ...seenOf(draft), ...(base === undefined ? {} : { base }), ...(asks ? { asks: true } : {}), edit: draft.edit });
 }
 
@@ -1265,7 +1281,7 @@ function submit(state: PageState, key: string, clears = false, itself = false): 
   const draft = state.drafts[key];
   if (draft === undefined || draft.state !== "typing" || !mayQueue(state) || state.server === null) return state;
   const parsed = parseDraft(state.server.type, key, draft.value);
-  if ("gone" in parsed) return setDraft(state, key, null);
+  if ("gone" in parsed) return setDraft(state, key, stray(draft));
   if ("problem" in parsed) return setDraft(state, key, { ...draft, error: parsed.problem });
   if (parsed.ok === null && !clears && onlyOf(key) !== null) return serverText(state.server, key) === "" ? setDraft(state, key, null) : state;
   // An older edit, held or a copy's sent again, must never go after this one (M3D-ASTRA-10). A value typed back to what
@@ -1301,7 +1317,7 @@ function typedFor(state: PageState, key: string, audience: PageAudience): PageSt
 function answeredItself(state: PageState): PageState {
   if (state.ended || state.closing || !editable(state)) return state;
   let next = state;
-  for (const [key, draft] of Object.entries(state.drafts)) if (draft.waited === true && draft.state === "refused" && draft.error === null && unseen(next, key, draft) === null) next = submit(setDraft(next, key, { ...draft, state: "typing" }), key, false, true);
+  for (const [key, draft] of Object.entries(state.drafts)) if (draft.waited === true && draft.state === "refused" && draft.error === null && (state.server === null || !fieldless(state.server, key)) && unseen(next, key, draft) === null) next = submit(setDraft(next, key, { ...draft, state: "typing" }), key, false, true);
   return next;
 }
 
@@ -1450,11 +1466,11 @@ function membershipChanged(state: PageState, role: Role, archived: boolean): Pag
 }
 
 /**
- * The last answer is `page`: drafts of fields its type lacks go, and so do
- * kept drafts whose stored value changed. An answer that says what the
- * server holds of the properties (`names`), not a body save's, settles the
- * intended Other names once the server holds them and no names write is
- * out.
+ * The last answer is `page`: drafts of fields its type lacks wait apart
+ * (`strays()`), and kept drafts whose stored value changed go. An answer
+ * that says what the server holds of the properties (`names`), not a body
+ * save's, settles the intended Other names once the server holds them and
+ * no names write is out.
  *
  * The page kept gives each mention of its body, and each entry of its
  * pages fields, the label its labels hold for it (`withLabels()`). Every
@@ -1465,9 +1481,13 @@ function withServer(state: PageState, answer: Page, names = true): PageState {
   const page = withLabels(answer);
   const drafts: Record<string, Draft> = {};
   for (const [key, draft] of Object.entries(state.drafts)) {
-    if (key !== TITLE && !["text", "number", "date", "choice"].includes(fieldOf(page.type, partOf(key))?.kind ?? "")) continue;
     // A value only some read is a DM's to write.
     if (onlyOf(key) !== null && page.values === undefined) continue;
+    if (fieldless(page, key)) {
+      const left = stray(draft);
+      if (left !== null) drafts[key] = left;
+      continue;
+    }
     if (draft.state === "saved" && canonical(page.type, key, draft.value) !== serverText(page, key)) continue;
     const { refused: _shown, ...rest } = draft;
     drafts[key] = names ? rest : draft;
@@ -1749,7 +1769,8 @@ function readAnswered(state: PageState, op: Op, read: Page): PageState {
     const draft = next.drafts[key];
     const field = partOf(key);
     if (fieldGone({ type }, page, field, value)) {
-      next = { ...next, notice: fieldGoneWords(fieldOf(type, field)?.label ?? field, page.type) };
+      // A text says it in a line of its own (`strays()`).
+      if (draft === undefined || !fieldless(page, key)) next = { ...next, notice: fieldGoneWords(fieldOf(type, field)?.label ?? field, page.type) };
       if (draft?.state === "refused") next = setDraft(next, key, { ...draft, error: null });
     } else if (draft?.state === "refused") {
       next = setDraft(next, key, { ...draft, error: words });

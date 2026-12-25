@@ -1498,6 +1498,40 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     });
   }
 
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a text whose field another DM's Change type takes away stays above the page's words, to copy or discard, at ${size.width} px (SAY-OPUS-7)`, async () => {
+      const w = await shared(size);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+      try {
+        await editorReady(page);
+        const panel = await detailsOf(page, (line) => press(size, line));
+        const field = panel.getByLabel(/^Class and level, (only you|shared with)/);
+        await field.fill("Duelist 4, the Duke's");
+        await w.setFor(w.cass, "class", "party");
+        await field.press("Enter");
+        await asks(panel, PARTY).waitFor();
+        await ok(await api(w.cass, "POST", `/api/campaigns/${w.id}/pages/${w.lio.id}/type`, { type: "lore" }));
+        await comesBack(page);
+        const gone = page.getByText("Class and level isn't part of a Lore page any more, so your change to it wasn't saved. It's kept on this device.", { exact: true });
+        await gone.waitFor();
+        assert.equal(await page.getByRole("group", { name: ANY }).count(), 0);
+        await says(page, "Not saved yet");
+        await layoutOk(page, size, "field-gone");
+        await page.reload();
+        await editorReady(page);
+        await gone.waitFor();
+        assert.equal(await gone.count(), 1);
+        await press(size, button(page.getByRole("main"), "Discard"));
+        const step = page.getByRole("group", { name: "Discard this change to Class and level? This can't be undone.", exact: true });
+        await press(size, button(step, "Discard"));
+        await gone.waitFor({ state: "detached" });
+        await says(page, "Saved");
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
   test("a DM alone on two devices is asked only over what they shared on the other one while they typed", async () => {
     const w = await shared(LAPTOP);
     const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];
