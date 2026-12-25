@@ -294,7 +294,8 @@ const RevealItemBody = z.discriminatedUnion("kind", [
  * still has it, else `409 audience_changed` (D-261207-7). **Who knows
  * what** sends it, and so does every change of an item inside a page,
  * since a screen may show an item older than the one stored. The page's
- * own picker, which reads the page as it is, does not.
+ * own picker, which reads the page as it is, does not, but its **Undo**
+ * does, or it would put back what was right before another DM's change.
  */
 export const AudienceBody = z
   .object({

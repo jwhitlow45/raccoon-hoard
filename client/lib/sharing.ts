@@ -16,6 +16,8 @@ import { pageReadWords, pageRefusal } from "./pageWords.ts";
  * controller reveals a secret, a real name or a field's value and hides
  * it again (section 5.12, `item`), sending the audience its screen showed
  * as `from`, so a stale screen never widens an item further than the DM saw.
+ * **Undo** sends it for the page too, since what it brings back was the
+ * right audience before the change it undoes, and not after another DM's.
  */
 
 /** What the screen shows of sharing. */
@@ -24,6 +26,8 @@ export type SharingState = {
   busy: boolean;
   /** The line a change left, and the audience **Undo** sends back, or null after an undo. */
   notice: { words: string; undo: AudienceIds | null } | null;
+  /** The audience the last change answered, or null before one. **Undo** sends it as `from`, since the screen's own read of it may not have landed. */
+  answered: PageAudience | null;
   /** Why the last change was refused, in words. */
   error: string | null;
   /** The page's history, newest first, while it was read, else null. */
@@ -78,7 +82,7 @@ export type SharingDeps = {
    * with `409 audience_changed` rather than widen it further than the DM saw.
    */
   item?: RevealItem;
-  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. */
+  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. A page's own screen meets it at **Undo** alone. */
   stale?: { words: () => string; then: () => void };
   /**
    * Sends the page's last writes and waits for them before a widening,
@@ -187,7 +191,7 @@ const MOVED = ["not_found", "read_only", "campaign_archived", "page_in_trash"];
  * sign-in ended, or out of order for the history, are dropped.
  */
 export class Sharing {
-  #state: SharingState = { busy: false, notice: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, dms: 0, playersError: null };
+  #state: SharingState = { busy: false, notice: null, answered: null, error: null, history: null, historyTrimmed: false, historyError: null, historyBehind: false, players: null, dms: 0, playersError: null };
   readonly #listeners = new Set<() => void>();
   readonly #deps: SharingDeps;
   /** Raised by each history read, so only the newest answer shows. */
@@ -195,8 +199,6 @@ export class Sharing {
   /** The same for the Players and the DMs, so an answer that comes late brings back nobody who has left. */
   #playersAsk = 0;
   #ended = false;
-  /** The audience the last change answered, which **Undo** of an item sends as `from`, since the screen's read of it may not have landed. */
-  #answered: PageAudience | null = null;
 
   constructor(deps: SharingDeps) {
     this.#deps = deps;
@@ -286,11 +288,11 @@ export class Sharing {
     return item !== undefined && item.kind !== "page";
   }
 
-  /** **Undo**: sends the audience before the last change, as a change of its own, with its own history row. */
+  /** **Undo**: sends the audience before the last change, as a change of its own, with its own history row. The server refuses it once somebody else changed the audience since. */
   async undo(): Promise<boolean> {
     const back = this.#state.notice?.undo;
     if (this.#state.busy || back === undefined || back === null) return false;
-    return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }), this.#answered ?? this.#deps.audience());
+    return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }), this.#state.answered ?? this.#deps.audience(), true);
   }
 
   /** Each account's name the line may need: the screen's own, then the Players' and the page's readers'. */
@@ -298,7 +300,7 @@ export class Sharing {
     return new Map([...(this.#deps.known?.() ?? []), ...namesFrom(audience, this.#state.players)]);
   }
 
-  async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }, shown: PageAudience | null): Promise<boolean> {
+  async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }, shown: PageAudience | null, undoes = false): Promise<boolean> {
     // An item's change with no audience on screen could not say what it was built on, so it is refused, never sent
     // without `from`, and the page reads again (M4C4-OPUS-7).
     if (shown === null && this.#ofItem()) {
@@ -315,20 +317,22 @@ export class Sharing {
         return false;
       }
       if (!this.#stands()) return false;
-      const item = this.#deps.item;
-      // An item's change says which audience its screen showed, so the server refuses one built on a stale screen.
-      const body: AudienceInput = item === undefined || item.kind === "page" || shown === null ? bodyOf(to) : { ...bodyOf(to), item, from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
+      // An item's change and every **Undo** say which audience they were made on, so the server refuses one whose
+      // audience has changed since.
+      const from = shown === null || !(undoes || this.#ofItem()) ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
+      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() && shown !== null ? { item: this.#deps.item } : {}), ...from };
       const audience = await this.#deps.transport.change(body, shown);
       if (!this.#stands()) return false;
-      this.#answered = audience;
       const words = notice();
       this.#deps.changed(audience);
-      this.#set({ busy: false, notice: words });
+      this.#set({ busy: false, notice: words, answered: audience });
       void this.readHistory();
       return true;
     } catch (err) {
       if (!this.#stands()) return false;
-      this.#set({ busy: false, error: this.#refusal(err, names) });
+      // What the last change left is no longer what stands, so there is nothing to undo.
+      const gone = err instanceof ApiError && err.code === "audience_changed" ? { notice: null } : {};
+      this.#set({ busy: false, error: this.#refusal(err, names), ...gone });
       if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
       else if (err instanceof ApiError && err.code === "readers_changed") void this.readPlayers();
       else if (err instanceof ApiError && err.code === "audience_changed") this.#deps.stale?.then();

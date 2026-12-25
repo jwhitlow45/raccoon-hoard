@@ -11,7 +11,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
-import { notYetRoom, notYetWords } from "../lib/revealWords.ts";
+import { notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
 import { watchSize } from "../lib/watchSize.ts";
@@ -65,7 +65,7 @@ export function useSharing({
   useEffect(() => {
     if (!reads || session === null || pageId === null) return;
     const fence = fenceNow();
-    const made = new Sharing({
+    const made: Sharing = new Sharing({
       transport: {
         change: (body) => session.run((id) => changeAudience(id, campaignId, pageId, body)),
         history: () => session.run((id) => getPageHistory(id, campaignId, pageId)),
@@ -82,6 +82,13 @@ export function useSharing({
       signedOut: () => signedOut(fence.since),
       // Sharing the page publishes what it stores, so a widening waits for its writes, as a reveal does (B4-FABLE-2).
       settle: { stored: () => latest.current.settle(), words: AUDIENCE_WORDS.unsaved },
+      stale: {
+        words: () => REVEAL_WORDS.stale,
+        then: () => {
+          latest.current.store?.dispatch({ type: "read" });
+          void made.readHistory();
+        },
+      },
     });
     setSharing(made);
     void made.readHistory();
@@ -161,7 +168,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide, beside }:
   const row = useRef<HTMLDivElement>(null);
   const alias = useRef<HTMLDivElement>(null);
   const stacked = useStacked(row, button, alias, !wide);
-  const undo = <ChangeUndo sharing={sharing} state={state} from={button} />;
+  const undo = <ChangeUndo sharing={sharing} state={state} from={button} shown={page.audience} />;
   return (
     <div ref={row} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minWidth: 0, maxWidth: "100%" }}>
       <AudienceBox
@@ -219,19 +226,36 @@ function useStacked(row: RefObject<HTMLElement | null>, box: RefObject<HTMLEleme
  * undone. What it changed says its new audience in its own label, so the
  * words of the change are for a screen reader (`ChangeHeard`). As this goes
  * with the focus in it, that label, `from`, takes the focus. `of` names
- * what it changed, for a list of more than one.
+ * what it changed, for a list of more than one. `shown` is the page's
+ * audience on the screen: once that is no longer the one the change left,
+ * as after another DM's, there is nothing to undo.
  */
-export function ChangeUndo({ sharing, state, from, of, kind = "act", style }: { sharing: Sharing | null; state: SharingState | null; from: { readonly current: HTMLElement | null }; of?: string; kind?: "act" | "actQuiet"; style?: CSSProperties | undefined }) {
+export function ChangeUndo({ shown, ...rest }: { sharing: Sharing | null; state: SharingState | null; from: { readonly current: HTMLElement | null }; of?: string; shown?: PageAudience; kind?: "act" | "actQuiet"; style?: CSSProperties | undefined }) {
+  const { sharing, state } = rest;
   if (sharing === null || state === null || state.notice === null || state.notice.undo === null) return null;
+  if (shown !== undefined && state.answered !== null && !sameAudience(idsOf(shown), idsOf(state.answered))) return null;
+  return <UndoButton {...rest} sharing={sharing} busy={state.busy} words={state.notice.words} />;
+}
+
+function UndoButton({ sharing, busy, words, from, of, kind = "act", style }: { sharing: Sharing; busy: boolean; words: string; from: { readonly current: HTMLElement | null }; of?: string; kind?: "act" | "actQuiet"; style?: CSSProperties | undefined }) {
+  const button = useRef<HTMLButtonElement>(null);
+  // A read of the page can take it away too, with no press of its own that says where the focus goes.
+  useLayoutEffect(
+    () => () => {
+      if (button.current !== null && document.activeElement === button.current) queueMicrotask(() => from.current?.focus({ preventScroll: true }));
+    },
+    [],
+  );
   return (
     <Button
+      ref={button}
       kind={kind}
       // Without a box it needs a sign of its own (docs/design/ux-pass.md, section 6).
       sign={kind === "actQuiet" ? "undo-2" : undefined}
       style={style}
       // The bar over the text has an **Undo** of its own, and the words of the change don't show.
-      aria-label={`Undo: ${state.notice.words}${of === undefined ? "" : ` ${of}`}`}
-      aria-busy={state.busy || undefined}
+      aria-label={`Undo: ${words}${of === undefined ? "" : ` ${of}`}`}
+      aria-busy={busy || undefined}
       onClick={() =>
         void sharing.undo().then(() => {
           guardPage();

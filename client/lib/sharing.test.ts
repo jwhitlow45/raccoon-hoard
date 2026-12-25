@@ -20,7 +20,7 @@ const member = (accountId: string, displayName: string, role: CampaignMember["ro
 
 type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number; memberReads: number };
 
-function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>; members?: SharingDeps["transport"]["members"]; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
+function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>; members?: SharingDeps["transport"]["members"]; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"]; stale?: SharingDeps["stale"] } = {}) {
   const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0, memberReads: 0 };
   let audience: PageAudience = opts.audience ?? { kind: "dms", readers: [] };
   const players = [member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")];
@@ -50,6 +50,7 @@ function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput,
     stands: opts.stands ?? (() => true),
     signedOut: () => void (calls.signedOut += 1),
     ...(opts.known ? { known: opts.known } : {}),
+    ...(opts.stale ? { stale: opts.stale } : {}),
   };
   return { sharing: new Sharing(deps), calls, audience: () => audience, read: (next: PageAudience) => void (audience = next) };
 }
@@ -97,8 +98,9 @@ test("a share sends the audience picked, shows the answer, says what changed, an
   assert.equal(calls.histories, 1, "the history reads again after the change");
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
   assert.deepEqual(sharing.snapshot().notice, { words: "Hidden from Corin.", undo: { kind: "chosen", readers: ["b", "c"] } });
+  assert.deepEqual(calls.sent.at(-1), { audience: "chosen", readers: ["b"] }, "the page's picker says nothing of what it was made on");
   assert.equal(await sharing.undo(), true);
-  assert.deepEqual(calls.sent.at(-1), { audience: "chosen", readers: ["b", "c"] });
+  assert.deepEqual(calls.sent.at(-1), { audience: "chosen", readers: ["b", "c"], from: { kind: "chosen", readers: ["b"] } }, "and Undo says what the change left");
   assert.deepEqual(sharing.snapshot().notice, { words: "Mira Vell is back as it was.", undo: null });
   assert.equal(await sharing.undo(), false, "an undo is not undone");
   assert.equal(calls.sent.length, 3);
@@ -361,4 +363,24 @@ test("a change refused because the page's audience changed since it was read say
   assert.equal(sharing.snapshot().error, "Who sees Mira Vell changed since this list was read. Check it, then share it again.");
   assert.equal(sharing.snapshot().notice, null);
   assert.deepEqual([calls.changed.length, calls.moved, calls.memberReads], [0, 0, 0]);
+});
+
+test("an Undo of a page somebody else changed since goes out on what its change left, is refused, says why and is gone, and the page reads again (MEMBERS-FIRST-OPUS-2)", async () => {
+  let changed = false;
+  let again = 0;
+  const { sharing, calls, read } = harness({
+    audience: { kind: "party", readers: [] },
+    change: (body) => (changed && body.from?.kind === "dms" ? Promise.reject(new ApiError(409, "audience_changed", null, { error: "audience_changed" })) : defaultChange(body)),
+    stale: { words: () => "Changed since.", then: () => void (again += 1) },
+  });
+  assert.equal(await sharing.share({ kind: "dms", readers: [] }), true);
+  assert.deepEqual(sharing.snapshot().answered, { kind: "dms", readers: [] });
+  // Another DM shares it with Corin, and this screen reads that before the press.
+  changed = true;
+  read({ kind: "chosen", readers: [{ id: "c", displayName: "Corin" }] });
+  assert.equal(await sharing.undo(), false);
+  assert.deepEqual(calls.sent.at(-1), { audience: "party", from: { kind: "dms", readers: [] } }, "never on what the screen shows, which would publish the page over the other choice");
+  assert.deepEqual([sharing.snapshot().error, sharing.snapshot().notice, again], ["Changed since.", null, 1]);
+  assert.equal(await sharing.undo(), false, "nothing is left to undo");
+  assert.equal(calls.sent.length, 2);
 });

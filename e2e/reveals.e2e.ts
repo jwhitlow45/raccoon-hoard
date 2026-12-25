@@ -776,12 +776,41 @@ describe("removing a value while the page's history cannot tell", () => {
   }
 });
 
-test("an Undo that is refused says why beside the label, a value's and a secret's, and the label says who sees it now", async () => {
+test("an Undo that is refused says why beside the label, the page's, a value's and a secret's, and the label says who sees it now", async () => {
   const w = await world(LAPTOP);
   const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
   try {
     await editorReady(dm.page);
     const picker = pickerOf(dm.page);
+    const audience = `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`;
+    const box = dm.page.getByRole("button", { name: /^Who sees this page: / });
+    const says = (words: string) => box.and(dm.page.getByRole("button", { name: `Who sees this page: ${words}`, exact: true })).waitFor();
+    const hidden = dm.page.getByRole("button", { name: "Undo: Hidden from the party.", exact: true });
+    await hide(LAPTOP, box, "the party");
+    await hidden.waitFor();
+    // Shared with Corin on another device, which this screen hasn't heard of. Undo would share it with the whole party over that.
+    await ok(await api(w.dm, "POST", audience, { audience: "chosen", readers: [w.corinId] }));
+    await press(LAPTOP, hidden);
+    await dm.page.getByText(REVEAL_WORDS.stale, { exact: true }).waitFor();
+    await says("Shared with Corin");
+    await hidden.waitFor({ state: "detached" });
+    await waitFor("the focus on the page's box", async () => (await box.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement)) || null);
+    const { rows } = await db.query<{ audience: string; readers: string[] }>("select audience, readers from pages where id = $1", [w.mira.id]);
+    assert.deepEqual(rows, [{ audience: "chosen", readers: [w.corinId] }], "the other device's choice stands");
+    // The same once the screen has heard of it: there is nothing to press.
+    await ok(await api(w.dm, "POST", audience, { audience: "party" }));
+    await dm.page.reload();
+    await editorReady(dm.page);
+    await hide(LAPTOP, box, "the party");
+    await hidden.focus();
+    await ok(await api(w.dm, "POST", audience, { audience: "chosen", readers: [w.corinId] }));
+    await dm.page.evaluate(() => {
+      const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await says("Shared with Corin");
+    assert.equal(await hidden.count(), 0, "no Undo beside an audience its change did not leave");
+    await waitFor("the focus on the page's box again", async () => (await box.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement)) || null);
     const status = dm.page.getByRole("complementary", { name: "Properties" });
     const secret = dm.page.getByRole("group", { name: /^Secret: / });
     const items = [

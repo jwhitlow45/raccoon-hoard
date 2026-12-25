@@ -360,8 +360,8 @@ export function pickedGoneWords(ids: readonly string[], names: Names): string {
 
 /**
  * A change refused because the page's audience changed since its asker
- * read it (`409 audience_changed`, D-261207-7), which only **Who knows
- * what** can meet, as it alone sends the audience it read.
+ * read it (`409 audience_changed`, D-261207-7), as **Who knows what** says
+ * it. A page's own screen has words of its own for it (`REVEAL_WORDS`).
  */
 export function audienceChangedWords(title: string): string {
   return `Who sees ${title} changed since this list was read. Check it, then share it again.`;
