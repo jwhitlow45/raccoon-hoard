@@ -23,7 +23,9 @@ export type KnowsList =
       after: string | null;
       /** How much its rows say there is, which is never newer than they are. */
       counts: KnowsEntriesAnswer["counts"];
-      /** The next entries are on their way. */
+      /** It ended with fewer rows than its counts say, each time it was read (`STARTS_OVER`). **Show more** then reads it again from its start. */
+      short: boolean;
+      /** The next entries are on their way, or the whole list again. */
       asking: boolean;
       /** The audience that a change made on this page left an entry with since the list was read, by the entry's key. */
       given: ReadonlyMap<string, PageAudience>;
@@ -53,7 +55,9 @@ const STARTS_OVER = 3;
  * entry that moved between two of its reads can be in neither, while the
  * counts are the same in both.
  */
-const whole = ({ entries, after, counts }: Readonly<{ entries: readonly KnowsEntry[]; after: string | null; counts: KnowsEntriesAnswer["counts"] }>) => after !== null || entries.length === counts.reads + counts.hidden;
+const whole = ({ entries, after, counts }: Rows) => after !== null || entries.length === counts.reads + counts.hidden;
+const short = ({ entries, after, counts }: Rows) => after === null && entries.length < counts.reads + counts.hidden;
+type Rows = Readonly<{ entries: readonly KnowsEntry[]; after: string | null; counts: KnowsEntriesAnswer["counts"] }>;
 
 /** The entry a read goes on from no longer has a place in the list, as when its page went for good. */
 const lostPlace = (error: unknown) => error instanceof ApiError && error.code === "invalid_body" && error.detail.field === "after";
@@ -140,10 +144,16 @@ export class KnowsLists {
     this.#first(key);
   }
 
-  /** Reads the next entries of a list. */
+  /** Reads the next entries of a list, or all of one that ended too soon. */
   async more(key: string): Promise<void> {
     const list = this.#lists.get(key);
-    if (list?.status !== "ready" || list.after === null || list.asking) return;
+    if (list?.status !== "ready" || list.asking) return;
+    if (list.after === null) {
+      if (!list.short) return;
+      this.#put(key, { ...list, asking: true });
+      this.#want([key], "now");
+      return this.#first(key);
+    }
     const asked: KnowsList = { ...list, asking: true };
     this.#put(key, asked);
     const life = this.#life;
@@ -154,7 +164,12 @@ export class KnowsLists {
     };
     try {
       const answer = await this.#deps.read(key, list.after);
-      settle((now) => (answer === null ? { ...now, asking: false } : { ...now, entries: appendEntries(now.entries, answer.entries), after: answer.after, asking: false }));
+      settle((now) => {
+        if (answer === null) return { ...now, asking: false };
+        const next = { ...now, entries: appendEntries(now.entries, answer.entries), after: answer.after };
+        // One that ends too soon is read again below, which **Show more** waits for.
+        return { ...next, short: short(next), asking: short(next) };
+      });
       const now = this.#lists.get(key);
       if (answer !== null && life === this.#life && now?.status === "ready" && !whole(now)) this.#want([key], "now");
     } catch (error) {
@@ -240,8 +255,8 @@ export class KnowsLists {
    * counts change together: a count newer than the rows that **Show more**
    * brought would contradict them. One that another DM changes between two
    * of its reads is read from the start again, `STARTS_OVER` times at most,
-   * and then shown as it came. It goes no deeper once `wanted` says that
-   * nothing will show it.
+   * and then shown as it came, `short` where a row is still missing. It goes
+   * no deeper once `wanted` says that nothing will show it.
    */
   async #whole(key: string, wanted: () => boolean): Promise<KnowsEntriesAnswer | null> {
     for (let left = STARTS_OVER; ; left--) {
@@ -275,13 +290,16 @@ export class KnowsLists {
   /** A read that brought nothing keeps the rows already shown, which were right a moment ago. */
   #kept(key: string, otherwise?: KnowsList): void {
     const list = this.#lists.get(key);
-    if (list?.status === "ready") this.#put(key, { ...list, asking: false });
-    else if (otherwise !== undefined) this.#put(key, otherwise);
+    if (list?.status === "ready") {
+      this.#put(key, { ...list, asking: false });
+      // **Show more** asked for all of a list that ended too soon.
+      if (otherwise?.status === "failed" && list.asking && list.after === null) this.#deps.noMore(otherwise.error);
+    } else if (otherwise !== undefined) this.#put(key, otherwise);
   }
 
   #landed(key: string, answer: KnowsEntriesAnswer): void {
     const list = this.#lists.get(key);
-    if (list?.status !== "ready") return this.#put(key, { ...answer, status: "ready", asking: false, given: NOTHING });
+    if (list?.status !== "ready") return this.#put(key, { ...answer, status: "ready", short: short(answer), asking: false, given: NOTHING });
     const held = list.entries.filter((e) => this.#deps.kept(key, e.entry) && !this.#changedSince(key, e, answer));
     const kept = new Set(held.map((e) => e.entry));
     this.#put(key, {
@@ -289,6 +307,7 @@ export class KnowsLists {
       status: "ready",
       entries: keepEntries(list.entries, answer.entries, kept),
       counts: countsOver(answer, held),
+      short: short(answer),
       asking: false,
       // A row that holds its place still says what was done to it here since.
       given: new Map([...list.given].filter(([entry]) => kept.has(entry))),

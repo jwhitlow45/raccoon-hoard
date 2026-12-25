@@ -488,6 +488,7 @@ function drawnOf(list: Ready, newest: number | null): { now: readonly KnowsEntry
  */
 function EntryLists({ who, list, covers, campaignId, archived, sharings, opened, share, newest, showAll, more }: { who: KnowsWho; list: Ready; covers: boolean; campaignId: string; archived: boolean; sharings: ReadonlyMap<string, Sharing>; opened: string | null; share: (entry: KnowsEntry, place: HTMLElement | null) => void; newest: number | null; showAll: () => void; more: () => void }) {
   const { now, before, left } = drawnOf(list, newest);
+  const goesOn = list.after !== null || list.short;
   const part = useRef<HTMLDivElement>(null);
   // The first row that **Show more** brings takes the focus where the button goes with it.
   const from = useRef<number | null>(null);
@@ -520,10 +521,10 @@ function EntryLists({ who, list, covers, campaignId, archived, sharings, opened,
       {left !== null ? (
         <ShowMore edge={wordsStart(covers)} onClick={shows(showAll)}>
           {/* The list may go on past what is read of it, so then no number is promised. */}
-          {list.after === null ? showRestWords(left.now, left.before) : KNOWS_WORDS.showMore}
+          {goesOn ? KNOWS_WORDS.showMore : showRestWords(left.now, left.before)}
         </ShowMore>
       ) : (
-        list.after !== null && (
+        goesOn && (
           <ShowMore edge={wordsStart(covers)} busy={list.asking} onClick={shows(more)}>
             {KNOWS_WORDS.showMore}
           </ShowMore>

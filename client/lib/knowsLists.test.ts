@@ -222,6 +222,34 @@ test("a list that ends with fewer rows than its counts say is read again, by its
   assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after, l.ready(PARTY).counts.reads, l.asked.length], [["a", "c"], "c", 7, 17]);
 });
 
+test("a list that is still short after all its tries never stands as if it were whole: Show more reads it again from its start (MFL-SOL-15)", async () => {
+  const l = lists();
+  l.made.start();
+  const [a, b, c] = [entry("a", true), entry("b", true), entry("c", true)];
+  const tooFew = { ...answer([a, b]), counts: { reads: 3, hidden: 0 } };
+  for (let i = 0; i < 4; i++) await l.last().answer(tooFew);
+  assert.deepEqual([l.asked.length, l.ids(PARTY), l.ready(PARTY).after, l.ready(PARTY).short], [4, ["a", "b"], null, true]);
+  void l.made.more(PARTY);
+  void l.made.more(PARTY);
+  assert.deepEqual([l.asked.length, l.last().of, l.ready(PARTY).asking], [5, PARTY, true], "once, however often it is pressed");
+  await l.last().refuse(new Error("away"));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).short, l.ready(PARTY).asking, l.said.length], [["a", "b"], true, false, 1], "one that brings nothing says so");
+  void l.made.more(PARTY);
+  await l.last().answer(answer([a, b, c]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).short, l.ready(PARTY).asking], [["a", "b", "c"], false, false]);
+  void l.made.more(PARTY);
+  assert.equal(l.asked.length, 6, "one that is whole has no more");
+  // One that **Show more** ends short waits for its own new start.
+  l.made.again();
+  await l.last().answer({ ...answer([a, b], "b"), counts: { reads: 3, hidden: 0 } });
+  await l.last().answer({ ...answer([]), counts: { reads: 3, hidden: 0 } });
+  assert.equal(l.last().of, PARTY);
+  await l.last().answer({ ...answer([a, b, c], "c"), counts: { reads: 4, hidden: 0 } });
+  void l.made.more(PARTY);
+  await l.last().answer({ ...answer([]), counts: { reads: 4, hidden: 0 } });
+  assert.deepEqual([l.ready(PARTY).short, l.ready(PARTY).asking, l.last().of], [true, true, PARTY]);
+});
+
 test("a list read again keeps its rows and its count when a later part of it can't be read, and says nothing that nobody asked for", async () => {
   const l = lists();
   l.made.start();
