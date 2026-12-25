@@ -30,7 +30,13 @@ import { fileURLToPath } from "node:url";
  * of a page's secrets whose link sentences the properties route charges
  * again. A
  * page's Yjs state holds its body's text, so it reads as the body does,
- * but for whether it is there and the bytes it counts.
+ * but for whether it is there and the bytes it counts. Grown to milestone
+ * 5a's documents (docs/design/m5-coediting.md, sections 1 and 2): a
+ * secret's state reads as its body does for the projection alone, the
+ * save's split included, and the counting step, server/pages/counting.ts,
+ * selects states one at a time to count them and nothing else of a page or
+ * a secret. Struct counts reach no answer: no file but project.ts selects
+ * or returns one, and none of shared/ or client/ names one.
  */
 
 const SERVER = fileURLToPath(new URL("..", import.meta.url));
@@ -59,6 +65,9 @@ export function statements(text: string): string[] {
 
 /** A column list naming a page's title, body or Yjs state, or every column with `*` or `p.*` (not `count(*)`). */
 const PAGE_TEXT_COLUMNS = /\b(title|body|body_ydoc)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
+
+/** A select list naming a page's title or body, or every column, which leaves its Yjs state to the rule after it. */
+const PAGE_WORDS_COLUMNS = /\b(title|body)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
 
 /** Whether a page has a Yjs state, and the bytes it counts, which read none of its text. */
 const YDOC_FACTS = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?body_ydoc\s*\)|(?:[a-z_][a-z0-9_]*\.)?body_ydoc\s+is\s+(?:not\s+)?null/g;
@@ -97,7 +106,9 @@ export function projectionOnly(sql: string): string | null {
     if (returning && LINK_TEXT_COLUMNS.test(returning[1] ?? "")) return "returns a link's sentence or target";
   }
   if (reads && /\b(from|join)\s+(public\.)?pages\b/.test(sql)) {
-    for (const list of selectLists(sql)) if (PAGE_TEXT_COLUMNS.test(list.replace(YDOC_FACTS, "0"))) return "selects a page's title or body";
+    const lists = selectLists(sql).map((list) => list.replace(YDOC_FACTS, "0"));
+    for (const list of lists) if (PAGE_WORDS_COLUMNS.test(list)) return "selects a page's title or body";
+    for (const list of lists) if (/\bbody_ydoc\b/.test(list)) return "selects a page's state";
   }
   // Any statement that names pages, written to, read from or joined, as `update page_fields ... from pages p ... returning p.title` does (M3B-SEC-06).
   if (/\b(insert\s+into|update|delete\s+from|from|join|using)\s+(public\.)?pages\b/.test(sql) || /,\s*(public\.)?pages\b/.test(sql)) {
@@ -129,6 +140,8 @@ export function audienceReads(sql: string): string | null {
 /** A column list naming a secret's body, audience or readers, or every column. A body's counted bytes read none of it. */
 const SECRET_COLUMNS = /\b(body|audience|readers)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
 const SECRET_BYTES = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?body::text\s*\)/g;
+/** Whether a secret has a Yjs state, and the bytes it counts, which read none of its text. */
+const SECRET_STATE_FACTS = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?ydoc\s*\)|(?:[a-z_][a-z0-9_]*\.)?\bydoc\s+is\s+(?:not\s+)?null/g;
 /** A column list naming a true value's value, keys, audience or readers, or every column. A value's counted bytes read none of it. */
 const TRUE_VALUE_COLUMNS = /\b(value|keys|audience|readers)\b|(?:^|[\s,])(?:[a-z_][a-z0-9_]*\.)?\*/;
 const TRUE_VALUE_BYTES = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?value::text\s*\)/g;
@@ -141,7 +154,7 @@ const TRUE_VALUE_BYTES = /\boctet_length\(\s*(?:[a-z_][a-z0-9_]*\.)?value::text\
  * through the projection. Reading a secret's ID, place or counted bytes
  * decides a write and reads none of it.
  */
-export function secretReads(sql: string): "secret body" | "secret audience" | "true value" | null {
+export function secretReads(sql: string): "secret body" | "secret state" | "secret audience" | "true value" | null {
   const reads = /\bselect\b/.test(sql);
   const returning = /\breturning\b([\s\S]*)$/.exec(sql)?.[1] ?? "";
   if ((reads && /\b(from|join)\s+(public\.)?page_true_values\b/.test(sql)) || /\b(insert\s+into|update|delete\s+from)\s+(public\.)?page_true_values\b/.test(sql)) {
@@ -150,6 +163,7 @@ export function secretReads(sql: string): "secret body" | "secret audience" | "t
   if ((reads && /\b(from|join)\s+(public\.)?page_secrets\b/.test(sql)) || /\b(insert\s+into|update|delete\s+from)\s+(public\.)?page_secrets\b/.test(sql)) {
     const lists = [...(reads && /\b(from|join)\s+(public\.)?page_secrets\b/.test(sql) ? selectLists(sql) : []), returning];
     for (const list of lists) if (/\b(audience|readers)\b/.test(list)) return "secret audience";
+    for (const list of lists) if (/\bydoc\b/.test(list.replace(SECRET_STATE_FACTS, "0"))) return "secret state";
     for (const list of lists) if (SECRET_COLUMNS.test(list.replace(SECRET_BYTES, "0"))) return "secret body";
   }
   return null;
@@ -176,6 +190,46 @@ const SPLIT = path.join(SERVER, "pages", "secrets.ts");
 const REWRITE = path.join(SERVER, "pages", "rewrite.ts");
 
 const REWRITE_READS: ReadonlySet<string> = new Set(["names a link's target", "selects a page's title or body", "secret body", "returns a link's sentence or target"]);
+
+/**
+ * The counting step (docs/design/m5-coediting.md, section 1, D-261225-7),
+ * which selects one stored state at a time to count its structs, and
+ * nothing else of a page or a secret.
+ */
+const COUNTING = path.join(SERVER, "pages", "counting.ts");
+/** The counting step's one read of a state: the state's column alone, under the name it decodes. */
+const COUNTING_READ = /^select (?:body_ydoc|ydoc) as state from public\.(?:pages|page_secrets) where /;
+
+/** A document's struct counts, in a column's name or a field's (M5D-OPUS-63). */
+const STRUCT_COUNTS = /\bydoc_(?:build_)?structs\b|\bydoc(?:Build)?Structs\b|\bbuildStructs\b/;
+/** Where the shapes of every answer and message live, and the client that reads them. */
+const SHARED = fileURLToPath(new URL("../../shared", import.meta.url));
+const CLIENT = fileURLToPath(new URL("../../client", import.meta.url));
+/** Where a struct count may be selected: the projection's metadata read and the rooms that charge it (section 3). */
+const COUNT_READERS = [PROJECTION, path.join(SERVER, "live")];
+
+/**
+ * Each `returning` list of a statement, up to the parenthesis that closes
+ * its CTE or the statement's end, so a later write's `set` in the same
+ * statement is not read as returned.
+ */
+function returningLists(sql: string): string[] {
+  return [...sql.matchAll(/\breturning\b/g)].map((m) => {
+    const rest = sql.slice(m.index + "returning".length);
+    let depth = 0;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "(") depth++;
+      else if (rest[i] === ")" && --depth < 0) return rest.slice(0, i);
+    }
+    return rest;
+  });
+}
+
+/** Why a statement may not select or return a struct count outside the projection and the rooms, or null when it may. */
+export function countReads(sql: string): string | null {
+  for (const list of [...selectLists(sql), ...returningLists(sql)]) if (STRUCT_COUNTS.test(list)) return "reads a struct count";
+  return null;
+}
 
 /** Where the image pipeline's writes read what they decide on: a budget's rows for reuse, its counted bytes and the IDs a save checks (docs/design/m4b-images.md, section 5.11). */
 const IMAGES = path.join(SERVER, "images");
@@ -206,6 +260,7 @@ describe("the projection's reads", () => {
     assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}pages.ts`)), "the scan reaches the page writes");
     assert.ok(files.some((f) => f.endsWith(`${path.sep}pages${path.sep}links.ts`)), "the scan reaches the link sync");
     let rewrite = 0;
+    let counting = 0;
     for (const file of files) {
       if (file === PROJECTION) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) {
@@ -214,10 +269,15 @@ describe("the projection's reads", () => {
           rewrite++;
           continue;
         }
+        if (file === COUNTING && why === "selects a page's state" && COUNTING_READ.test(sql.trim())) {
+          counting++;
+          continue;
+        }
         assert.equal(why, null, `${path.relative(SERVER, file)}: ${sql}`);
       }
     }
     assert.ok(rewrite >= 2, "the rewrite's reads of the rows that link to the page and of its sources' bodies are what the rule catches");
+    assert.equal(counting, 1, "the counting step's read of a body's state is what the rule catches");
   });
 
   test("the projection's own statements are what the rule catches, and the writes' are not", () => {
@@ -317,6 +377,7 @@ describe("the projection's reads", () => {
     let split = 0;
     let relabeled = 0;
     let audiences = 0;
+    let counted = 0;
     for (const file of sources(SERVER)) {
       if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
       for (const sql of statements(readFileSync(file, "utf8"))) {
@@ -328,6 +389,10 @@ describe("the projection's reads", () => {
         }
         if ((file === SPLIT || file === REWRITE) && why === "secret body") {
           split++;
+          continue;
+        }
+        if (file === COUNTING && why === "secret state" && COUNTING_READ.test(sql.trim())) {
+          counted++;
           continue;
         }
         if (file === REWRITE && why === "true value") {
@@ -347,6 +412,7 @@ describe("the projection's reads", () => {
     assert.ok(split >= 1, "the split's read of a kept secret's body is what the rule catches");
     assert.ok(relabeled >= 1, "the rewrite's read of the values that hold a pages field's entries is what the rule catches");
     assert.ok(audiences >= 3, "the audience writer's reads of a secret's and a true value's audience are what the rule catches");
+    assert.equal(counted, 1, "the counting step's read of a secret's state is what the rule catches");
     assert.equal(audienceAlone("select i.audience, i.readers from page_true_values i where i.part = $3 for no key update"), true);
     assert.equal(audienceAlone("select i.audience, i.value from page_true_values i"), false);
     assert.equal(audienceAlone("select v.keys from page_true_values v"), false);
@@ -384,6 +450,34 @@ describe("the projection's reads", () => {
   test("a page's Yjs state reads as its body does, but for whether it is there and the bytes it counts", () => {
     for (const sql of ["select p.body_ydoc from pages p", "select p.id, p.body_ydoc as state from public.pages p where p.id = $1"]) assert.notEqual(projectionOnly(sql), null, sql);
     for (const sql of ["select p.body_ydoc is not null as has_ydoc from pages p", "select coalesce(octet_length(p.body_ydoc), 0) from pages p"]) assert.equal(projectionOnly(sql), null, sql);
+  });
+
+  test("a secret's Yjs state reads as its body does, but for whether it is there and the bytes it counts, and only the counting step reads a state alone to count it (docs/design/m5-coediting.md, section 1)", () => {
+    for (const sql of ["select s.ydoc from page_secrets s", "select s.id, s.ydoc as state from public.page_secrets s where s.page_id = $1", "update page_secrets set ydoc = null returning ydoc"]) assert.equal(secretReads(sql), "secret state", sql);
+    for (const sql of ["select s.ydoc is not null as has_ydoc from page_secrets s", "select coalesce(sum(octet_length(s.ydoc)), 0) from page_secrets s", "select s.id from page_secrets s where s.ydoc is not null and s.ydoc_structs is null"]) assert.equal(secretReads(sql), null, sql);
+    assert.match("select ydoc as state from public.page_secrets where page_id = $1", COUNTING_READ);
+    for (const sql of ["select ydoc as state, body from public.page_secrets where page_id = $1", "select body_ydoc as state, title from public.pages where id = $1", "select body as state from public.pages where id = $1"]) assert.doesNotMatch(sql, COUNTING_READ, sql);
+  });
+
+  test("no answer carries a struct count: only the projection and the rooms select one, and no answer's or message's shape names one (docs/design/m5-coediting.md, section 1, M5D-OPUS-63)", () => {
+    for (const file of sources(SERVER)) {
+      if (TEST_HELPERS.some((h) => file === h || file.startsWith(`${h}${path.sep}`))) continue;
+      if (COUNT_READERS.some((r) => file === r || file.startsWith(`${r}${path.sep}`))) continue;
+      for (const sql of statements(readFileSync(file, "utf8"))) assert.equal(countReads(sql), null, `${path.relative(SERVER, file)}: ${sql}`);
+    }
+    const shapes = [...sources(SHARED), ...sources(CLIENT)];
+    assert.ok(shapes.length > 0, "the scan reaches shared/ and client/");
+    for (const file of shapes) assert.doesNotMatch(readFileSync(file, "utf8"), STRUCT_COUNTS, path.relative(SERVER, file));
+    for (const sql of ["select p.ydoc_structs from pages p", "select s.id, s.ydoc_build_structs from page_secrets s", "update pages set ydoc_structs = 3 where id = $1 returning ydoc_structs"]) assert.notEqual(countReads(sql), null, sql);
+    for (const sql of [
+      "update pages set ydoc_structs = $2 where id = $1",
+      "select id from public.pages where ydoc_structs is null",
+      "with s as (update page_secrets set ydoc = null returning page_id as id) update pages p set ydoc_structs = null from s where p.id = s.id",
+    ]) {
+      assert.equal(countReads(sql), null, sql);
+    }
+    assert.notEqual(countReads("with s as (update page_secrets set ydoc = null returning page_id, coalesce(ydoc_structs, 0) as n) select 1"), null);
+    for (const name of ["ydocStructs", "ydocBuildStructs", "buildStructs", "ydoc_structs"]) assert.match(name, STRUCT_COUNTS, name);
   });
 
   test("image facts reach an answer only through project.ts, and server/images/ reads only what a write decides on (docs/design/m4b-images.md, section 5.11)", () => {

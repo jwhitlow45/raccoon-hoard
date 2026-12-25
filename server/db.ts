@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { noteWorkDone, workDoneInRequest } from "./auth/tx.ts";
 import { ownerConnection, type Config } from "./config.ts";
+import { countStates } from "./pages/counting.ts";
 import { RESTORE_UNFINISHED, restoreMarks } from "./restore.ts";
 import { schemaKey, schemaRunCurrent, schemaRunText } from "./schemaRun.ts";
 
@@ -610,11 +611,16 @@ async function bootOwner(settings: DatabaseSettings, queryMs: number = BOOT_QUER
  * `restore_pending` or the file beside the images, stops the boot before
  * the schema runs, so a database restored halfway never serves and is
  * left as finish-restore expects it (docs/design/m4b-images.md, Appendix J).
+ *
+ * After the schema, every stored document state without a struct count is
+ * counted from its bytes, so no room loads a state without one
+ * (docs/design/m5-coediting.md, section 1, D-261225-7).
  */
 async function prepareOn(owner: pg.Client, settings: BootSettings, log: BootLog): Promise<void> {
   const marks = await restoreMarks(owner, settings.IMAGE_DIR ?? null);
   if (marks.row || marks.file) throw new Error(RESTORE_UNFINISHED);
   await runSchema(owner, settings.appRole, (warning) => log.warn({ warning }, "schema warning"));
+  await countStates(owner, log);
   await provisionLogin(owner, settings);
 }
 

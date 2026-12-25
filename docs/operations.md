@@ -960,6 +960,19 @@ and each tab connects again on its own once the server is back. A tab
 that loses its connection for more than 3 seconds shows a bar under the
 header saying it is reconnecting.
 
+**Page states at startup.** Before it takes a socket, each start counts
+the size of every stored page state that has no count yet, reading one
+state at a time. A state that cannot be read is left as it is and marked, its
+page still opens from its saved text, and the server logs
+`document state unreadable` at warn with the page's ID and the code
+`undecodable`, once. An older build saves a page's state without its
+count, so after running one, set every count and history to null before
+starting this build again, and its next start counts them afresh:
+
+```bash
+docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'update pages set ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null' -c 'update page_secrets set ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null'
+```
+
 **Memory and connection limits.** The image sets the server's heap to
 704 MiB of old space and 16 MiB a semi-space (`--max-old-space-size=704`
 and `--max-semi-space-size=16` in its command), and

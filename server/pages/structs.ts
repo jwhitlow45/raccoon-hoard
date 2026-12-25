@@ -9,6 +9,13 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * charged before it allocates by a bound the schema gives.
  */
 
+/**
+ * The count the counting step stores for a state whose bytes do not decode (D-261225-7): the bytes stay, since the
+ * JSON beside them is the record, and the mark keeps any later start from trying them again. No room loads such a
+ * state: its page opens from its JSON, built again under a new history.
+ */
+export const UNREADABLE_STRUCTS = -1;
+
 /** A state's struct count, read from its bytes: `decodeUpdate()` builds no document and counts what decoding one would hold. */
 export function structCount(state: Uint8Array): number {
   return Y.decodeUpdate(state).structs.length;
