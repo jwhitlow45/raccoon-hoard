@@ -104,12 +104,12 @@ export async function paintedPage(page: Page, size: { width: number; height: num
 const FIELD = 'input:not([type="radio"], [type="checkbox"], [type="file"], [type="password"])';
 
 /** Marks every control with its number, makes each letter an H, and says what the words were. */
-function spell([root, FIELD]: [string, string]): Spelled {
+function spell([root, FIELD, also]: [string, string, string | null]): Spelled {
   const dom = globalThis as unknown as Dom;
   const seen = (el: El) => el.checkVisibility({ visibilityProperty: true });
   // Each field's place is taken by its copy, since React puts back what one of its own held as soon as anything is drawn anew.
   for (const under of dom.document.querySelectorAll(root)) for (const el of [...under.querySelectorAll(FIELD)]) el.replaceWith(el.cloneNode());
-  const all = [...dom.document.querySelectorAll(root)].flatMap((under) => [...under.querySelectorAll(`[data-kind], ${FIELD}, label:has(> span > input[type="checkbox"]), :has(> svg):has(> [data-words]):not([data-kind], [data-kind] *)`)]).filter((el) => seen(el) && el.getBoundingClientRect().height > 1);
+  const all = [...dom.document.querySelectorAll(root)].flatMap((under) => [...under.querySelectorAll(`[data-kind], ${FIELD}, label:has(> span > input[type="checkbox"]), :has(> svg):has(> [data-words]):not([data-kind], [data-kind] *)${also === null ? "" : `, ${also}`}`)]).filter((el) => seen(el) && el.getBoundingClientRect().height > 1);
   // A link in a sentence is part of its line, and what only a screen reader hears stands nowhere.
   const loose = all.map((el) => {
     if (el.matches('[data-kind="goLink"], label') || ![...el.querySelectorAll("svg")].some(seen)) return "";
@@ -132,8 +132,8 @@ function spell([root, FIELD]: [string, string]): Spelled {
   return all.map((_, i) => ({ name: names[i]!, loose: loose[i]! }));
 }
 
-/** Puts every marked control on a whole pixel and says where it stands with what it holds. */
-function find([FIELD, EDGE]: [string, number]): Found {
+/** Puts every marked control on a whole pixel, unless it is read `inPlace`, and says where it stands with what it holds. */
+function find([FIELD, EDGE, inPlace]: [string, number, boolean]): Found {
   const dom = globalThis as unknown as Dom;
   const rectOf = (el: El): Rect => {
     const { x, y, width, height } = el.getBoundingClientRect();
@@ -141,7 +141,7 @@ function find([FIELD, EDGE]: [string, number]): Found {
   };
   const seen = (el: El) => el.checkVisibility({ visibilityProperty: true });
   const all = [...dom.document.querySelectorAll("[data-painted]")].sort((a, b) => Number(a.dataset.painted) - Number(b.dataset.painted));
-  for (const el of all) {
+  for (const el of inPlace ? [] : all) {
     if (!["static", "relative"].includes(dom.getComputedStyle(el).position)) continue;
     const { y, height } = rectOf(el);
     const zoom = height / el.offsetHeight;
@@ -197,11 +197,11 @@ function inkOf(raw: Buffer, width: number, height: number, from: { left: number;
 }
 
 /** Every control inside `root`, as painted. */
-export async function readPainted(page: Page, root = "body"): Promise<Painted[]> {
-  const spelled = await page.evaluate(spell, [root, FIELD] as [string, string]);
+export async function readPainted(page: Page, root = "body", { also = null, inPlace = false }: { also?: string | null; inPlace?: boolean } = {}): Promise<Painted[]> {
+  const spelled = await page.evaluate(spell, [root, FIELD, also] as [string, string, string | null]);
   // The words are wider now, and what the page measures to lay itself out by follows them a drawing later.
   await page.waitForTimeout(200);
-  const { controls, parts, height, width, pixels } = await page.evaluate(find, [FIELD, FIELD_EDGE] as [string, number]);
+  const { controls, parts, height, width, pixels } = await page.evaluate(find, [FIELD, FIELD_EDGE, inPlace] as [string, number, boolean]);
   if (controls.length !== spelled.length) throw new Error(`the page changed as it was measured: ${spelled.length} controls, then ${controls.length}`);
   if (pixels !== PER_PX) throw new Error(`the browser draws ${pixels} pixels for each CSS px, not ${PER_PX}`);
   const ink = new Map<Part, { top: number; bottom: number }>();

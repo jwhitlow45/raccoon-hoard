@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
 import type { SecretLabel } from "../lib/secretWords.ts";
-import { color, font, leading, space, touch } from "../lib/theme.ts";
+import { color, font, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { AudienceWord } from "./Audience.tsx";
 
 /*
@@ -40,7 +40,7 @@ export function SecretHead({ label, children }: { label: SecretLabel; children?:
 /** A line under the label that the editor never edits, as the words for a secret that reaches past its page, or with `refused` why a change was. */
 export function SecretLine({ refused = false, children }: { refused?: boolean; children: ReactNode }) {
   return (
-    <p contentEditable={false} suppressContentEditableWarning role={refused ? "status" : undefined} style={{ margin: `${space(1.5)}px 0 0`, color: refused ? color.dangerText : color.textMuted, fontSize: font.small, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+    <p contentEditable={false} suppressContentEditableWarning role={refused ? "status" : undefined} style={{ margin: `${space(1.5)}px 0 0`, color: refused ? color.dangerText : color.textMuted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
       {children}
     </p>
   );

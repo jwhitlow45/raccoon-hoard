@@ -1,7 +1,7 @@
 import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
 import { breaksAnywhere } from "./Form.tsx";
 import { useLayoutFrom } from "../lib/scale.ts";
-import { cardPadding, color, font, gap, layout, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { cardPadding, color, font, gap, layout, leading, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 
 /*
  * The one place a signed-in page takes its width and its place in the
@@ -64,7 +64,7 @@ export function PageTitle({ children, line, action, narrow = false }: { children
         <h1 style={titleStyle}>{children}</h1>
         {line !== undefined && <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{line}</p>}
       </div>
-      {action && <div style={{ marginBlock: narrow ? 0 : (font.pageTitle * leading.tight - touch) / 2 }}>{action}</div>}
+      {action && <div style={{ marginBlock: narrow ? 0 : (Math.round(font.pageTitle * leading.tight) - touch) / 2 }}>{action}</div>}
     </div>
   );
 }
@@ -78,14 +78,14 @@ export function PageTitle({ children, line, action, narrow = false }: { children
  */
 export function useTitleStyle(size: number = font.pageTitle): CSSProperties {
   const roomy = useLayoutFrom(layout.smallestPhone);
-  return { ...title, fontSize: roomy ? size : font.pageTitleSmall };
+  const fontSize = roomy ? size : font.pageTitleSmall;
+  return { ...title, fontSize, lineHeight: wholeLine(fontSize, leading.tight) };
 }
 
 const title: CSSProperties = {
   margin: 0,
   fontWeight: weight.bold,
   letterSpacing: "-0.015em",
-  lineHeight: leading.tight,
   textWrap: "balance",
   ...breaksAnywhere,
 };

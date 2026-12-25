@@ -98,6 +98,14 @@ export const weight = tokens.weight;
 
 export const leading = { tight: 1.2, body: 1.5 } as const;
 
+/**
+ * The height of a line of letters `size` px high that stands over controls,
+ * on a whole pixel. The browser rounds a control's box, its words and its
+ * sign each by itself, so under a line that ends on a fraction they stand
+ * off each other's middle.
+ */
+export const wholeLine = (size: number, lead: number): string => `${Math.round(size * lead)}px`;
+
 /** The height in px of a line that sets none of its own, as client/globals.css sets it. */
 export const lineHeight = 20;
 

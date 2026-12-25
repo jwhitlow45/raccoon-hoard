@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref, type RefObject, type SelectHTMLAttributes } from "react";
 import { clicks, drawn, MENU_SIGN, menuLines, stateOf } from "../lib/kinds.ts";
 import { screenWidth } from "../lib/scale.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { Sign } from "./Button.tsx";
 import { selectOff, selectStyle } from "./Field.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -167,7 +167,7 @@ export function MenuChoice({ chosen, says, onClick, children }: { chosen: boolea
   return (
     <button type="button" aria-pressed={chosen} onClick={onClick} {...drawn(menuLines.chooseLine, stateOf({ chosen }), { ...across, flexDirection: "column", alignItems: "flex-start", gap: 0, paddingBlock: space(2) })}>
       <Words>{children}</Words>
-      <span style={{ fontSize: font.small, fontWeight: weight.regular, lineHeight: leading.body, color: color.textMuted, whiteSpace: "normal" }}>{says}</span>
+      <span style={{ fontSize: font.small, fontWeight: weight.regular, lineHeight: wholeLine(font.small, leading.body), color: color.textMuted, whiteSpace: "normal" }}>{says}</span>
     </button>
   );
 }

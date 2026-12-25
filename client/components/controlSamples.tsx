@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Add } from "./Add.tsx";
-import { AudienceBox, AudienceWord } from "./Audience.tsx";
+import { AudienceBox, AudienceOpen, AudienceWord } from "./Audience.tsx";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Choose } from "./Choose.tsx";
 import { Checkbox, TextField } from "./Form.tsx";
@@ -64,6 +64,7 @@ const SAMPLES: ReactNode[] = [
     <AudienceWord kind={kind} body>{`${kind}, told by itself`}</AudienceWord>,
     <AudienceBox kind={kind} open={false}>{`${kind}, changed here`}</AudienceBox>,
     <AudienceBox kind={kind} open>{`${kind}, open`}</AudienceBox>,
+    <AudienceOpen kind={kind} open={false}>{`${kind}, a part's label`}</AudienceOpen>,
   ]),
   <TextField id="typed" label="Type" error={null} defaultValue="Typed" />,
   <Checkbox id="ticked" checked onChange={nothing}>

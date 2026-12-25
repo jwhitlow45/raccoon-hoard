@@ -3,7 +3,7 @@ import { formatInviteCode } from "#shared/inviteCode.ts";
 import { INVITE_WORDS, scanWords } from "../lib/inviteWords.ts";
 import { useBackShuts } from "../lib/navigation.ts";
 import { screenWidth } from "../lib/scale.ts";
-import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
+import { color, font, leading, radius, space, weight, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere } from "./Form.tsx";
@@ -60,7 +60,7 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
     >
       {open && (
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: space(4), padding: space(5) }}>
-          <h2 id="qr-sheet-title" style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, textAlign: "center", textWrap: "balance", ...breaksAnywhere, maxWidth: "100%" }}>
+          <h2 id="qr-sheet-title" style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: wholeLine(font.heading, leading.tight), textAlign: "center", textWrap: "balance", ...breaksAnywhere, maxWidth: "100%" }}>
             {scanWords(campaignName)}
           </h2>
           <QrCode value={link} size={QR_SIZE} label={INVITE_WORDS.qrLabel} />

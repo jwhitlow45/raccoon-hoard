@@ -8,7 +8,7 @@ import { ItemAudience, useItemRefused } from "../components/Reveals.tsx";
 import { secretBox } from "../components/secretBox.ts";
 import { SecretHead, SecretLine } from "../components/SecretFrame.tsx";
 import { pastPageWords, SECRET_WORDS, secretLabel } from "../lib/secretWords.ts";
-import { font, gap } from "../lib/theme.ts";
+import { font, gap, leading } from "../lib/theme.ts";
 import type { SecretFacts } from "./secretFacts.ts";
 
 /*
@@ -106,4 +106,4 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
   );
 }
 
-const step: CSSProperties = { marginTop: gap.within, fontSize: font.body14 };
+const step: CSSProperties = { marginTop: gap.within, fontSize: font.body14, lineHeight: leading.body };

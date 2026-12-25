@@ -228,7 +228,8 @@ something that can't be taken back. So:
 letters.** The browser rounds each size's letters to whole pixels inside
 its line, so lines of 15, 16 and 17 px in one row stand up to 1.4 px apart.
 Lines of one height stand level. Text that runs over several lines keeps
-1.5 times its size, and a heading 1.2.
+1.5 times its size, a page's text 1.6 and a heading 1.2, each rounded to a
+whole pixel, so what stands under any number of them starts on one too.
 
 ## 6. Controls
 
@@ -310,7 +311,9 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   sizes, so the words of a control and of an audience go into `Words`, and one
   rule in `client/globals.css` trims them to their capitals. A row of several
   lines puts each sign on the line it belongs to. `e2e/middleLine.e2e.ts`
-  reads it from the painted pixels, in every kind and on the app's screens.
+  reads it from the painted pixels, in every kind and on the app's screens,
+  and at the usual size a page's labels, a member's row and **Share again…**
+  where they stand.
 - **A link is a real link,** so it opens in a new tab when asked to, also
   where a whole row taps.
 

@@ -13,7 +13,7 @@ import { campaignNotice, campaignNoticeShown } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, space, touch, weight, wholeLine } from "../lib/theme.ts";
 
 /**
  * **Your campaigns**, `/campaigns` (docs/design/m2-campaigns.md, section
@@ -107,7 +107,7 @@ function CampaignList({ campaigns, label, narrow }: { campaigns: CampaignListing
         <li key={c.id}>
           <Link href={`/c/${c.id}`} {...goRow({ minHeight: touch + space(3), paddingInlineStart: space(3.5) })}>
             <Crest name={c.name} />
-            <Words style={{ flex: 1, fontSize: font.input, fontWeight: weight.strong, ...(narrow ? { overflowWrap: "anywhere", lineHeight: leading.tight } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{c.name}</Words>
+            <Words style={{ flex: 1, fontSize: font.input, fontWeight: weight.strong, ...(narrow ? { overflowWrap: "anywhere", lineHeight: wholeLine(font.input, leading.tight) } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>{c.name}</Words>
             <Words style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(c.role)}</Words>
             <GoArrow />
           </Link>

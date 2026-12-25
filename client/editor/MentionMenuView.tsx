@@ -3,7 +3,7 @@ import type { Audience } from "#shared/pages.ts";
 import { PageMenuList } from "../components/PageMenuList.tsx";
 import { menuPlace } from "../lib/menuPlace.ts";
 import { layoutEdges, layoutView } from "../lib/scale.ts";
-import { color, font, leading, radius, space } from "../lib/theme.ts";
+import { color, font, leading, radius, space, wholeLine } from "../lib/theme.ts";
 import { MENU_ID, type MentionMenuStore } from "./pageLinks.ts";
 
 /**
@@ -32,7 +32,7 @@ export function MentionMenuView({ store, audience, focusEditor }: { store: Menti
     >
       <PageMenuList menu={state.menu} audience={audience} label="Pages" id={MENU_ID} pick={state.choose} create={state.create} typeChosen={focusEditor} />
       {state.error !== null && (
-        <p role="status" style={{ margin: 0, padding: space(2), color: color.dangerText, fontSize: font.small, lineHeight: leading.body }}>
+        <p role="status" style={{ margin: 0, padding: space(2), color: color.dangerText, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>
           {state.error}
         </p>
       )}

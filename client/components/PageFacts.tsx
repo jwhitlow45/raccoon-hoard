@@ -4,7 +4,7 @@ import { OTHER_NAMES, PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { pagesEntries } from "../lib/pageState.ts";
 import { PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
-import { color, font, gap, leading, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, weight, wholeLine } from "../lib/theme.ts";
 import { linkTargetPull } from "./Form.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PageNames } from "./PagesField.tsx";
@@ -113,7 +113,7 @@ function Facts({ id, facts }: { id?: string | undefined; facts: readonly Fact[] 
     <dl id={id} style={{ margin: 0, width: "100%", display: "grid", gridTemplateColumns: "minmax(min-content, max-content) minmax(0, 1fr)", alignItems: "baseline", gap: `${gap.line}px ${gap.between}px` }}>
       {facts.map((fact, i) => (
         <Fragment key={fact.key}>
-          <dt style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body, whiteSpace: "nowrap" }}>{fact.label}</dt>
+          <dt style={{ fontSize: font.small, color: color.textMuted, lineHeight: wholeLine(font.small, leading.body), whiteSpace: "nowrap" }}>{fact.label}</dt>
           {/* A link takes a finger's height, which reaches over a neighbor's words but never over its links. */}
           <dd style={{ ...said, margin: fact.links ? `${facts[i - 1]?.links ? 0 : linkTargetPull}px 0 ${facts[i + 1]?.links ? 0 : linkTargetPull}px` : 0 }}>{fact.value}</dd>
         </Fragment>

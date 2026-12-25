@@ -8,7 +8,7 @@ import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { useBackShuts } from "../lib/navigation.ts";
 import { safeArea, useLayoutFrom } from "../lib/scale.ts";
-import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, weight, wholeLine } from "../lib/theme.ts";
 
 /*
  * **Add an image** (docs/design/m4b-images.md, sections 5.5, 5.6 and 8,
@@ -51,7 +51,7 @@ export function AddImage({ close, choose, address = null }: { close: () => void;
           }}
         />
       )}
-      <p id="add-image-hint" role={error ? "status" : undefined} style={{ margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
+      <p id="add-image-hint" role={error ? "status" : undefined} style={{ margin: 0, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), color: error ? color.dangerText : color.textMuted }}>
         {error ?? IMAGE_WORDS.kinds}
       </p>
       <Foot

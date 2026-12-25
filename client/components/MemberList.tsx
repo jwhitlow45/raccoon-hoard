@@ -38,6 +38,7 @@ import { visuallyHidden } from "./Index.tsx";
 import { Menu, MenuChoice, MenuDivider, MenuLine } from "./Menu.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { guardPage, usePressGuard } from "./rowsInPlace.ts";
+import { Words } from "./Words.tsx";
 
 /** The invite list as Members holds it, which a DM's Remove counts the shared invites from. */
 export type InvitesState = { status: "loading" } | { status: "ready"; invites: CampaignInvite[] } | { status: "failed"; error: unknown };
@@ -265,10 +266,10 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
             return (
               <li key={m.accountId} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, members.length) }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: dm ? touch : undefined }}>
-                  <span style={{ flex: "1 1 96px", minWidth: 0, fontWeight: weight.strong, ...breaksAnywhere }}>
+                  <Words style={{ flex: "1 1 96px", fontWeight: weight.strong, ...breaksAnywhere }}>
                     {m.displayName}
                     {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
-                  </span>
+                  </Words>
                   {m.removed ? (
                     <p
                       ref={out?.accountId === m.accountId ? outRef : undefined}
@@ -286,7 +287,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
                       onRemove={m.you ? null : (from) => open({ accountId: m.accountId, kind: "remove", endShared: true }, from)}
                     />
                   ) : (
-                    <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(m.role)}</span>
+                    <Words style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{roleWord(m.role)}</Words>
                   )}
                 </div>
                 {dm && mine !== null && !m.removed && (

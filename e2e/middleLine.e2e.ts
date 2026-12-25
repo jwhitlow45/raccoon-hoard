@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, Locator, Page } from "playwright-core";
 import sharp from "sharp";
 import { runnerImport } from "vite";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
@@ -29,6 +30,8 @@ let server: Server;
 let dm: TestAccount;
 /** The path of each screen, by its name. */
 let screens: Record<string, string>;
+/** The page with a label on each of its parts, and the list of what was hidden again. */
+let labeled: { page: string; knows: string };
 
 /** Draws the page `zoom` times as large and reads each control inside `root`. */
 async function offTheLineIn(page: Page, root: string, where: string, zoom: number, least: number): Promise<string[]> {
@@ -85,6 +88,19 @@ before(async () => {
   const marrow = await made("person", "Marrow, who keeps the ferry");
   await ask("POST", `/pages/${marrow.id}/properties`, { fields: { status: "dead" } });
   await ask("DELETE", `/pages/${(await made("lore", "The drowned bells")).id}`);
+  const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  const sabine = await made("person", "Sabine Korr");
+  const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraph("She lets the smugglers through at the new moon.")] };
+  // Two paragraphs of two lines on a phone, so the secret's label stands under the title and a number of lines.
+  const keeper = "The keeper of every crossing between Brindlewick and the east bank, who knows each barge by its lamp.";
+  await ask("POST", `/pages/${sabine.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [paragraph(keeper), paragraph(keeper), secret, paragraph(keeper)] } });
+  await ask("POST", `/pages/${sabine.id}/properties`, { fields: { status: "alive" } });
+  await ask("POST", `/pages/${sabine.id}/properties`, { alias: "The Ferrywarden", trueValues: { status: "dead" } });
+  await ask("POST", `/pages/${sabine.id}/audience`, { audience: "party" });
+  const ledger = await made("lore", "The harbor's second ledger");
+  await ask("POST", `/pages/${ledger.id}/audience`, { audience: "party" });
+  await ask("POST", `/pages/${ledger.id}/audience`, { audience: "dms" });
+  labeled = { page: `/c/${campaign}/pages/${sabine.id}`, knows: `/c/${campaign}/who-knows-what` };
   screens = {
     "Your campaigns": "/campaigns",
     Account: "/account",
@@ -92,6 +108,7 @@ before(async () => {
     Settings: `/c/${campaign}/settings`,
     "a list": `/c/${campaign}/people`,
     "a page": `/c/${campaign}/pages/${marrow.id}`,
+    "Who knows what": labeled.knows,
     "New page": `/c/${campaign}/pages/new`,
     Trash: `/c/${campaign}/trash`,
   };
@@ -177,6 +194,55 @@ describe("the middle line of a control", () => {
         await context.close();
       }
       assert.deepEqual(wrong, []);
+    });
+
+    // Above, each control is moved onto a whole pixel first. These stand under a title, text and small lines, whose heights
+    // bring them there (client/lib/theme.ts, `wholeLine()`), so nothing is moved.
+    test(`a page's labels, a member's row and Share again stand on it where the page has them, ${width} px wide`, async () => {
+      const context = await browser.newContext({ viewport: null });
+      const read = async (path: string, ready: (page: Page) => Promise<unknown>, which: RegExp, also: string | null = null) => {
+        const page = await context.newPage();
+        await paintedPage(page, { width, height: 900 });
+        await page.goto(server.origin + path);
+        await ready(page);
+        await page.waitForLoadState("networkidle");
+        await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready.then(() => null));
+        const painted = (await readPainted(page, "main", { also, inPlace: true })).filter((c) => which.test(c.name));
+        await page.close();
+        return painted.map(({ name, each, signs }) => {
+          const middles = [...each, ...signs.map((sign) => sign.middle)];
+          return { name, parts: middles.length, off: Math.max(...middles) - Math.min(...middles) };
+        });
+      };
+      try {
+        await useSession(context, server, dm);
+        const open = async (page: Page, line: Locator) => {
+          await line.waitFor();
+          if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+        };
+        const labels = await read(
+          labeled.page,
+          async (page) => {
+            await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+            await page.getByRole("button", { name: /^For players: / }).click();
+            if (width < 1024) await open(page, page.getByRole("button", { name: /^Details/ }));
+            await page.getByRole("button", { name: "Who sees Status: Only you", exact: true }).waitFor();
+          },
+          /^Who sees /,
+        );
+        assert.deepEqual(labels.map((l) => l.name).sort(), ["Who sees Status: Only you", "Who sees the real name: Only you", "Who sees this page: The party sees this page", "Who sees this secret: Only you"]);
+        const rows = await read(screens.Members!, (page) => page.getByRole("button", { name: /: Player$/ }).waitFor(), /^(Bree|Wren) /, 'li > div:has([data-arrow])');
+        assert.equal(rows.length, 2, JSON.stringify(rows));
+        const again = await read(labeled.knows, (page) => page.getByRole("button", { name: /^Share again/ }).waitFor(), /^Share again/);
+        assert.equal(again.length, 1);
+        // Each has words and at least one sign, and a member's row a name and a role as well.
+        for (const { name, parts, off } of [...labels, ...rows, ...again]) {
+          assert.ok(parts >= (rows.some((r) => r.name === name) ? 3 : 2), `${name}: read ${parts} parts`);
+          assert.ok(off <= 0.5, `${name}: its words and signs stand ${off.toFixed(2)} px off each other`);
+        }
+      } finally {
+        await context.close();
+      }
     });
   }
 });

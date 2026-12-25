@@ -42,7 +42,7 @@ import { TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, touch, wholeLine } from "../lib/theme.ts";
 import { addUnsaved, useUnsaved } from "../live/reload.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
@@ -1650,7 +1650,7 @@ function EditorSurface({
       ))}
       {note && !halt && <Line tone={note.over ? "warning" : "quiet"}>{note.text}</Line>}
       {(said !== null || busy) && (
-        <p role="status" style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: leading.body }}>
+        <p role="status" style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>
           {busy ? IMAGE_WORDS.busyRetrying : said}
         </p>
       )}

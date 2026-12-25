@@ -3,7 +3,7 @@ import type { ListCover } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType, type StatusMark } from "#shared/pageTypes.ts";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, gap, leading, lineHeight, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, lineHeight, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { GoArrow, goRow } from "./GoRow.tsx";
 import { Link } from "./Link.tsx";
@@ -56,7 +56,7 @@ export function PageEntry({ campaignId, pageId, type, cover, size, title, mark =
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[type].label}</span>
         </span>
         {lines !== null && (
-          <span id={`${id}-lines`} style={{ display: "flex", flexDirection: "column", fontSize: font.small, color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+          <span id={`${id}-lines`} style={{ display: "flex", flexDirection: "column", fontSize: font.small, color: color.textMuted, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
             {lines}
           </span>
         )}

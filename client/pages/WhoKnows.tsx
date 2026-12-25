@@ -20,7 +20,7 @@ import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { itemName } from "../lib/revealWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { idsOf, Sharing } from "../lib/sharing.ts";
-import { color, font, gap, leading, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { useWide } from "../lib/useWide.ts";
 import { itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
 import { countWords, emptyWords, entryName, entryWords, itemWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
@@ -599,4 +599,4 @@ const ROW = space(1.5);
 const wordsStart = (covers: boolean) => (covers ? AVATAR.whoKnows : MARK) + space(3);
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
-const sub: CSSProperties = { margin: 0, fontSize: font.small, fontWeight: weight.bold, color: color.textMuted, lineHeight: leading.tight };
+const sub: CSSProperties = { margin: 0, fontSize: font.small, fontWeight: weight.bold, color: color.textMuted, lineHeight: wholeLine(font.small, leading.tight) };

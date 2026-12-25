@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { checkImageUrl, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, gap, leading, space } from "../lib/theme.ts";
+import { color, font, gap, leading, space, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { fieldStyle } from "./Field.tsx";
 
@@ -65,7 +65,7 @@ export function AddressField({ add }: { add: (address: string) => string | null 
         <Button type="submit">{IMAGE_WORDS.add}</Button>
       </div>
       {error !== null && (
-        <p id={words} role="status" style={{ margin: 0, fontSize: font.small, lineHeight: leading.body, color: color.dangerText, overflowWrap: "anywhere" }}>
+        <p id={words} role="status" style={{ margin: 0, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), color: color.dangerText, overflowWrap: "anywhere" }}>
           {error}
         </p>
       )}

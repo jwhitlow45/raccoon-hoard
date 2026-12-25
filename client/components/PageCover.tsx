@@ -13,7 +13,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { steadyHeight, useLayoutFrom } from "../lib/scale.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
 import { Menu, MenuDivider, MenuLine, MenuWords } from "./Menu.tsx";
@@ -184,7 +184,7 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.within, ...(frame.kind === "side" ? { flex: "0 0 auto", maxWidth: Math.max(frame.side, 160) } : {}) }}>
       {shown}
-      <span role="status" style={{ fontSize: font.small, color: color.textMuted, lineHeight: leading.body }}>
+      <span role="status" style={{ fontSize: font.small, color: color.textMuted, lineHeight: wholeLine(font.small, leading.body) }}>
         {COVER_WORDS.unavailable}
       </span>
     </div>

@@ -12,7 +12,7 @@ import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { useBackShuts } from "../lib/navigation.ts";
 import { PressGuard } from "../lib/pressAgain.ts";
 import { safeArea, screenHeight, screenWidth, steadyHeight, useLayoutFrom } from "../lib/scale.ts";
-import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
@@ -161,7 +161,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
     >
       {/* The padding is the content's, so every press inside the sheet's box lands on its content, never on the dialog as the backdrop does. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: popover ? space(5) : `${space(4)}px ${space(4)}px calc(${space(4)}px + ${safeArea("bottom")})` }}>
-        <h2 ref={heading} id={titleId} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight, outline: "none" }}>
+        <h2 ref={heading} id={titleId} tabIndex={-1} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: wholeLine(font.heading, leading.tight), outline: "none" }}>
           {title}
         </h2>
         {(view === "choose" || view === "uploading") && (
@@ -233,7 +233,7 @@ const dialogBox: CSSProperties = {
   color: color.text,
 };
 
-const muted: CSSProperties = { margin: 0, fontSize: font.small, lineHeight: leading.body, color: color.textMuted };
+const muted: CSSProperties = { margin: 0, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), color: color.textMuted };
 
 /** Choosing a picture: **Choose a picture**, the kinds it takes, the page's own pictures, and the picture on its way with **Cancel**. */
 function Choose({ first, uploading, fetching, blob, tiles, campaignId, choose, address, pick, cancel, cancelUpload, error }: { first: (el: HTMLElement | null) => void; uploading: boolean; fetching: boolean; blob: string | null; tiles: ReturnType<typeof bodyPictures>; campaignId: string; choose: (file: File) => void; address: ((address: string) => string | null) | null; pick: (tile: ReturnType<typeof bodyPictures>[number]) => void; cancel: () => void; cancelUpload: () => void; error: string | null }) {

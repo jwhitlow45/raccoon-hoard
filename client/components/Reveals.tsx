@@ -11,7 +11,7 @@ import { itemAudience, itemName, itemSubject, REVEAL_WORDS } from "../lib/reveal
 import { pastPageWords } from "../lib/secretWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { sharesPage, type SharingState } from "../lib/sharing.ts";
-import { type Audience, color, font, gap, leading, space, touch } from "../lib/theme.ts";
+import { type Audience, color, font, gap, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { AudienceOpen, AudienceWord } from "./Audience.tsx";
 import { AudiencePicker, ChangeHeard, ChangeRefused, ChangeUndo, useDms } from "./Sharing.tsx";
 
@@ -200,7 +200,7 @@ export function ItemLines({ item, page }: { item: Extract<RevealItem, { kind: "t
   const past = pastPageWords(page.audience, page.values?.parts.find((p) => p.part === (item.kind === "title" ? "title" : item.key)));
   return (
     <>
-      {past !== null && <p style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: leading.body, overflowWrap: "anywhere" }}>{past}</p>}
+      {past !== null && <p style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>{past}</p>}
       {refused !== null && <ChangeRefused>{refused}</ChangeRefused>}
     </>
   );

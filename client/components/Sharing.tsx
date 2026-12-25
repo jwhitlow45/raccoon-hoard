@@ -13,7 +13,7 @@ import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
-import { color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { watchSize } from "../lib/watchSize.ts";
 import { AudienceBox, AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
@@ -537,7 +537,7 @@ export function AudiencePicker({
     >
       <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + ${safeArea("bottom")})` }}>
         <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
-          <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight }}>
+          <h2 id={titleId} style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, lineHeight: wholeLine(font.heading, leading.tight) }}>
             {pickerHeading(item.kind)}
           </h2>
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>

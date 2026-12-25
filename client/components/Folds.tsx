@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { drawn, kinds } from "../lib/kinds.ts";
-import { cardPadding, color, font, gap, leading, space, weight } from "../lib/theme.ts";
+import { cardPadding, color, font, gap, leading, space, weight, wholeLine } from "../lib/theme.ts";
 import { card } from "./Form.tsx";
 import { OpenArrow } from "./OpenButton.tsx";
 import { Words } from "./Words.tsx";
@@ -47,7 +47,7 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
   const [said, setSaid] = useState<readonly string[]>([]);
   if (keeps && typeof value === "string" && !said.includes(value)) setSaid([...said, value]);
   const Heading = `h${level}` as const;
-  const says = under === undefined ? null : <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body, overflowWrap: "break-word" }}>{under}</span>;
+  const says = under === undefined ? null : <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "break-word" }}>{under}</span>;
   return (
     <section aria-label={label ?? title} style={{ borderTop: `1px solid ${color.border}`, marginTop: -1, minWidth: 0 }}>
       <Heading style={{ margin: 0, font: "inherit" }}>
@@ -100,4 +100,4 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
 const row: CSSProperties = { gridArea: "1 / 1", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", alignContent: "flex-start", columnGap: gap.within + gap.line };
 const titleOf = (whole: boolean): CSSProperties => ({ flex: whole ? "1 1 auto" : `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" });
 const titleWords: CSSProperties = { fontWeight: weight.bold, lineHeight: leading.tight };
-const valueWords: CSSProperties = { flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.small, fontWeight: weight.regular, lineHeight: leading.tight, color: color.textMuted };
+const valueWords: CSSProperties = { flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.small, fontWeight: weight.regular, lineHeight: wholeLine(font.small, leading.tight), color: color.textMuted };

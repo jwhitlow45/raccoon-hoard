@@ -8,7 +8,7 @@ import { Foot } from "../components/Foot.tsx";
 import { fieldStyle } from "../components/Field.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
-import { color, font, gap, space } from "../lib/theme.ts";
+import { color, font, gap, leading, space } from "../lib/theme.ts";
 import type { ImageFacts } from "./imageFacts.ts";
 import type { PastedImages } from "./pastedImages.ts";
 
@@ -179,4 +179,4 @@ const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "cen
 
 const describe: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.line, marginTop: gap.within, whiteSpace: "normal" };
 
-const muted: CSSProperties = { fontSize: font.body14, color: color.textMuted };
+const muted: CSSProperties = { fontSize: font.body14, lineHeight: leading.body, color: color.textMuted };

@@ -23,7 +23,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
-import { color, font, gap, layout, leading, space, touch } from "../lib/theme.ts";
+import { color, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
@@ -706,7 +706,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
       <Button kind="main" type="submit" aria-busy={waiting || undefined} doing={DOING.create}>
         Save link
       </Button>
-      <p id="link-hint" role={error ? "status" : undefined} style={{ flexBasis: "100%", margin: 0, fontSize: font.small, lineHeight: leading.body, color: error ? color.dangerText : color.textMuted }}>
+      <p id="link-hint" role={error ? "status" : undefined} style={{ flexBasis: "100%", margin: 0, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), color: error ? color.dangerText : color.textMuted }}>
         {error ?? (links === null ? "An https:// or mailto: address." : LINK_WORDS.addressOrPageHint)}
       </p>
       {pageMode && menu !== null && links !== null && (

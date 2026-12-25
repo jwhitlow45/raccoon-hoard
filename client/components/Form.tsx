@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject } from "react";
 import { generatePassphrase } from "#shared/passphrase.ts";
 import { WORDS } from "#shared/words.ts";
-import { cardPadding, color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
+import { cardPadding, color, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Field, fieldStyle } from "./Field.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
@@ -33,7 +33,7 @@ export function card(): CSSProperties {
 }
 
 /** A card's heading, which stands closer to what it heads than the card's other parts stand to each other. */
-export const cardHeading: CSSProperties = { margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.heading, fontWeight: weight.bold, lineHeight: leading.tight };
+export const cardHeading: CSSProperties = { margin: `0 0 ${gap.within - gap.between}px`, fontSize: font.heading, fontWeight: weight.bold, lineHeight: wholeLine(font.heading, leading.tight) };
 
 /** The room of a card's row `i` of `count`, with a line between two rows and none of its own at the card's edges, which the card's padding already gives. */
 export function cardRow(i: number, count: number): CSSProperties {
@@ -46,7 +46,7 @@ export const formFields: CSSProperties = { display: "flex", flexDirection: "colu
 /** The buttons of one step, which wrap together. */
 export const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within };
 
-export const pageHeading: CSSProperties = { margin: 0, fontSize: font.display, fontWeight: weight.bold, lineHeight: leading.tight };
+export const pageHeading: CSSProperties = { margin: 0, fontSize: font.display, fontWeight: weight.bold, lineHeight: wholeLine(font.display, leading.tight) };
 
 export const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 
