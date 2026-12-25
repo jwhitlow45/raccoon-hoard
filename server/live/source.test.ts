@@ -49,7 +49,7 @@ describe("the socket's one way out", () => {
 
   test("every server message has its class", () => {
     for (const [type, cls] of Object.entries(MESSAGE_CLASSES)) assert.ok(["socket", "subscription", "member"].includes(cls), type);
-    assert.deepEqual(Object.keys(MESSAGE_CLASSES).sort(), ["closed", "mode", "opened", "pong", "update", "welcome"]);
+    assert.deepEqual(Object.keys(MESSAGE_CLASSES).sort(), ["closed", "mode", "opened", "pong", "reset", "update", "welcome"]);
     assert.deepEqual(
       Object.entries(MESSAGE_CLASSES)
         .filter(([, cls]) => cls === "socket")

@@ -34,6 +34,7 @@ import {
   type SharedAudience,
   type TrashRow,
 } from "#shared/pages.ts";
+import type { BodyJson } from "#shared/editor/check.ts";
 import { bodyHandles } from "#shared/editor/handles.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import type { PageImage } from "#shared/images.ts";
@@ -408,18 +409,28 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
  * as `bodyRev` goes (M5D-OPUS-43), and the secrets the viewer reads, by
  * `at` and then their place, with their anchors. A page missing from the
  * answer is one the viewer may not read, for whatever reason, which the
- * socket answers `gone` (D-261222-119). It reads no document's state yet:
- * milestone 5a's third commit adds them.
+ * socket answers `gone` (D-261222-119). It reads no document's state,
+ * only each history the viewer reads, the body's and each secret's, so a
+ * subscription that holds a document of another history learns that its
+ * JSON was written outside a store (docs/design/m5-coediting.md, section 1).
  */
-export type LiveAccess = { edit: boolean; why: "trashed" | "archived" | "role" | null; rev: number | null; secrets: LiveSecret[] };
+export type LiveAccess = {
+  edit: boolean;
+  why: "trashed" | "archived" | "role" | null;
+  rev: number | null;
+  secrets: LiveSecret[];
+  /** The body's history, and each secret's the viewer reads, by ID, null for a document with none. */
+  histories: { body: string | null; secrets: Map<string, string | null> };
+};
 
 export async function projectLive(q: Queryable, campaignId: string, pageIds: readonly string[]): Promise<Map<string, LiveAccess>> {
-  const { rows } = await q.query<{ id: string; can_edit: boolean; writes_by_role: boolean; trashed: boolean; archived: boolean; rev: number | null; secret_ids: string[]; anchors: Buffer[] }>(
+  const { rows } = await q.query<{ id: string; can_edit: boolean; writes_by_role: boolean; trashed: boolean; archived: boolean; rev: number | null; history: string | null; secret_ids: string[]; anchors: Buffer[]; secret_histories: string[] }>(
     `select p.id, ${CAN_EDIT} as can_edit, ${WRITES_BY_ROLE} as writes_by_role, p.trashed_at is not null as trashed,
             exists (select 1 from campaigns c where c.id = p.campaign_id and c.archived_at is not null) as archived,
-            case when ${CAN_EDIT} then p.body_rev end as rev,
+            case when ${CAN_EDIT} then p.body_rev end as rev, p.ydoc_id::text as history,
             array(select s.id::text from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.at, s.place, s.id) as secret_ids,
-            array(select s.anchor from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.at, s.place, s.id) as anchors
+            array(select s.anchor from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.at, s.place, s.id) as anchors,
+            array(select coalesce(s.ydoc_id::text, '') from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.at, s.place, s.id) as secret_histories
        from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])`,
     [campaignId, [...pageIds]],
   );
@@ -428,9 +439,46 @@ export async function projectLive(q: Queryable, campaignId: string, pageIds: rea
     const edit = r.can_edit && !r.trashed;
     // A writer by role who cannot edit lost it to the trash, the archive or, in a campaign still open, a change of role.
     const why = edit ? null : r.trashed && r.can_edit ? "trashed" : r.archived && r.writes_by_role ? "archived" : "role";
-    answer.set(r.id, { edit, why, rev: r.rev, secrets: r.secret_ids.map((id, i) => ({ id, anchor: Buffer.from(r.anchors[i]!).toString("base64") })) });
+    const secrets = new Map(r.secret_ids.map((id, i) => [id, r.secret_histories[i] || null]));
+    answer.set(r.id, { edit, why, rev: r.rev, secrets: r.secret_ids.map((id, i) => ({ id, anchor: Buffer.from(r.anchors[i]!).toString("base64") })), histories: { body: r.history, secrets } });
   }
   return answer;
+}
+
+/** A document's stored state with its history and struct counts, and for a room's load its JSON. */
+export type StoredDocument = { state: Buffer | null; history: string | null; structs: number | null; buildStructs: number | null; json: BodyJson | null };
+
+/** A page's stored documents: its revision, its body, and each secret read, by ID, with its `at`, in page order. */
+export type StoredDocuments = { rev: number; body: StoredDocument; secrets: Map<string, StoredDocument & { at: number }> };
+
+/**
+ * A page's stored documents as its viewer reads them under the policies
+ * (docs/design/m5-coediting.md, sections 1 and 5.3, Appendix J): a
+ * reader's open reads the states of the documents it reads, `secrets`
+ * naming them, and a writer's room load reads every document with its
+ * JSON, which a build needs, holding the page's row as a save does, so a
+ * load and a save never interleave. Null for a page the viewer may not
+ * read.
+ */
+export async function projectDocuments(q: Queryable, campaignId: string, pageId: string, opts: { json: boolean; secrets: readonly string[] | null; lock: boolean }): Promise<StoredDocuments | null> {
+  const page = await q.query<{ body_rev: number; body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; body: BodyJson | null }>(
+    `select p.body_rev, p.body_ydoc, p.ydoc_id::text as ydoc_id, p.ydoc_structs, p.ydoc_build_structs, ${opts.json ? "p.body" : "null::jsonb as body"}
+       from pages p where p.campaign_id = $1 and p.id = $2${opts.lock ? " for no key update" : ""}`,
+    [campaignId, pageId],
+  );
+  const row = page.rows[0];
+  if (!row) return null;
+  const secrets = await q.query<{ id: string; at: number; ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; body: BodyJson | null }>(
+    `select s.id::text as id, s.at, s.ydoc, s.ydoc_id::text as ydoc_id, s.ydoc_structs, s.ydoc_build_structs, ${opts.json ? "s.body" : "null::jsonb as body"}
+       from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and ($3::uuid[] is null or s.id = any($3::uuid[])) order by s.at, s.place, s.id`,
+    [campaignId, pageId, opts.secrets === null ? null : [...opts.secrets]],
+  );
+  const doc = (state: Buffer | null, history: string | null, structs: number | null, buildStructs: number | null, json: BodyJson | null): StoredDocument => ({ state, history, structs, buildStructs, json });
+  return {
+    rev: row.body_rev,
+    body: doc(row.body_ydoc, row.ydoc_id, row.ydoc_structs, row.ydoc_build_structs, row.body),
+    secrets: new Map(secrets.rows.map((r) => [r.id, { ...doc(r.ydoc, r.ydoc_id, r.ydoc_structs, r.ydoc_build_structs, r.body), at: r.at }])),
+  };
 }
 
 /** A page's facts for its viewer, as a page's answer gives them: its links and images, and for a writer the stored labels. */

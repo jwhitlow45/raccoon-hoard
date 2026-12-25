@@ -56,7 +56,7 @@ export type Outcome = "known" | "unknown";
 /** The open pages' part of a recheck: read again, or for an unknown outcome closed, with no read. */
 export type PageRechecks<S> = {
   recheck(campaign: string, sockets: readonly S[], page: string | null): Promise<void>;
-  drop(sockets: readonly S[], page: string): number;
+  drop(campaign: string, sockets: readonly S[], page: string): number;
 };
 
 export type RechecksDeps<S extends CheckedSocket> = {
@@ -136,7 +136,7 @@ export class Rechecks<S extends CheckedSocket> {
     if (page !== null) {
       const sockets = this.#open(key);
       if (outcome === "unknown") {
-        const closed = this.#d.pages.drop(sockets, page);
+        const closed = this.#d.pages.drop(key, sockets, page);
         if (closed > 0) this.#d.log.warn({ campaignId: key, pageId: page, pages: closed }, "pages closed for a commit whose outcome is unknown");
         return;
       }
@@ -168,6 +168,11 @@ export class Rechecks<S extends CheckedSocket> {
   /** Runs one campaign's timed check now, on its executor's own turn, as the timer does. For the tests. */
   async checkNow(campaign: string): Promise<void> {
     await this.#d.executors.run(campaign, SYSTEM, 0, () => this.#timed(liveKey(campaign), false));
+  }
+
+  /** The campaign's sockets still open and not closing, those a load's `reset` reaches. */
+  socketsOf(campaign: string): S[] {
+    return this.#open(campaign);
   }
 
   /** The campaign's sockets still open and not closing, those whose pages a recheck reads. */

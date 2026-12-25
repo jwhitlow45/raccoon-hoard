@@ -412,7 +412,7 @@ describe("a double tap on what asks", () => {
         await context.setOffline(true);
         await typed(late, "Mine, offline.");
         await waitFor("the copy", async () => (await kept(late)).length === 1 || null);
-        await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [w.plain, JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Theirs." }] }] })]);
+        await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [w.plain, JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Theirs." }] }] })]);
         await context.setOffline(false);
         await late.getByRole("button", { name: "Use the newer page", exact: true }).waitFor({ timeout: 20_000 });
         await nothingDone(late, size, "an unsaved change", ["Use the newer page"]);

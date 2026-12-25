@@ -20,6 +20,7 @@ import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
 import { LivePages, readAccess, type Opening, type PageSocket, type Subscription } from "./pages.ts";
 import { Rechecks } from "./rechecks.ts";
+import { loadRoom, Rooms } from "./rooms.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
 
@@ -83,6 +84,8 @@ export type LiveOptions = {
   settle?: SettleOptions;
   /** How often each campaign's executor checks its sockets. */
   checkMs?: number;
+  /** A room's unload timers: after its last subscription in edit mode closes, and after its load. */
+  rooms?: { leftMs?: number; idleMs?: number };
 };
 
 export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; options?: LiveOptions };
@@ -159,6 +162,7 @@ export type Live = {
   readonly connections: HttpConnections;
   readonly executors: Executors;
   readonly pages: LivePages;
+  readonly rooms: Rooms;
   readonly rechecks: Rechecks<LiveSocket>;
   readonly holds: Holds;
   readonly settler: Settler;
@@ -247,7 +251,18 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   // The pool's own settings, so the settler reaches the same database as the same role, outside the pool.
   const settler = new Settler(pool.options, app.log, opts.settle);
   // The holds are made below, from the rechecks these pages feed, and asked only once a socket opens a page.
-  const pages = new LivePages({ read: readAccess(pool), followed: (campaign, page) => holds.followed(campaign, page), executors, buffers, log: app.log, close: (s, code, reason) => shut(s, code, reason, graceMs), now });
+  const rooms = new Rooms({ load: loadRoom(pool, app.log), executors, log: app.log, ...opts.rooms });
+  const pages = new LivePages({
+    read: readAccess(pool),
+    followed: (campaign, page) => holds.followed(campaign, page),
+    executors,
+    rooms,
+    socketsOf: (campaign) => checks.socketsOf(campaign),
+    buffers,
+    log: app.log,
+    close: (s, code, reason) => shut(s, code, reason, graceMs),
+    now,
+  });
   const checks = new Rechecks<LiveSocket>({
     executors,
     seatsOf: (campaign) => registry.seatsOf(campaign),
@@ -260,8 +275,15 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     setRole,
     ...(opts.checkMs === undefined ? {} : { checkMs: opts.checkMs }),
   });
-  const holds = new Holds({ executors, settler, log: app.log, recheck: (campaign, page, outcome) => checks.recheck(campaign, page, outcome), capacity: new HoldCapacity(opts.holds ?? {}) });
-  const live: Live = { registry, buffers, sockets, connections, executors, pages, rechecks: checks, holds, settler };
+  const holds = new Holds({
+    executors,
+    settler,
+    log: app.log,
+    recheck: (campaign, page, outcome) => checks.recheck(campaign, page, outcome),
+    capacity: new HoldCapacity(opts.holds ?? {}),
+    live: (campaign, page) => pages.live(campaign, page),
+  });
+  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler };
   lives.set(app, live);
 
   // A session's end closes its sockets right after its commit (D-261222-14).
@@ -274,6 +296,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   app.addHook("onClose", async () => {
     stopSessions();
     checks.stop();
+    rooms.stop();
     await settler.close();
   });
 
@@ -531,7 +554,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         const bytes = Buffer.byteLength(text);
         if (msg.t === "open") {
           // A preview is a DM's alone: anyone else's reads as a page they may not read.
-          pages.open(s, msg.page, msg.preview ?? null, msg.o, bytes);
+          pages.open(s, msg.page, msg.preview ?? null, msg.o, bytes, msg.have);
           return;
         }
         pages.close(s, msg.page, bytes);

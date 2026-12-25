@@ -395,7 +395,8 @@ class Pace {
 }
 
 /** A page a socket holds, as the messages it received built it. */
-type Sub = { o: number; preview: Preview; mode: "read" | "edit"; why: ModeWhy | null; secrets: string[] };
+/** A page a socket holds, with the anchors it was sent, which come only once it holds the body's state (STORED-DOCS-OPUS-11). */
+type Sub = { o: number; preview: Preview; mode: "read" | "edit"; why: ModeWhy | null; secrets: string[]; anchored: boolean; anchors: Map<string, string> };
 type Client = {
   account: number;
   socket: TestSocket;
@@ -886,38 +887,59 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
       c.asked.delete(page);
       assert.ok(p && readable(m, c.account, asked.preview, p), `an opened concerns a page its viewer reads: ${at}`);
       const writer = writes(m, c.account, asked.preview, p);
-      assert.deepEqual(keys(msg), writer ? ["facts", "m", "mode", "o", "page", "rev", "secrets", "t"] : ["facts", "m", "mode", "o", "page", "secrets", "t"], `rev reaches a writer alone: ${at}`);
+      assert.deepEqual(keys(msg), writer ? ["body", "facts", "m", "mode", "o", "page", "rev", "secrets", "t"] : ["body", "facts", "m", "mode", "o", "page", "secrets", "t"], `rev reaches a writer alone: ${at}`);
       assert.equal(msg.m, ++c.m, `mode numbers rise by one: ${at}`);
       const mode = modeOf(m, c.account, asked.preview, p);
       assert.equal(msg.mode, mode, `the mode is the model's: ${at}`);
       if (writer) assert.equal(msg.rev, p.rev, `a writer's revision is its page's: ${at}`);
       const secrets = secretsOf(m, c.account, asked.preview, p);
+      const anchored = (msg.body as { state: string | null }).state !== null;
       assert.deepEqual(
-        msg.secrets,
-        secrets.map((s) => ({ id: s.id, anchor: s.anchor })),
-        `exactly the secrets the viewer reads, in order, with their anchors: ${at}`,
+        idsAndAnchors(msg.secrets),
+        secrets.map((s) => (anchored ? { id: s.id, anchor: s.anchor } : { id: s.id })),
+        `exactly the secrets the viewer reads, in order, with their anchors beside a body's state alone: ${at}`,
       );
       await checkFacts(run, c, asked.preview, p, msg.facts as LiveFacts, at);
-      c.view.set(page, { o: asked.o, preview: asked.preview, mode, why: reasonOf(m, c.account, asked.preview, p), secrets: secrets.map((s) => s.id) });
+      c.view.set(page, { o: asked.o, preview: asked.preview, mode, why: reasonOf(m, c.account, asked.preview, p), secrets: secrets.map((s) => s.id), anchored, anchors: new Map(anchored ? secrets.map((s) => [s.id, s.anchor]) : []) });
       return;
     }
     case "update": {
       const sub = c.view.get(page);
       assert.ok(sub, `an update concerns a page the socket holds: ${at}`);
       assert.ok(p && readable(m, c.account, sub.preview, p), `an update concerns a page its viewer reads: ${at}`);
+      const { anchors: moved, ...listed } = msg.secrets as { add?: unknown; remove?: string[]; order: string[]; anchors?: Record<string, string> };
+      if (moved !== undefined) {
+        // A room's load built the body again, or a save moved a secret: only anchors the subscription holds a body's
+        // state for, each the stored one of a secret its viewer reads now, and only those that changed.
+        assert.ok(sub.anchored && Object.keys(moved).length > 0, `anchors only beside a body's state, and never none: ${at}`);
+        const now = new Map(secretsOf(m, c.account, sub.preview, p).map((s) => [s.id, s.anchor]));
+        for (const [id, anchor] of Object.entries(moved)) {
+          assert.equal(anchor, now.get(id), `a moved anchor is the stored one of a secret the viewer reads: ${at}`);
+          assert.notEqual(anchor, sub.anchors.get(id), `an anchor goes only once it changed: ${at}`);
+          sub.anchors.set(id, anchor);
+        }
+      }
+      if (msg.facts === undefined) {
+        assert.deepEqual(keys(msg), ["page", "secrets", "t"], `moved anchors alone carry no facts: ${at}`);
+        assert.deepEqual({ listed, moved: moved !== undefined }, { listed: { order: sub.secrets }, moved: true }, `moved anchors keep the viewer's order: ${at}`);
+        return;
+      }
       assert.deepEqual(keys(msg), ["facts", "page", "secrets", "t"], `an update's fields: ${at}`);
       const want = secretsOf(m, c.account, sub.preview, p);
       const ids = want.map((s) => s.id);
-      const add = want.filter((s) => !sub.secrets.includes(s.id)).map((s) => ({ id: s.id, anchor: s.anchor }));
+      const add = want.filter((s) => !sub.secrets.includes(s.id)).map((s) => (sub.anchored ? { id: s.id, anchor: s.anchor } : { id: s.id }));
       const remove = sub.secrets.filter((id) => !ids.includes(id));
       assert.notDeepEqual(ids, sub.secrets, `an update comes only for a change of the viewer's secrets: ${at}`);
+      const sent = listed;
       assert.deepEqual(
-        msg.secrets,
+        { ...(sent.add === undefined ? {} : { add: idsAndAnchors(sent.add) }), ...(sent.remove === undefined ? {} : { remove: sent.remove }), order: sent.order },
         { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids },
         `the secrets gained and lost and the viewer's order: ${at}`,
       );
       await checkFacts(run, c, sub.preview, p, msg.facts as LiveFacts, at);
       sub.secrets = ids;
+      for (const id of [...sub.anchors.keys()]) if (!ids.includes(id)) sub.anchors.delete(id);
+      for (const x of add) if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
       if (m.roles[c.account] !== "dm") {
         if (add.length > 0) met.gained++;
         if (remove.length > 0) met.lost++;
@@ -940,6 +962,15 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
       await checkFacts(run, c, sub.preview, p, msg.facts as LiveFacts, at);
       sub.mode = mode;
       sub.why = why;
+      return;
+    }
+    case "reset": {
+      const sub = c.view.get(page);
+      assert.ok(sub, `a reset concerns a page the socket holds: ${at}`);
+      assert.ok(p && readable(m, c.account, sub.preview, p), `a reset concerns a page its viewer reads: ${at}`);
+      assert.deepEqual(keys(msg), ["doc", "history", "page", "rebase", "state", "t"], `a reset's fields: ${at}`);
+      assert.ok(msg.doc === "body" || sub.secrets.includes(msg.doc as string), `a reset names the body or a secret the viewer reads: ${at}`);
+      if (msg.doc === "body") sub.anchored = true;
       return;
     }
     case "closed": {
@@ -1018,9 +1049,19 @@ async function* directedSteps(run: Run, d: Directed): AsyncGenerator<Step> {
   else yield { kind: "sql", change: { what: "reveal", secret: secret(), to: { audience: dms, readers: none } } };
 }
 
+/** The documents of the secrets an `opened` or `update` sends, as their IDs and anchors alone, which the model holds. */
+function idsAndAnchors(secrets: unknown): Array<{ id: string; anchor?: string }> {
+  return (secrets as Array<{ id: string; anchor?: string }>).map((s) => (s.anchor === undefined ? { id: s.id } : { id: s.id, anchor: s.anchor }));
+}
+
 /** Every message since the last step, in order, then every page each socket holds against the model. */
 async function verify(run: Run, label: string): Promise<void> {
   const m = run.m;
+  // A writer's open builds a body that has no state again and stores each secret's anchor from its `at` (Appendix J),
+  // so the model takes each anchor as stored.
+  const stored = await owner.query<{ id: string; anchor: string }>("select id::text as id, translate(encode(anchor, 'base64'), E'\\n', '') as anchor from page_secrets where campaign_id = $1", [m.campaign]);
+  const anchors = new Map(stored.rows.map((r) => [r.id, r.anchor]));
+  for (const p of m.pages) for (const s of p.secrets) s.anchor = anchors.get(s.id) ?? s.anchor;
   for (const c of liveClients(run)) {
     const fresh = c.socket.messages.slice(c.seen);
     c.seen = c.socket.messages.length;
@@ -1036,6 +1077,11 @@ async function verify(run: Run, label: string): Promise<void> {
         sub.secrets,
         secretsOf(m, c.account, sub.preview, p).map((s) => s.id),
         `the page holds the model's secrets: ${at}`,
+      );
+      assert.deepEqual(
+        [...sub.anchors].sort(),
+        sub.anchored ? secretsOf(m, c.account, sub.preview, p).map((s) => [s.id, s.anchor]).sort() : [],
+        `the page holds each stored anchor of the secrets its viewer reads, and none without the body's state: ${at}`,
       );
     }
   }

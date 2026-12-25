@@ -1458,7 +1458,8 @@ export async function hiddenChange(c: TwinCase, b: SeedWorld, owner: pg.Pool, ra
     const words = `Changed body ${tag()}`;
     page.body = doc(paragraph(text(words)));
     page.bodyRev += 1;
-    await owner.query("update pages set body = $2, body_rev = $3 where id = $1", [page.id, JSON.stringify(page.body), page.bodyRev]);
+    // A write of the JSON outside a store drops the state, its history and counts with it (docs/design/m5-coediting.md, section 1).
+    await owner.query("update pages set body = $2, body_rev = $3, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [page.id, JSON.stringify(page.body), page.bodyRev]);
     return { campaign: page.campaign, text: [words], ids: [], readers: [] };
   }
   if (kind === "trash") {
@@ -1614,7 +1615,12 @@ async function hiddenSecret(c: TwinCase, b: SeedWorld, owner: pg.Pool, rand: Ran
     const sc = pick(rand, unread);
     sc.body = doc(paragraph(text(words)));
     sc.updatedAt = minute(1_500 + Math.floor(rand() * 100));
-    await owner.query("update page_secrets set body = $3, updated_at = $4 where page_id = $1 and id = $2", [sc.page, sc.id, JSON.stringify(sc.body), sc.updatedAt]);
+    await owner.query("update page_secrets set body = $3, updated_at = $4, ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where page_id = $1 and id = $2", [
+      sc.page,
+      sc.id,
+      JSON.stringify(sc.body),
+      sc.updatedAt,
+    ]);
     return { campaign: sc.campaign, text: [words], ids: [sc.id], readers: [] };
   }
   const sc: SeedSecret = { campaign: page.campaign, page: page.id, id: randomUUID(), audience: "dms", readers: [], body: doc(paragraph(text(words))), at: 0, place: 50, createdAt: minute(1_600), updatedAt: minute(1_601) };

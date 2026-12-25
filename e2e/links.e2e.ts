@@ -983,7 +983,7 @@ describe("links, mentions and stubs", () => {
       await editorReady(page);
       // Another device's body, shown as the tab is shown again, replaces the editor's on the same hold.
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "From another device." }] }] };
-      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [mira.id, JSON.stringify(elsewhere)]);
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [mira.id, JSON.stringify(elsewhere)]);
       await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
       await editorOf(page).getByText("From another device.").waitFor();
       await sleep(700);

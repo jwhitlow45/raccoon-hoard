@@ -8,7 +8,7 @@ import { checkDocument, type BodyJson, type CheckedSecret } from "#shared/editor
 import { editorSchema } from "#shared/editor/schema.ts";
 import { HttpError } from "../auth/http.ts";
 import { documentSentences } from "./links.ts";
-import { anchorIndex, BODY_FRAGMENT, buildAnchors, checkState, documentSources, planSecrets, type StoredSecret } from "./secrets.ts";
+import { anchorIndex, BODY_FRAGMENT, buildAnchors, buildDocument, checkState, documentHolds, documentSources, planSecrets, type StoredSecret } from "./secrets.ts";
 
 /*
  * A save's secrets without a database (docs/design/m4-audiences.md,
@@ -197,4 +197,58 @@ test("the same public body builds the same Yjs state and anchors, byte for byte,
   const [x, y] = [buildAnchors(body, [{ id: "s", at: 2 }]), buildAnchors(body, [{ id: "s", at: 2 }])];
   assert.deepEqual(Buffer.from(x.state), Buffer.from(y.state));
   assert.deepEqual(Buffer.from(x.anchors.get("s")!), Buffer.from(y.anchors.get("s")!));
+});
+
+test("a document holds its JSON only when it converts equal with as many blocks and nothing waiting: attributes and marks taken by key, a refused block the conversion would drop, a changed letter and a missing struct each refused (STORED-DOCS-OPUS-9)", () => {
+  const rich = doc(
+    { type: "heading", attrs: { level: 2 }, content: [{ type: "text", text: "Saltmere" }] },
+    { type: "paragraph", content: [{ type: "text", text: "Met " }, { type: "pageMention", attrs: { link: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", text: "Mira" } }, { type: "text", marks: [{ type: "bold" }], text: " at dusk" }] },
+    { type: "image", attrs: { asset: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", alt: "" } },
+  );
+  const built = buildDocument(rich, 41);
+  assert.equal(documentHolds(built, rich), true, "a build of the JSON holds it");
+  built.destroy();
+
+  // An empty list between two paragraphs, which the schema refuses and the conversion deletes from the document.
+  const two = doc(p("one"), p("two"));
+  const listed = () => {
+    const d = buildDocument(two, 42);
+    d.getXmlFragment(BODY_FRAGMENT).insert(1, [new Y.XmlElement("bulletList")]);
+    return d;
+  };
+  const counted = listed();
+  assert.equal(documentHolds(counted, two), false, "one block more than the JSON is refused");
+  assert.equal(counted.getXmlFragment(BODY_FRAGMENT).length, 3, "before any conversion");
+  counted.destroy();
+  const converted = listed();
+  assert.equal(yXmlFragmentToProseMirrorRootNode(converted.getXmlFragment(BODY_FRAGMENT), editorSchema).eq(editorSchema.nodeFromJSON(two)), true, "where the conversion alone reads it as the JSON");
+  assert.equal(converted.getXmlFragment(BODY_FRAGMENT).length, 2, "having deleted the list");
+  converted.destroy();
+  // A paragraph holding a list, refused inside a block the count passes, which the conversion repairs too.
+  const nested = buildDocument(two, 46);
+  (nested.getXmlFragment(BODY_FRAGMENT).get(1) as Y.XmlElement).insert(0, [new Y.XmlElement("bulletList")]);
+  assert.equal(documentHolds(nested, two), false, "a document the conversion changed is refused");
+  nested.destroy();
+
+  const typed = buildDocument(two, 43);
+  ((typed.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x");
+  assert.equal(documentHolds(typed, two), false, "a letter more is refused");
+  typed.destroy();
+
+  // A third client's edit that builds on a second's, applied over the first's state without the second's, waits.
+  const first = buildDocument(two, 44);
+  const typing = (clientID: number, ...updates: Uint8Array[]) => {
+    const d = new Y.Doc();
+    d.clientID = clientID;
+    for (const u of updates) Y.applyUpdate(d, u);
+    return d;
+  };
+  const second = typing(45, Y.encodeStateAsUpdate(first));
+  ((second.getXmlFragment(BODY_FRAGMENT).get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "y");
+  const third = typing(46, Y.encodeStateAsUpdate(second));
+  ((third.getXmlFragment(BODY_FRAGMENT).get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(1, "x");
+  const waiting = typing(47, Y.encodeStateAsUpdate(first), Y.encodeStateAsUpdate(third, Y.encodeStateVector(second)));
+  assert.notEqual(waiting.store.pendingStructs, null);
+  assert.equal(documentHolds(waiting, two), false, "a state with structs waiting is refused, though what it applied holds the JSON");
+  for (const d of [first, second, third, waiting]) d.destroy();
 });

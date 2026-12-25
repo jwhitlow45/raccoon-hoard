@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import type { WebSocket } from "ws";
-import type { LiveFacts, LiveSecret } from "#shared/live/messages.ts";
+import type { LiveDocState, LiveFacts, LiveSecretDoc } from "#shared/live/messages.ts";
 import { deliverPage, MESSAGE_CLASSES, SendBuffers, type SubscriptionMessage, type Subscriber } from "./deliver.ts";
 
 /**
@@ -46,7 +46,9 @@ function subscriber(pages: Record<string, string[]>): Subscriber & { ws: FakeWs 
 
 const facts: LiveFacts = { links: {}, images: [] };
 const quiet = { warn: () => undefined };
-const secret = (id: string): LiveSecret => ({ id, anchor: "AAE=" });
+/** A document with no state, as a reader of a page no writer opened yet takes it. */
+const doc: LiveDocState = { history: null, sv: "AA==", state: null };
+const secret = (id: string): LiveSecretDoc => ({ id, anchor: "AAE=", ...doc });
 
 /** Sends through the guard with a fresh send buffer, answering whether the message was queued. */
 function send(o: Subscriber & { ws: FakeWs }, msg: SubscriptionMessage): boolean {
@@ -55,13 +57,13 @@ function send(o: Subscriber & { ws: FakeWs }, msg: SubscriptionMessage): boolean
 
 describe("the subscription guard", () => {
   test("every message about a page is a subscription message", () => {
-    for (const t of ["opened", "update", "mode", "closed"] as const) assert.equal(MESSAGE_CLASSES[t], "subscription", t);
+    for (const t of ["opened", "update", "mode", "reset", "closed"] as const) assert.equal(MESSAGE_CLASSES[t], "subscription", t);
   });
 
   test("an opened, update or mode for a page the socket does not hold throws and sends nothing", () => {
     const o = subscriber({ p1: [] });
     const messages: SubscriptionMessage[] = [
-      { t: "opened", page: "p2", o: 1, mode: "read", m: 1, secrets: [], facts },
+      { t: "opened", page: "p2", o: 1, mode: "read", m: 1, body: doc, secrets: [], facts },
       { t: "update", page: "p2", secrets: { order: [] }, facts },
       { t: "mode", page: "p2", mode: "read", m: 2, why: "role", facts },
     ];
@@ -71,9 +73,9 @@ describe("the subscription guard", () => {
 
   test("an opened naming a secret its subscription does not read throws", () => {
     const o = subscriber({ p1: ["s1"] });
-    assert.throws(() => send(o, { t: "opened", page: "p1", o: 1, mode: "read", m: 1, secrets: [secret("s1"), secret("s2")], facts }), /names a secret the subscription does not read/);
+    assert.throws(() => send(o, { t: "opened", page: "p1", o: 1, mode: "read", m: 1, body: doc, secrets: [secret("s1"), secret("s2")], facts }), /names a secret the subscription does not read/);
     assert.deepEqual(o.ws.sent, []);
-    assert.equal(send(o, { t: "opened", page: "p1", o: 1, mode: "edit", m: 1, rev: 3, secrets: [secret("s1")], facts }), true);
+    assert.equal(send(o, { t: "opened", page: "p1", o: 1, mode: "edit", m: 1, rev: 3, body: doc, secrets: [secret("s1")], facts }), true);
     assert.equal(o.ws.sent.length, 1);
   });
 

@@ -195,6 +195,7 @@ export class Holds {
   readonly #executors: Executors;
   readonly #settler: Settler;
   readonly #recheck: Recheck;
+  readonly #live: (campaign: string, page: string) => boolean;
   readonly #waitMs: number;
   /**
    * Each reserve's accounts holding room there, from the count until the
@@ -216,7 +217,8 @@ export class Holds {
 
   readonly #log: HoldsLog;
 
-  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number }) {
+  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number; live?: (campaign: string, page: string) => boolean }) {
+    this.#live = opts.live ?? (() => false);
     this.#log = opts.log;
     this.#executors = opts.executors;
     this.#settler = opts.settler;
@@ -332,6 +334,15 @@ export class Holds {
    */
   followed(campaign: string, page: string): boolean {
     return this.#late.get(campaign)?.records.some((r) => r.page === null || r.page === page) ?? false;
+  }
+
+  /**
+   * Whether a room holds the page or a socket holds or is opening it, which a save asks before it takes its page's
+   * hold (section 6, rule 3). Asked outside the executor, so an open that starts after it may read the page before the
+   * save commits, and the next recheck closes that subscription `busy` once what it holds is no longer stored.
+   */
+  live(campaign: string, page: string): boolean {
+    return this.#live(liveKey(campaign), liveKey(page));
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */

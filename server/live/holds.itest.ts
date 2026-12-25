@@ -10,7 +10,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp, imageCleanupOf } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { insertSession, liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
-import { accountWithPassword, freshIp, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { accountWithPassword, freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { ROUTE_HOLDS } from "../http/holds.ts";
 import { LogCapture } from "../testing.ts";
 import { SYSTEM } from "./executor.ts";
@@ -338,6 +338,18 @@ describe("every hold the catalog declares is taken", () => {
     "POST /api/campaigns/:id/pages/:pageId/restore": { prepare: onPage("POST", (t, page) => `/api/campaigns/${t.campaign}/pages/${page}/restore`, { trashed: true }), status: 200 },
     "DELETE /api/campaigns/:id/trash/:pageId": { prepare: onPage("DELETE", (t, page) => `/api/campaigns/${t.campaign}/trash/${page}`, { trashed: true }), status: 204 },
     "POST /api/campaigns/:id/pages/:pageId/audience": { prepare: onPage("POST", (t, page) => `/api/campaigns/${t.campaign}/pages/${page}/audience`, { body: { audience: "dms" } }), status: 200 },
+    // A save holds its page while a room or a socket holds it, and always when it deletes a secret, which narrows (D-261225-11).
+    "POST /api/campaigns/:id/pages/:pageId/body": {
+      prepare: async (t) => {
+        const page = await pageOf(t);
+        const gone = await insertSecret(owner, { campaign: t.campaign, page });
+        const s = await socket(t.dm, t.campaign);
+        assert.equal((await answerTo(s, s.open(page))).t, "opened");
+        const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Saved while the page is open" }] }] };
+        return () => call("POST", `/api/campaigns/${t.campaign}/pages/${page}/body`, t.dm, { body: { baseRev: 0, saveId: randomUUID(), doc, newLinks: {}, deleted: [gone] } });
+      },
+      status: 200,
+    },
   };
 
   test("each held route has a case here, and nothing else does", () => {
@@ -384,6 +396,34 @@ describe("every hold the catalog declares is taken", () => {
     release();
     await within(hourly, "the hourly cleanup");
     assert.equal((await owner.query("select 1 from pages where id = $1", [page])).rowCount, 0);
+  });
+});
+
+describe("a save that deletes a secret", () => {
+  test("holds its page when nothing holds it, so an open that starts before the save commits reads the page after it", async () => {
+    const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party" });
+    const gone = await insertSecret(owner, { campaign, page, audience: "party", at: 1 });
+    const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Saved with nothing open" }] }] };
+    // The page's row held in another transaction keeps the save from committing, as a slow store would.
+    const blocker = await owner.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from pages where id = $1 for update", [page]);
+      const save = call("POST", `/api/campaigns/${campaign}/pages/${page}/body`, dm, { body: { baseRev: 0, saveId: randomUUID(), doc, newLinks: {}, deleted: [gone] } });
+      await until("the save waits for the page's row", async () => (await owner.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rowCount! > 0);
+      const s = await socket(player, campaign);
+      const o = s.open(page);
+      assert.ok(await pending(answerTo(s, o)), "the open waits behind the save's hold");
+      await blocker.query("commit");
+      assert.equal((await within(save, "the save")).status, 200);
+      const opened = await answerTo(s, o);
+      assert.equal(opened.t, "opened");
+      assert.deepEqual((opened.secrets as Array<{ id: string }>).map((x) => x.id), [], "the deleted secret never reaches the Player");
+    } finally {
+      await blocker.query("rollback").catch(() => undefined);
+      blocker.release();
+    }
   });
 });
 

@@ -454,7 +454,7 @@ const EVERY_NODE = {
 
 /** Writes a body straight into a page, as the owner, as if saved earlier. */
 async function seedBody(pageId: string, body: unknown): Promise<void> {
-  await db.query("update pages set body = $2, body_rev = body_rev + 1, text_bytes = hoard_page_bytes(id) where id = $1", [pageId, JSON.stringify(body)]);
+  await db.query("update pages set body = $2, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null, text_bytes = hoard_page_bytes(id) where id = $1", [pageId, JSON.stringify(body)]);
   await db.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [pageId]);
 }
 
@@ -1083,7 +1083,7 @@ describe("autosave", () => {
       await page.getByText("Bree moved this page to the trash while you were writing. Restore it to keep your changes.").waitFor();
       // A newer body saved elsewhere, read when the tab comes back, leaves the text written here on the screen.
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Elsewhere." }] }] };
-      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [made.id, JSON.stringify(elsewhere)]);
       await shownAgain(page);
       await sleep(1_500);
       await editorOf(page).getByText("Too late.", { exact: false }).waitFor();

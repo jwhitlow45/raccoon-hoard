@@ -872,7 +872,7 @@ describe("unsaved edits kept on the device", () => {
       await page.close();
       // Another device saves the page meanwhile.
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Theirs." }] }] };
-      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [made.id, JSON.stringify(elsewhere)]);
       await context.setOffline(false);
       const home = await openPage(context, `/c/${campaign.id}`);
       await home.getByRole("link", { name: "1 page not saved" }).waitFor({ timeout: 20_000 });
@@ -1049,7 +1049,7 @@ describe("unsaved edits kept on the device", () => {
       await page.keyboard.type("Mine, offline.");
       await waitFor("the copy", () => copyHolds(page, "Mine, offline."));
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Theirs." }] }] };
-      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [made.id, JSON.stringify(elsewhere)]);
       await context.setOffline(false);
       await page.getByText("This page changed somewhere else while you were writing. Your version is kept on this device.").waitFor({ timeout: 20_000 });
       await page.getByRole("button", { name: "Use the newer page" }).click();
@@ -1083,7 +1083,7 @@ describe("unsaved edits kept on the device", () => {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       const elsewhere = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "From another device." }] }] };
-      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1 where id = $1", [made.id, JSON.stringify(elsewhere)]);
+      await db.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [made.id, JSON.stringify(elsewhere)]);
       await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
       await editorOf(page).getByText("From another device.").waitFor();
       await context.setOffline(true);

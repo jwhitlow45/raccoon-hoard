@@ -386,7 +386,7 @@ describe("secrets in a DM's page", () => {
         await layoutOk(page, size, "secrets-full");
 
         // A secret past 64 KiB, as one stored before the bound was, stops the next save with its size.
-        await db.query("update page_secrets set body = $3::jsonb where page_id = $1 and id = $2", [made.id, big, JSON.stringify({ type: "doc", content: [para("x".repeat(66 * 1024))] })]);
+        await db.query("update page_secrets set body = $3::jsonb, ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where page_id = $1 and id = $2", [made.id, big, JSON.stringify({ type: "doc", content: [para("x".repeat(66 * 1024))] })]);
         await page.goto(`${server.origin}/c/${w.id}/pages/${made.id}`);
         await editorReady(page);
         await press(size, editorOf(page).getByText("Opening line."));

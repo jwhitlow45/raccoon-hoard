@@ -347,7 +347,7 @@ describe("an alias and a value only you see", () => {
       const w = await world(size);
       // The Docks' mention stored when Mira had a short name, so the alias grows it, past the 80-character title it has now.
       await db.query("update page_links set label = 'Mira', sentence = 'Ask Mira at dawn.', sentence_len = 4 where source_page_id = $1 and target_page_id = $2", [w.docks.id, w.mira.id]);
-      await db.query("update pages set body = replace(body::text, $2, 'Mira')::jsonb where id = $1", [w.docks.id, w.mira.title]);
+      await db.query("update pages set body = replace(body::text, $2, 'Mira')::jsonb, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [w.docks.id, w.mira.title]);
       // The DMs' budget full, as the owner records it, so the labels the alias would grow have no room.
       await db.query("update page_bytes set bytes = 68719476736 where campaign_id = $1 and owner_id is null", [w.id]);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
@@ -379,7 +379,7 @@ describe("an alias and a value only you see", () => {
       // A stored mention with no row, as a device copy from before milestone 4c's labels could leave one.
       const lost = randomUUID();
       const body = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "See " }, { type: "pageMention", attrs: { link: lost, text: "The old map" } }, { type: "text", text: " first." }] }] };
-      await db.query("update pages set body = $2 where id = $1", [notes.id, JSON.stringify(body)]);
+      await db.query("update pages set body = $2, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [notes.id, JSON.stringify(body)]);
       const dm = await open(size, `/c/${w.id}/pages/${notes.id}`, w.dm);
       try {
         await editorReady(dm.page);

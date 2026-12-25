@@ -5,12 +5,13 @@ import fc from "fast-check";
 import type { WebSocket } from "ws";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
 import type { LiveFacts } from "#shared/live/messages.ts";
-import type { LiveAccess } from "../pages/project.ts";
+import type { LiveAccess, StoredDocuments } from "../pages/project.ts";
 import { PoolBusy } from "../db.ts";
 import { SendBuffers } from "./deliver.ts";
 import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
+import { Rooms } from "./rooms.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -40,6 +41,14 @@ class FakeWs extends EventEmitter {
 
 const CAMPAIGN = "c1";
 
+/** The histories of a page whose documents have none, as before any writer's open. */
+const NO_HISTORIES: LiveAccess["histories"] = { body: null, secrets: new Map() };
+
+/** Rooms no open here loads: every access these tables read is a reader's. */
+function noRooms(): Rooms {
+  return new Rooms({ load: () => Promise.reject(new Error("no load here")), executors: new Executors(), log: { warn: () => undefined, error: () => undefined } });
+}
+
 function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } {
   const seat = { session: `s-${account}`, account, campaign: CAMPAIGN, address: "x", ended: false, onEnded: null, role: "player" } as unknown as Seat;
   return {
@@ -67,7 +76,7 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
 
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
-  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [] });
+  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), docs: new Map([["body", null]]) });
 }
 
 /**
@@ -83,6 +92,8 @@ function table(opts: { input?: WaitingInput } = {}) {
     read: () => Promise.reject(new Error("no read here")),
     followed: () => false,
     executors,
+    rooms: noRooms(),
+    socketsOf: () => [],
     buffers: new SendBuffers(),
     log: { warn: (_f, msg) => warns.push(msg), error: (_f, msg) => warns.push(msg) },
     close: (s, code) => {
@@ -162,7 +173,7 @@ describe("a page hold whose outcome stays unknown", () => {
     t.pages.open(opens, "p1", "party", 3, 10);
     t.pages.open(queued, "p1", null, 4, 10);
     held(other, "p2");
-    assert.equal(t.pages.drop([holds, opens, queued, other], "p1"), 2);
+    assert.equal(t.pages.drop(CAMPAIGN, [holds, opens, queued, other], "p1"), 2);
     assert.deepEqual(holds.ws.sent, [{ t: "closed", page: "p1", o: 0, why: "busy", retry: BUSY_RETRY_S }]);
     assert.deepEqual([...holds.pages.keys()], ["p2"]);
     // The tab waits for its open's answer, which the open gives once it reads.
@@ -181,15 +192,17 @@ describe("an open of a page a write still follows", () => {
    * `endsDuringRead`, each read ends every follow before it answers, as a write whose outcome reads final meanwhile.
    */
   function following(readable: readonly string[], followed: string[], endsDuringRead = false) {
-    const access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [] };
+    const access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [], histories: NO_HISTORIES };
     const pages = new LivePages({
       read: async (_campaign, _viewer, ids, factsFor) => {
         if (endsDuringRead) followed.length = 0;
         const found = new Map(ids.filter((id) => readable.includes(id)).map((id) => [id, access] as const));
-        return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)) };
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
       },
       followed: (_campaign, page) => followed.includes(page),
       executors: new Executors(),
+      rooms: noRooms(),
+      socketsOf: () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -333,6 +346,8 @@ describe("an open's read", () => {
       read: () => Promise.reject(err),
       followed: () => false,
       executors: new Executors(),
+      rooms: noRooms(),
+      socketsOf: () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: (_s, code) => {
@@ -367,15 +382,17 @@ describe("an open's read", () => {
 
 describe("a recheck", () => {
   test("sends a mode, with the page's facts, when only the reason the viewer reads changed", async () => {
-    let access: LiveAccess = { edit: false, why: "trashed", rev: 3, secrets: [] };
+    let access: LiveAccess = { edit: false, why: "trashed", rev: 3, secrets: [], histories: NO_HISTORIES };
     let facts: LiveFacts = { links: {}, images: [], labels: {} };
     const pages = new LivePages({
       read: async (_campaign, _viewer, ids, factsFor) => {
         const found = new Map(ids.map((id) => [id, access] as const));
-        return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)) };
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)), docs: new Map() };
       },
       followed: () => false,
       executors: new Executors(),
+      rooms: noRooms(),
+      socketsOf: () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -388,14 +405,84 @@ describe("a recheck", () => {
     await pages.recheck(CAMPAIGN, [s], null);
     assert.equal(s.ws.sent.length, 1, "nothing changed, nothing sent");
     // An archived campaign's page has no revision and no labels for anyone, as the projection gives it.
-    access = { edit: false, why: "archived", rev: null, secrets: [] };
+    access = { edit: false, why: "archived", rev: null, secrets: [], histories: NO_HISTORIES };
     facts = { links: {}, images: [] };
     await pages.recheck(CAMPAIGN, [s], null);
     assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "read", m: 2, why: "archived", facts });
-    access = { edit: true, why: null, rev: 4, secrets: [] };
+    access = { edit: true, why: null, rev: 4, secrets: [], histories: NO_HISTORIES };
     facts = { links: {}, images: [], labels: { h: "Label" } };
     await pages.recheck(CAMPAIGN, [s], null);
     assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "edit", m: 3, rev: 4, facts });
+  });
+});
+
+describe("a recheck of anchors", () => {
+  test("sends a secret's new anchor only to a viewer that reads it at that moment and holds the body's state, alone and without facts where nothing else changed, and nothing for an anchor that stayed (DOCSTORE-SOL-04, STORED-DOCS-OPUS-11)", async () => {
+    const histories: LiveAccess["histories"] = { body: "h1", secrets: new Map() };
+    let access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [{ id: "s1", anchor: "AAE=" }, { id: "s2", anchor: "AAI=" }], histories };
+    // The body's stored state, an empty update, or none.
+    let stored: StoredDocuments | null = { rev: 1, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, buildStructs: 0, json: null }, secrets: new Map() };
+    const facts: LiveFacts = { links: {}, images: [] };
+    const pages = new LivePages({
+      read: async (_campaign, _viewer, ids, factsFor) => {
+        const found = new Map(ids.map((id) => [id, access] as const));
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)), docs: new Map(stored === null ? [] : ids.map((id) => [id, stored!] as const)) };
+      },
+      followed: () => false,
+      executors: new Executors(),
+      rooms: noRooms(),
+      socketsOf: () => [],
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: () => undefined,
+      now: () => 0,
+    });
+    const s = socket();
+    pages.open(s, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    const opened = s.ws.sent.at(-1) as unknown as { t: string; secrets: Array<{ id: string; anchor?: string }> };
+    assert.deepEqual([opened.t, opened.secrets.map((x) => [x.id, x.anchor])], ["opened", [["s1", "AAE="], ["s2", "AAI="]]]);
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.equal(s.ws.sent.length, 1, "anchors that stayed send nothing");
+
+    // Another socket opens while the body has no state: its secrets come with no anchor.
+    stored = null;
+    access = { ...access, histories: { body: null, secrets: new Map() } };
+    const bare = socket();
+    pages.open(bare, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    const unanchored = bare.ws.sent.at(-1) as unknown as { secrets: Array<Record<string, unknown>> };
+    assert.deepEqual(unanchored.secrets.map((x) => [x.id, "anchor" in x]), [["s1", false], ["s2", false]]);
+    stored = { rev: 1, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, buildStructs: 0, json: null }, secrets: new Map() };
+    access = { ...access, histories };
+
+    // A save moved the first secret within the same order: its new anchor goes alone, and not to the socket whose body
+    // has no state, which a recheck of a new history closes anyway.
+    access = { ...access, secrets: [{ id: "s1", anchor: "AAM=" }, { id: "s2", anchor: "AAI=" }] };
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.deepEqual(s.ws.sent.at(-1), { t: "update", page: "p1", secrets: { order: ["s1", "s2"], anchors: { s1: "AAM=" } } });
+    access = { ...access, histories: { body: null, secrets: new Map() } };
+    const bareSent = bare.ws.sent.length;
+    await pages.recheck(CAMPAIGN, [bare], null);
+    assert.equal(bare.ws.sent.length, bareSent, "no anchor without the body's state");
+    access = { ...access, histories };
+    const sent = s.ws.sent.length;
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.equal(s.ws.sent.length, sent, "and once only");
+
+    // In one recheck the viewer loses the second secret, whose anchor moved too, and the first moves again: the lost
+    // one's anchor goes nowhere.
+    access = { ...access, secrets: [{ id: "s1", anchor: "AAQ=" }] };
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.deepEqual(s.ws.sent.at(-1), { t: "update", page: "p1", secrets: { remove: ["s2"], order: ["s1"], anchors: { s1: "AAQ=" } }, facts });
+    // A secret gained comes with its anchor in `add`, and a recheck after it sends nothing more.
+    access = { ...access, secrets: [{ id: "s1", anchor: "AAQ=" }, { id: "s3", anchor: "AAU=" }] };
+    await pages.recheck(CAMPAIGN, [s], null);
+    const gained = s.ws.sent.at(-1) as unknown as { secrets: { add?: Array<{ id: string; anchor: string }>; anchors?: unknown } };
+    assert.deepEqual([gained.secrets.add?.map((x) => [x.id, x.anchor]), gained.secrets.anchors], [[["s3", "AAU="]], undefined]);
+    const after = s.ws.sent.length;
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.equal(s.ws.sent.length, after);
   });
 });
 
@@ -506,9 +593,9 @@ describe("random orders", () => {
       const access = new Map<string, LiveAccess>(
         pages
           .filter((page) => !hidden.has(page))
-          .map((page) => [page, { edit: false, why: "role", rev: null, secrets: SECRETS.filter((id) => shown.get(page)?.has(id)).map((id) => ({ id, anchor: `a-${id}` })) }]),
+          .map((page) => [page, { edit: false, why: "role", rev: null, secrets: SECRETS.filter((id) => shown.get(page)?.has(id)).map((id) => ({ id, anchor: `a-${id}` })), histories: NO_HISTORIES }]),
       );
-      return { access, facts: new Map<string, LiveFacts>(factsFor(access).map((page) => [page, { links: {}, images: [] }])) };
+      return { access, facts: new Map<string, LiveFacts>(factsFor(access).map((page) => [page, { links: {}, images: [] }])), docs: new Map() };
     };
     const executors = new Executors({ limits: { tasks: 3, bytes: 1_000 } });
     const s = socket();
@@ -523,6 +610,8 @@ describe("random orders", () => {
       read,
       followed: (_campaign, page) => followed.has(page),
       executors,
+      rooms: noRooms(),
+      socketsOf: () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: (sock) => {
@@ -645,7 +734,7 @@ describe("random orders", () => {
           // As the hold's settle does: the follow starts before the drop, in the same turn.
           onSystem(() => {
             follow(page, true);
-            pages.drop([s], page);
+            pages.drop(CAMPAIGN, [s], page);
           });
           break;
         }

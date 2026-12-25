@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { runSettings } from "#core/testing/property.ts";
-import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { spliceDocument } from "#shared/editor/secrets.ts";
+import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
 import type pg from "pg";
 import { CLOSE } from "#shared/live/limits.ts";
 import { closeTwin, buildCase, canariesFor, hiddenChange, hiddenChangeOn, hiddenTwin, IMAGE_CANARY, plant, readsPage, readsSecret, seeded, VIEWERS, VIEWER_LABELS, type Canaries, type Device, type TwinCase, type ViewerName } from "../fixtures/twins.ts";
 import { insertSession, openSocket, refusedUpgradeWhole, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { openLiveTwin, type LiveTwin, type TwinClock } from "../fixtures/liveTwins.ts";
+import { bytesHold, comparableStream } from "../fixtures/liveStates.ts";
 import { seedWorld, type SeedPage, type SeedWorld } from "../itesting.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
 import { liveOf } from "./socket.ts";
@@ -25,6 +28,10 @@ import { liveOf } from "./socket.ts";
  * between steps and the 60-second check runs in both. Then the same
  * writes it can see run in both, a secret hidden from it, a page it reads
  * sent to the trash, and a page of its own sent to the trash and back,
+ * with a DM's saves of a page it holds before the hide: a hidden secret
+ * put in before a shared one and moved past it in twin B alone, the shared
+ * one moved in both, and an alias set with no room held, then a hidden
+ * secret saved alone in twin B,
  * and a hidden page's narrowing hold in twin B alone, and a Player is
  * removed while connected. Every other step's hidden change is on a page
  * the viewer holds open, where one is left to make. Its stream of
@@ -88,15 +95,22 @@ async function answered(p: Pair, o: number): Promise<void> {
 
 /**
  * That no message holds a canary: text and IDs alike, with the reader IDs
- * of the case's campaign. A `closed` names back the page the tab asked
- * for, the one ID it may name, which is taken out first.
+ * of the case's campaign, in its JSON and in the bytes of each state,
+ * state vector and anchor it carries, which hold any text Yjs kept. A
+ * `closed` names back the page the tab asked for, the one ID it may name,
+ * which is taken out first.
  */
 function clean(where: string, messages: ReadonlyArray<Record<string, unknown>>, canaries: Canaries, campaign: string): void {
   const maps = [canaries.text, canaries.ids, canaries.readers.get(campaign) ?? new Map<string, string>()];
   for (const msg of messages) {
     const all = JSON.stringify(msg);
     const seen = msg.t === "closed" && typeof msg.page === "string" ? all.replaceAll(msg.page, "") : all;
-    for (const map of maps) for (const [canary, what] of map) assert.ok(!seen.includes(canary), `${where}: a ${String(msg.t)} holds ${what} (${canary})`);
+    for (const map of maps) {
+      for (const [canary, what] of map) {
+        assert.ok(!seen.includes(canary), `${where}: a ${String(msg.t)} holds ${what} (${canary})`);
+        assert.ok(!bytesHold(msg, canary), `${where}: the bytes of a ${String(msg.t)} hold ${what} (${canary})`);
+      }
+    }
   }
 }
 
@@ -140,6 +154,23 @@ async function call(t: LiveTwin, session: TestSession, ip: string, method: "POST
   });
   return res.statusCode;
 }
+
+type Block = { type: string; attrs?: { id?: string } };
+
+/** A DM's read of a page as one document, every secret spliced back, with the revision a save names. */
+async function dmDocument(t: LiveTwin, session: TestSession, ip: string, campaign: string, page: string): Promise<{ content: Block[]; rev: number }> {
+  const res = await t.app.inject({
+    method: "GET",
+    url: `/api/campaigns/${campaign}/pages/${page}`,
+    remoteAddress: ip,
+    headers: { "sec-fetch-site": "same-origin", cookie: session.cookie, [PAGE_SESSION_HEADER]: session.id },
+  });
+  assert.equal(res.statusCode, 200, res.body);
+  const read = res.json<{ page: Page }>().page;
+  return { content: spliceDocument(read.body, read.secrets).content as Block[], rev: read.bodyRev! };
+}
+
+const isSecret = (block: Block, id: string) => block.type === "secret" && block.attrs?.id === id;
 
 /** The pages the steps open, each once, in an order the seed picks: both worlds' pages of the campaign, one of the other campaign, and one no campaign holds. */
 function pagesToOpen(c: TwinCase, twin: SeedWorld, rand: () => number): string[] {
@@ -190,10 +221,13 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
         }
         const session = sessionOf(device, c.viewer.account!);
         const p: Pair = { a: await openSocket(opts(a)), b: await openSocket(opts(b)) };
+        /** A DM's sockets, one a twin, whose open of a page the viewer holds builds its documents. */
+        const builders: TestSocket[] = [];
         const seen = received.get(name) ?? new Set<string>();
         received.set(name, seen);
         const compare = (where: string) => {
-          assert.deepStrictEqual(p.b.messages, p.a.messages, `${VIEWER_LABELS[name]}: the streams are alike ${where}`);
+          // Each build draws its client and history at random, so states compare by what they hold.
+          assert.deepStrictEqual(comparableStream(p.b.messages), comparableStream(p.a.messages), `${VIEWER_LABELS[name]}: the streams are alike ${where}`);
           clean(`${VIEWER_LABELS[name]} ${where}`, p.a.messages, canaries, c.campaign);
           clean(`${VIEWER_LABELS[name]} ${where}`, p.b.messages, canaries, c.campaign);
           for (const msg of p.a.messages) seen.add(String(msg.t));
@@ -266,7 +300,120 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             assert.ok(sa < 300, `${what}: ${sa}`);
           };
           const route = (page: string) => `/api/campaigns/${c.campaign}/pages/${page}`;
-          if (secret) await both((t, side) => call(t, dms[side], "10.9.0.1", "POST", `${route(secret.page)}/audience`, { audience: "dms", item: { kind: "secret", id: secret.id } }), "hiding a secret");
+          // A DM's open of the page builds its documents, which no writer opened yet, and the viewer holding them takes
+          // each it reads by `reset`, with the anchors the build moved (Appendix J).
+          if (secret) {
+            for (const [side, t] of [a, b].entries()) {
+              const s = await openSocket({ port: t.port, campaign: c.campaign, headers: { "cf-connecting-ip": "10.9.0.3" }, cookie: dms[side]!.cookie });
+              builders.push(s);
+              await s.hello(dms[side]!);
+              const o = s.open(secret.page);
+              await until("the DM's open", () => s.messages.some((m) => m.t === "opened" && m.o === o), WAIT_MS);
+            }
+            await settle(p);
+            assert.ok(
+              p.a.messages.some((m) => m.t === "reset" && m.page === secret.page && m.doc === "body"),
+              "the viewer took the body a DM's open built",
+            );
+            const saved = async (t: LiveTwin, side: number, rev: number, content: Block[]) => {
+              const res = await t.app.inject({
+                method: "POST",
+                url: `${route(secret.page)}/body`,
+                remoteAddress: "10.9.0.1",
+                headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: dms[side]!.cookie, [PAGE_SESSION_HEADER]: dms[side]!.id },
+                payload: JSON.stringify({ baseRev: rev, saveId: randomUUID(), doc: { type: "doc", content }, newLinks: {} }),
+              });
+              assert.equal(res.statusCode, 200, `a DM's save: ${res.body}`);
+              return res.statusCode;
+            };
+            const onPage = (s: TestSocket, from: number) => s.messages.slice(from).filter((m) => m.page === secret.page);
+
+            // Twin B's DMs are past their budget, a row no reader reads, so a save that grows a page would be refused
+            // there alone. The row takes twin A's for these saves and gets the difference back after them.
+            const budget = async (t: LiveTwin) => BigInt((await t.owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [c.campaign])).rows[0]!.bytes);
+            const over = (await budget(b)) - (await budget(a));
+            const moveBudget = (by: bigint) => b.owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [c.campaign, by.toString()]);
+            await moveBudget(-over);
+            try {
+              // The fixtures write adjacent text as separate nodes, and a save stores the JSON as the editor's schema
+              // joins it, so a DM's first save in each twin changes every document holding such text, alike in both.
+              // Each save after it leaves equal what it does not change.
+              for (const [side, t] of [a, b].entries()) {
+                const joined = await dmDocument(t, dms[side]!, "10.9.0.1", c.campaign, secret.page);
+                await saved(t, side, joined.rev, joined.content);
+              }
+              await settle(p);
+              compare("after a DM's first save of the page");
+
+              // In twin B alone, a secret only the DMs read put in before the shared one at its index, then moved past
+              // it: the shared one keeps its index and anchor, and the viewer's order stays, so nothing about the page
+              // reaches the viewer (DOCSTORE-SOL-04).
+              const passer: Block = { type: "secret", attrs: { id: randomUUID() }, content: [{ type: "paragraph", content: [{ type: "text", text: "Put in" }] }] } as Block;
+              const putAt = (content: Block[], moving: Block, after: boolean) => {
+                const rest = content.filter((x) => !isSecret(x, moving.attrs!.id!));
+                rest.splice(rest.findIndex((x) => isSecret(x, secret.id)) + (after ? 1 : 0), 0, moving);
+                return rest;
+              };
+              const quiet = p.b.messages.length;
+              const first = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
+              await saved(b, 1, first.rev, putAt(first.content, passer, false));
+              const second = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
+              await saved(b, 1, second.rev, putAt(second.content, passer, true));
+              await settle(p);
+              compare("after a hidden secret moved past a visible one in twin B");
+              assert.deepEqual(onPage(p.b, quiet), [], "nothing about the page reached the viewer");
+
+              // In both, the shared secret moved to another index: its new anchor reaches the viewer, who reads it.
+              const beforeMove = p.a.messages.length;
+              for (const [side, t] of [a, b].entries()) {
+                const now = await dmDocument(t, dms[side]!, "10.9.0.1", c.campaign, secret.page);
+                const from = now.content.findIndex((x) => isSecret(x, secret.id));
+                const [block] = now.content.splice(from, 1);
+                if (now.content.slice(0, from).some((x) => x.type !== "secret")) now.content.unshift(block!);
+                else now.content.push(block!);
+                await saved(t, side, now.rev, now.content);
+              }
+              await settle(p);
+              compare("after the shared secret moved");
+              assert.ok(
+                onPage(p.a, beforeMove).some((m) => m.t === "update" && (m.secrets as { anchors?: Record<string, string> }).anchors?.[secret.id] !== undefined),
+                "the moved secret's new anchor reached the viewer",
+              );
+
+              // An alias set with no room held rewrites the labels of the page it names and drops the body's state,
+              // keeping the room's anchors, and then, in twin B alone, a save of a hidden secret alone makes every
+              // anchor again in a build. The viewer opens the page again without the body's state, so it takes no
+              // anchor (STORED-DOCS-OPUS-11).
+              const named = c.world.links.find((l) => l.source === secret.page && l.part === "body" && l.secret === undefined && l.detachedAt === null && l.target !== null && shown(c.world.pages.find((pg) => pg.id === l.target)!));
+              assert.ok(named, "the page names a page the viewer reads");
+              for (const s of builders) s.send({ t: "close", page: secret.page });
+              // A ping answered after each close, so the builder's subscription is gone before its room unloads.
+              for (const s of builders) {
+                const pongs = s.messages.filter((m) => m.t === "pong").length;
+                s.send({ t: "ping" });
+                await until("the builder's close", () => s.messages.filter((m) => m.t === "pong").length > pongs, WAIT_MS);
+              }
+              for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, secret.page);
+              await both((t, side) => call(t, dms[side], "10.9.0.1", "POST", `${route(named.target!)}/properties`, { alias: "The Harbormaster" }), "an alias");
+              await settle(p);
+              const third = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
+              await saved(b, 1, third.rev, third.content.map((x) => (isSecret(x, passer.attrs!.id!) ? ({ ...x, content: [{ type: "paragraph", content: [{ type: "text", text: "Saved alone" }] }] } as Block) : x)));
+              await settle(p);
+              const reopened = p.a.messages.length;
+              for (const s of [p.a, p.b]) s.send({ t: "close", page: secret.page });
+              const o = p.a.open(secret.page, device.preview);
+              p.b.open(secret.page, device.preview);
+              await answered(p, o);
+              compare("after an alias and, in twin B, a hidden secret saved alone");
+              const again = onPage(p.a, reopened).find((m) => m.t === "opened");
+              assert.ok(again && (again.body as { state: string | null }).state === null, "the page opened again without the body's state");
+              assert.ok((again.secrets as Array<Record<string, unknown>>).every((x) => !("anchor" in x)), "and with no anchor");
+            } finally {
+              await moveBudget(over);
+            }
+
+            await both((t, side) => call(t, dms[side], "10.9.0.1", "POST", `${route(secret.page)}/audience`, { audience: "dms", item: { kind: "secret", id: secret.id } }), "hiding a secret");
+          }
           // A trash, since a page's audience can be refused for a secret on it the viewer cannot read, which differs between the twins.
           if (hide) await both((t, side) => call(t, dms[side], "10.9.0.1", "DELETE", route(hide.id)), "a trash of a page it reads");
           if (own) {
@@ -300,13 +447,14 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             assert.deepEqual([p.a.messages.length, p.b.messages.length], sent, "nothing reaches the removed Player before its close");
           }
         } finally {
-          p.a.ws.close();
-          p.b.ws.close();
-          await Promise.all([p.a.closed, p.b.closed]);
+          for (const s of [p.a, p.b, ...builders]) s.ws.close();
+          await Promise.all([p.a, p.b, ...builders].map((s) => s.closed));
         }
         const logs = `${a.log.text}\n${b.log.text}`;
         for (const [canary, what] of canaries.text) assert.ok(!logs.includes(canary), `${VIEWER_LABELS[name]}: a log line holds ${what} (${canary})`);
         for (const [canary, what] of canaries.ids) if (what === IMAGE_CANARY) assert.ok(!logs.includes(canary), `${VIEWER_LABELS[name]}: a log line holds ${what} (${canary})`);
+        // Every write of a document's JSON, the fixtures' own included, drops its state, so no room meets a stale one.
+        assert.ok(!logs.includes("document state differs from its JSON"), `${VIEWER_LABELS[name]}: a room loaded a state that held other text than its JSON`);
       });
     }
   }

@@ -1,0 +1,504 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { after, afterEach, before, describe, test } from "node:test";
+import type { FastifyInstance } from "fastify";
+import type pg from "pg";
+import * as Y from "yjs";
+import type { BodyJson } from "#shared/editor/check.ts";
+import { BUSY_RETRY_S } from "#shared/live/limits.ts";
+import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
+import { buildApp } from "../app.ts";
+import { seedCampaign } from "../campaigns/fixtures.ts";
+import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { contentOf, decoded } from "../fixtures/liveStates.ts";
+import { freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
+import { structCount } from "../pages/structs.ts";
+import { LogCapture } from "../testing.ts";
+import { liveOf } from "./socket.ts";
+
+/**
+ * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
+ * and 6, Appendix J): a writer's open builds or takes each document and
+ * stores what it built at once, every viewer takes the documents it reads
+ * with their histories and states, from the room or from what is stored,
+ * a load that gives a document a new history sends `reset` to each socket
+ * holding it, and a save to a page a room or a socket holds holds the page
+ * and loads the room again from what it stored.
+ */
+
+/** Short, so a room unloads within the test after its last subscription in edit mode closes. */
+const LEFT_MS = 300;
+
+let db: Awaited<ReturnType<typeof scratchDatabase>>;
+let pool: pg.Pool;
+let owner: pg.Pool;
+let app: FastifyInstance;
+let port: number;
+const log = new LogCapture();
+const opened: TestSocket[] = [];
+
+before(async () => {
+  db = await scratchDatabase();
+  await prepareTestDatabase(db.url);
+  pool = testPool({ connectionString: db.url });
+  owner = ownerPool(db.url);
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: LEFT_MS } } });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  port = (app.server.address() as AddressInfo).port;
+});
+
+afterEach(async () => {
+  for (const s of opened.splice(0)) s.ws.terminate();
+  await until("every socket closed", () => liveOf(app).sockets.size === 0);
+  await until("every room unloaded", () => liveOf(app).rooms.size === 0);
+});
+
+after(async () => {
+  await app?.close();
+  await pool?.end();
+  await owner?.end();
+  await db?.drop();
+});
+
+type World = { campaign: string; dm: TestSession; player: TestSession; viewer: TestSession };
+
+async function world(): Promise<World> {
+  const dm = await signedIn(owner);
+  const player = await signedIn(owner);
+  const viewer = await signedIn(owner);
+  const campaign = await seedCampaign(owner, [
+    [dm.account, "dm"],
+    [player.account, "player"],
+    [viewer.account, "viewer"],
+  ]);
+  return { campaign, dm, player, viewer };
+}
+
+async function connect(w: World, who: TestSession): Promise<TestSocket> {
+  const s = await openSocket({ port, campaign: w.campaign, cookie: who.cookie, headers: { "cf-connecting-ip": freshIp() } });
+  opened.push(s);
+  await s.hello(who);
+  return s;
+}
+
+function call(w: World, who: TestSession, method: "GET" | "POST", path: string, body?: unknown) {
+  return app.inject({
+    method,
+    url: `/api/campaigns/${w.campaign}${path}`,
+    remoteAddress: freshIp(),
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), "sec-fetch-site": "same-origin", cookie: who.cookie, [PAGE_SESSION_HEADER]: who.id },
+    ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+  });
+}
+
+/** A ping answered, so the socket holds every message the server sent before it. */
+async function settled(s: TestSocket): Promise<void> {
+  const pongs = s.messages.filter((m) => m.t === "pong").length;
+  s.send({ t: "ping" });
+  await until("the pong", () => s.messages.filter((m) => m.t === "pong").length > pongs);
+}
+
+/** The answer to the socket's open numbered `o`. */
+async function answer(s: TestSocket, o: number): Promise<Record<string, unknown>> {
+  await until(`the answer to open ${o}`, () => s.messages.some((m) => (m.t === "opened" || m.t === "closed") && m.o === o));
+  return s.messages.find((m) => (m.t === "opened" || m.t === "closed") && m.o === o)!;
+}
+
+const text = (t: string) => ({ type: "text", text: t });
+const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
+const secret = (id: string, ...blocks: unknown[]) => ({ type: "secret", attrs: { id }, content: blocks });
+const doc = (...content: unknown[]) => ({ type: "doc", content });
+
+type Doc = { history: string | null; sv: string; storedSv?: string; state: string | null; diff?: true };
+type SecretDoc = Doc & { id: string; anchor?: string };
+
+/** A page's stored body: its state, history, counts and counted bytes. */
+async function storedPage(page: string) {
+  const { rows } = await owner.query<{ body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; text_bytes: number; counted: number; body_rev: number }>(
+    "select body_ydoc, ydoc_id::text as ydoc_id, ydoc_structs, ydoc_build_structs, text_bytes, hoard_page_bytes(id) as counted, body_rev from pages where id = $1",
+    [page],
+  );
+  return rows[0]!;
+}
+
+/** Each stored secret of a page, by ID. */
+async function storedSecrets(page: string) {
+  const { rows } = await owner.query<{ id: string; ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; anchor: Buffer; at: number }>(
+    "select id::text as id, ydoc, ydoc_id::text as ydoc_id, ydoc_structs, ydoc_build_structs, anchor, at from page_secrets where page_id = $1",
+    [page],
+  );
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** The index in a body's state that an anchor resolves to. */
+function anchorIndex(bodyState: string | Buffer, anchor: string | Buffer): number | null {
+  const body = typeof bodyState === "string" ? decoded(bodyState) : decodedBytes(bodyState);
+  const at = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(typeof anchor === "string" ? Buffer.from(anchor, "base64") : anchor), body);
+  body.destroy();
+  return at === null ? null : at.index;
+}
+
+function decodedBytes(state: Buffer): Y.Doc {
+  const d = new Y.Doc();
+  Y.applyUpdate(d, state);
+  return d;
+}
+
+/** The clients a state's vector names. */
+const clients = (sv: string) => [...Y.decodeStateVector(Buffer.from(sv, "base64")).keys()];
+
+const NO_STATE = { history: null, state: null };
+
+describe("a writer's open", () => {
+  test("builds each document from its JSON under a new history and a client drawn for it, stores it at once with its counts, each anchor at its `at`, and the page's bytes", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Low tide"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 0, body: doc(paragraph(text("Only the DMs"))) });
+    const shared = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const twin = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Low tide"))) });
+    const dm = await connect(w, w.dm);
+    const got = await answer(dm, dm.open(page));
+    assert.equal(got.mode, "edit");
+    const body = got.body as Doc;
+    assert.match(body.history ?? "", /^[0-9a-f-]{36}$/);
+    assert.ok(body.state !== null && contentOf(body.state).includes("Harbor lights"));
+    assert.equal(body.storedSv, body.sv, "what is stored is what the room holds");
+    assert.notDeepEqual(clients(body.sv), [1], "a client drawn for the build, never the anchors' fixed one");
+    const secrets = got.secrets as SecretDoc[];
+    assert.deepEqual(
+      secrets.map((x) => x.id),
+      [hidden, shared],
+    );
+    for (const x of secrets) assert.ok(x.history !== null && x.state !== null && x.storedSv === x.sv);
+    assert.ok(contentOf(secrets[1]!.state!).includes("The ferry runs late"));
+    const row = await storedPage(page);
+    assert.equal(row.ydoc_id, body.history);
+    assert.equal(row.ydoc_structs, structCount(row.body_ydoc!));
+    assert.equal(row.ydoc_build_structs, row.ydoc_structs, "the build count is the build's own");
+    assert.equal(row.text_bytes, row.counted, "the page's bytes count the states it stored");
+    assert.equal(contentOf(row.body_ydoc!.toString("base64")), contentOf(body.state!));
+    const rows = await storedSecrets(page);
+    for (const x of secrets) {
+      const r = rows.get(x.id)!;
+      assert.equal(r.ydoc_id, x.history);
+      assert.equal(r.ydoc_structs, structCount(r.ydoc!));
+      assert.equal(r.ydoc_build_structs, r.ydoc_structs);
+      assert.equal(r.anchor.toString("base64"), x.anchor, "the anchor sent is the one stored");
+      assert.equal(anchorIndex(row.body_ydoc!, r.anchor), r.at, "each anchor built again from its `at`");
+    }
+    // The same JSON built for another page draws another client and history.
+    const other = (await answer(dm, dm.open(twin))).body as Doc;
+    assert.notEqual(other.history, body.history);
+    assert.notDeepEqual(clients(other.sv), clients(body.sv));
+  });
+
+  test("sends reset for each document it built to each socket holding it, the secrets only to their readers, with the anchors the build moved", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 0, body: doc(paragraph(text("Only the DMs"))) });
+    const shared = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.deepEqual({ history: (read.body as Doc).history, state: (read.body as Doc).state }, NO_STATE, "no state yet: the reader keeps the JSON it read");
+    assert.deepEqual(
+      (read.secrets as SecretDoc[]).map((x) => [x.id, x.anchor, x.history, x.state]),
+      [[shared, undefined, null, null]],
+      "and no anchor, which says nothing without the body's state (STORED-DOCS-OPUS-11)",
+    );
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    await settled(player);
+    const resets = player.messages.filter((m) => m.t === "reset");
+    assert.deepEqual(
+      resets.map((m) => [m.doc, m.rebase]),
+      [
+        ["body", false],
+        [shared, false],
+      ],
+      "never the secret the Player cannot read",
+    );
+    assert.equal(resets[0]!.history, (built.body as Doc).history);
+    assert.equal(contentOf(resets[0]!.state as string), contentOf((built.body as Doc).state!));
+    const moved = player.messages.filter((m) => m.t === "update");
+    assert.equal(moved.length, 1);
+    assert.deepEqual(moved[0]!.secrets, { order: [shared], anchors: { [shared]: (built.secrets as SecretDoc[])[1]!.anchor } });
+    assert.ok(!JSON.stringify(player.messages).includes(hidden), "nothing names the hidden secret");
+    // A Viewer opening now takes the room's documents, without the stored state vector only a writer receives.
+    const viewer = await connect(w, w.viewer);
+    const seen = await answer(viewer, viewer.open(page));
+    assert.equal((seen.body as Doc).history, (built.body as Doc).history);
+    assert.equal((seen.body as Doc).storedSv, undefined);
+    assert.deepEqual(
+      (seen.secrets as SecretDoc[]).map((x) => [x.id, x.history, x.storedSv]),
+      [[shared, (built.secrets as SecretDoc[])[1]!.history, undefined]],
+    );
+  });
+
+  test("takes a state with no history as stored and gives it one, builds a state the counting marked unreadable again in the same store, and overwrites nothing for JSON that cannot be built", async () => {
+    const w = await world();
+    const dm = await connect(w, w.dm);
+    // A state as 4c's save stored it: no history, its count read at start.
+    const kept = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Kept as stored"))) });
+    const made = buildDocument(doc(paragraph(text("Kept as stored"))) as BodyJson, 7);
+    const state = Buffer.from(Y.encodeStateAsUpdate(made));
+    made.destroy();
+    await owner.query("update pages set body_ydoc = $2, ydoc_structs = $3 where id = $1", [kept, state, structCount(state)]);
+    const taken = (await answer(dm, dm.open(kept))).body as Doc;
+    const row = await storedPage(kept);
+    assert.ok(row.body_ydoc!.equals(state), "the bytes stay as stored");
+    assert.equal(row.ydoc_id, taken.history);
+    assert.equal(row.ydoc_build_structs, structCount(state), "its build count is the state's own count");
+    assert.deepEqual(clients(taken.sv), [7]);
+
+    const GARBAGE = Buffer.from([0x00, 0x09, 0x01]);
+    const unreadable = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Built again"))) });
+    await owner.query("update pages set body_ydoc = $2, ydoc_structs = -1 where id = $1", [unreadable, GARBAGE]);
+    const rebuilt = (await answer(dm, dm.open(unreadable))).body as Doc;
+    const fixed = await storedPage(unreadable);
+    assert.ok(!fixed.body_ydoc!.equals(GARBAGE), "the build's store replaced the bytes");
+    assert.ok(fixed.ydoc_structs! >= 0);
+    assert.equal(fixed.ydoc_id, rebuilt.history);
+    assert.ok(contentOf(rebuilt.state!).includes("Built again"));
+
+    const broken = await insertPage(owner, { campaign: w.campaign, title: "Broken", body: { type: "doc", content: [{ type: "nonsense" }] } });
+    await owner.query("update pages set body_ydoc = $2, ydoc_structs = -1 where id = $1", [broken, GARBAGE]);
+    const before = await storedPage(broken);
+    const from = log.lines.length;
+    const o = dm.open(broken);
+    assert.deepEqual(await answer(dm, o), { t: "closed", page: broken, o, why: "busy", retry: BUSY_RETRY_S });
+    const after = await storedPage(broken);
+    assert.ok(after.body_ydoc!.equals(GARBAGE), "nothing overwritten");
+    assert.deepEqual([after.ydoc_id, after.ydoc_structs, after.ydoc_build_structs, after.text_bytes], [before.ydoc_id, -1, before.ydoc_build_structs, before.text_bytes]);
+    const lines = log.entries().filter((l) => l.msg === "document unbuildable");
+    assert.equal(lines.length, 1);
+    assert.deepEqual([lines[0]!.pageId, lines[0]!.code, lines[0]!.secretId], [broken, "unbuildable", undefined]);
+    assert.ok(!log.lines.slice(from).join("").includes("nonsense"), "the line holds no content");
+    assert.equal((await call(w, w.dm, "GET", `/pages/${broken}`)).statusCode, 200, "the page stays readable over HTTP");
+
+    const withSecret = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Fine"))) });
+    const bad = await insertSecret(owner, { campaign: w.campaign, page: withSecret, body: { type: "doc", content: [{ type: "nonsense" }] } });
+    const o2 = dm.open(withSecret);
+    assert.equal((await answer(dm, o2)).why, "busy");
+    assert.equal((await storedPage(withSecret)).ydoc_id, null, "the body built in the same load was not stored either");
+    const line = log.entries().filter((l) => l.msg === "document unbuildable").at(-1)!;
+    assert.deepEqual([line.pageId, line.secretId, line.code], [withSecret, bad, "unbuildable"]);
+  });
+
+  test("sends a reader that held the page without the body's state the stored anchors when a writer's load gives the body a history", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Kept as stored"))) });
+    const shared = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const made = buildDocument(doc(paragraph(text("Kept as stored"))) as BodyJson, 7);
+    const state = Buffer.from(Y.encodeStateAsUpdate(made));
+    const anchor = Buffer.from(anchorsIn(made, [{ id: shared, at: 1 }]).get(shared)!);
+    made.destroy();
+    await owner.query("update pages set body_ydoc = $2, ydoc_structs = $3 where id = $1", [page, state, structCount(state)]);
+    await owner.query("update page_secrets set anchor = $2 where id = $1", [shared, anchor]);
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.equal((read.body as Doc).state, null, "a state with no history goes to no reader");
+    assert.deepEqual((read.secrets as SecretDoc[]).map((x) => [x.id, x.anchor]), [[shared, undefined]], "nor its anchor");
+    const dm = await connect(w, w.dm);
+    const taken = await answer(dm, dm.open(page));
+    await settled(player);
+    const reset = player.messages.find((m) => m.t === "reset" && m.doc === "body");
+    assert.equal(reset?.history, (taken.body as Doc).history, "the body's new history");
+    assert.ok(Buffer.from(reset!.state as string, "base64").equals(state), "and its state as stored");
+    const updates = player.messages.filter((m) => m.t === "update");
+    assert.deepEqual(
+      updates.map((m) => m.secrets),
+      [{ order: [shared], anchors: { [shared]: anchor.toString("base64") } }],
+      "the stored anchor once, which the body given a history kept",
+    );
+    assert.deepEqual((taken.secrets as SecretDoc[]).map((x) => [x.id, x.anchor]), [[shared, anchor.toString("base64")]]);
+  });
+
+  test("builds again from its JSON a stored state that decodes and holds other text, a single changed byte's included, under a new history, with each anchor at its `at` and a line naming the document alone", async () => {
+    const w = await world();
+    const dm = await connect(w, w.dm);
+    const json = doc(paragraph(text("Harbor lights")), paragraph(text("Second")));
+    const page = await insertPage(owner, { campaign: w.campaign, body: json });
+    const id = await insertSecret(owner, { campaign: w.campaign, page, at: 1, body: doc(paragraph(text("The keeper drinks"))) });
+    // A body state one changed byte away from its JSON, and a secret's state of other words, each stored with a history.
+    const stateOf = (body: unknown) => {
+      const made = buildDocument(body as BodyJson, 7);
+      const bytes = Buffer.from(Y.encodeStateAsUpdate(made));
+      made.destroy();
+      return bytes;
+    };
+    const flipped = stateOf(json);
+    flipped[flipped.indexOf("Harbor")] = "J".charCodeAt(0);
+    const other = stateOf(doc(paragraph(text("The keeper is sober"))));
+    const [bodyHistory, secretHistory] = [randomUUID(), randomUUID()];
+    await owner.query("update pages set body_ydoc = $2, ydoc_id = $3, ydoc_structs = $4, ydoc_build_structs = $4 where id = $1", [page, flipped, bodyHistory, structCount(flipped)]);
+    await owner.query("update page_secrets set ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where page_id = $1 and id = $2", [page, id, other, secretHistory, structCount(other)]);
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    const from = log.lines.length;
+
+    const opened = await answer(dm, dm.open(page));
+    const body = opened.body as Doc;
+    const [secretDoc] = opened.secrets as SecretDoc[];
+    assert.ok(contentOf(body.state!).includes("Harbor lights") && !contentOf(body.state!).includes("Jarbor"), "the JSON's text, not the state's");
+    assert.ok(contentOf(secretDoc!.state!).includes("The keeper drinks") && !contentOf(secretDoc!.state!).includes("sober"));
+    assert.ok(body.history !== bodyHistory && secretDoc!.history !== secretHistory, "each under a new history");
+    const row = await storedPage(page);
+    assert.equal(row.ydoc_id, body.history);
+    assert.ok(!row.body_ydoc!.equals(flipped), "the build's store replaced the bytes");
+    assert.equal(row.ydoc_structs, structCount(row.body_ydoc!));
+    assert.equal(row.text_bytes, row.counted);
+    const secretRow = (await storedSecrets(page)).get(id)!;
+    assert.equal(secretRow.ydoc_id, secretDoc!.history);
+    assert.equal(anchorIndex(row.body_ydoc!, secretRow.anchor), 1, "the anchor built again in the new body resolves to its at");
+    assert.equal(anchorIndex(body.state!, secretDoc!.anchor!), 1);
+    const lines = log.entries().filter((l) => l.msg === "document state differs from its JSON");
+    assert.deepEqual(
+      lines.map((l) => [l.pageId, l.secretId, l.code, l.level]),
+      [
+        [page, undefined, "differs", 40],
+        [page, id, "differs", 40],
+      ],
+    );
+    const written = log.lines.slice(from).join("");
+    assert.ok(!written.includes("Harbor") && !written.includes("Jarbor") && !written.includes("keeper"), "no line holds the text");
+
+    // Its next load takes what the build stored, which holds its JSON, as stored.
+    dm.send({ t: "close", page });
+    await until("the room unloaded", () => liveOf(app).rooms.size === 0);
+    const again = (await answer(dm, dm.open(page))).body as Doc;
+    assert.equal(again.history, body.history);
+    assert.equal(log.entries().filter((l) => l.msg === "document state differs from its JSON").length, 2);
+  });
+
+  test("loads nothing for a preview or a page in the trash, and stores nothing for them", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const trashed = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("In the trash"))), trashedAt: new Date() });
+    const dm = await connect(w, w.dm);
+    const preview = await answer(dm, dm.open(page, w.player.account));
+    assert.equal(preview.mode, "read");
+    assert.deepEqual({ history: (preview.body as Doc).history, state: (preview.body as Doc).state }, NO_STATE);
+    const binned = await answer(dm, dm.open(trashed));
+    assert.equal(binned.mode, "read");
+    assert.equal(liveOf(app).rooms.size, 0);
+    for (const id of [page, trashed]) assert.equal((await storedPage(id)).ydoc_id, null);
+  });
+});
+
+describe("what an open sends", () => {
+  test("for a tab holding the same history, only what it lacks, from the room and from what is stored, and the whole state for another history", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = (await answer(dm, dm.open(page))).body as Doc;
+    const player = await connect(w, w.player);
+    const whole = (await answer(player, player.open(page))).body as Doc;
+    assert.equal(whole.diff, undefined);
+    player.send({ t: "close", page });
+    const have = { body: { history: built.history!, sv: built.sv } };
+    const lacking = (await answer(player, player.open(page, undefined, have))).body as Doc;
+    assert.equal(lacking.diff, true);
+    assert.equal(lacking.history, built.history);
+    assert.ok(Buffer.from(lacking.state!, "base64").length < Buffer.from(whole.state!, "base64").length, "nothing the tab holds is sent again");
+    const tab = decoded(whole.state!);
+    Y.applyUpdate(tab, Buffer.from(lacking.state!, "base64"));
+    assert.equal(tab.getXmlFragment(BODY_FRAGMENT).toString(), contentOf(whole.state!));
+    tab.destroy();
+    player.send({ t: "close", page });
+    const other = (await answer(player, player.open(page, undefined, { body: { history: randomUUID(), sv: built.sv } }))).body as Doc;
+    assert.equal(other.diff, undefined, "another history takes the whole state");
+    assert.equal(contentOf(other.state!), contentOf(whole.state!));
+    // With the room unloaded the stored state answers alike.
+    player.send({ t: "close", page });
+    dm.send({ t: "close", page });
+    await until("the room unloaded", () => liveOf(app).rooms.size === 0);
+    const stored = (await answer(player, player.open(page, undefined, have))).body as Doc;
+    assert.equal(stored.diff, true);
+    assert.equal(stored.history, built.history);
+    assert.equal(stored.sv, built.sv);
+  });
+});
+
+describe("a room", () => {
+  test("unloads after its last subscription in edit mode closes, and loads again as stored, under the same history", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const first = (await answer(dm, dm.open(page))).body as Doc;
+    assert.equal(liveOf(app).rooms.size, 1);
+    const row = await storedPage(page);
+    dm.send({ t: "close", page });
+    await until("the room unloaded", () => liveOf(app).rooms.size === 0);
+    const again = (await answer(dm, dm.open(page))).body as Doc;
+    assert.equal(again.history, first.history, "a load of a stored state gives no new history");
+    const same = await storedPage(page);
+    assert.ok(same.body_ydoc!.equals(row.body_ydoc!));
+    assert.equal(same.ydoc_build_structs, row.ydoc_build_structs, "a reload never raises the build count");
+  });
+
+  test("a save to a page a room holds holds the page, and the room loads again from what the save stored, with reset to every subscription holding a document whose JSON the save changed, none for a secret it sent unchanged, and a deleted secret taken away (D-261225-6)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const kept = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Kept secret"))) });
+    const gone = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, place: 1, body: doc(paragraph(text("Cut secret"))) });
+    const changed = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, place: 2, body: doc(paragraph(text("Old words"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    const [dmFrom, playerFrom] = [dm.messages.length, player.messages.length];
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, {
+      baseRev: built.rev,
+      saveId: randomUUID(),
+      doc: doc(paragraph(text("Tide changed")), secret(kept, paragraph(text("Kept secret"))), secret(changed, paragraph(text("New words")))),
+      deleted: [gone],
+    });
+    assert.equal(saved.statusCode, 200, saved.body);
+    await settled(player);
+    await settled(dm);
+    const row = await storedPage(page);
+    assert.notEqual(row.ydoc_id, (built.body as Doc).history, "the save dropped the old history and the room's load gave a new one");
+    assert.ok(row.ydoc_id !== null && contentOf(row.body_ydoc!.toString("base64")).includes("Tide changed"));
+    for (const [s, from] of [
+      [player, playerFrom],
+      [dm, dmFrom],
+    ] as const) {
+      const after = s.messages.slice(from);
+      const resets = after.filter((m) => m.t === "reset");
+      assert.deepEqual(
+        resets.map((m) => m.doc),
+        ["body", changed],
+        "the body and the changed secret, each once, and nothing for the one sent unchanged",
+      );
+      assert.equal(resets[0]!.history, row.ydoc_id);
+      assert.ok(contentOf(resets[0]!.state as string).includes("Tide changed"));
+      const removed = after.find((m) => m.t === "update" && ((m.secrets as { remove?: string[] }).remove ?? []).includes(gone));
+      assert.ok(removed, "an update took the deleted secret away");
+      assert.ok(!after.some((m) => m.t === "closed"), "no subscription closed");
+    }
+    const secrets = await storedSecrets(page);
+    assert.ok(!secrets.has(gone));
+    const keptDoc = (built.secrets as SecretDoc[]).find((d) => d.id === kept)!;
+    assert.equal(secrets.get(kept)!.ydoc_id, keptDoc.history, "the secret sent unchanged keeps its history");
+  });
+
+  test("a subscription holding a document a write outside any room gave another history closes busy at that write's recheck", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    dm.send({ t: "close", page });
+    await until("the room unloaded", () => liveOf(app).rooms.size === 0);
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.equal((read.body as Doc).history, (built.body as Doc).history, "the reader took the stored state");
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: built.rev, saveId: randomUUID(), doc: doc(paragraph(text("Tide changed"))) });
+    assert.equal(saved.statusCode, 200, saved.body);
+    await settled(player);
+    const last = player.messages.filter((m) => m.page === page).at(-1)!;
+    assert.deepEqual(last, { t: "closed", page, o: read.o, why: "busy", retry: BUSY_RETRY_S }, "its tab opens the page again");
+    const again = await answer(player, player.open(page));
+    assert.deepEqual({ history: (again.body as Doc).history, state: (again.body as Doc).state }, NO_STATE, "the save left no state, so the reader keeps the JSON it reads");
+  });
+});

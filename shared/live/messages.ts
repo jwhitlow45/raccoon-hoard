@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SECRETS_MAX } from "../editor/check.ts";
 import type { PageImage } from "../images.ts";
 import type { LinkMap } from "../pages.ts";
 
@@ -9,8 +10,9 @@ import type { LinkMap } from "../pages.ts";
  * the socket's own messages, `hello` and `ping` from the client and
  * `welcome` and `pong` from the server. Its second adds `open` and `close`
  * of a page, and `opened`, `update`, `mode` and `closed`, which carry a
- * page's access and no document's state yet, and each later commit adds
- * the types it builds. A type outside the union closes the socket `4003`.
+ * page's access, and its third gives `opened` each document's history
+ * and state, with `reset`. Each later commit adds the types it builds. A
+ * type outside the union closes the socket `4003`.
  */
 
 /** A lowercase version 4 UUID, as every ID on the socket is written. */
@@ -32,8 +34,31 @@ export const LivePreview = z.union([z.literal("party"), LiveId]);
  */
 export const OpenNumber = z.number().int().min(0).max(2_147_483_647);
 
-/** Opens a page, as the socket's own viewer or, from a DM's socket only, as a preview. */
-export const OpenMessage = z.strictObject({ t: z.literal("open"), page: LiveId, o: OpenNumber, preview: LivePreview.optional() });
+/** A document on the socket: `body`, or a secret by its ID. */
+export const LiveDoc = z.union([z.literal("body"), LiveId]);
+
+/** The most documents a page holds: its body and its secrets. */
+export const DOCS_A_PAGE = SECRETS_MAX + 1;
+
+/** The most bytes of one state vector, base64: 4 KiB, far past the few clients a document's history holds. */
+export const STATE_VECTOR_MAX = 4096;
+
+/**
+ * Opens a page, as the socket's own viewer or, from a DM's socket only, as
+ * a preview, with `have`, each document's history and state vector the
+ * tab holds, so `opened` sends only what it lacks of a document of the
+ * same history (docs/design/m5-coediting.md, section 5.3).
+ */
+export const OpenMessage = z.strictObject({
+  t: z.literal("open"),
+  page: LiveId,
+  o: OpenNumber,
+  preview: LivePreview.optional(),
+  have: z
+    .record(LiveDoc, z.strictObject({ history: LiveId, sv: z.string().max(STATE_VECTOR_MAX).base64() }))
+    .refine((have) => Object.keys(have).length <= DOCS_A_PAGE)
+    .optional(),
+});
 
 export const CloseMessage = z.strictObject({ t: z.literal("close"), page: LiveId });
 
@@ -50,19 +75,55 @@ export type LiveMode = "read" | "edit";
 /** A secret the subscription's viewer reads, in the viewer's order: its ID and its anchor into the body's state, base64. */
 export type LiveSecret = { id: string; anchor: string };
 
+/**
+ * A document as a subscription takes it (Appendix A): its history, the
+ * state vector of what the server holds, for a writer the state vector of
+ * what is stored, which a device copy takes as its first base and no
+ * reader receives (D-261222-24), and the state, base64, or with `diff`
+ * only what the tab's `have` lacked. A document with no state or no
+ * history yet has both null, and its reader keeps the JSON it read until
+ * a writer's open loads it and sends `reset`.
+ */
+export type LiveDocState = { history: string | null; sv: string; storedSv?: string; state: string | null; diff?: true };
+
+/**
+ * A secret on the socket: its ID, its anchor and its document. The anchor
+ * comes only where the subscription holds the body's state, since it says
+ * nothing without the state it points into (STORED-DOCS-OPUS-11).
+ */
+export type LiveSecretDoc = Omit<LiveSecret, "anchor"> & { anchor?: string } & LiveDocState;
+
 /** What a viewer reads of a page's links and images, as `projectLinks()` and `projectImages()` answer it, and for a writer the stored labels. */
 export type LiveFacts = { links: LinkMap; images: PageImage[]; labels?: Record<string, string> };
 
 /**
  * A page opened: the open's number, its mode and the mode's number, which
- * each `mode` raises, the page's revision for a writer, the secrets the
- * viewer reads and the page's facts. Milestone 5a's third commit adds the
- * documents' histories and states.
+ * each `mode` raises, the page's revision for a writer, the body's
+ * document, the secrets the viewer reads with theirs, and the page's facts.
  */
-export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMode; m: number; rev?: number; secrets: LiveSecret[]; facts: LiveFacts };
+export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMode; m: number; rev?: number; body: LiveDocState; secrets: LiveSecretDoc[]; facts: LiveFacts };
 
-/** The secrets a subscription gained or lost, its new list in the viewer's order, and the page's whole facts as the viewer now reads them (D-261223-138). */
-export type UpdateMessage = { t: "update"; page: string; secrets: { add?: LiveSecret[]; remove?: string[]; order: string[] }; facts: LiveFacts };
+/**
+ * The secrets a subscription gained or lost, each gained with its
+ * document, its new list in the viewer's order, the new anchors of those
+ * it reads that a build of the body or a save moved, sent only while it
+ * holds the body's state, and the page's whole facts as the viewer now
+ * reads them (D-261223-138), which an update that only moves anchors
+ * leaves out, since no access changed.
+ */
+export type UpdateMessage = {
+  t: "update";
+  page: string;
+  secrets: { add?: LiveSecretDoc[]; remove?: string[]; order: string[]; anchors?: Record<string, string> };
+  facts?: LiveFacts;
+};
+
+/**
+ * A document's history changed, as a build from JSON changes it, and the
+ * subscription takes its new state whole. `rebase` is true only for a
+ * compaction's (Appendix J).
+ */
+export type ResetMessage = { t: "reset"; page: string; doc: string; history: string; state: string; rebase: boolean };
 
 /**
  * Why a viewer reads a page rather than writes it: the page went to the
@@ -90,7 +151,7 @@ export type ClosedWhy = "gone" | "busy" | "too_many_pages";
 /** Carries the number of the open it refuses, or of the open whose subscription it ends. */
 export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedWhy; retry?: number };
 
-export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ClosedMessage;
+export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage;
 
 /**
  * How the client reads a server message: the types it knows, loosely,

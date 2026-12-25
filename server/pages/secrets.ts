@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
+import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, SECRETS_PER_CAMPAIGN_MAX, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
 import { bodyHandles, mixedHandles } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
@@ -275,6 +275,43 @@ export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
     throw err;
   }
   return ydoc;
+}
+
+/**
+ * Whether a document holds exactly the stored JSON beside it, read back
+ * through the editor's schema. Bytes can decode and still hold other text,
+ * as a single changed byte often does, so a room checks each stored state
+ * it loads, and the JSON, the record, wins where they differ
+ * (docs/design/m5-coediting.md, Appendix J).
+ *
+ * The conversion repairs what it converts: it deletes a node the schema
+ * refuses from the document itself, so a state with one more block than
+ * its JSON can convert equal, and an anchor counted in its bytes would sit
+ * a block off. So before converting, the fragment must hold as many blocks
+ * as the JSON and no structs or deletions waiting on others, and a
+ * conversion that changed the document refuses it (STORED-DOCS-OPUS-9).
+ * A refused document is destroyed and built again from the JSON, so the
+ * repair never reaches a room. ProseMirror's own equality reads attributes
+ * by key, so y-prosemirror's attributes, which have no prototype, compare
+ * equal to the JSON's.
+ */
+export function documentHolds(ydoc: Y.Doc, json: BodyJson): boolean {
+  const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
+  if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) return false;
+  if (fragment.length !== (json.content?.length ?? 0)) return false;
+  let repaired = false;
+  const repair = () => {
+    repaired = true;
+  };
+  ydoc.on("update", repair);
+  try {
+    const node = yXmlFragmentToProseMirrorRootNode(fragment, editorSchema);
+    return !repaired && node.eq(editorSchema.nodeFromJSON(json));
+  } catch {
+    return false;
+  } finally {
+    ydoc.off("update", repair);
+  }
 }
 
 /**

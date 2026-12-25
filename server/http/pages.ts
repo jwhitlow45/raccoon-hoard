@@ -24,12 +24,14 @@ import { afterCommit } from "../auth/tx.ts";
 import { requireMember } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { FreeDisk } from "../disk.ts";
+import { SHORT_READ } from "../live/holds.ts";
 import { isDataError, saveBody } from "../pages/body.ts";
 import { coverWrite, setCover } from "../pages/cover.ts";
 import { duplicatePage } from "../pages/duplicate.ts";
 import { retryIfLinksMoved } from "../pages/links.ts";
 import { changeType, createPage, mayHide, retryIfRoleMoved, setProperties, spendHide, type PageDeps } from "../pages/pages.ts";
 import { projectCoverAnswer, projectImages, projectKept, projectLabels, projectLinkedFrom, projectLinks, projectList, projectMatches, projectPage, projectPreview, projectProperties } from "../pages/project.ts";
+import { writerRole } from "../pages/writer.ts";
 import { PageWrites } from "../pages/writes.ts";
 import { registerAudienceRoutes } from "./audiences.ts";
 import type { AuthDeps } from "./deps.ts";
@@ -181,8 +183,8 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
         if (checked.problem === "too_big") throw new HttpError(400, "page_too_big", { extra: { bytes: checked.bytes, max: checked.max, ...(checked.part === "body" ? {} : { part: checked.part }) } });
         throw new HttpError(400, "invalid_body", { extra: { field: "doc" } });
       }
-      try {
-        return await retryIfLinksMoved(() =>
+      const write = () =>
+        retryIfLinksMoved(() =>
           withScope(pool, actor, async (tx) => {
             const save = { baseRev: input.baseRev, saveId: input.saveId, body: checked.body, secrets: checked.secrets, newLinks: input.newLinks, deleted: input.deleted };
             const bodyRev = await saveBody(tx, pageDeps, actor, pageId, save);
@@ -191,6 +193,17 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
             return { bodyRev, links: await projectLinks(tx, actor.campaign, pageId), images: await projectImages(tx, actor.campaign, pageId), labels: await projectLabels(tx, actor.campaign, pageId), kept };
           }),
         );
+      try {
+        // A page a room or a socket holds takes its hold, whose recheck reloads the room from what the save stored and
+        // sends each subscription the documents it changed (docs/design/m5-coediting.md, section 6, rule 3). A save
+        // that deletes a secret takes it from its readers, so it narrows, and never expires once queued. It holds the
+        // page even when nothing holds it, since an open that starts after the ask would otherwise read the secret
+        // before the save commits and keep it until the next recheck (D-261225-11).
+        if (input.deleted.length === 0 && !deps.holds.live(actor.campaign, pageId)) return await write();
+        // A Viewer or no member is refused before the hold, as every route's short read refuses one (server/live/holds.ts).
+        await withScope(pool, actor, (tx) => writerRole(tx, actor), SHORT_READ);
+        const narrows = input.deleted.length > 0 ? "others" : null;
+        return await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows, record: input }, write);
       } catch (err) {
         // An image the page cannot use answers `400 image_refused` from the save itself (server/pages/images.ts). The
         // check keeps every string storable, so a data error means one

@@ -49,8 +49,8 @@ export type TestSocket = {
   /** The next message of type `t`, or a failure after `ms`. */
   next(t: string, ms?: number): Promise<Record<string, unknown>>;
   send(msg: unknown): void;
-  /** Sends `open` for the page, numbered one past this socket's last open, and answers the number. */
-  open(page: string, preview?: string): number;
+  /** Sends `open` for the page, numbered one past this socket's last open, with the documents the tab holds, and answers the number. */
+  open(page: string, preview?: string, have?: Record<string, { history: string; sv: string }>): number;
   /** Sends `hello` for the session, and waits for `welcome`. */
   hello(session: TestSession, opts?: { v?: number }): Promise<Record<string, unknown>>;
 };
@@ -114,9 +114,9 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
       send(msg) {
         ws.send(typeof msg === "string" ? msg : JSON.stringify(msg));
       },
-      open(page, preview) {
+      open(page, preview, have) {
         const o = ++opens;
-        socket.send({ t: "open", page, o, ...(preview === undefined ? {} : { preview }) });
+        socket.send({ t: "open", page, o, ...(preview === undefined ? {} : { preview }), ...(have === undefined ? {} : { have }) });
         return o;
       },
       async hello(session, helloOpts = {}) {

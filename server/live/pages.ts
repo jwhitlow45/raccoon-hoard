@@ -1,13 +1,15 @@
 import type pg from "pg";
+import * as Y from "yjs";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
-import type { ClosedWhy, LiveFacts, LiveMode, ModeMessage, ModeWhy, OpenedMessage } from "#shared/live/messages.ts";
+import type { ClosedWhy, LiveDocState, LiveFacts, LiveMode, LiveSecretDoc, ModeMessage, ModeWhy, OpenedMessage } from "#shared/live/messages.ts";
 import { PREVIEW_PARTY } from "#shared/preview.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { PoolBusy } from "../db.ts";
-import { projectLive, projectLiveFacts, type LiveAccess } from "../pages/project.ts";
+import { projectDocuments, projectLive, projectLiveFacts, type LiveAccess, type StoredDocuments } from "../pages/project.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
+import { roomState, sameHistories, storedState, type Have, type Loaded, type Room, type Rooms } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -32,7 +34,19 @@ import type { Seat } from "./registry.ts";
  * page alone, and apply the difference: `closed` with `gone` for a page it
  * lost, `mode` for a mode or a reason that changed, with the page's facts
  * and a writer's revision, and `update` for secrets gained or lost with
- * the page's whole facts as the viewer now reads them (D-261223-138).
+ * the page's whole facts as the viewer now reads them (D-261223-138), and
+ * for the new anchors of secrets it reads that a save moved.
+ *
+ * Each subscription keeps the history of each document it holds. `opened`
+ * gives each document the viewer reads with its history and state, from
+ * the page's room when one is loaded, which a writer's open loads, and
+ * from the stored states otherwise (section 5.3). A load that gives a
+ * document a new history sends `reset` to each other subscription holding
+ * it, and the new anchors of a body built again to each reader of those
+ * secrets. A recheck that finds a document of another history than the
+ * one a subscription holds, as a write of its JSON outside a store leaves,
+ * ends that subscription with `busy`, so its tab opens the page again and
+ * takes the document as it now is.
  */
 
 /** One open page of a socket. */
@@ -47,6 +61,13 @@ export type Subscription = {
   why: ModeWhy | null;
   /** The secrets the viewer reads, in its order. */
   secrets: string[];
+  /**
+   * The anchor last sent for each secret the viewer reads, by ID, so a save that moves one sends its new anchor. Empty
+   * while the body it holds has no state, since an anchor says nothing without it (STORED-DOCS-OPUS-11).
+   */
+  anchors: Map<string, string>;
+  /** The history of each document it holds, `body` or a secret's ID, null for one it holds with no state. */
+  docs: Map<string, string | null>;
 };
 
 /** What the access table needs of a socket. */
@@ -82,15 +103,24 @@ export type Opening = { readonly o: number; readonly leave: () => boolean };
 /** Who reads: an account, alone or previewing. */
 export type Viewer = { account: string; preview: string | null };
 
-/** One viewer's access to pages, and the facts of those `factsFor` names from it, read in one transaction. */
-export type AccessFound = { access: Map<string, LiveAccess>; facts: Map<string, LiveFacts> };
+/** One viewer's access to pages, the facts of those `factsFor` names from it, and the stored documents `docsFor` names, read in one transaction. */
+export type AccessFound = { access: Map<string, LiveAccess>; facts: Map<string, LiveFacts>; docs: Map<string, StoredDocuments> };
+
+/** A page whose stored documents a read takes, the body and the secrets named. */
+export type DocsWanted = { page: string; secrets: readonly string[] };
 
 /**
  * Reads one viewer's access to `pages`, and in the same read the facts of
- * the pages `factsFor` names from it, or null for a preview its DM may no
- * longer take.
+ * the pages `factsFor` names from it and the stored documents `docsFor`
+ * names, or null for a preview its DM may no longer take.
  */
-export type AccessRead = (campaign: string, viewer: Viewer, pages: readonly string[], factsFor: (access: Map<string, LiveAccess>) => string[]) => Promise<AccessFound | null>;
+export type AccessRead = (
+  campaign: string,
+  viewer: Viewer,
+  pages: readonly string[],
+  factsFor: (access: Map<string, LiveAccess>) => string[],
+  docsFor?: (access: Map<string, LiveAccess>) => DocsWanted[],
+) => Promise<AccessFound | null>;
 
 export type LivePagesDeps = {
   read: AccessRead;
@@ -100,6 +130,9 @@ export type LivePagesDeps = {
    */
   followed: (campaign: string, page: string) => boolean;
   executors: Executors;
+  rooms: Rooms;
+  /** The campaign's sockets open and not closing, those a load's `reset` reaches. */
+  socketsOf: (campaign: string) => readonly PageSocket[];
   buffers: SendBuffers;
   log: OverloadLog & { error(fields: Record<string, unknown>, msg: string): void };
   close: (s: PageSocket, code: number, reason: string) => void;
@@ -113,12 +146,20 @@ export class LivePages {
     this.#d = deps;
   }
 
+  /** Whether the page's room is loaded, or a socket of the campaign holds the page or is opening it. */
+  live(campaign: string, page: string): boolean {
+    if (this.#d.rooms.get(campaign, page) !== null) return true;
+    return this.#d.socketsOf(campaign).some((s) => s.pages.has(page) || s.opening.has(page));
+  }
+
   /** A socket closed: its waiting tasks leave the queue and its subscriptions go. */
   detach(s: PageSocket): void {
     for (const leave of s.waiting) leave();
     s.waiting.clear();
     s.opening.clear();
+    const editing = [...s.pages.values()].filter((sub) => sub.mode === "edit").map((sub) => sub.page);
     s.pages.clear();
+    for (const page of editing) this.#editors(s.campaign, page, s);
   }
 
   /**
@@ -127,7 +168,7 @@ export class LivePages {
    * socket holds or is opening replaces it: only the latest open of a page
    * joins.
    */
-  open(s: PageSocket, page: string, preview: string | null, o: number, bytes: number): void {
+  open(s: PageSocket, page: string, preview: string | null, o: number, bytes: number, have: Readonly<Record<string, Have>> = {}): void {
     if (!s.pages.has(page) && !s.opening.has(page) && placesTaken(s) >= PAGES_A_SOCKET) {
       this.#closed(s, page, o, "too_many_pages");
       return;
@@ -137,7 +178,7 @@ export class LivePages {
     let opening: Opening | null = null;
     const leave = this.#task(s, bytes, async () => {
       try {
-        await this.#join(s, page, preview, o, () => s.opening.get(page) === opening);
+        await this.#join(s, page, preview, o, have, () => s.opening.get(page) === opening);
       } finally {
         if (s.opening.get(page) === opening) s.opening.delete(page);
       }
@@ -161,17 +202,20 @@ export class LivePages {
   close(s: PageSocket, page: string, bytes: number): void {
     s.opening.get(page)?.leave();
     s.opening.delete(page);
+    const editing = s.pages.get(page)?.mode === "edit";
     s.pages.delete(page);
+    if (editing) this.#editors(s.campaign, page, s);
     this.#task(s, bytes, async () => {});
   }
 
   /**
    * Reads again the subscriptions a recheck covers, on the campaign's
    * executor: those on one page, or with `page` null every subscription of
-   * `sockets`, and applies the difference. A failed read throws, and its
-   * caller ends the sockets.
+   * `sockets`, and applies the difference, after the rooms it covers are
+   * read again. A failed read throws, and its caller ends the sockets.
    */
   async recheck(campaign: string, sockets: readonly PageSocket[], page: string | null): Promise<void> {
+    await this.#refresh(campaign, page);
     const viewers = new Map<string, { viewer: Viewer; subs: Array<{ s: PageSocket; sub: Subscription }> }>();
     for (const s of sockets) {
       if (s.closing || s.seat.ended) continue;
@@ -184,6 +228,7 @@ export class LivePages {
       }
     }
     for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs);
+    for (const room of this.#d.rooms.list(campaign, page)) this.#editors(campaign, room.page, null);
   }
 
   /**
@@ -194,7 +239,9 @@ export class LivePages {
    * queued: it reads for itself, as a retry would, `gone` without access and `busy` while the write is followed, so
    * nothing here tells a hidden page from a missing one (D-261225-2).
    */
-  drop(sockets: readonly PageSocket[], page: string): number {
+  drop(campaign: string, sockets: readonly PageSocket[], page: string): number {
+    // The write may have changed the page's JSON, so no later open takes the room as it was.
+    this.#d.rooms.unload(campaign, page);
     let dropped = 0;
     for (const s of sockets) {
       const held = s.pages.get(page);
@@ -253,16 +300,26 @@ export class LivePages {
   /**
    * An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins
    * nothing. A page a write still followed covers answers `busy` after the read, and only with access, so it names no
-   * page its viewer cannot read (D-261225-2).
+   * page its viewer cannot read (D-261225-2). A writer's open loads the page's room, in the same task, and a reader's
+   * takes the room's documents when one is loaded and the stored ones, read with its access, otherwise.
    */
-  async #join(s: PageSocket, page: string, preview: string | null, o: number, latest: () => boolean): Promise<void> {
+  async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
     // Asked before the read: a follow that ends during it leaves `busy`, which a retry corrects, never a stale join.
     const followed = this.#d.followed(s.campaign, page);
     const viewer = { account: s.account, preview };
     let read: AccessFound | null;
     try {
-      read = await this.#d.read(s.campaign, viewer, [page], (access) => (access.has(page) ? [page] : []));
+      read = await this.#d.read(
+        s.campaign,
+        viewer,
+        [page],
+        (access) => (access.has(page) ? [page] : []),
+        (access) => {
+          const a = access.get(page);
+          return a && !a.edit && this.#d.rooms.get(s.campaign, page) === null ? [{ page, secrets: a.secrets.map((x) => x.id) }] : [];
+        },
+      );
     } catch (err) {
       // No free connection is the server's to answer: the tab opens the page again, and its other pages stay.
       if (!(err instanceof PoolBusy)) throw err;
@@ -281,29 +338,149 @@ export class LivePages {
       this.#lost(s, page, o, "busy", BUSY_RETRY_S);
       return;
     }
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: access.secrets.map((x) => x.id) };
+    let room: Room | null = this.#d.rooms.get(s.campaign, page);
+    let anchors = new Map<string, string>();
+    if (access.edit) {
+      let loaded: Loaded;
+      try {
+        loaded = await this.#d.rooms.open(s.campaign, s.account, page);
+      } catch (err) {
+        if (!(err instanceof PoolBusy)) throw err;
+        loaded = { refused: "busy" };
+      }
+      if ("refused" in loaded) {
+        if (s.closing || s.seat.ended || !latest()) return;
+        this.#lost(s, page, o, loaded.refused, loaded.refused === "busy" ? BUSY_RETRY_S : undefined);
+        return;
+      }
+      // Others holding a document the load changed take it whatever becomes of this open.
+      this.#loaded(s, loaded);
+      if (s.closing || s.seat.ended || !latest()) return;
+      room = loaded.room;
+      anchors = loaded.anchors;
+    }
+    const stored = read?.docs.get(page) ?? null;
+    const writer = access.rev !== null;
+    const body = docState(room, stored, "body", have.body, writer);
+    // A body with no state takes no anchors: after a hide's rewrite with no room held, or under a state marked −1, a save
+    // makes every anchor again in a build, and a reader would meet other bytes for a secret no one changed.
+    const anchored = body.state !== null;
+    const secrets: LiveSecretDoc[] = access.secrets.map((x) => ({ id: x.id, ...(anchored ? { anchor: anchors.get(x.id) ?? x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), docs: new Map() };
+    if (anchored) for (const x of access.secrets) sub.anchors.set(x.id, anchors.get(x.id) ?? x.anchor);
+    sub.docs.set("body", body.history);
+    for (const x of secrets) sub.docs.set(x.id, x.history);
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
-    const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, secrets: access.secrets, facts };
+    const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, body, secrets, facts };
     if (access.rev !== null) opened.rev = access.rev;
     this.#send(s, opened);
+    if (sub.mode === "edit") this.#d.rooms.editors(s.campaign, page, 1);
   }
 
-  /** Applies one viewer's new access to each of its subscriptions. */
+  /**
+   * After a load that gave documents a new history: `reset` to each subscription holding one but the opener's, and the
+   * anchors of a body built again or given a history go to each reader of those secrets whose anchor they change, one
+   * that held the body without a state having none (Appendix J, STORED-DOCS-OPUS-11).
+   */
+  #loaded(opener: PageSocket | null, loaded: Extract<Loaded, { room: Room }>): void {
+    const { room, changed, anchors } = loaded;
+    if (changed.size === 0 && anchors.size === 0) return;
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      if (s === opener) continue;
+      const sub = s.pages.get(room.page);
+      if (!sub) continue;
+      for (const doc of changed) {
+        if (!sub.docs.has(doc)) continue;
+        const held = doc === "body" ? room.body : room.secrets.get(doc);
+        if (!held) continue;
+        sub.docs.set(doc, held.history);
+        this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: Buffer.from(Y.encodeStateAsUpdate(held.ydoc)).toString("base64"), rebase: false });
+      }
+      // A body built again or given a history resets every subscription holding it, so each now holds a state its
+      // anchors point into.
+      const moved = sub.docs.get("body") ? sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id)) : [];
+      for (const id of moved) sub.anchors.set(id, anchors.get(id)!);
+      if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved.map((id) => [id, anchors.get(id)!])) } });
+    }
+  }
+
+  /**
+   * Each room of the campaign, or of the page, read again under the scope of a writer with the page open in edit mode,
+   * or with none its loader's: a room whose documents a write outside it gave another history, as a save or the hide's
+   * rewrite does, unloads, and while that writer still writes the page loads again from what is stored, under its
+   * scope, which sends `reset` to every subscription holding a document it built (section 6, rule 3, D-261225-6). A
+   * page its writer no longer writes, as after a trash or an archive, unloads alone. A load that fails leaves the room
+   * unloaded, and the subscriptions whose documents no longer match what is stored close `busy` in the recheck that
+   * follows (D-261225-12).
+   */
+  async #refresh(campaign: string, page: string | null): Promise<void> {
+    for (const room of this.#d.rooms.list(campaign, page)) {
+      const editor = this.#d.socketsOf(campaign).find((s) => s.pages.get(room.page)?.mode === "edit");
+      const account = editor?.account ?? room.loader;
+      const read = await this.#d.read(campaign, { account, preview: null }, [room.page], () => []);
+      const now = read?.access.get(room.page);
+      if (now && now.edit && sameHistories(room, now.histories)) continue;
+      if (this.#d.rooms.get(campaign, room.page) !== room) continue;
+      this.#d.rooms.unload(campaign, room.page);
+      if (!now?.edit) continue;
+      let loaded: Loaded;
+      try {
+        loaded = await this.#d.rooms.open(campaign, account, room.page);
+      } catch (err) {
+        if (!(err instanceof PoolBusy)) this.#d.log.error({ err, campaignId: campaign, pageId: room.page }, "room load failed");
+        continue;
+      }
+      if ("refused" in loaded) continue;
+      this.#loaded(null, loaded);
+      this.#editors(campaign, room.page, null);
+    }
+  }
+
+  /** Tells the rooms how many subscriptions in edit mode the page keeps, `gone` no longer among them. */
+  #editors(campaign: string, page: string, gone: PageSocket | null): void {
+    let count = 0;
+    for (const s of this.#d.socketsOf(campaign)) if (s !== gone && s.pages.get(page)?.mode === "edit") count++;
+    this.#d.rooms.editors(campaign, page, count);
+  }
+
+  /**
+   * Applies one viewer's new access to each of its subscriptions. One holding a document whose history is no longer
+   * the one stored, as a write of its JSON outside a room leaves when no load followed, closes `busy`, so its tab
+   * opens the page again and takes the document as it now is.
+   */
   async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>): Promise<void> {
     const pages = [...new Set(subs.map((x) => x.sub.page))];
-    // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's subscriptions.
-    const read = await this.#d.read(campaign, viewer, pages, (access) =>
-      pages.filter((page) => {
-        const now = access.get(page);
-        return now !== undefined && subs.some(({ sub }) => sub.page === page && (changedMode(sub, now) || !same(sub.secrets, now.secrets.map((x) => x.id))));
-      }),
+    // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's
+    // subscriptions, and the stored documents of each secret one gains that no room holds.
+    const read = await this.#d.read(
+      campaign,
+      viewer,
+      pages,
+      (access) =>
+        pages.filter((page) => {
+          const now = access.get(page);
+          return now !== undefined && subs.some(({ sub }) => sub.page === page && (changedMode(sub, now) || !same(sub.secrets, now.secrets.map((x) => x.id))));
+        }),
+      (access) =>
+        pages.flatMap((page) => {
+          const now = access.get(page);
+          if (!now) return [];
+          const room = this.#d.rooms.get(campaign, page);
+          const gained = new Set<string>();
+          for (const { sub } of subs) if (sub.page === page) for (const x of now.secrets) if (!sub.secrets.includes(x.id) && !room?.secrets.has(x.id)) gained.add(x.id);
+          return gained.size > 0 ? [{ page, secrets: [...gained] }] : [];
+        }),
     );
     for (const { s, sub } of subs) {
       if (s.closing || s.pages.get(sub.page) !== sub) continue;
       const access = read?.access.get(sub.page);
       if (!access) {
         this.#lost(s, sub.page, sub.o, "gone");
+        continue;
+      }
+      if (staleDocs(sub, access)) {
+        this.#lost(s, sub.page, sub.o, "busy", BUSY_RETRY_S);
         continue;
       }
       const facts = read?.facts.get(sub.page);
@@ -317,15 +494,36 @@ export class LivePages {
         this.#send(s, msg);
       }
       const ids = access.secrets.map((x) => x.id);
-      if (same(sub.secrets, ids)) continue;
+      // Each secret it read before and reads now whose stored anchor is no longer the one it holds, as a save that moves
+      // a secret leaves it. Access read at this moment, so an anchor reaches only who reads its secret now, and a save
+      // keeps an anchor whose place stays, so a save of secrets it cannot read moves none (DOCSTORE-SOL-04).
+      const anchored = Boolean(sub.docs.get("body"));
+      const moved = access.secrets.filter((x) => sub.anchors.has(x.id) && sub.anchors.get(x.id) !== x.anchor);
+      for (const x of moved) sub.anchors.set(x.id, x.anchor);
+      const anchors = moved.length > 0 ? { anchors: Object.fromEntries(moved.map((x) => [x.id, x.anchor])) } : {};
+      if (same(sub.secrets, ids)) {
+        if (moved.length > 0) this.#send(s, { t: "update", page: sub.page, secrets: { order: ids, ...anchors } });
+        continue;
+      }
       const before = new Set(sub.secrets);
       const after = new Set(ids);
-      const add = access.secrets.filter((x) => !before.has(x.id));
+      const room = this.#d.rooms.get(campaign, sub.page);
+      const stored = read?.docs.get(sub.page) ?? null;
+      const writer = access.rev !== null;
+      const add: LiveSecretDoc[] = access.secrets.filter((x) => !before.has(x.id)).map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, undefined, writer) }));
       const remove = sub.secrets.filter((id) => !after.has(id));
       if (!facts) throw new Error("a page whose secrets changed was read without its facts");
       // The list changes before the message goes, so the delivery's check reads the subscription as it now is.
       sub.secrets = ids;
-      this.#send(s, { t: "update", page: sub.page, secrets: { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids }, facts });
+      for (const id of remove) {
+        sub.docs.delete(id);
+        sub.anchors.delete(id);
+      }
+      for (const x of add) {
+        sub.docs.set(x.id, x.history);
+        if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
+      }
+      this.#send(s, { t: "update", page: sub.page, secrets: { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids, ...anchors }, facts });
     }
   }
 
@@ -347,18 +545,25 @@ export class LivePages {
 /**
  * The access table's read from the database: one viewer's access to
  * `pages` under its scope, and in the same transaction the facts of the
- * pages `factsFor` names from it, or null for a preview its DM may no
- * longer take: one who is no DM, or of an account that is no Player there
- * now (docs/design/m4-audiences.md, section 5.4).
+ * pages `factsFor` names from it and the stored documents `docsFor` names,
+ * each only of those the viewer reads, since the read is the viewer's own,
+ * or null for a preview its DM may no longer take: one who is no DM, or of
+ * an account that is no Player there now (docs/design/m4-audiences.md,
+ * section 5.4).
  */
 export function readAccess(pool: pg.Pool): AccessRead {
-  return async (campaign, viewer, pages, factsFor) => {
+  return async (campaign, viewer, pages, factsFor, docsFor) => {
     const actor = { account: viewer.account, campaign };
     const body = async (tx: pg.PoolClient) => {
       const access = await projectLive(tx, campaign, pages);
       const facts = new Map<string, LiveFacts>();
       for (const page of factsFor(access)) facts.set(page, await projectLiveFacts(tx, campaign, page, access.get(page)!.rev !== null));
-      return { access, facts };
+      const docs = new Map<string, StoredDocuments>();
+      for (const want of docsFor?.(access) ?? []) {
+        const stored = await projectDocuments(tx, campaign, want.page, { json: false, secrets: want.secrets, lock: false });
+        if (stored) docs.set(want.page, stored);
+      }
+      return { access, facts, docs };
     };
     // A socket's task runs in the async context of whatever request started the executor's turn, so its read must mark no work done there.
     if (viewer.preview === null) return withScope(pool, actor, body, { readsOnly: true });
@@ -390,4 +595,24 @@ function placesTaken(s: PageSocket): number {
 
 function same(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/**
+ * A document as one subscription takes it: from the room when it holds the document, else from what the open read of
+ * it. A document neither holds, as a secret a load has not met yet, goes with no state, which the reader's JSON stands
+ * for until a load sends `reset` for it.
+ */
+function docState(room: Room | null, stored: StoredDocuments | null, doc: string, have: Have | undefined, writer: boolean): LiveDocState {
+  const held = room === null ? undefined : doc === "body" ? room.body : room.secrets.get(doc);
+  if (held) return roomState(held, have, writer);
+  const read = stored === null ? undefined : doc === "body" ? stored.body : stored.secrets.get(doc);
+  return storedState(read ?? { state: null, history: null, structs: null, buildStructs: null, json: null }, have);
+}
+
+
+/** Whether a subscription holds a document, of those its viewer still reads, of another history than the one stored. */
+function staleDocs(sub: Subscription, access: LiveAccess): boolean {
+  if (sub.docs.get("body") !== access.histories.body) return true;
+  for (const [id, history] of access.histories.secrets) if (sub.docs.has(id) && sub.docs.get(id) !== history) return true;
+  return false;
 }
