@@ -30,16 +30,20 @@ import { liveOf } from "./socket.ts";
  * the real routes (a page's or a secret's audience, **Delete page**,
  * **Restore**, **Delete now**, a role change, a removal, a leave and an
  * archive or a reopen), each sent by an account the model lets make it or
- * by one it refuses, or as the owner in SQL followed by the 60-second
- * check. After each step every message each socket received is held to
- * the model as the state then stands:
+ * by one it refuses, which must answer the exact status and code the model
+ * gives, or as the owner in SQL followed by the 60-second check. Every run
+ * also takes directed steps among its random ones: a Player or a Viewer
+ * opens a page and loses it, and gains and loses a secret on a page it
+ * holds, and a floor over all runs fails when one of those never occurred.
+ * After each step every message each socket received is held to the model
+ * as the state then stands:
  *
  * - An `opened` or `update` concerns only a page its viewer reads, and names exactly the secrets that viewer reads, in the model's order, with their anchors.
- * - A page the viewer lost closes `gone`, a refused open answers `gone` whatever the reason, and every page still held keeps the model's mode and secrets.
+ * - A page the viewer lost closes `gone`, a refused open answers `gone` whatever the reason, and every page still held keeps the model's mode, reason and secrets.
  * - `mode` is edit exactly when the model says W, no preview and outside the trash (D-261222-150). A `mode` comes only for a change of the mode or its reason, carries the model's reason when it turns a page read, and the page's facts.
  * - `rev` and `labels` reach a writer with no preview alone, as `bodyRev` does (M5D-OPUS-43).
  * - Each `facts` equals `projectLinks()`'s and `projectImages()`'s answers, and a writer's labels `projectLabels()`'s, read in a transaction of the same scope, a preview's in a read-only one with `hoard.preview` set, and holds the handles, targets, images and labels the model gives.
- * - Mode numbers rise by one at each `opened` and `mode`, and a departed account's sockets close `4001` with nothing sent before.
+ * - Mode numbers rise by one at each `opened` and `mode`, and a departed account's sockets close `4001` with the reason `ended` and nothing sent before.
  * - An `opened` or `closed` carries the number of the open it answers, or of the open whose subscription it ends (D-261225-1), and nothing about a page comes after the socket's `close` of it (D-261224-2).
  *
  * The model reads nothing from the database. After every step the stored
@@ -350,6 +354,14 @@ const stepShape = fc.oneof(
   { arbitrary: fc.record({ kind: fc.constant("sql" as const), change: sqlShape }), weight: 3 },
 );
 type Step = Shape<typeof stepShape>;
+/**
+ * Steps every run takes beside its random ones, since chance alone reaches
+ * them too rarely (LIVE-ANSWERS-OPUS-2): a Player or a Viewer, by place
+ * among them, opens a page and loses it, and gains and loses a secret on a
+ * page it holds, each at a place among the random steps.
+ */
+const directedShape = fc.record({ lose: fc.nat(), secret: fc.nat(), loseAt: fc.nat(), secretAt: fc.nat() });
+type Directed = { kind: "lose" | "secret"; client: number };
 
 // The sockets.
 
@@ -419,6 +431,8 @@ async function roundTrip(c: Client): Promise<void> {
 async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
   const roles = [...shape.roles];
   roles[shape.firstDm] = "dm";
+  // A member who is no DM, with a socket, so every run's directed steps have somebody to lose a page.
+  if (!roles.some((r) => r === "player" || r === "viewer")) roles[(shape.firstDm + 1) % ACCOUNTS] = "player";
   const order = [shape.firstDm, ...roles.flatMap((r, i) => (r !== null && i !== shape.firstDm ? [i] : []))];
   const campaign = await seedCampaign(
     owner,
@@ -459,7 +473,8 @@ async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
     const at = i.page % m.pages.length;
     const p = m.pages[at]!;
     const secret = i.secret === null || p.secrets.length === 0 ? null : p.secrets[i.secret % p.secrets.length]!.id;
-    // Each image a size and phone flag of its own, so facts that gave one image's for another fail.
+    // Each image a size and phone flag of its own, so facts that gave one image's for another fail, unless
+    // `projectImages()` itself swapped them, since `checkFacts()` reads its answer too.
     const image = await insertImage(owner, {
       campaign,
       owner: p.owner === null ? undefined : accounts[p.owner],
@@ -517,15 +532,55 @@ function call(run: Run, who: number, method: "POST" | "DELETE", path: string, bo
     method,
     url: `/api/campaigns/${run.m.campaign}${path}`,
     remoteAddress: freshIp(),
-    headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: session.cookie, [PAGE_SESSION_HEADER]: session.id },
+    // A JSON type with no body answers 400 bad_request, so it goes only with a body, as the client sends it.
+    headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), "sec-fetch-site": "same-origin", cookie: session.cookie, [PAGE_SESSION_HEADER]: session.id },
     ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
   });
 }
 
-/** A route's answer: a success when the model lets the account make the write, a refusal of the request otherwise. */
-function answered(res: { statusCode: number; body: string }, ok: boolean, label: string): void {
-  if (ok) assert.ok(res.statusCode >= 200 && res.statusCode < 300, `${label} answered ${res.statusCode} ${res.body}`);
-  else assert.ok(res.statusCode >= 400 && res.statusCode < 500, `${label} was refused with ${res.statusCode} ${res.body}`);
+/** A refusal a route answers, by its status and code. */
+type Refusal = { status: number; error: string };
+
+/** What the model knows of a refused write's actor and page, from which each route's refusal follows. */
+type Refused = { route: "audience" | "trash" | "restore" | "purge" | "role" | "remove" | "leave" | "archive"; role: Role | null; archived: boolean; reads: boolean; writes: boolean };
+
+/**
+ * The refusal the model expects, in the order each route checks: the
+ * membership, the role, the archive, then the page under W, answered
+ * `403 read_only` where its viewer reads it and `404` where it does not
+ * (D-261206-32), and last what the page itself refuses: an only-me page
+ * shares with no one, and **Delete now** takes a page in the trash alone.
+ */
+function refusalFor(r: Refused): Refusal {
+  if (r.role === null) return { status: 404, error: "not_found" };
+  if (r.route === "role" || r.route === "remove" || r.route === "archive") return { status: 403, error: "dm_only" };
+  if (r.role === "viewer") return { status: 403, error: "read_only" };
+  if (r.archived) return { status: 409, error: "campaign_archived" };
+  if (!r.writes) return r.reads ? { status: 403, error: "read_only" } : { status: 404, error: "not_found" };
+  if (r.route === "audience") return { status: 400, error: "invalid_body" };
+  if (r.route === "purge") return { status: 409, error: "not_in_trash" };
+  throw new Error(`a refusal the model does not know: ${JSON.stringify(r)}`);
+}
+
+/** A route's answer: a success when the model lets the account make the write, else the exact refusal it expects. */
+function answered(res: { statusCode: number; body: string }, want: Refusal | null, label: string): void {
+  if (want === null) {
+    assert.ok(res.statusCode >= 200 && res.statusCode < 300, `${label} answered ${res.statusCode} ${res.body}`);
+    return;
+  }
+  const error = res.statusCode >= 400 ? ((JSON.parse(res.body) as { error?: unknown }).error ?? null) : null;
+  assert.deepEqual({ status: res.statusCode, error }, want, `${label} was refused as the model says: ${res.body}`);
+}
+
+/** The model's facts about the actor and the page a refused write names. */
+function refused(m: Model, route: Refused["route"], actor: number, p?: PageModel): Refused {
+  return {
+    route,
+    role: m.roles[actor] ?? null,
+    archived: m.archived,
+    reads: p !== undefined && readable(m, actor, null, p),
+    writes: p !== undefined && writesByRole(m, actor, null, p),
+  };
 }
 
 /** The audience route's body for an audience the model holds. */
@@ -578,7 +633,7 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       if (actor === null) break;
       const to = audienceOf(m, step.to);
       const ok = allowed(actor) && !m.archived && p.owner === null;
-      answered(await call(run, actor, "POST", `/pages/${p.id}/audience`, audienceBody(to)), ok, label);
+      answered(await call(run, actor, "POST", `/pages/${p.id}/audience`, audienceBody(to)), ok ? null : refusalFor(refused(m, "audience", actor, p)), label);
       if (ok) Object.assign(p, to);
       break;
     }
@@ -590,7 +645,7 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       if (actor === null) break;
       const to = audienceOf(m, step.to);
       const ok = allowed(actor) && !m.archived;
-      answered(await call(run, actor, "POST", `/pages/${found.page.id}/audience`, audienceBody(to, { kind: "secret", id: found.secret.id })), ok, label);
+      answered(await call(run, actor, "POST", `/pages/${found.page.id}/audience`, audienceBody(to, { kind: "secret", id: found.secret.id })), ok ? null : refusalFor(refused(m, "audience", actor, found.page)), label);
       if (ok) Object.assign(found.secret, to);
       break;
     }
@@ -603,15 +658,15 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       const actor = actorFor(step.fit, step.actor, allowed);
       if (actor === null) break;
       if (step.kind === "trash") {
-        answered(await call(run, actor, "DELETE", `/pages/${p.id}`), allowed(actor), label);
+        answered(await call(run, actor, "DELETE", `/pages/${p.id}`), allowed(actor) ? null : refusalFor(refused(m, "trash", actor, p)), label);
         if (allowed(actor)) p.trashed = true;
       } else if (step.kind === "restore") {
-        answered(await call(run, actor, "POST", `/pages/${p.id}/restore`), allowed(actor), label);
+        answered(await call(run, actor, "POST", `/pages/${p.id}/restore`), allowed(actor) ? null : refusalFor(refused(m, "restore", actor, p)), label);
         if (allowed(actor)) p.trashed = false;
       } else {
         // Delete now takes a page in the trash alone.
         const ok = allowed(actor) && p.trashed;
-        answered(await call(run, actor, "DELETE", `/trash/${p.id}`), ok, label);
+        answered(await call(run, actor, "DELETE", `/trash/${p.id}`), ok ? null : refusalFor(refused(m, "purge", actor, p)), label);
         if (ok) deletePage(m, p);
       }
       break;
@@ -625,10 +680,10 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       if (target === undefined) break;
       const ok = allowed(actor);
       if (step.kind === "role") {
-        answered(await call(run, actor, "POST", `/members/${accounts[target]}/role`, { role: step.role }), ok, label);
+        answered(await call(run, actor, "POST", `/members/${accounts[target]}/role`, { role: step.role }), ok ? null : refusalFor(refused(m, "role", actor)), label);
         if (ok) setRole(m, target, step.role);
       } else {
-        answered(await call(run, actor, "DELETE", `/members/${accounts[target]}`, { endSharedInvites: false }), ok, label);
+        answered(await call(run, actor, "DELETE", `/members/${accounts[target]}`, { endSharedInvites: false }), ok ? null : refusalFor(refused(m, "remove", actor)), label);
         if (ok) {
           setRole(m, target, null);
           departed.add(target);
@@ -646,7 +701,7 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       const heir = lastDm ? pick(others, step.heir) : undefined;
       if (lastDm && heir === undefined) break;
       const ok = allowed(actor);
-      answered(await call(run, actor, "POST", "/leave", heir === undefined ? {} : { handTo: accounts[heir] }), ok, label);
+      answered(await call(run, actor, "POST", "/leave", heir === undefined ? {} : { handTo: accounts[heir] }), ok ? null : refusalFor(refused(m, "leave", actor)), label);
       if (ok) {
         if (heir !== undefined) setRole(m, heir, "dm");
         setRole(m, actor, null);
@@ -659,7 +714,7 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       const actor = actorFor(step.fit, step.actor, allowed);
       if (actor === null) break;
       const ok = allowed(actor);
-      answered(await call(run, actor, "POST", m.archived ? "/reopen" : "/archive"), ok, label);
+      answered(await call(run, actor, "POST", m.archived ? "/reopen" : "/archive"), ok ? null : refusalFor(refused(m, "archive", actor)), label);
       if (ok) m.archived = !m.archived;
       break;
     }
@@ -754,8 +809,8 @@ async function settle(run: Run, departed: ReadonlySet<number>, label: string): P
   for (const c of liveClients(run)) {
     if (!departed.has(c.account)) continue;
     const timeout = new Promise<never>((_, fail) => setTimeout(() => fail(new Error(`account ${c.account}'s socket stayed open after it departed: ${label}`)), WAIT_MS).unref());
-    const { code } = await Promise.race([c.socket.closed, timeout]);
-    assert.equal(code, CLOSE.ended, `a departed account's socket closes 4001: ${label}`);
+    const closed = await Promise.race([c.socket.closed, timeout]);
+    assert.deepEqual(closed, { code: CLOSE.ended, reason: "ended" }, `a departed account's socket closes 4001, its reason naming nothing: ${label}`);
     const after = c.socket.messages.slice(c.seen).filter((x) => x.t !== "pong");
     assert.deepEqual(after, [], `a departed account's socket receives nothing before its close: ${label}`);
     c.closed = true;
@@ -852,6 +907,10 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
       );
       await checkFacts(run, c, sub.preview, p, msg.facts as LiveFacts, at);
       sub.secrets = ids;
+      if (m.roles[c.account] !== "dm") {
+        if (add.length > 0) met.gained++;
+        if (remove.length > 0) met.lost++;
+      }
       return;
     }
     case "mode": {
@@ -888,6 +947,7 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
         const sub = c.view.get(page);
         assert.ok(sub && msg.o === sub.o, `gone closes a page the socket holds, with the number of the open it came from: ${at}`);
         assert.ok(!readable(m, c.account, sub.preview, p), `gone closes only a page its viewer lost: ${at}`);
+        if (m.roles[c.account] !== "dm" && m.roles[c.account] !== undefined) met.held++;
       }
       c.view.delete(page);
       return;
@@ -895,6 +955,53 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
     default:
       assert.fail(`no message but the page's own: ${at}`);
   }
+}
+
+/**
+ * What a member who is no DM met over all runs: a page it held lost, and a
+ * secret gained and lost on a page it held. The floor after the runs fails
+ * when one of them never occurred, so a server that keeps a lost page open
+ * for a Player or a Viewer fails even where the steps miss it.
+ */
+const met = { held: 0, gained: 0, lost: 0 };
+
+/** The steps of a directed one, each made from the model as the steps before it left it. */
+async function* directedSteps(run: Run, d: Directed): AsyncGenerator<Step> {
+  const m = run.m;
+  const noDm = () => liveClients(run).filter((x) => m.roles[x.account] === "player" || m.roles[x.account] === "viewer");
+  const c = pick(noDm(), d.client);
+  if (!c) return;
+  const at = () => liveClients(run).indexOf(c);
+  const dms: ItemAudience = "dms";
+  const none = Array.from({ length: ACCOUNTS }, () => false);
+  // A DM page it reads outside the trash, the one it holds first, or a new one the party reads when there is none.
+  const shown = (x: PageModel) => x.owner === null && !x.trashed && readable(m, c.account, null, x);
+  let p = livePages(m).find((x) => shown(x) && c.view.has(x.id)) ?? livePages(m).find(shown);
+  if (!p) {
+    const id = await insertPage(owner, { campaign: m.campaign, audience: "party" });
+    const rev = m.pages.length + 1;
+    await owner.query("update pages set body_rev = $2 where id = $1", [id, rev]);
+    p = { id, owner: null, audience: "party", readers: [], trashed: false, deleted: false, rev, secrets: [] };
+    m.pages.push(p);
+  }
+  const page = p;
+  if (!c.view.has(page.id)) {
+    if (c.view.size >= 4) yield { kind: "close", client: at(), page: 0 };
+    yield { kind: "open", client: at(), pages: [{ page: m.pages.indexOf(page), preview: null }] };
+  }
+  if (c.closed || !c.view.has(page.id)) return;
+  const dmPages = () => livePages(m).filter((x) => x.owner === null);
+  if (d.kind === "lose") {
+    if (!m.archived) yield { kind: "share", fit: true, actor: 0, page: livePages(m).indexOf(page), to: { audience: dms, readers: none } };
+    else yield { kind: "sql", change: { what: "share", page: dmPages().indexOf(page), to: { audience: dms, readers: none } } };
+    return;
+  }
+  yield { kind: "sql", change: { what: "add", page: dmPages().indexOf(page), secret: { item: { audience: "party", readers: none }, at: 0, place: 0 } } };
+  const added = page.secrets.at(-1);
+  if (!added || c.closed || !c.view.has(page.id)) return;
+  const secret = () => liveSecrets(m).findIndex((x) => x.secret.id === added.id);
+  if (!m.archived) yield { kind: "reveal", fit: true, actor: 0, secret: secret(), to: { audience: dms, readers: none } };
+  else yield { kind: "sql", change: { what: "reveal", secret: secret(), to: { audience: dms, readers: none } } };
 }
 
 /** Every message since the last step, in order, then every page each socket holds against the model. */
@@ -910,6 +1017,7 @@ async function verify(run: Run, label: string): Promise<void> {
       const at = `page ${page} held by account ${c.account} as ${String(sub.preview)}: ${label}`;
       assert.ok(p && readable(m, c.account, sub.preview, p), `a page its viewer lost closed gone: ${at}`);
       assert.equal(sub.mode, modeOf(m, c.account, sub.preview, p), `the page holds the model's mode: ${at}`);
+      assert.equal(sub.why, reasonOf(m, c.account, sub.preview, p), `the page holds the model's reason: ${at}`);
       assert.deepEqual(
         sub.secrets,
         secretsOf(m, c.account, sub.preview, p).map((s) => s.id),
@@ -966,15 +1074,24 @@ test(
   { timeout: 1_200_000 },
   async () => {
     await fc.assert(
-      fc.asyncProperty(worldShape, fc.array(openShape, { minLength: 1, maxLength: 6 }), fc.array(stepShape, { minLength: 3, maxLength: 12 }), async (shape, opens, steps) => {
+      fc.asyncProperty(worldShape, fc.array(openShape, { minLength: 1, maxLength: 6 }), fc.array(stepShape, { minLength: 3, maxLength: 12 }), directedShape, async (shape, opens, steps, directed) => {
         const run = await seedRun(shape);
+        const plan: Array<Step | Directed> = [...steps];
+        plan.splice(directed.loseAt % (plan.length + 1), 0, { kind: "lose", client: directed.lose });
+        plan.splice(directed.secretAt % (plan.length + 1), 0, { kind: "secret", client: directed.secret });
+        let n = 0;
+        const take = async (step: Step) => {
+          const label = describeStep(run.m, n++, step);
+          const departed = await apply(run, step, label);
+          await settle(run, departed, label);
+          await verify(run, label);
+          await checkStored(run, label);
+        };
         try {
-          for (const [n, step] of [...opens, ...steps].entries()) {
-            const label = describeStep(run.m, n, step);
-            const departed = await apply(run, step, label);
-            await settle(run, departed, label);
-            await verify(run, label);
-            await checkStored(run, label);
+          for (const step of [...opens, ...plan]) {
+            if (step.kind === "lose" || step.kind === "secret") {
+              for await (const made of directedSteps(run, step as Directed)) await take(made);
+            } else await take(step as Step);
           }
         } finally {
           for (const c of liveClients(run)) {
@@ -983,8 +1100,11 @@ test(
           }
         }
       }),
-      { seed, numRuns: runs ?? 20 },
+      // 30 seeds take about 20 seconds here, which keeps the file within a minute on GitHub: the directed steps, not the
+      // count, reach the losses chance meets too rarely.
+      { seed, numRuns: runs ?? 30 },
     );
+    assert.ok(met.held > 0 && met.gained > 0 && met.lost > 0, `a member who is no DM lost a page it held, and gained and lost a secret on one: ${JSON.stringify(met)}`);
   },
 );
 
