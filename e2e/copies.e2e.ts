@@ -311,6 +311,53 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
+  test("a campaign, a page, a list, the trash and the invites that couldn't be read are read once when the tab is shown again, and where the server named a time not before it (WORDS-07)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "The Tide");
+    const at = `/c/${campaign.id}`;
+    const api = `/api/campaigns/${campaign.id}`;
+    const context = await newContext(LAPTOP, dm);
+    try {
+      for (const { path, read } of [
+        { path: at, read: api },
+        { path: `${at}/pages/${made.id}`, read: `${api}/pages/${made.id}` },
+        { path: `${at}/lore`, read: `${api}/pages` },
+        { path: `${at}/trash`, read: `${api}/trash` },
+        { path: `${at}/members`, read: `${api}/invites` },
+      ]) {
+        const page = await openPage(context, "/account");
+        let reads = 0;
+        let named = false;
+        await page.route((url) => url.pathname === read, (route) => {
+          reads++;
+          return named ? route.fulfill({ status: 503, contentType: "application/json", headers: { "Retry-After": "30" }, body: '{"error":"busy"}' }) : route.abort();
+        });
+        await page.clock.install();
+        await page.goto(server.origin + path);
+        await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
+        await page.clock.pauseAt(new Date(Date.now() + 1_000));
+        await sleep(200);
+        let before = reads;
+        named = true;
+        await shownAgain(page);
+        await page.getByText("The server is busy. Try again in a moment.", { exact: true }).waitFor();
+        await sleep(200);
+        assert.equal(reads, before + 1, `${read}: one return to the tab makes one read`);
+        before = reads;
+        await page.clock.runFor(20_000);
+        await shownAgain(page);
+        await sleep(200);
+        assert.equal(reads, before, `${read}: 30 seconds aren't over`);
+        await page.clock.runFor(11_000);
+        await waitFor(`${read} read once they are`, async () => reads === before + 1 || null);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [PHONE, LAPTOP])
     test(`further down a page the formatting bar says what isn't saved, moves none of the text for it, and says nothing beside the page's own status, at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });

@@ -7,6 +7,7 @@ import { answered, asked, type Answer, type CampaignView, type LoadState } from 
 import { campaignAsk, campaignTold } from "./fence.ts";
 import { previewOf, ReadDropped, viewerRead } from "./preview.ts";
 import { forgetCampaign, rememberCampaign } from "./lastCampaign.ts";
+import { onShown } from "./readsAgain.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 
 /**
@@ -142,13 +143,14 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
     ask();
   }, [ask, pathname]);
 
-  useEffect(() => {
-    const shown = () => {
-      if (document.visibilityState === "visible") ask();
-    };
-    document.addEventListener("visibilitychange", shown);
-    return () => document.removeEventListener("visibilitychange", shown);
-  }, [ask]);
+  useEffect(
+    () =>
+      onShown(ask, () => {
+        const view = current.current?.view;
+        return view?.status === "failed" ? view.error : null;
+      }),
+    [ask],
+  );
 
   return { view: !stopped && state && state.id === id ? state.view : { status: "loading" }, retry: ask, change };
 }

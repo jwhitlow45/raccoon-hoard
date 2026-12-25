@@ -15,6 +15,7 @@ import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
 import { PAGE_WORDS, pageReadWords, pageRefusal } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
+import { onShown } from "../lib/readsAgain.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, gap, leading, radius, space } from "../lib/theme.ts";
 import { deletedForGoodWords, deleteNowWords, notInTrashWords, restoredWords, TRASH_WORDS, trashRowWords } from "../lib/trashWords.ts";
@@ -47,6 +48,10 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
   const stopped = useRef(false);
   // Each read's number, so only the newest answer shows.
   const asked = useRef(0);
+  const failure = useRef<unknown>(null);
+  useEffect(() => {
+    failure.current = listed.status === "failed" ? listed.error : null;
+  }, [listed]);
 
   /** Stops the screen for good once another sign-in took this tab's over. True when it stopped. */
   function stopsOn(error: unknown): boolean {
@@ -79,12 +84,9 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
 
   useEffect(() => {
     load();
-    const again = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    document.addEventListener("visibilitychange", again);
+    const stop = onShown(load, () => failure.current);
     return () => {
-      document.removeEventListener("visibilitychange", again);
+      stop();
       asked.current++;
     };
   }, [campaign.id]);

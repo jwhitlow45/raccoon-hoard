@@ -4,6 +4,7 @@ import type { PageType } from "#shared/pageTypes.ts";
 import { ApiError, listPages } from "./api.ts";
 import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { ReadDropped, viewerRead } from "./preview.ts";
+import { onShown } from "./readsAgain.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
 
 export type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; rows: PageListRow[]; after: string | null; more: "idle" | "loading" | { error: unknown } } | { status: "stopped" };
@@ -35,8 +36,10 @@ export function usePageRows({ campaignId, type, sort, limit, retry }: { campaign
   // Each request's number, so an answer for a sort or a type left behind, or one older than the newest, changes nothing.
   const asked = useRef(0);
   const shownRows = useRef(0);
+  const failure = useRef<unknown>(null);
   useEffect(() => {
     shownRows.current = listed.status === "ready" ? listed.rows.length : 0;
+    failure.current = listed.status === "failed" ? listed.error : null;
   }, [listed]);
 
   /**
@@ -118,12 +121,9 @@ export function usePageRows({ campaignId, type, sort, limit, retry }: { campaign
 
   useEffect(() => {
     load();
-    const again = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    document.addEventListener("visibilitychange", again);
+    const stop = onShown(() => void refresh(), () => failure.current);
     return () => {
-      document.removeEventListener("visibilitychange", again);
+      stop();
       asked.current++;
     };
     // A new type, sort or campaign starts the list again.

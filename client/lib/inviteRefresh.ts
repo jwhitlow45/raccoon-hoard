@@ -100,12 +100,3 @@ export class InviteRefresh {
     this.#timer = null;
   }
 }
-
-/** Calls `load` each time the tab is shown again, as a DM coming back to Members expects the list to be current. Returns the way to stop. */
-export function onShown(doc: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState">, load: () => void): () => void {
-  const listener = () => {
-    if (doc.visibilityState === "visible") load();
-  };
-  doc.addEventListener("visibilitychange", listener);
-  return () => doc.removeEventListener("visibilitychange", listener);
-}

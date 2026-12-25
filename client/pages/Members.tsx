@@ -20,12 +20,13 @@ import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, roleWord } from "../lib/campaignWords.ts";
 import { codeLine, emailHint, emailSent, emailSlowedWords, INVITE_WORDS, inviteCodeWords, inviteMadeBy, inviteRefusal, inviteSummary, madeWords, newCodeSays, revokeLabel, roleHint } from "../lib/inviteWords.ts";
-import { InviteRefresh, onShown } from "../lib/inviteRefresh.ts";
+import { InviteRefresh } from "../lib/inviteRefresh.ts";
 import { inviteRows, type InviteRow } from "../lib/inviteRows.ts";
 import { forgetInvite, forgetMissing, heldInviteIds, rememberMadeInvite, rememberNewCode, useInvitesOnScreen, useMadeInvites } from "../lib/madeInvites.ts";
 import { navigate, useOpenLines } from "../lib/navigation.ts";
 import { focusWaits } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
+import { onShown } from "../lib/readsAgain.ts";
 import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
 import { layoutBox } from "../lib/scale.ts";
 import { INVITE_LINE } from "../lib/sections.ts";
@@ -97,7 +98,11 @@ export function Members({ campaign, role, narrow, retry }: { campaign: Campaign;
     loadRef.current = loadInvites;
     loadInvites();
   }, [loadInvites]);
-  useEffect(() => onShown(document, () => loadRef.current()), []);
+  const failure = useRef<unknown>(null);
+  useEffect(() => {
+    failure.current = invites.status === "failed" ? invites.error : null;
+  }, [invites]);
+  useEffect(() => onShown(() => loadRef.current(), () => failure.current), []);
   // The panel's new invite while it can be made, and each row's new code.
   useInvitesOnScreen(campaign.id, (shown) => dm && ((!campaign.archived && shown.made !== null) || shown.codes.size > 0));
 

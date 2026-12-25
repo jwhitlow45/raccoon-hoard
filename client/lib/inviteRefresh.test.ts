@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { InviteRefresh, onShown, SENT_FAST_MS, SENT_POLL_MS, SENT_SLOW_POLL_MS, SENT_WAIT_MS, type Clock } from "./inviteRefresh.ts";
+import { InviteRefresh, SENT_FAST_MS, SENT_POLL_MS, SENT_SLOW_POLL_MS, SENT_WAIT_MS, type Clock } from "./inviteRefresh.ts";
 
 /** Members' invite list after a send (docs/design/m2-campaigns.md, section 5.4), on a clock the test moves. */
 
@@ -147,19 +147,4 @@ test("only the newest request's answer counts, so an older list that answers lat
   const third = refresh.ask();
   assert.equal(refresh.isLatest(second), false);
   assert.equal(refresh.isLatest(third), true);
-});
-
-test("the list is asked for again each time the tab is shown, and not while it is hidden", () => {
-  let loads = 0;
-  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" as DocumentVisibilityState });
-  const stop = onShown(doc as unknown as Document, () => loads++);
-  doc.visibilityState = "hidden";
-  doc.dispatchEvent(new Event("visibilitychange"));
-  assert.equal(loads, 0);
-  doc.visibilityState = "visible";
-  doc.dispatchEvent(new Event("visibilitychange"));
-  assert.equal(loads, 1);
-  stop();
-  doc.dispatchEvent(new Event("visibilitychange"));
-  assert.equal(loads, 1);
 });

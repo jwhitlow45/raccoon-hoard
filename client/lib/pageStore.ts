@@ -16,6 +16,7 @@ import { editsIn, keysOf, latestOf, newEdit, seenIn, takenFrom, textsIn, upTo, w
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { onTakenOver, screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
+import { onShown } from "./readsAgain.ts";
 import { accountId, onNewSignIn, sessionGeneration, sessionState, signedOut, useSession } from "./session.ts";
 
 /** The title saves 1 second after typing stops, as well as on Enter and on blur (docs/design/m3-pages.md, section 5.3). */
@@ -1397,19 +1398,23 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     // The trash's calls name it too (section 5.10).
     setScreen(session);
     const again = () => {
-      if (document.visibilityState !== "visible") return;
-      made.resend();
-      made.dispatch({ type: "read" });
+      if (document.visibilityState === "visible") made.resend();
     };
+    // Heard before the read's own listener, so the writes that wait go first.
+    document.addEventListener("visibilitychange", again);
+    const stopShown = onShown(
+      () => made.dispatch({ type: "read" }),
+      () => (made.snapshot().view === "failed" ? made.snapshot().error : null),
+    );
     const online = () => {
       made.dispatch({ type: "connected" });
       made.resend();
     };
     const stopCopies = onCopies(() => made.copiesChanged());
-    document.addEventListener("visibilitychange", again);
     addEventListener("online", online);
     return () => {
       document.removeEventListener("visibilitychange", again);
+      stopShown();
       removeEventListener("online", online);
       stopCopies();
       closeStore(key, made);
