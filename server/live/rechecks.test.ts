@@ -9,8 +9,9 @@ import type { Seat } from "./registry.ts";
  * The timed check's own rules, with no database (docs/design/m5-coediting.md,
  * section 5.2, D-261224-4): a check whose read fails reads once more and
  * ends its seats only when that fails too, while a hold's recheck that
- * fails ends them at once, and the timer spreads the campaigns over its
- * period. What a read finds is server/live/sessions.itest.ts's.
+ * fails ends them at once, and each campaign's own timer checks it within
+ * a period of its first socket and of its last check's start. What a read
+ * finds is server/live/sessions.itest.ts's.
  */
 
 function seat(campaign: string, session: string): Seat {
@@ -19,8 +20,8 @@ function seat(campaign: string, session: string): Seat {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Rechecks over fixed seats, whose reads fail as often as `failures` says, each read's campaign and time kept. */
-function rechecks(seats: Seat[], opts: { failures?: number; checkMs?: number; retryMs?: number } = {}) {
+/** Rechecks over fixed seats, whose reads fail as often as `failures` says and take `readMs`, each read's campaign and start kept. */
+function rechecks(seats: Seat[], opts: { failures?: number; checkMs?: number; retryMs?: number; readMs?: (campaign: string) => number } = {}) {
   let failures = opts.failures ?? 0;
   const reads: Array<{ campaign: string; at: number }> = [];
   const lines: string[] = [];
@@ -30,6 +31,7 @@ function rechecks(seats: Seat[], opts: { failures?: number; checkMs?: number; re
     seatsOf: (campaign) => seats.filter((s) => s.campaign === campaign),
     readMember: async (_session, _account, campaign): Promise<MemberRead> => {
       reads.push({ campaign, at: Date.now() - started });
+      await sleep(opts.readMs?.(campaign) ?? 0);
       if (failures > 0) {
         failures--;
         throw new Error("the pool had no connection");
@@ -96,21 +98,85 @@ describe("a timed check whose read fails", () => {
   });
 });
 
-describe("the timer", () => {
-  test("spreads the campaigns' checks over its period rather than queueing every one at once", async () => {
-    const seats = [seat("c1", "s1"), seat("c2", "s2"), seat("c3", "s3")];
-    const { r, reads } = rechecks(seats, { checkMs: 600 });
+describe("each campaign's timer", () => {
+  const P = 400;
+  // What a loaded machine's timers and the executor's turn may add to a period.
+  const MARGIN = 150;
+
+  test("checks it within a period of its first socket and of its last check's start, while campaigns come and go and one read outlasts its share", async () => {
+    const seats = ["c1", "c2", "c3", "c4", "c5", "c6"].map((c) => seat(c, `s-${c}`));
+    const of = (c: string) => seats.find((s) => s.campaign === c)!;
+    // Longer than a sixth of the period, the share a spread over one tick for every campaign would give it.
+    const { r, reads } = rechecks(seats, { checkMs: P, readMs: (c) => (c === "c3" ? 0.6 * P : 0) });
+    const started = Date.now();
+    const now = () => Date.now() - started;
+    const open = new Map<string, { seat: Seat; closing: false }>();
+    const spans: Array<{ campaign: string; from: number; to: number | null }> = [];
+    const attach = (c: string) => {
+      const s = { seat: of(c), closing: false as const };
+      open.set(c, s);
+      r.attach(s);
+      spans.push({ campaign: c, from: now(), to: null });
+    };
+    const detach = (c: string) => {
+      r.detach(open.get(c)!);
+      open.delete(c);
+      spans.findLast((span) => span.campaign === c)!.to = now();
+    };
+    const at = async (ms: number) => sleep(Math.max(0, ms - now()));
     try {
-      for (const s of seats) r.attach({ seat: s });
-      await sleep(600 + 1_000);
-      const first = new Map<string, number>();
-      for (const read of reads) if (!first.has(read.campaign)) first.set(read.campaign, read.at);
-      const times = [...first.values()].sort((a, b) => a - b);
-      assert.equal(times.length, 3);
-      // At the tick, then a third and two thirds of the period after it.
-      assert.ok(times[1]! - times[0]! >= 150, `spread: ${times.join(", ")}`);
-      assert.ok(times[2]! - times[1]! >= 150, `spread: ${times.join(", ")}`);
+      for (const c of ["c1", "c2", "c3"]) attach(c);
+      await at(0.4 * P);
+      attach("c4");
+      await at(1.3 * P);
+      attach("c5");
+      await at(1.7 * P);
+      detach("c2");
+      await at(2.2 * P);
+      detach("c4");
+      await at(2.5 * P);
+      attach("c2");
+      await at(2.9 * P);
+      attach("c6");
+      await at(5 * P);
+      for (const c of [...open.keys()]) detach(c);
+      const closedAt = now();
+      await sleep(1.5 * P);
+
+      for (const span of spans) {
+        const to = span.to!;
+        const times = reads.filter((read) => read.campaign === span.campaign && read.at >= span.from && read.at <= to).map((read) => read.at);
+        const marks = [span.from, ...times, to];
+        for (let i = 1; i < marks.length; i++) {
+          assert.ok(marks[i]! - marks[i - 1]! <= P + MARGIN, `${span.campaign} from ${span.from} to ${to}: a gap past a period in ${marks.join(", ")}`);
+        }
+      }
+      // A campaign's last socket takes its timer, so nothing starts once every socket closed.
+      assert.deepEqual(
+        reads.filter((read) => read.at > closedAt + 20),
+        [],
+      );
     } finally {
+      r.stop();
+    }
+  });
+
+  test("starts a check that came due while the last one still ran right after it", async () => {
+    const seats = [seat("c1", "s1")];
+    const readMs = 1.5 * P;
+    const { r, reads } = rechecks(seats, { checkMs: P, readMs: () => readMs });
+    const s = { seat: seats[0]!, closing: false as const };
+    try {
+      r.attach(s);
+      await sleep(P + 3 * readMs);
+      const times = reads.map((read) => read.at);
+      assert.ok(times.length >= 3, `reads at ${times.join(", ")}`);
+      for (let i = 1; i < times.length; i++) {
+        const gap = times[i]! - times[i - 1]!;
+        assert.ok(gap >= readMs - 20 && gap <= readMs + MARGIN, `each check starts as the last one ends: ${times.join(", ")}`);
+      }
+    } finally {
+      r.detach(s);
       r.stop();
     }
   });

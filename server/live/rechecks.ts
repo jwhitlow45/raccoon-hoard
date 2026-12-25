@@ -24,8 +24,12 @@ import { end, type Seat } from "./registry.ts";
  * again (D-261223-111). At a timed check nothing is known to have
  * changed, and one slow moment must not cut every tab of the server, so
  * a check whose read failed reads that campaign once more 10 seconds
- * later and ends its seats only when that fails too (D-261224-4). The
- * timer spreads the campaigns' checks over its 60 seconds. A campaign
+ * later and ends its seats only when that fails too (D-261224-4). Each
+ * campaign has a timer of its own while it has sockets: its first check
+ * falls at a random point within 60 seconds of its first socket, and each
+ * next one 60 seconds after the last one started, so the campaigns spread
+ * out and none waits past a minute. A check that comes due while the last
+ * one still runs follows right after it. A campaign
  * hold whose COMMIT's outcome stays unknown ends every seat of the
  * campaign the same way, without reading, since the write may still land
  * after any read (D-261223-134).
@@ -55,42 +59,53 @@ export type RechecksDeps = {
 export class Rechecks {
   readonly #d: RechecksDeps;
   readonly #byCampaign = new Map<string, Set<CheckedSocket>>();
-  /** Campaigns with a timed check waiting, to start, to run or to read once more, so at most one waits a campaign. */
+  /** Campaigns with a timed check under way, waiting for its turn, reading or waiting to read once more, so at most one waits a campaign. */
   readonly #checking = new Set<string>();
+  /** Campaigns whose next check came due while the last one still ran, so it follows right after it. */
+  readonly #due = new Set<string>();
   readonly #checkMs: number;
-  readonly #timer: NodeJS.Timeout;
-  /** The checks the timer spread over its period, and the second reads, not yet queued. */
+  /** Each campaign's next timed check, while it has sockets. */
+  readonly #timers = new Map<string, NodeJS.Timeout>();
+  /** The second reads not yet queued. */
   readonly #later = new Set<NodeJS.Timeout>();
+  #stopped = false;
 
   constructor(deps: RechecksDeps) {
     this.#d = deps;
     this.#checkMs = deps.checkMs ?? CHECK_MS;
-    // One timer for the server, which spreads the campaigns' checks over its period, each on its executor's own turn.
-    this.#timer = setInterval(() => this.#checkAll(), this.#checkMs);
-    this.#timer.unref();
   }
 
   stop(): void {
-    clearInterval(this.#timer);
-    for (const timer of this.#later) clearTimeout(timer);
+    this.#stopped = true;
+    for (const timer of [...this.#timers.values(), ...this.#later]) clearTimeout(timer);
+    this.#timers.clear();
     this.#later.clear();
   }
 
-  /** A socket opened: its campaign keeps its executor while it has sockets. */
+  /** A socket opened: its campaign keeps its executor and its timed checks while it has sockets. */
   attach(s: CheckedSocket): void {
     const campaign = s.seat.campaign;
     let set = this.#byCampaign.get(campaign);
-    if (!set) this.#byCampaign.set(campaign, (set = new Set()));
+    if (!set) {
+      this.#byCampaign.set(campaign, (set = new Set()));
+      // A random point inside the period, so campaigns that open together spread out, and the first check waits no longer than a period.
+      this.#schedule(campaign, Math.random() * this.#checkMs);
+    }
     set.add(s);
     this.#d.executors.keep(campaign);
   }
 
-  /** A socket closed. */
+  /** A socket closed. The campaign's last one takes its timer with it. */
   detach(s: CheckedSocket): void {
     const campaign = s.seat.campaign;
     const set = this.#byCampaign.get(campaign);
     if (!set?.delete(s)) return;
-    if (set.size === 0) this.#byCampaign.delete(campaign);
+    if (set.size === 0) {
+      this.#byCampaign.delete(campaign);
+      clearTimeout(this.#timers.get(campaign));
+      this.#timers.delete(campaign);
+      this.#due.delete(campaign);
+    }
     this.#d.executors.unkeep(campaign);
   }
 
@@ -149,18 +164,32 @@ export class Rechecks {
       for (const seat of seats) end(seat);
     }
     this.#checking.delete(campaign);
+    if (this.#due.delete(campaign)) this.#start(campaign);
   }
 
-  #checkAll(): void {
-    const campaigns = [...this.#byCampaign.keys()].filter((campaign) => !this.#checking.has(campaign));
-    campaigns.forEach((campaign, i) => {
-      this.#checking.add(campaign);
-      this.#after(Math.floor((i * this.#checkMs) / campaigns.length), () => this.#queue(campaign, false));
-    });
+  /** Sets the campaign's next timed check `ms` from now, in place of any it had, while it has sockets. */
+  #schedule(campaign: string, ms: number): void {
+    if (this.#stopped || !this.#byCampaign.has(campaign)) return;
+    clearTimeout(this.#timers.get(campaign));
+    const timer = setTimeout(() => {
+      this.#timers.delete(campaign);
+      if (this.#checking.has(campaign)) this.#due.add(campaign);
+      else this.#start(campaign);
+    }, ms);
+    timer.unref();
+    this.#timers.set(campaign, timer);
+  }
+
+  #start(campaign: string): void {
+    if (this.#stopped || !this.#byCampaign.has(campaign)) return;
+    this.#checking.add(campaign);
+    this.#queue(campaign, false);
   }
 
   #queue(campaign: string, again: boolean): void {
     this.#d.executors.queue(campaign, SYSTEM, 0, (release) => {
+      // The next check comes a period after this one starts, however long it waited for its turn.
+      if (!again) this.#schedule(campaign, this.#checkMs);
       this.#timed(campaign, again).finally(release);
     });
   }
