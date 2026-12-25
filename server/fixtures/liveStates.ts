@@ -72,7 +72,9 @@ export function contentOf(state: string): string {
  * client, clock, length, origins, parent and content, and its delete set,
  * each state vector by its clients and clocks, and each anchor by its
  * parts and the index it resolves to in the page's body, as the stream
- * last gave it. Then each message's size in bytes, which every drawn
+ * last gave it: the whole state of an `opened` or a `reset`, with each
+ * `diff` of the same history applied to it, as the tab applies it
+ * (ROOMS-ASTRA-06). Then each message's size in bytes, which every drawn
  * client's five bytes keep equal (ROOMS-FABLE-6). No anchor comes beside
  * a body with no state (STORED-DOCS-OPUS-11), so a secret sent with none
  * compares with none, and an anchor whose body the stream holds no state
@@ -107,14 +109,14 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
       deleted: [...ds.clients].map(([c, items]) => [client(c), items.map((d) => [d.clock, d.len])]),
     };
   };
-  const bodies = new Map<string, Y.Doc>();
+  const bodies = new Map<string, { history: string | null; doc: Y.Doc }>();
   const anchorIn = (page: string, anchor: string | undefined) => {
     if (anchor === undefined) return undefined;
     const pos = Y.decodeRelativePosition(Buffer.from(anchor, "base64"));
     const parts = { type: id(pos.type), tname: pos.tname, item: id(pos.item), assoc: pos.assoc };
     const body = bodies.get(page);
     if (!body) return { ...parts, at: null };
-    const at = Y.createAbsolutePositionFromRelativePosition(pos, body);
+    const at = Y.createAbsolutePositionFromRelativePosition(pos, body.doc);
     return { ...parts, at: at === null ? "unresolved" : at.index };
   };
   const doc = (d: Doc) => {
@@ -123,17 +125,22 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
     if (d.diff) out.diff = true;
     return out;
   };
-  const keepBody = (page: string, state: string | null) => {
-    bodies.get(page)?.destroy();
-    if (state === null) bodies.delete(page);
-    else bodies.set(page, decoded(state));
+  const keepBody = (page: string, d: { history: string | null; state: string | null; diff?: boolean }) => {
+    const held = bodies.get(page);
+    if (d.diff && d.state !== null && held && held.history === d.history) {
+      Y.applyUpdate(held.doc, Buffer.from(d.state, "base64"));
+      return;
+    }
+    held?.doc.destroy();
+    if (d.state === null) bodies.delete(page);
+    else bodies.set(page, { history: d.history, doc: decoded(d.state) });
   };
   const out = messages.map((m) => {
     const page = m.page as string;
     const bytes = Buffer.byteLength(JSON.stringify(m));
     if (m.t === "opened") {
       const body = m.body as Doc;
-      keepBody(page, body.state);
+      keepBody(page, body);
       return { ...m, bytes, body: doc(body), secrets: (m.secrets as SecretDoc[]).map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) };
     }
     if (m.t === "update") {
@@ -149,12 +156,12 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
       };
     }
     if (m.t === "reset") {
-      if (m.doc === "body") keepBody(page, m.state as string);
+      if (m.doc === "body") keepBody(page, { history: m.history as string, state: m.state as string });
       return { ...m, bytes, history: label(m.history as string), state: structs(m.state as string) };
     }
     return { ...m, bytes };
   });
-  for (const body of bodies.values()) body.destroy();
+  for (const body of bodies.values()) body.doc.destroy();
   return out;
 }
 
