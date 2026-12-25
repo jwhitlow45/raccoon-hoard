@@ -51,6 +51,10 @@ function moved(event: Event): void {
     // Two lines shut within that moment leave two entries to go back.
     if (over > settling.over) return history.go(settling.over - over);
     settled(over);
+  } else if (entry().sheet === true && sheets.length === 0) {
+    // Forward, onto the step of a sheet that was shut. Nothing brings the sheet back, so the step is taken back too, or the
+    // next Back would seem to do nothing.
+    return sheetEntry();
   } else if (entry().sheet !== true && sheets.length > 0) {
     sheets.at(-1)!();
     // One that asks first, or one under it, is still open once the page is drawn again, and gets a step for the next Back.

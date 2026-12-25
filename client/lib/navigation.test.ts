@@ -162,6 +162,19 @@ test("a sheet that only goes back a step of its own is there for the next Back",
   }
 });
 
+test("Forward onto a shut sheet's step goes back at once, so the next Back leaves the page (MFL-SOL-04)", async () => {
+  const page = await load(["email"]);
+  page.subscribe(() => undefined);
+  sheetOn(page).shut();
+  settle();
+  asked.push(1);
+  settle();
+  assert.deepEqual([at, page.openLines()], [1, ["email"]]);
+  asked.push(-1);
+  settle();
+  assert.equal(at, 0);
+});
+
 test("a page opened from a sheet takes the place of the sheet's step, and a link to the page on show doesn't", async () => {
   const page = await load();
   page.subscribe(() => undefined);
@@ -238,7 +251,6 @@ test("whatever is opened and shut over lines, a Back with a sheet open shuts it 
       const page = await load();
       page.subscribe(() => undefined);
       let sheet: ReturnType<typeof sheetOn> | null = null;
-      let forward = false;
       for (const step of steps) {
         if (step === "sheet") {
           if (sheet === null) sheet = sheetOn(page);
@@ -246,30 +258,26 @@ test("whatever is opened and shut over lines, a Back with a sheet open shuts it 
             sheet.shut();
             sheet = null;
           }
-          forward = false;
           continue;
         }
         // A sheet lies over the page's lines.
         if ((step === "email" || step === "name") && sheet === null) {
           page.toggleLine(step);
-          forward = false;
           continue;
         }
         settle();
         const lines = [...page.openLines()];
-        assert.equal(entries[at]?.sheet === true, sheet !== null || (forward && entries[at]?.sheet === true));
+        assert.equal(entries[at]?.sheet === true, sheet !== null, "a sheet's step is on show only while one is open");
         if (step === "back" && at > 1) {
           asked.push(-1);
           settle();
-          if (sheet === null) forward = true;
-          else {
+          if (sheet !== null) {
             assert.deepEqual([sheet.open, page.openLines()], [false, lines]);
             sheet = null;
           }
         } else if (step === "forward" && sheet === null) {
           asked.push(1);
           settle();
-          forward = true;
         }
       }
       settle();

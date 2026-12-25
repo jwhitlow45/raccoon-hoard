@@ -584,6 +584,9 @@ describe("the index while things load", () => {
       await opened();
       await sheet.getByRole("button", { name: "Close" }).tap();
       await closed(people);
+      // Forward comes to the shut sheet's step, and is taken back from it. Every step back after it still counts.
+      await page.goForward();
+      await closed(people);
       await opened();
       await page.reload();
       await closed(people);
