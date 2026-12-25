@@ -18,8 +18,8 @@ export type HoldDeclaration = { hold: "page" | "campaign" | "campaigns"; narrows
 
 const ACCOUNT = "the account's own record, which no page's access reads";
 const SESSIONS = "a session's end, which closes its sockets after its commit with no hold (D-261222-14)";
-const SIGN_IN = "signing in or up, before any campaign is read";
-const EMAIL = "an email link's own state, and a password reset's ended sessions, which close their sockets after commit with no hold";
+const SIGN_IN = "signing in or up, before any campaign is read. A sign-in that replaces a planted session or one past the 50 an account keeps ends it, which closes its sockets after commit with no hold, and a sign-up from an invite joins a campaign, which widens access only";
+const EMAIL = "an email link's own state, and the sessions a password reset or a confirmed email change ends, which close their sockets after commit with no hold";
 const INVITES = "an invite, which changes no member's access until it is redeemed";
 const NEW_PAGE = "a new page, which no socket has open";
 const NOT_LIVE = "a page's properties, cover or images, which an open page shows from its next read (section 5.15's facts come in milestone 5a's third commit)";
@@ -27,7 +27,7 @@ const NOT_LIVE = "a page's properties, cover or images, which an open page shows
 export const ROUTE_HOLDS: ReadonlyMap<string, HoldDeclaration> = new Map<string, HoldDeclaration>([
   ["POST /api/account/name", { hold: "none", why: ACCOUNT }],
   ["POST /api/account/password", { hold: "none", why: `${ACCOUNT}. A change ends the other sessions, which close their sockets after commit with no hold` }],
-  ["POST /api/account/email", { hold: "none", why: ACCOUNT }],
+  ["POST /api/account/email", { hold: "none", why: `${ACCOUNT}. A change ends the other sessions, which close their sockets after commit with no hold` }],
   ["POST /api/account/look", { hold: "none", why: `${ACCOUNT}: its colors and type size` }],
   ["DELETE /api/account/sso", { hold: "none", why: `${ACCOUNT}: its link to the sign-in provider. The other sessions it ends close their sockets after commit with no hold` }],
   // A departure from each campaign, storing nothing early, then its sockets close 4001.
@@ -71,7 +71,7 @@ export const ROUTE_HOLDS: ReadonlyMap<string, HoldDeclaration> = new Map<string,
   ["POST /api/campaigns/:id/pages/match", { hold: "none", why: "a read of matching titles, sent as a POST for its body" }],
   [
     "POST /api/campaigns/:id/pages/:pageId/body",
-    { hold: "none", why: "the save route, which holds its page only once rooms hold pages (section 6, rule 3, from milestone 5a's third commit). An open page's list of secrets follows a save at the 60-second check" },
+    { hold: "none", why: "the save route, which holds its page only once rooms hold pages (section 6, rule 3, from milestone 5a's third commit). Once pages open on a socket, an open page's list of secrets follows a save at the 60-second check until then" },
   ],
   // A write that hides a name takes the campaign (section 5.7). Any other takes none.
   ["POST /api/campaigns/:id/pages/:pageId/properties", { hold: "campaign", narrows: true }],

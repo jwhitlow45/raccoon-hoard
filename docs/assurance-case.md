@@ -1866,7 +1866,8 @@ first-release requirement.
   write that changes who reads or writes a campaign's pages declares its
   hold, refused inside a transaction and taken only after its session and
   a short read of its caller's role, and its recheck reaches every socket
-  it covers before anything else of the campaign runs. A lost COMMIT
+  it covers, and every upgrade still running there, before anything else
+  of the campaign runs. A lost COMMIT
   answer is settled first, and one whose outcome stays unknown closes
   those sockets
   ([holds.ts](../server/live/holds.ts),

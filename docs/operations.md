@@ -983,7 +983,9 @@ server holds at most:
 - 1,024 writes that change who reads what waiting their turn across the
   server, 16 MiB of them, and for one account 200 tasks and 2 MiB waiting
   in one campaign. Past them such a write answers `429 busy` with a
-  retry. A write that takes access away always has room kept for it.
+  retry. Writes that take access away have 512 of the places kept for
+  them, and an account uses at most one kept place of each kind at a
+  time, so no one account's burst fills them.
 - Outbound, 8 connections to the egress proxy's strict port, 4 to its
   public port and 2 for email.
 
@@ -998,10 +1000,11 @@ A write whose commit went unanswered keeps its campaign's other work
 waiting until the server has read how it ended, at most 10 seconds before
 it ends that write's connection to the database, and writes a
 `commit settled` info line with its `outcome`. When the outcome still
-can't be read after 20 seconds, the line says `unknown`, and every socket
-of the campaign closes, with a warn line, `sockets closed for a commit
-whose outcome is unknown`. The tabs connect again and read what the
-database holds. Several such lines mean the database is unreachable or
+can't be read after 20 seconds, the line says `unknown`, and for a write
+to a whole campaign, such as a removal or an archive, every socket of the
+campaign closes, with a warn line, `sockets closed for a commit whose
+outcome is unknown`. The tabs connect again and read what the database
+holds. Several such lines mean the database is unreachable or
 overloaded.
 Image uploads also answer `503 busy` with a retry while the container's
 memory the kernel cannot reclaim passes 574 MiB, so a decode never runs

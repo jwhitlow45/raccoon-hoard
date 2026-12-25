@@ -47,12 +47,15 @@ import type { Settler } from "./settle.ts";
  * A write whose COMMIT went unanswered is settled before anything else of
  * the campaign runs (server/live/settle.ts), and its recheck reads what it
  * left once its outcome is known. An outcome that stays unknown narrows:
- * every socket the hold covers closes, since the write may still land
+ * every seat a campaign hold covers ends, since the write may still land
  * after any read (D-261223-134).
  *
  * A route calls `run()` only once its session and its binding are checked
- * and its short read let the caller in, so a request answered `401`, `404`
- * or `409 session_changed` takes no hold and no place in any queue.
+ * and its short read let the caller in, so a request answered `401` or
+ * `409 session_changed`, or refused `404` or `403` by its short read,
+ * takes no hold and no place in any queue. A refusal the write makes
+ * under its locks, as a removal whose target is no member, comes inside
+ * the hold.
  */
 
 /** Whose access a hold may take: another's, the member's own, or none, for a hold that widens access or changes none. */
@@ -68,7 +71,7 @@ export type HoldRequest = {
   record: unknown;
 };
 
-/** What a hold rechecks once its write is done: the sockets on one page, or every socket of the campaign with its membership, closed without reading when the outcome stayed unknown. */
+/** What a hold rechecks once its write is done: for a campaign hold every seat of the campaign with its membership, ended without reading when the outcome stayed unknown. A page hold reads nothing until pages open on a socket. */
 export type Recheck = (campaign: string, page: string | null, outcome: Outcome) => Promise<void>;
 
 /** Which part of the capacity a hold took. */

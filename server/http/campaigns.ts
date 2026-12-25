@@ -131,7 +131,7 @@ export async function registerCampaignRoutes(app: FastifyInstance, deps: AuthDep
       ["reopen", false, "campaign reopened"],
     ] as const) {
       // Archiving an archived campaign, or reopening an open one, answers the campaign as it is and logs nothing.
-      // The campaign's hold reads every socket's role again, and turns every writer read-only, or back to edit
+      // The campaign's hold reads every seat's session and role again before the route answers
       // (docs/design/m5-coediting.md, section 5.9). A reopen widens access, so its hold may expire.
       r.post(`/api/campaigns/:id/${path}`, async (req): Promise<{ campaign: Campaign }> => {
         const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
