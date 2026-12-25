@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { StoredDocument } from "../pages/project.ts";
 import { buildDocument } from "../pages/secrets.ts";
-import { Executors } from "./executor.ts";
+import { Executors, SYSTEM } from "./executor.ts";
 import { roomState, Rooms, storedState, type Loaded, type Room } from "./rooms.ts";
 
 /**
@@ -65,6 +65,28 @@ describe("rooms", () => {
     await wait(60);
     assert.equal(t.rooms.size, 0);
     t.rooms.stop();
+  });
+
+  test("a left timer that comes due while an editor's open waits for the executor unloads nothing once that open holds the room (ROOMS-OPUS-8)", async () => {
+    const executors = new Executors();
+    const r = new Rooms({ load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page), changed: new Set(), anchors: new Map(), rev: 1 }), executors, log: { warn: () => undefined, error: () => undefined }, leftMs: 10 });
+    await r.open(CAMPAIGN, "a1", PAGE);
+    // The editor's open holds the executor, so the timer's unload queues behind it.
+    let release = () => {};
+    await new Promise<void>((resolve) => {
+      executors.queue(CAMPAIGN, SYSTEM, 0, (done) => {
+        release = done;
+        resolve();
+      });
+    });
+    r.editors(CAMPAIGN, PAGE, 0);
+    await wait(40);
+    await r.open(CAMPAIGN, "a1", PAGE);
+    r.editors(CAMPAIGN, PAGE, 1);
+    release();
+    await wait(20);
+    assert.equal(r.size, 1, "the editor holds it");
+    r.stop();
   });
 
   test("unload a set time after the load, with an editor still open", async () => {

@@ -474,10 +474,17 @@ export class LivePages {
   async #refresh(campaign: string, page: string | null): Promise<Map<string, Extract<Loaded, { room: Room }>>> {
     const loads = new Map<string, Extract<Loaded, { room: Room }>>();
     for (const room of this.#d.rooms.list(campaign, page)) {
-      const editor = this.#d.socketsOf(campaign).find((s) => s.pages.get(room.page)?.mode === "edit");
-      const account = editor?.account ?? room.loader;
-      const read = await this.#d.read(campaign, { account, preview: null }, [room.page], () => []);
-      const now = read?.access.get(room.page);
+      // Each editor's account in turn, until one still writes the page, so one editor's demotion leaves the room to
+      // the others (ROOMS-OPUS-11).
+      const editors = [...new Set(this.#d.socketsOf(campaign).flatMap((s) => (s.pages.get(room.page)?.mode === "edit" ? [s.account] : [])))];
+      let account = room.loader;
+      let now: LiveAccess | undefined;
+      for (const a of editors.length > 0 ? editors : [room.loader]) {
+        account = a;
+        const read = await this.#d.read(campaign, { account, preview: null }, [room.page], () => []);
+        now = read?.access.get(room.page);
+        if (now?.edit) break;
+      }
       if (now && now.edit && sameHistories(room, now.histories)) continue;
       if (this.#d.rooms.get(campaign, room.page) !== room) continue;
       this.#d.rooms.unload(campaign, room.page);

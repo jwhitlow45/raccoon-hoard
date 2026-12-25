@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import type { WebSocket } from "ws";
+import * as Y from "yjs";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
 import type { LiveFacts } from "#shared/live/messages.ts";
 import type { LiveAccess, StoredDocuments } from "../pages/project.ts";
@@ -11,7 +12,7 @@ import { SendBuffers } from "./deliver.ts";
 import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
-import { Rooms } from "./rooms.ts";
+import { Rooms, type Loaded } from "./rooms.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -413,6 +414,52 @@ describe("a recheck", () => {
     facts = { links: {}, images: [], labels: { h: "Label" } };
     await pages.recheck(CAMPAIGN, [s], null);
     assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "edit", m: 3, rev: 4, facts });
+  });
+});
+
+describe("a recheck of a room", () => {
+  test("tries each editor's account, so one editor's demotion leaves the room to another who still writes the page (ROOMS-OPUS-11)", async () => {
+    const histories: LiveAccess["histories"] = { body: "h1", secrets: new Map() };
+    const writes = new Map([
+      ["a1", true],
+      ["a2", true],
+    ]);
+    const accessOf = (account: string): LiveAccess => (writes.get(account) ? { edit: true, why: null, rev: 1, secrets: [], histories } : { edit: false, why: "role", rev: null, secrets: [], histories });
+    const facts: LiveFacts = { links: {}, images: [] };
+    const rooms = new Rooms({
+      load: async (campaign, account, page): Promise<Loaded> => {
+        const ydoc = new Y.Doc();
+        return { room: { campaign, page, loader: account, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map() }, changed: new Set(), anchors: new Map(), rev: 1 };
+      },
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+    });
+    const sockets = [socket("a1"), socket("a2")];
+    const pages = new LivePages({
+      read: async (_campaign, viewer, ids, factsFor) => {
+        const found = new Map(ids.map((id) => [id, accessOf(viewer.account)] as const));
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)), docs: new Map() };
+      },
+      followed: () => false,
+      executors: new Executors(),
+      rooms,
+      socketsOf: () => sockets,
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: () => undefined,
+      now: () => 0,
+    });
+    for (const s of sockets) {
+      pages.open(s, "p1", null, 1, 10);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(s.pages.get("p1")?.mode, "edit");
+    }
+    writes.set("a1", false);
+    await pages.recheck(CAMPAIGN, sockets, null);
+    assert.equal(sockets[0]!.pages.get("p1")?.mode, "read");
+    assert.equal(sockets[1]!.pages.get("p1")?.mode, "edit");
+    assert.notEqual(rooms.get(CAMPAIGN, "p1"), null, "the room stays for the editor who still writes the page");
+    rooms.stop();
   });
 });
 

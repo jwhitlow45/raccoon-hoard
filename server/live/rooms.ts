@@ -131,7 +131,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const idle = setTimeout(() => this.#unloadLater(campaign, page, loaded.room), this.#d.idleMs ?? ROOM_IDLE_MS);
+    const idle = setTimeout(() => this.#unloadLater(campaign, page, loaded.room, () => true), this.#d.idleMs ?? ROOM_IDLE_MS);
     idle.unref();
     this.#rooms.set(key(campaign, page), { room: loaded.room, left: null, idle });
     return loaded;
@@ -146,8 +146,9 @@ export class Rooms {
       return;
     }
     if (held.left !== null) return;
-    held.left = setTimeout(() => this.#unloadLater(campaign, page, held.room), this.#d.leftMs ?? ROOM_LEFT_MS);
-    held.left.unref();
+    const left: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(campaign, page, held.room, () => held.left === left), this.#d.leftMs ?? ROOM_LEFT_MS);
+    left.unref();
+    held.left = left;
   }
 
   /** Unloads the page's room at once, as a write of one of its documents' JSON outside it needs. */
@@ -167,12 +168,16 @@ export class Rooms {
     held.left = null;
   }
 
-  /** A timer's unload, on the system's own turn, of the room it was set for alone. */
-  #unloadLater(campaign: string, page: string, room: Room): void {
+  /**
+   * A timer's unload, on the system's own turn, of the room it was set for alone, and only while `due()` still holds
+   * in that turn: an editor's open that ran first, in the task ahead, cleared the left timer, which was already due,
+   * and holds the room now (ROOMS-OPUS-8).
+   */
+  #unloadLater(campaign: string, page: string, room: Room, due: () => boolean): void {
     void this.#d.executors
       .run(campaign, SYSTEM, 0, async () => {
         const held = this.#rooms.get(key(campaign, page));
-        if (held && held.room === room) this.#drop(held);
+        if (held && held.room === room && due()) this.#drop(held);
       })
       .catch((err: unknown) => this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room unload failed"));
   }
