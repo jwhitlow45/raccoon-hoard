@@ -358,7 +358,8 @@ type Step = Shape<typeof stepShape>;
  * Steps every run takes beside its random ones, since chance alone reaches
  * them too rarely (LIVE-ANSWERS-OPUS-2): a Player or a Viewer, by place
  * among them, opens a page and loses it, and gains and loses a secret on a
- * page it holds, each at a place among the random steps.
+ * page it holds, each at a place among the random steps before the first
+ * that can change a role, so the run still holds one (LIVE-ANSWERS-SOL-05).
  */
 const directedShape = fc.record({ lose: fc.nat(), secret: fc.nat(), loseAt: fc.nat(), secretAt: fc.nat() });
 type Directed = { kind: "lose" | "secret"; client: number };
@@ -1077,8 +1078,13 @@ test(
       fc.asyncProperty(worldShape, fc.array(openShape, { minLength: 1, maxLength: 6 }), fc.array(stepShape, { minLength: 3, maxLength: 12 }), directedShape, async (shape, opens, steps, directed) => {
         const run = await seedRun(shape);
         const plan: Array<Step | Directed> = [...steps];
-        plan.splice(directed.loseAt % (plan.length + 1), 0, { kind: "lose", client: directed.lose });
-        plan.splice(directed.secretAt % (plan.length + 1), 0, { kind: "secret", client: directed.secret });
+        // Before any step that can take a member's role, so the Player or Viewer the world holds is still there for them.
+        const room = () => {
+          const at = plan.findIndex((x) => x.kind === "role" || x.kind === "remove" || x.kind === "leave" || (x.kind === "sql" && (x as Step & { kind: "sql" }).change.what === "role"));
+          return (at === -1 ? plan.length : at) + 1;
+        };
+        plan.splice(directed.loseAt % room(), 0, { kind: "lose", client: directed.lose });
+        plan.splice(directed.secretAt % room(), 0, { kind: "secret", client: directed.secret });
         let n = 0;
         const take = async (step: Step) => {
           const label = describeStep(run.m, n++, step);
