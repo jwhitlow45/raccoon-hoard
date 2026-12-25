@@ -478,6 +478,27 @@ describe("a room", () => {
     assert.equal(same.ydoc_build_structs, row.ydoc_build_structs, "a reload never raises the build count");
   });
 
+  test("unloads after its time when the open that loaded it closed during the load (ROOMS-ASTRA-05, ROOMS-OPUS-10)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    // The page's row held in another transaction keeps the load waiting, so the close comes during it.
+    const blocker = await owner.connect();
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from pages where id = $1 for update", [page]);
+      dm.open(page);
+      await until("the load waits for the page's row", async () => (await owner.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rowCount! > 0);
+      dm.send({ t: "close", page });
+      await blocker.query("commit");
+    } finally {
+      blocker.release();
+    }
+    await until("the room loaded", () => liveOf(app).rooms.get(w.campaign, page) !== null);
+    await until("the room unloaded", () => liveOf(app).rooms.get(w.campaign, page) === null, LEFT_MS * 10);
+    assert.ok(!dm.messages.some((m) => m.t === "opened"), "the closed open joined nothing");
+  });
+
   test("a save to a page a room holds holds the page, and the room loads again from what the save stored, with reset to every subscription holding a document whose JSON the save changed, none for a secret it sent unchanged, and a deleted secret taken away (D-261225-6)", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });

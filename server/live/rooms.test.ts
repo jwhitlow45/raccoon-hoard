@@ -88,6 +88,28 @@ describe("rooms", () => {
     t.rooms.stop();
   });
 
+  test("a load under way at shutdown leaves no room, its documents destroyed, and refuses busy (ROOMS-ASTRA-04, ROOMS-OPUS-9)", async () => {
+    const made = room();
+    let finish = () => {};
+    const r = new Rooms({
+      load: async (): Promise<Loaded> => {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return { room: made, changed: new Set(["body"]), anchors: new Map() };
+      },
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+      idleMs: 10_000,
+    });
+    const opening = r.open(CAMPAIGN, "a1", PAGE);
+    r.stop();
+    finish();
+    assert.deepEqual(await opening, { refused: "busy" });
+    assert.equal(r.size, 0);
+    assert.ok(made.body.ydoc.isDestroyed);
+  });
+
   test("at shutdown every room goes and no load starts after", async () => {
     const t = rooms();
     await t.rooms.open(CAMPAIGN, "a1", PAGE);

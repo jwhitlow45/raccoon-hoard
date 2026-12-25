@@ -123,6 +123,12 @@ export class Rooms {
     if (this.#stopped) return { refused: "busy" };
     const loaded = await this.#d.load(campaign, account, page);
     if ("refused" in loaded) return loaded;
+    // A shutdown during the load finds no room to drop, so the load's documents go here (ROOMS-ASTRA-04, ROOMS-OPUS-9).
+    if (this.#stopped) {
+      loaded.room.body.ydoc.destroy();
+      for (const doc of loaded.room.secrets.values()) doc.ydoc.destroy();
+      return { refused: "busy" };
+    }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
     const idle = setTimeout(() => this.#unloadLater(campaign, page, loaded.room), this.#d.idleMs ?? ROOM_IDLE_MS);
     idle.unref();

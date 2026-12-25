@@ -383,7 +383,12 @@ export class LivePages {
       }
       // Others holding a document the load changed take it whatever becomes of this open.
       this.#loaded(s, loaded);
-      if (s.closing || s.seat.ended || !latest()) return;
+      if (s.closing || s.seat.ended || !latest()) {
+        // The room stays loaded, and its count of editors goes to the rooms as a close's would, so with none left it
+        // unloads after its time (ROOMS-ASTRA-05, ROOMS-OPUS-10).
+        this.#editors(s.campaign, page, s.closing || s.seat.ended ? s : null);
+        return;
+      }
       room = loaded.room;
       anchors = loaded.anchors;
     }
