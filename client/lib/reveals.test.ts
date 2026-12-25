@@ -306,7 +306,7 @@ test("a secret the DM just saved has its audience at once, only you, for Revealâ
   await save([block("Docks."), secretNode(x, "Old."), secretNode(y, "New.")]);
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: y }), { kind: "dms", readers: [] });
   assert.deepEqual(itemAudience(server(), { kind: "secret", id: x }), { kind: "party", readers: [] }, "a secret the page held keeps what the last read said");
-  assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see", "1 secret the party sees"]);
+  assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see", "1 secret shared with the party"]);
   // A save of text alone leaves the secrets as they were, the same array.
   const before = server().secrets;
   await save([block("Docks at dawn."), secretNode(x, "Old."), secretNode(y, "New.")]);

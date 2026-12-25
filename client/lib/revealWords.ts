@@ -90,14 +90,14 @@ export function notYetRoom(page: PageAudience, listed: readonly string[], names:
   return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed.filter((id) => !reads.has(id)))].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
 }
 
-/** A value's audience in a row's label: "only you", "shared with Bree", "the party sees it". */
+/** A value's audience in a row's label: "only you", "shared with Bree", "shared with the party". It names the value's own setting, whoever can read its page. */
 export function partWords(part: Pick<TrueValuePart, "audience" | "readers">): string {
   if (part.audience === "dms") return "only you";
-  if (part.audience === "party") return "the party sees it";
+  if (part.audience === "party") return "shared with the party";
   return `shared with ${playersWords(part.readers.map((r) => r.displayName))}`;
 }
 
-/** The same to start a line, as a DM who cannot write the page reads a value: "Only you", "Shared with Bree", "The party sees it". */
+/** The same to start a line, as a DM who cannot write the page reads a value: "Only you", "Shared with Bree", "Shared with the party". */
 export function partLead(part: Pick<TrueValuePart, "audience" | "readers">): string {
   const words = partWords(part);
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -130,10 +130,10 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
 /**
  * The words under a DM's title that count a page's items by audience
  * (section 5.12, Appendix C): "1 secret only you see", "2 secrets only you
- * see", "1 shared with Bree", "Real name only you see", "1 value only you
- * see", and their party's and chosen Players' forms, each audience its
- * own words, in the order only you, chosen Players, the party. Empty for a
- * reader, whose answer names no audience of an item, and for a page with
+ * see", "1 secret shared with Bree", "1 secret shared with the party",
+ * "Real name only you see", "1 value only you see". "Shared" names an
+ * item's own setting, which its page may still keep from its readers. The
+ * order is only you, chosen Players, the party. Empty for a reader, whose answer names no audience of an item, and for a page with
  * none.
  */
 export function itemCounts(page: Pick<Page, "secrets" | "values">): ItemCount[] {
@@ -157,8 +157,8 @@ export function itemCounts(page: Pick<Page, "secrets" | "values">): ItemCount[] 
   const counts: ItemCount[] = [];
   for (const g of [...groups.values()].sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))) {
     const look = lookOf(g.audience);
-    const whom = g.audience === "dms" ? "only you see" : g.audience === "party" ? "the party sees" : `shared with ${playersWords(g.names)}`;
-    if (g.secrets > 0) counts.push({ look, key: `${g.key} secrets`, words: g.audience === "chosen" ? `${count(g.secrets)} ${whom}` : `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
+    const whom = g.audience === "dms" ? "only you see" : `shared with ${g.audience === "party" ? "the party" : playersWords(g.names)}`;
+    if (g.secrets > 0) counts.push({ look, key: `${g.key} secrets`, words: `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
     if (g.title) counts.push({ look, key: `${g.key} title`, words: `Real name ${whom}` });
     if (g.values > 0) counts.push({ look, key: `${g.key} values`, words: `${count(g.values)} ${g.values === 1 ? "value" : "values"} ${whom}` });
   }

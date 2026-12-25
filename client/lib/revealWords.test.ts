@@ -26,13 +26,13 @@ test("the counts name each kind by audience, only you first, as Appendix C write
       ["only", "2 secrets only you see"],
       ["only", "Real name only you see"],
       ["only", "1 value only you see"],
-      ["chosen", "1 shared with Bree"],
-      ["party", "1 secret the party sees"],
+      ["chosen", "1 secret shared with Bree"],
+      ["party", "1 secret shared with the party"],
     ],
   );
   assert.deepEqual(
     itemCounts(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])).map((c) => c.words),
-    ["Real name shared with Bree", "2 shared with Bree and Corin", "2 values the party sees"],
+    ["Real name shared with Bree", "2 secrets shared with Bree and Corin", "2 values shared with the party"],
   );
   // A reader's answer names no item's audience, so a reader's page counts none.
   assert.deepEqual(itemCounts(page([secret("a", undefined)], null)), []);
@@ -80,9 +80,9 @@ test("the picker's room holds the line of each Player who can't read the page ye
 test("a value's row names who reads it, and an item's audience comes from the DM's answer", () => {
   assert.equal(partWords(part("status", "dms")), "only you");
   assert.equal(partWords(part("status", "chosen", [bree])), "shared with Bree");
-  assert.equal(partWords(part("status", "party")), "the party sees it");
+  assert.equal(partWords(part("status", "party")), "shared with the party");
   // A DM who cannot write the page reads the value on a line of its own, which starts with a capital (B4-FABLE-12).
-  assert.deepEqual([part("status", "dms"), part("status", "chosen", [bree]), part("status", "party")].map(partLead), ["Only you", "Shared with Bree", "The party sees it"]);
+  assert.deepEqual([part("status", "dms"), part("status", "chosen", [bree]), part("status", "party")].map(partLead), ["Only you", "Shared with Bree", "Shared with the party"]);
   const p = page([secret("a", "chosen", [bree])], [part("title", "party")]);
   assert.deepEqual(itemAudience(p, { kind: "secret", id: "a" }), { kind: "chosen", readers: [bree] });
   assert.deepEqual(itemAudience(p, { kind: "title" }), { kind: "party", readers: [] });
@@ -106,7 +106,7 @@ test("counts that read alike, two lists of three players or two Players of one n
   const counts = itemCounts(page([secret("a", "chosen", [bree]), secret("b", "chosen", [other]), secret("c", "chosen", [bree, corin, dana]), secret("d", "chosen", [corin, dana, eve])], [part("status", "chosen", [bree]), part("location", "chosen", [other])]));
   assert.deepEqual(
     counts.map((c) => c.words),
-    ["1 shared with Bree", "1 value shared with Bree", "1 shared with Bree", "1 value shared with Bree", "1 shared with 3 players", "1 shared with 3 players"],
+    ["1 secret shared with Bree", "1 value shared with Bree", "1 secret shared with Bree", "1 value shared with Bree", "1 secret shared with 3 players", "1 secret shared with 3 players"],
   );
   assert.equal(new Set(counts.map((c) => c.key)).size, counts.length, "each has a key of its own");
   // A group's key is its audience and Players' IDs, whatever order the answer lists them in, so a count keeps its key.

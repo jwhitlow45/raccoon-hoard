@@ -228,7 +228,7 @@ describe("revealing and hiding again", () => {
         // The menu stands beside a label too long for a phone's row, never under it.
         const [label, menu] = await Promise.all([shared.getByText(`Shared with ${LONG_NAME}`, { exact: true }).boundingBox(), shared.getByRole("button", { name: SECRET_WORDS.menu, exact: true }).boundingBox()]);
         assert.ok(label && menu && Math.abs(label.y + label.height / 2 - (menu.y + menu.height / 2)) <= 1 && label.x + label.width <= menu.x, `the menu is beside the label (${JSON.stringify([label, menu])})`);
-        await dm.page.getByText(`1 shared with ${LONG_NAME}`, { exact: true }).first().waitFor();
+        await dm.page.getByText(`1 secret shared with ${LONG_NAME}`, { exact: true }).first().waitFor();
         await layoutOk(dm.page, size, "reveal-secret-done");
 
         // The real name and the Status, from their rows.
@@ -812,7 +812,7 @@ describe("a DM who cannot write the page", () => {
       await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
-        await panelOf(dm.page).getByText("The party sees it: Dead", { exact: true }).waitFor();
+        await panelOf(dm.page).getByText("Shared with the party: Dead", { exact: true }).waitFor();
         await layoutOk(dm.page, size, "read-only-value");
       } finally {
         await done(dm.context);

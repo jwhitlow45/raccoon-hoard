@@ -13,7 +13,7 @@ second page.
 | Problem | Where | Change |
 | --- | --- | --- |
 | Nothing said whether an edit was saved, who else was on the page, or that the DM was previewing | NPC page | A **Saved** status beside the breadcrumb, the other people on the page by name ("Corin is reading"), and a blue banner while previewing: "Previewing as Bree. This is exactly what Bree sees. Editing is off while you preview", with **Back to DM view** |
-| A page's audience sat in the far right panel | NPC page | A line under the title: a box that says "The party sees this page" and changes it, and beside it, in words, "1 secret only you see", "1 shared with Bree" |
+| A page's audience sat in the far right panel | NPC page | A line under the title: a box that says "The party sees this page" and changes it, and beside it, in words, "1 secret only you see", "1 secret shared with Bree" |
 | Five crest-yellow buttons on one screen, so none stood out | NPC page, session page | One crest-yellow action per area. **New page**, **Place in RaccoonVTT** in the side panel and **Send to RaccoonVTT** became secondary |
 | Revealing was one tap with no choice of who learns it | Secret block | **Reveal…** opens a small panel: the whole party or chosen players, a line on what happens ("They see it right away, with a notice. You can hide it again, but anyone who read it will remember"), then **Share with Bree**, **Save for Session 12** or **Cancel** |
 | Words a new DM would not know: Queue, Strong start, Backlinks, Unlinked mentions, View as, Names ready, a bare End | Everywhere | Save for Session 12, Opening scene, Linked from, Mentioned without a link, Preview as, Spare names for improvised characters, End session |
