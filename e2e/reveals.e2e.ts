@@ -884,7 +884,8 @@ test("once a picker closes, the keyboard's focus is back on the label that opene
     await openFromKeys();
     await dm.page.keyboard.press("Escape");
     // Out of the page and not just closed, or the next key, sooner than anybody's, comes before the page has heard of it.
-    await picker.waitFor({ state: "detached" });
+    // By its element, since a closed dialog has no role, so by its role it is gone a moment sooner.
+    await dm.page.locator("dialog").filter({ hasText: "Who sees this secret" }).waitFor({ state: "detached" });
     await back("Only you");
     // A change stored.
     await openFromKeys();
