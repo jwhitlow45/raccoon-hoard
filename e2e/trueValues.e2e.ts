@@ -226,15 +226,24 @@ describe("an alias and a value only you see", () => {
         await show.scrollIntoViewIfNeeded();
         const box = (await show.boundingBox())!;
         assert.equal(await words(), valueWords.show);
+        // The sentence and its button in the panel, and how tall that is, since the page scrolls to the place.
+        const stand = async () => {
+          const at = (await panel.boundingBox())!;
+          const parted = await Promise.all([panel.getByText(parts(3), { exact: true }), show].map(async (el) => (await el.boundingBox())!));
+          return [at.height, ...parted.flatMap((b) => [b.x - at.x, b.y - at.y, b.width, b.height])].map((n) => Math.round(n * 10) / 10);
+        };
+        const stood = await stand();
         const spot = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         const pressSpot = () => (size.phone ? page.touchscreen.tap(spot.x, spot.y) : page.mouse.click(spot.x, spot.y));
         await pressSpot();
         assert.equal(await line(), "Maren runs the docks.");
         await inView();
         assert.deepEqual(await rings.allTextContents(), ["Maren", "Maren Vosk", "Vosk"], "every place is ringed, so reading on finds them, and a secret only the DMs read may say the name");
-        await says(panel, `${parts(3)} Place 1 of 3.`);
+        await says(panel, "Place 1 of 3.");
         assert.equal(await words(), valueWords.showNext);
-        assert.equal((await show.boundingBox())!.width, box.width, "it had the room from the start");
+        assert.deepEqual(await stand(), stood, "the place had its room from the start, so nothing moves (WORDS-FABLE-15)");
+        const [place, pressed] = [(await panel.getByText("Place 1 of 3.", { exact: true }).boundingBox())!, (await show.boundingBox())!];
+        assert.ok(place.y > pressed.y && place.y + place.height < pressed.y + pressed.height, "on the button's line");
         // On a phone the second tap of a double tap lands in the text that came up there. A laptop's button stands still beside the text.
         if (size.phone) await pressSpot();
         await sleep(200);
@@ -278,7 +287,8 @@ describe("an alias and a value only you see", () => {
         await keeps();
         // The word comes back with its ring, which Show next goes on from.
         await page.keyboard.press("ControlOrMeta+z");
-        await says(panel, `${parts(2)} Place 2 of 2.`);
+        await says(panel, parts(2));
+        await says(panel, "Place 2 of 2.");
         const field = panel.getByLabel(valueWords.aliasLabel);
         await field.fill("Captain Vosk");
         await field.press("Enter");
@@ -304,6 +314,40 @@ describe("an alias and a value only you see", () => {
       }
     });
   }
+
+  for (const size of [PHONE, LAPTOP])
+    test(`the place Show went to has its room on the button's line from the start, under the sentence and beside it, so no press moves either, at ${size.width} px (WORDS-FABLE-15)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Ash" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const maren = await newPage(dm, campaign.id, "person", "Maren Vosk");
+      const at = `/api/campaigns/${campaign.id}/pages/${maren.id}`;
+      const doc = { type: "doc", content: ["Maren Vosk runs the docks.", "Ask for Maren Vosk at dawn."].map((text) => ({ type: "paragraph", content: [{ type: "text", text }] })) };
+      await ok(await api(dm, "POST", `${at}/body`, { baseRev: 0, saveId: randomUUID(), doc, newLinks: {} }));
+      await ok(await api(dm, "POST", `${at}/properties`, { alias: "Captain Vosk" }));
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${maren.id}`, dm);
+      try {
+        await editorReady(page);
+        const card = await aliasOf(page, (it) => press(size, it));
+        const sentence = card.getByText(valueWords.textSays("Maren Vosk", "Maren Vosk", 2), { exact: true });
+        const show = card.getByRole("button", { name: /^Show (next )?Maren Vosk in the text$/ });
+        const stand = async () => {
+          const [on, ...parts] = await Promise.all([card, sentence, show].map(async (el) => (await el.boundingBox())!));
+          return [on!.height, ...parts.flatMap((b) => [b.x - on!.x, b.y - on!.y, b.width, b.height])].map((n) => Math.round(n * 10) / 10);
+        };
+        const stood = await stand();
+        assert.equal(stood[2]! + stood[4]! > stood[6]!, !size.phone, `beside the sentence on a wide window alone: ${stood}`);
+        for (const place of [1, 2]) {
+          await press(size, show);
+          const words = card.getByText(valueWords.shownPlace(place, 2).replaceAll("\u00a0", " "), { exact: true });
+          await words.waitFor();
+          assert.deepEqual(await stand(), stood);
+          const [said, button] = [(await words.boundingBox())!, (await show.boundingBox())!];
+          assert.ok(said.y > button.y && said.y + said.height < button.y + button.height, "on the button's line");
+        }
+      } finally {
+        await done(context);
+      }
+    });
 
   for (const size of SIZES)
     test(`the second Add of every field starts at one place in Details, and a name too long to stand beside it has it below, at ${size.width} px (WORDS-FABLE-8)`, async () => {
