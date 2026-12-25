@@ -1115,6 +1115,25 @@ describe("the text bar", () => {
     return { ...opened, w, bar, text };
   }
 
+  /** Where the cursor stands in the text, as its line and its place in it, and the words chosen. */
+  const cursorAt = (page: Page) =>
+    page.evaluate(() => {
+      type Spot = { parentElement: Spot | null; previousSibling: Spot | null; matches?(s: string): boolean };
+      const { getSelection } = globalThis as unknown as { getSelection(): { anchorNode: Spot; anchorOffset: number; toString(): string } };
+      const { anchorNode, anchorOffset } = getSelection();
+      const path: number[] = [anchorOffset];
+      for (let at: Spot | null = anchorNode; at !== null && at.matches?.(".hoard-editor") !== true; at = at.parentElement) {
+        let before = 0;
+        for (let one = at.previousSibling; one !== null; one = one.previousSibling) before++;
+        path.unshift(before);
+      }
+      return { path, chosen: String(getSelection()) };
+    });
+
+  /** Whether the text lies on top at a spot. */
+  const textAt = (page: Page, spot: { x: number; y: number }) =>
+    page.evaluate(({ x, y }) => (globalThis as unknown as { document: { elementFromPoint(x: number, y: number): { closest(s: string): unknown } | null } }).document.elementFromPoint(x, y)?.closest(".hoard-editor") != null, spot);
+
   /** What a phone tells the page of the part in view, since an emulated one has no keyboard. */
   const view = (page: Page, height: number, offsetTop: number) =>
     page.evaluate(([height, offsetTop]) => {
@@ -1284,6 +1303,90 @@ describe("the text bar", () => {
       await context.close();
     }
   });
+
+  // Each lies over the text, or pushes it down, and goes as its line is pressed.
+  const goes: Array<{ what: string; first: Node; gone: string; open(page: Page, size: Size, bar: Locator): Promise<Locator> }> = [
+    {
+      what: "a page in the @ menu",
+      first: words("Kept by "),
+      gone: "The Harbormaster",
+      open: async (page) => {
+        await page.keyboard.type("@Harbormas");
+        return page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /^The Harbormaster/ });
+      },
+    },
+    {
+      what: "the row of the @ menu that makes a page",
+      first: words("Kept by "),
+      gone: "Grenna",
+      open: async (page) => {
+        await page.keyboard.type("@Grenna");
+        return page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /^Create / });
+      },
+    },
+    {
+      what: "a block in the / menu",
+      first: { type: "paragraph" },
+      gone: "",
+      open: async (page) => {
+        await page.keyboard.type("/head");
+        return page.getByRole("listbox", { name: "Blocks" }).getByRole("option", { name: "Heading 2" });
+      },
+    },
+    {
+      what: "a page in the link field's list",
+      first: words("Kept by "),
+      gone: "The Harbormaster",
+      open: async (page, size, bar) => {
+        await press(size, bar.getByRole("button", { name: "Link", exact: true }));
+        await page.keyboard.type("Harbormas");
+        return bar.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /^The Harbormaster/ });
+      },
+    },
+    {
+      what: "Remove beside a link",
+      first: words("Kept by the harbor.", "https://example.com/docks"),
+      gone: "",
+      open: async (_page, _size, bar) => bar.getByRole("button", { name: "Remove", exact: true }),
+    },
+    {
+      what: "Delete table",
+      first: { type: "table", content: [1, 2].map(() => ({ type: "tableRow", content: [1, 2].map(() => ({ type: "tableCell", content: [words("Kept")] })) })) },
+      gone: "",
+      open: async (_page, _size, bar) => bar.getByRole("button", { name: "Delete table", exact: true }),
+    },
+  ];
+  for (const { what, first, gone, open: opened } of goes) {
+    for (const size of [PHONE, LAPTOP]) {
+      test(`a double tap on ${what} leaves the cursor where the first one put it, so what is typed next writes over nothing, at ${size.width} px`, async () => {
+        const barrels = Array.from({ length: 24 }, (_, i) => words(`Barrel ${i + 1} stands by the old crane, with its mark and its owner on the lid.`));
+        const { context, page, w, bar, text } = await writing(size, [first, ...barrels]);
+        try {
+          await newPage(w.dm, w.id, "person", "The Harbormaster");
+          await page.keyboard.press("Meta+ArrowRight");
+          const line = await opened(page, size, bar);
+          const spot = await spotOf(line);
+          await holdClock(page);
+          await pressSpot(page, size, spot);
+          await line.waitFor({ state: "detached" });
+          if (gone !== "") await text.getByText(gone, { exact: true }).waitFor();
+          assert.equal(await textAt(page, spot), true, "the text lies under the second tap");
+          const put = await cursorAt(page);
+          await pressSpot(page, size, spot);
+          await sleep(200);
+          assert.deepEqual(await cursorAt(page), put);
+          const was = await text.textContent();
+          await page.keyboard.type("zz");
+          assert.equal((await text.textContent())!.replace("zz", ""), was);
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          assert.notDeepEqual(await cursorAt(page), put, "a tap that counts");
+        } finally {
+          await context.close();
+        }
+      });
+    }
+  }
 
   for (const size of [SMALL, PHONE]) {
     test(`a double tap on a link low on the window leaves it as it was, whatever the bar brings over it, at ${size.width} px`, async () => {

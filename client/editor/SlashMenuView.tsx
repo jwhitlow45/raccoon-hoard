@@ -4,10 +4,12 @@ import { menuPlace } from "../lib/menuPlace.ts";
 import { layoutEdges, layoutView } from "../lib/scale.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
 import type { SlashStore } from "./slash.ts";
+import { useGuardBehindLine } from "./useGuardBehindLine.ts";
 
 /** The `/` menu at the slash, as a listbox the editor's keys move through (docs/design/m3-pages.md, section 5.4). */
 export function SlashMenuView({ store }: { store: SlashStore }) {
   const state = useSyncExternalStore(store.subscribe, store.get);
+  const pressedLine = useGuardBehindLine(state.open);
   if (!state.open) return null;
   return (
     <div
@@ -36,6 +38,7 @@ export function SlashMenuView({ store }: { store: SlashStore }) {
             aria-selected={i === state.index}
             onMouseDown={(e) => {
               e.preventDefault();
+              pressedLine();
               state.choose(item);
             }}
             style={{

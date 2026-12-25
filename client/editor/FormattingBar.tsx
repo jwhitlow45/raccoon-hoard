@@ -13,7 +13,7 @@ import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
-import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
+import { guardPage, usePressGuard, type Guard } from "../components/rowsInPlace.ts";
 import { Words } from "../components/Words.tsx";
 import { cutInside } from "../lib/cutInside.ts";
 import { linkProblemWords } from "../lib/editorWords.ts";
@@ -190,10 +190,10 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     return watchSize(el, measure);
   }, [shown, narrow, scale]);
   useEffect(() => () => coverRef.current({ top: 0, bottom: 0 }), []);
-  // Whether the last press was on the bar, whose buttons then keep their place, rather than in the text.
-  const pressed = useRef(false);
+  // Where on the bar the last press was, whose buttons then keep their place, or null for one in the text.
+  const pressed = useRef<"icons" | "rows" | null>(null);
   useEffect(() => {
-    const elsewhere = () => (pressed.current = false);
+    const elsewhere = () => (pressed.current = null);
     addEventListener("pointerdown", elsewhere, true);
     addEventListener("keydown", elsewhere, true);
     return () => {
@@ -201,12 +201,24 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       removeEventListener("keydown", elsewhere, true);
     };
   }, []);
+  // The text lies right behind a row that goes by a press on its own buttons, as **Remove** or a page picked in the link
+  // field takes it away. The second tap would put the cursor there, or on a phone choose a word that the next letter
+  // writes over.
+  const rowsWere = useRef([linkRow, imageRow, tableRow]);
+  useLayoutEffect(() => {
+    const now = [linkRow, imageRow, tableRow];
+    const went = rowsWere.current.some((row, i) => row !== "" && row !== now[i]);
+    rowsWere.current = now;
+    if (went && pressed.current === "rows") guardPage();
+  }, [linkRow, imageRow, tableRow]);
   const addImage = image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />;
 
   const rows = (
     <div
       key="rows"
       onClickCapture={rowsGuard.onClickCapture}
+      // After the bar's own, which hears each press before what stands in it.
+      onPointerDownCapture={() => (pressed.current = "rows")}
       // Where the keyboard leaves too little even for the icons and one field or two lines of buttons, the whole bar scrolls.
       style={narrow ? { flex: "0 1 auto", minHeight: linkOpen || state.table ? 2 * touch : showLink ? touch : 0, overflowY: "auto", overscrollBehavior: "contain" } : undefined}
     >
@@ -263,7 +275,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     <>
       {/* A phone's is a sheet over the page, which stays as the text, and the bar with it, loses the focus. */}
       {narrow && addImage}
-      <HoldLine rows={`${showLink} ${state.table} ${image?.open === true}`} line={() => (narrow || pressed.current || editor.isDestroyed ? null : editor.view.dom.getBoundingClientRect().top)} />
+      <HoldLine rows={`${showLink} ${state.table} ${image?.open === true}`} line={() => (narrow || pressed.current !== null || editor.isDestroyed ? null : editor.view.dom.getBoundingClientRect().top)} />
       {shown && (
         <div
           ref={bar}
@@ -271,7 +283,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
           aria-label="Formatting"
           // Without its place, as the bar stands still in the window while the page scrolls.
           onClickCapture={barGuard.onClickCapture}
-          onPointerDownCapture={() => (pressed.current = true)}
+          onPointerDownCapture={() => (pressed.current = "icons")}
           // Above the keyboard, a tap between the buttons or on a link's address leaves the focus in the text too, or the
           // keyboard would close and the bar go with it.
           onMouseDown={(e) => {

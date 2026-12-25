@@ -228,6 +228,11 @@ something that can't be taken back. So:
   there. Every sheet takes both from `useSheetGuard()`, in the same file. A
   sheet that an answer may make taller or shorter gives it its content too,
   so any change of its height is a move.
+- A menu in the text, and a row of the formatting bar, go as one of their
+  lines is pressed, and the text comes up right there. The second tap would
+  put the cursor in another paragraph, or on a phone choose a word that the
+  next letter writes over. So the page takes no press for half a second
+  after that either (`guardPage()`).
 
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside
