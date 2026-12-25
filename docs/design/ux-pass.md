@@ -250,6 +250,9 @@ something that can't be taken back. So:
   `client/components/doubleTap.ts`). The second tap of a double tap lands
   there, and a quick tap elsewhere is meant for what stands there. A press
   by a key, a switch or a screen reader has no place, so it always counts.
+  The press is the last one that made a click, so one under way elsewhere as
+  an answer comes keeps its own. A line of the `/` menu does what it says
+  before its click, so it hands over its place (WORDS-OPUS-8).
   The guards of a list whose rows move by themselves, of a sheet and of what
   stood behind it hold back every press in them, since the finger may have
   been on its way to any of it.

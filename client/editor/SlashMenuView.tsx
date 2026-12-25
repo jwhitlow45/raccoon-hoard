@@ -22,7 +22,7 @@ export function SlashMenuView({ store }: { store: SlashStore }) {
             aria-selected={i === state.index}
             onMouseDown={(e) => {
               e.preventDefault();
-              pressedLine();
+              pressedLine(e.nativeEvent);
               state.choose(item);
             }}
             style={{

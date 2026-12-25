@@ -24,7 +24,12 @@ if (typeof window !== "undefined") for (const type of ["pointerdown", "mousedown
  * deletes may stand there now. Called as the page changes, before it is
  * drawn. A change that no press here brought is `guardPage()`'s, which
  * takes every press (client/components/rowsInPlace.ts).
+ *
+ * The press is the last one that made a click. What does as it says before
+ * its click, as a line of the `/` menu, hands over its own event, `by`
+ * (WORDS-OPUS-8). Noting each press as it begins would take the click of
+ * one under way elsewhere as an answer comes.
  */
-export function guardDoubleTap(): void {
-  taps.answered(performance.now());
+export function guardDoubleTap(by?: MouseEvent): void {
+  taps.answered(performance.now(), by && placeOf(by));
 }

@@ -22,9 +22,9 @@ export class DoubleTap {
     this.#last = at;
   }
 
-  /** What the last press asked for is on the page now. */
-  answered(now: number): void {
-    this.#held = this.#last === null ? null : { near: this.#last, from: now };
+  /** What a press asked for is on the page now: the press `at`, else the last one. */
+  answered(now: number, at: Point | null = this.#last): void {
+    this.#held = at === null ? null : { near: at, from: now };
   }
 
   /** Whether a press is the second tap of that one. */

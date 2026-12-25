@@ -1322,7 +1322,10 @@ describe("the text bar", () => {
       what: "a block in the / menu",
       first: { type: "paragraph" },
       gone: "",
-      open: async (page) => {
+      open: async (page, size) => {
+        // Its line does what it says before the click, so the last click before it is one elsewhere (WORDS-OPUS-8).
+        await press(size, page.getByRole("textbox", { name: "Page text" }).getByText(/^Barrel 6 /));
+        await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowUp" : "Control+Home");
         await page.keyboard.type("/head");
         return page.getByRole("listbox", { name: "Blocks" }).getByRole("option", { name: "Heading 2" });
       },
