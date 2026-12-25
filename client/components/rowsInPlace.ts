@@ -106,6 +106,17 @@ function watchPlace(el: Element, moved: () => void): () => void {
   };
 }
 
+/**
+ * A word for what a guard holds, `now`, that changes only with news: not
+ * where `isNews` says that the person did it themselves, as a value typed
+ * just before whose write is stored as a picker opens. It takes no press.
+ */
+export function useNews<T>(now: T, same: (a: T, b: T) => boolean, isNews: (was: T, now: T) => boolean): string {
+  const [held, setHeld] = useState({ now, news: 0 });
+  if (!same(held.now, now)) setHeld({ now, news: held.news + (isNews(held.now, now) ? 1 : 0) });
+  return String(held.news);
+}
+
 function useRowMoves(rows: readonly string[], hangs: boolean, moved: () => void): void {
   const drawn = useRef(rows);
   useLayoutEffect(() => {

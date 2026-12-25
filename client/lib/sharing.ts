@@ -331,7 +331,15 @@ export class Sharing {
     };
   }
 
-  /** Whether more goes out with a page now than went with what `was` shown, but for what this screen did. */
+  /**
+   * Whether what a picker `shows` now is news to the DM who had it open
+   * while it showed `was`. This screen's own write that lands as the picker
+   * opens is none, so it takes no press (MEMBERS-FIRST-OPUS-15).
+   */
+  news(was: Shows, now: Shows): boolean {
+    return this.#known(was, now).valueAt !== now.valueAt || this.#newsAlong(was, now);
+  }
+
   #newsAlong(was: Shows, now: Shows): boolean {
     return alongKey(this.#known(was, now).along) !== alongKey(now.along);
   }

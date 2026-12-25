@@ -36,7 +36,7 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
     stands: () => standing,
     signedOut: () => void calls.signedOut++,
     stored: () => stored(),
-    wrote: (valueAt) => mine.has(valueAt),
+    wrote: (_, valueAt) => mine.has(valueAt),
   };
   const values = new TrueValues(deps);
   return {

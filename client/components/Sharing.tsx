@@ -25,7 +25,7 @@ import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { OpenButton, ShowMore } from "./OpenButton.tsx";
-import { guardPage, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
+import { guardPage, useNews, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
 import { focusInSheet, showSheet } from "./showSheet.ts";
 
 /*
@@ -497,8 +497,9 @@ export function AudiencePicker({
   const goes = holds === null ? [] : goesAlongCounts(holds, dmCount);
   // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
   // the meaning of a button or the order of the Players at one height: the audience it builds on, whether its page can be
-  // read, the value it speaks of or what goes out with it, and the Players.
-  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, `${page?.kind ?? ""} ${page?.readers?.map((r) => r.id).join() ?? ""} ${trashed}`, `${valueAt ?? ""} ${alongKey(shows.along)}`, ...ids], content);
+  // read, the value it speaks of or what goes out with it, unless the DM wrote that here, and the Players.
+  const news = useNews(shows, (a, b) => a.valueAt === b.valueAt && alongKey(a.along) === alongKey(b.along), (was, now) => sharing.news(was, now));
+  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, `${page?.kind ?? ""} ${page?.readers?.map((r) => r.id).join() ?? ""} ${trashed}`, news, ...ids], content);
   useBackShuts(opens, onClose);
 
   const tick = (id: string, on: boolean) => {

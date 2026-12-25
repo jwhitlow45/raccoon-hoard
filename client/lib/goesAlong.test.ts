@@ -125,3 +125,12 @@ test("Undo of a page's hide brings back what went out before it, with what this 
   h.sharing.shows();
   assert.equal(h.sharing.snapshot().notice, null, "another DM shared a secret, which Undo would show");
 });
+
+test("the picker's guard takes no press for a value this screen wrote, and does for another DM's (MEMBERS-FIRST-OPUS-15)", () => {
+  const h = share(holds([]));
+  const shows = (page: Holds) => ({ valueAt: null, along: alongOf(page) });
+  const [was, now] = [shows(holds([], part("status", "1.000000", "party"))), shows(holds([], part("status", "2.000000", "party")))];
+  assert.equal(h.sharing.news(was, now), true);
+  h.did.wrote.add("status 2.000000");
+  assert.equal(h.sharing.news(was, now), false);
+});

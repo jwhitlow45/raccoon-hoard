@@ -568,6 +568,42 @@ describe("a page's share, and what goes out with it", () => {
       }
     });
   }
+
+  test("takes the value the DM typed just before along, and its picker takes a press just after that value is stored (MEMBERS-FIRST-OPUS-15)", async () => {
+    const w = await world(LAPTOP);
+    await change(w.dm, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
+    await change(w.dm, w.id, w.mira.id, { audience: "dms" });
+    const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+    try {
+      await editorReady(dm.page);
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await dm.page.route("**/properties", async (route) => {
+        await held;
+        await route.continue();
+      });
+      const panel = await detailsOf(dm.page);
+      await panel.getByLabel(/^Status, /).selectOption("missing");
+      await dm.page.getByRole("button", { name: /^Who sees this page: Only you/ }).click();
+      const picker = pickerOf(dm.page);
+      await picker.getByText("The party", { exact: true }).click();
+      await holdClock(dm.page);
+      await pastDoubleTap(dm.page);
+      // Stored and drawn at the very moment of the press.
+      const stored = dm.page.waitForResponse("**/properties");
+      release();
+      await stored;
+      await draws(dm.page);
+      await picker.getByRole("button", { name: "Share with the party", exact: true }).click();
+      await dm.page.clock.resume();
+      await picker.waitFor({ state: "hidden", timeout: 5_000 });
+      await dm.page.getByRole("status").filter({ hasText: "Shared with the party." }).waitFor();
+      const res = await api(w.bree, "GET", `/api/campaigns/${w.id}/pages/${w.mira.id}`);
+      assert.equal(((await res.json()) as { page: PageAnswer }).page.fields.status, "missing");
+    } finally {
+      await done(dm.context);
+    }
+  });
 });
 
 test("a reveal waits for a value only the DM sees that was refused, until the DM types the stored one back (B4-FABLE-2)", async () => {

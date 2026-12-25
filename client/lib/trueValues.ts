@@ -44,8 +44,8 @@ export type TrueValuesDeps = {
   changed: () => void;
   /** Sends the page's last writes and answers whether all are stored, before a write that shows players what they left. */
   stored: () => Promise<boolean>;
-  /** Whether a real name was written on this screen, by which one it is (`TrueValuePart.valueAt`). */
-  wrote: (valueAt: string) => boolean;
+  /** Whether a real name or a value was written on this screen, by which one it is (`TrueValuePart.valueAt`). */
+  wrote: (part: string, valueAt: string) => boolean;
   /** A refusal that means the page or the campaign changed: both read again and show why. */
   moved: () => void;
   /** Whether an answer still belongs to the sign-in and the screen it was asked under. */
@@ -62,7 +62,7 @@ export type TrueValuesDeps = {
  * stored (M4C3-ASTRA-12).
  */
 export function storeWrites(store: Pick<PageStore, "sendValues" | "dispatch" | "settle" | "wrote">): Pick<TrueValuesDeps, "write" | "changed" | "stored" | "wrote"> {
-  return { write: (body) => store.sendValues(body), changed: () => store.dispatch({ type: "read" }), stored: () => store.settle(), wrote: (valueAt) => store.wrote(TITLE_PART, valueAt) };
+  return { write: (body) => store.sendValues(body), changed: () => store.dispatch({ type: "read" }), stored: () => store.settle(), wrote: (part, valueAt) => store.wrote(part, valueAt) };
 }
 
 /** The refusals that mean the page or the campaign changed under the screen. */
@@ -245,8 +245,13 @@ export class TrueValues {
       return false;
     }
     const now = realNameAt(this.page());
-    const about = now !== null && this.#deps.wrote(now) ? now : valueAt;
+    const about = now !== null && this.wrote(TITLE_PART, now) ? now : valueAt;
     return this.#send(TITLE_PART, { alias: null, ...(about === null ? {} : { valueAt: about }) });
+  }
+
+  /** Whether the page's real name or a field's value was typed on this screen, by which one it is. */
+  wrote(part: string, valueAt: string): boolean {
+    return this.#deps.wrote(part, valueAt);
   }
 
   /** A field's value only the DMs see, a pages field's as its entries, or null to delete it. */

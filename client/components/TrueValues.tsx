@@ -23,7 +23,7 @@ import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { ItemAudience, ItemLines } from "./Reveals.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
-import { guardPage, usePressGuard } from "./rowsInPlace.ts";
+import { guardPage, useNews, usePressGuard } from "./rowsInPlace.ts";
 
 /*
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
@@ -198,7 +198,8 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
   // The step puts its own **Remove alias**, which shows players the real name, near what stood there before, and another
   // DM's rename puts another name in its question.
   const name = realNameAt(page);
-  const guard = usePressGuard([asking ? "asking" : "", error ?? "", name ?? ""]);
+  const renamed = useNews(name, Object.is, (_, now) => now === null || !values.wrote(TITLE_PART, now));
+  const guard = usePressGuard([asking ? "asking" : "", error ?? "", renamed]);
   const remove = () => {
     if (going) return;
     setGoing(true);
