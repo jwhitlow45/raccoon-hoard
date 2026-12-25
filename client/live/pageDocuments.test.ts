@@ -160,10 +160,29 @@ test("an open again names in have what fits one frame, the body and then the sec
   assert.deepEqual(named.slice(1), order.slice(0, named.length - 1), "the secrets in the page's order");
 });
 
-test("a difference for a document the tab does not hold is the server's mistake", () => {
+test("a difference for a document the tab does not hold, the server's mistake, drops the page's documents and opens it again with no have, once", () => {
   const h = harness();
   h.store.open(PAGE);
-  assert.throws(() => h.store.receive({ t: "opened", page: PAGE, o: 0, mode: "read", body: { ...sent(docOf("x")), diff: true }, secrets: [], facts: FACTS }), /does not hold/);
+  h.store.receive({ t: "opened", page: PAGE, o: 0, mode: "read", body: sent(docOf("The harbor")), secrets: [{ id: SECRET, anchor: "AQ==", ...sent(docOf("The ferry")) }], facts: FACTS });
+  const held = h.store.page(PAGE)!;
+  h.store.connected();
+  assert.deepEqual(Object.keys(h.lastOpen().have ?? {}), ["body", SECRET]);
+  // A difference under a history the tab never named.
+  h.store.receive({ t: "opened", page: PAGE, o: 1, mode: "read", body: { ...sent(docOf("x"), NEW_HISTORY), diff: true }, secrets: [{ id: SECRET, anchor: "AQ==", ...sent(docOf("The ferry")) }], facts: FACTS });
+  assert.equal(h.store.page(PAGE), null, "nothing half applied stays");
+  assert.deepEqual(h.lastOpen(), { t: "open", page: PAGE, o: 2 }, "opened again with no have");
+  assert.equal(held.body!.doc.isDestroyed, true, "the documents it held went");
+  h.store.receive({ t: "opened", page: PAGE, o: 2, mode: "read", body: sent(docOf("The harbor at dusk")), secrets: [], facts: FACTS });
+  assert.equal(wordsOf(h.store.page(PAGE)?.body?.doc), "The harbor at dusk");
+
+  // An update that adds a secret as a difference does the same, and a second such answer in a row ends the page.
+  h.store.receive({ t: "update", page: PAGE, secrets: { add: [{ id: SECRET, anchor: "AQ==", ...sent(docOf("x")), diff: true }], order: [SECRET] }, facts: FACTS });
+  assert.equal(h.store.page(PAGE), null);
+  assert.deepEqual(h.lastOpen(), { t: "open", page: PAGE, o: 3 });
+  h.store.receive({ t: "opened", page: PAGE, o: 3, mode: "read", body: { ...sent(docOf("x")), diff: true }, secrets: [], facts: FACTS });
+  assert.deepEqual(h.out.at(-1), { t: "close", page: PAGE }, "ended, not asked a third time");
+  h.store.connected();
+  assert.deepEqual(h.out.at(-1), { t: "close", page: PAGE });
 });
 
 test("an update adds, removes, moves and re-anchors secrets, and takes new facts", () => {
@@ -218,6 +237,26 @@ test("a busy closed opens the page again after its wait with what it held, and a
     assert.equal(h.out.length, 2, "a page closed for good does not open again");
     h.store.open(PAGE);
     assert.equal(h.lastOpen().have, undefined, "and its documents went");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a wait after a busy closed that a welcome overtook opens nothing once the page is held again", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const h = harness();
+    h.store.open(PAGE);
+    h.store.receive({ t: "opened", page: PAGE, o: 0, mode: "read", body: sent(docOf("Body")), secrets: [], facts: FACTS });
+    h.store.receive({ t: "closed", page: PAGE, o: 0, why: "busy", retry: 2 });
+    // The socket drops and comes back before the wait ends: the welcome opens the page at once.
+    h.store.connected();
+    assert.equal(h.lastOpen().o, 1);
+    h.store.receive({ t: "opened", page: PAGE, o: 1, mode: "read", body: sent(docOf("Body")), secrets: [], facts: FACTS });
+    const opens = h.out.length;
+    mock.timers.tick(60_000);
+    assert.equal(h.out.length, opens, "the wait's open never goes");
+    assert.equal(wordsOf(h.store.page(PAGE)?.body?.doc), "Body", "and the page stays held");
   } finally {
     mock.timers.reset();
   }

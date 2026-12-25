@@ -17,8 +17,10 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS } from "../lib/autosave.ts";
  * what a document of the same history lacks and the whole state of one it
  * built again or the frame left out. A `closed`
  * with `busy` opens the page again after the wait it names, and any other
- * `closed` ends it. Nothing here edits: the editor's binding comes with
- * section 13's item 5.
+ * `closed` ends it. A difference whose base the tab does not hold, which
+ * only a mistake of the server's sends, drops what the tab holds of the
+ * page and opens it again with no `have`, once. Nothing here edits: the
+ * editor's binding comes with section 13's item 5.
  *
  * A document that comes with no state, which no writer's open has built
  * since its JSON last changed, the tab shows from the page read over HTTP
@@ -69,6 +71,8 @@ type Wanted = {
   /** The wait before reading again after a read that failed, and how many failed in a row. */
   readRetry: ReturnType<typeof setTimeout> | null;
   readFailures: number;
+  /** Whether this page's last open went with no `have` after a difference it could not apply. */
+  afresh: boolean;
 };
 
 export type PageDocumentsOptions = {
@@ -102,7 +106,7 @@ export class PageDocuments {
 
   /** Opens a page, at once when the socket is open, and otherwise at the next `welcome`. */
   open(page: string): void {
-    if (!this.#wanted.has(page)) this.#wanted.set(page, { o: -1, page: null, retry: null, reading: null, readRetry: null, readFailures: 0 });
+    if (!this.#wanted.has(page)) this.#wanted.set(page, { o: -1, page: null, retry: null, reading: null, readRetry: null, readFailures: 0, afresh: false });
     this.#ask(page);
   }
 
@@ -137,10 +141,21 @@ export class PageDocuments {
         this.#kept.delete(page);
         const body = msg.body as LiveDocState;
         const secrets = msg.secrets as LiveSecretDoc[];
+        const bodyDoc = take(before?.body ?? null, body);
+        const secretDocs = secrets.map((s) => take(before?.secrets.get(s.id)?.held ?? null, s));
+        if (bodyDoc === undefined || secretDocs.includes(undefined)) {
+          const ours = new Set(before ? docsOf(before) : []);
+          for (const d of [bodyDoc, ...secretDocs]) if (d && !ours.has(d)) d.doc.destroy();
+          if (before) destroy(before);
+          wanted.page = null;
+          this.#openAfresh(page, wanted);
+          break;
+        }
+        wanted.afresh = false;
         const next: HeldPage = {
           mode: msg.mode as LiveMode,
-          body: take(before?.body ?? null, body),
-          secrets: new Map(secrets.map((s) => [s.id, { held: take(before?.secrets.get(s.id)?.held ?? null, s), anchor: s.anchor ?? null }])),
+          body: bodyDoc,
+          secrets: new Map(secrets.map((s, i) => [s.id, { held: secretDocs[i]!, anchor: s.anchor ?? null }])),
           order: secrets.map((s) => s.id),
           facts: msg.facts as LiveFacts,
           text: null,
@@ -158,11 +173,18 @@ export class PageDocuments {
         const held = wanted.page;
         if (!held) return;
         const change = msg.secrets as { add?: LiveSecretDoc[]; remove?: string[]; order: string[]; anchors?: Record<string, string> };
+        if ((change.add ?? []).some((s) => s.diff)) {
+          // A secret the page adds is one the tab never named in `have`, so it has no base for a difference.
+          destroy(held);
+          wanted.page = null;
+          this.#openAfresh(page, wanted);
+          break;
+        }
         for (const id of change.remove ?? []) {
           held.secrets.get(id)?.held?.doc.destroy();
           held.secrets.delete(id);
         }
-        for (const s of change.add ?? []) held.secrets.set(s.id, { held: take(null, s), anchor: s.anchor ?? null });
+        for (const s of change.add ?? []) held.secrets.set(s.id, { held: take(null, s) ?? null, anchor: s.anchor ?? null });
         for (const [id, anchor] of Object.entries(change.anchors ?? {})) {
           const s = held.secrets.get(id);
           if (s) s.anchor = anchor;
@@ -275,6 +297,21 @@ export class PageDocuments {
     wanted.readFailures = 0;
   }
 
+  /**
+   * After a difference the tab could not apply, whose documents are gone: opens the page again with no `have`, so
+   * the server sends every document whole. A second such answer ends the page, since opening again would only ask
+   * the same server the same thing.
+   */
+  #openAfresh(page: string, wanted: Wanted): void {
+    this.#stopReading(wanted);
+    if (wanted.afresh) {
+      this.close(page);
+      return;
+    }
+    wanted.afresh = true;
+    this.#ask(page);
+  }
+
   #stopReading(wanted: Wanted): void {
     if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
     wanted.readRetry = null;
@@ -284,6 +321,9 @@ export class PageDocuments {
 
   #ask(page: string): void {
     const wanted = this.#wanted.get(page)!;
+    // A wait after `busy` that a welcome or an open overtook would open the page again once it is held, for nothing.
+    if (wanted.retry !== null) clearTimeout(wanted.retry);
+    wanted.retry = null;
     const held = wanted.page ?? this.#kept.get(page) ?? null;
     const o = this.#o++;
     if (!this.#send(openMessage({ page, o }, held ? haveOf(held) : []))) return;
@@ -314,13 +354,14 @@ function haveOf(page: HeldPage): Array<[string, { history: string; sv: string }]
  * A document as an `opened` or an `update` sends it: none with no state,
  * as a write that changed its JSON leaves it under a new history, what the
  * tab held with `diff` applied for the same history, and otherwise a
- * document built from the whole state.
+ * document built from the whole state. A difference for a document the
+ * tab does not hold under that history gives undefined: the server sends
+ * one only for the history the tab named, so it is the server's mistake.
  */
-function take(before: HeldDoc | null, sent: LiveDocState): HeldDoc | null {
+function take(before: HeldDoc | null, sent: LiveDocState): HeldDoc | null | undefined {
   if (sent.history === null || sent.state === null) return null;
   if (sent.diff) {
-    // The server sends a difference only for the history the tab named, so a missing base is the server's mistake.
-    if (!before || before.history !== sent.history) throw new Error("a difference for a document the tab does not hold");
+    if (!before || before.history !== sent.history) return undefined;
     Y.applyUpdate(before.doc, fromBase64(sent.state));
     return before;
   }
@@ -333,9 +374,12 @@ function fromState(state: string): Y.Doc {
   return doc;
 }
 
+function docsOf(page: HeldPage): HeldDoc[] {
+  return [page.body, ...[...page.secrets.values()].map((s) => s.held)].filter((d): d is HeldDoc => d !== null);
+}
+
 function destroy(page: HeldPage): void {
-  page.body?.doc.destroy();
-  for (const s of page.secrets.values()) s.held?.doc.destroy();
+  for (const d of docsOf(page)) d.doc.destroy();
 }
 
 function toBase64(bytes: Uint8Array): string {
