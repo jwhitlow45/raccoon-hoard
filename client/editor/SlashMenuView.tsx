@@ -1,8 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
-import { menuPlace } from "../lib/menuPlace.ts";
-import { layoutEdges, layoutView } from "../lib/scale.ts";
 import { color, font, radius, space, touch, weight } from "../lib/theme.ts";
+import { CursorMenu } from "./CursorMenu.tsx";
 import type { SlashStore } from "./slash.ts";
 import { useGuardBehindLine } from "./useGuardBehindLine.ts";
 
@@ -12,22 +11,7 @@ export function SlashMenuView({ store }: { store: SlashStore }) {
   const pressedLine = useGuardBehindLine(state.open);
   if (!state.open) return null;
   return (
-    <div
-      role="listbox"
-      aria-label="Blocks"
-      style={{
-        position: "fixed",
-        ...menuPlace(layoutEdges(state.rect), layoutView(), { width: 260, tallest: 280, gap: space(1), margin: space(4) }),
-        overflowY: "auto",
-        zIndex: 30,
-        boxSizing: "border-box",
-        padding: space(1),
-        borderRadius: radius.md,
-        border: `1px solid ${color.border}`,
-        background: color.surfaceRaised,
-        boxShadow: "0 8px 24px rgb(0 0 0 / 0.4)",
-      }}
-    >
+    <CursorMenu role="listbox" aria-label="Blocks" rect={state.rect} width={260} tallest={300}>
       {state.items.length === 0 ? (
         <p style={{ margin: 0, padding: space(2), color: color.textMuted, fontSize: font.small }}>{EDITOR_WORDS.noBlock}</p>
       ) : (
@@ -58,6 +42,6 @@ export function SlashMenuView({ store }: { store: SlashStore }) {
           </div>
         ))
       )}
-    </div>
+    </CursorMenu>
   );
 }

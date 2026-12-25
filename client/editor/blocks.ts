@@ -33,7 +33,8 @@ export const BLOCKS: readonly BlockItem[] = [
 /**
  * `/secret` (docs/design/m4-audiences.md, section 5.9, Appendix C): a
  * secret after the cursor's top-level block, in a DM's page alone, so the
- * `/` menu adds it to the bar's blocks only there. Like **Image**, its
+ * `/` menu adds it to the bar's blocks only there, second, where a menu that
+ * scrolls still shows it. Like **Image**, its
  * step is the editor's own (client/editor/secrets.ts), not a block's.
  */
 export const SECRET_BLOCK: BlockItem = { key: "secret", label: "Secret", run: (c) => c, active: () => false };
@@ -41,10 +42,10 @@ export const SECRET_BLOCK: BlockItem = { key: "secret", label: "Secret", run: (c
 /** The text styles of the bar's select, in its order. */
 export const TEXT_STYLES = BLOCKS.slice(0, 4);
 
-/** The `/` menu's blocks whose words start with, or hold a word starting with, what was typed after the slash, in the bar's order. */
+/** The `/` menu's blocks whose words start with, or hold a word starting with, what was typed after the slash, in the bar's order, with **Secret** after the first. */
 export function matchingBlocks(query: string, secrets = false): BlockItem[] {
   const q = query.trim().toLowerCase();
-  const offered = secrets ? [...BLOCKS, SECRET_BLOCK] : [...BLOCKS];
+  const offered = secrets ? [BLOCKS[0]!, SECRET_BLOCK, ...BLOCKS.slice(1)] : [...BLOCKS];
   if (q === "") return offered;
   return offered.filter((b) => b.label.toLowerCase().split(/\s+/).some((word) => word.startsWith(q)) || b.label.toLowerCase().startsWith(q));
 }

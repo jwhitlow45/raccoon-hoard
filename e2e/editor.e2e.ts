@@ -288,6 +288,16 @@ async function storedJson(pageId: string): Promise<string> {
   return JSON.stringify(r.doc);
 }
 
+/** Where the line with the cursor stands in the window. */
+async function cursorLine(page: Page): Promise<{ top: number; bottom: number }> {
+  return page.evaluate(() => {
+    type Box = { top: number; bottom: number };
+    const { anchorNode } = (globalThis as unknown as { getSelection(): { anchorNode: { getBoundingClientRect?(): Box; parentElement: { getBoundingClientRect(): Box } } } }).getSelection();
+    const { top, bottom } = anchorNode.getBoundingClientRect?.() ?? anchorNode.parentElement.getBoundingClientRect();
+    return { top, bottom };
+  });
+}
+
 /** That a page met no policy violation and logged no error, before its context closes. */
 /**
  * Makes this tab's device refuse to write a copy that holds unsaved edits,
@@ -1217,6 +1227,72 @@ describe("autosave", () => {
         await page.reload();
         await editorOf(page).getByText("A door behind the casks.").waitFor();
         assert.match(await editorOf(page).locator("> *").first().innerText(), /A door behind the casks\.$/, "no gap above the secret");
+        await clean(page);
+      } finally {
+        await done(context);
+      }
+    });
+
+  for (const size of [PHONE, LAPTOP])
+    test(`the / and @ menus end inside a line while more follow, scroll to the line the arrows reach, and keep off a phone's keyboard, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      for (const n of Array.from({ length: 9 }, (_, i) => i + 1)) await newPage(dm, campaign.id, "place", `Harbor ${n}`);
+      const made = await newPage(dm, campaign.id, "lore", "The Tide");
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      // What an iPhone tells the page once its keyboard is up, since an emulated one has none.
+      const inView = size.phone ? 508 : size.height;
+      /** The menu's lines and where it ends, from its own top. */
+      const seen = (name: string) =>
+        page.getByRole("listbox", { name }).evaluate((list) => {
+          type Box = { top: number; bottom: number };
+          type El = { getBoundingClientRect(): Box; textContent: string; getAttribute(name: string): string | null; parentElement: El | null; querySelectorAll(s: string): Iterable<El> };
+          let frame = list as unknown as El;
+          while ((globalThis as unknown as { getComputedStyle(el: El): { position: string } }).getComputedStyle(frame).position !== "fixed") frame = frame.parentElement!;
+          const { top, bottom } = frame.getBoundingClientRect();
+          const lines = [...(list as unknown as El).querySelectorAll('[role="option"]')].map((el) => ({ words: el.textContent, chosen: el.getAttribute("aria-selected") === "true", top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
+          return { top, bottom, lines };
+        });
+      const endsInside = ({ bottom, lines }: Awaited<ReturnType<typeof seen>>) => lines.some((line) => bottom > line.top + 14 && bottom < line.bottom - 14);
+      try {
+        await editorOf(page).click();
+        if (size.phone)
+          await page.evaluate((height) => {
+            const { visualViewport } = globalThis as unknown as { visualViewport: { dispatchEvent(e: Event): void } };
+            Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+            visualViewport.dispatchEvent(new Event("resize"));
+          }, inView);
+        await page.keyboard.type("/");
+        let blocks = await seen("Blocks");
+        assert.equal(blocks.lines.length, 12);
+        assert.equal(blocks.lines[1]!.words, "Secret");
+        assert.ok(endsInside(blocks), `more lines follow: ${JSON.stringify(blocks)}`);
+        await shots.take(page, `m3c-slash-ends-inside-${size.width}`, { fullPage: false });
+        for (let i = 0; i < 11; i++) await page.keyboard.press("ArrowDown");
+        blocks = await seen("Blocks");
+        const last = blocks.lines.at(-1)!;
+        assert.deepEqual([last.words, last.chosen], ["Divider", true]);
+        assert.ok(last.top >= blocks.top && last.bottom <= blocks.bottom, `the arrows' line shows: ${JSON.stringify(blocks)}`);
+        // Few enough to show whole, so the menu ends under the last.
+        await page.keyboard.type("head");
+        blocks = await seen("Blocks");
+        assert.equal(blocks.lines.length, 3);
+        assert.ok(blocks.lines[2]!.bottom <= blocks.bottom);
+        await page.keyboard.press("Escape");
+
+        // Low on the page, where a phone's keyboard stands close under the line.
+        for (let i = 0; i < 5; i++) await page.keyboard.press("Backspace");
+        for (let i = 0; i < 40 && (await cursorLine(page)).bottom < inView - 80; i++) await page.keyboard.press("Enter");
+        await page.keyboard.type("/");
+        blocks = await seen("Blocks");
+        assert.ok(blocks.bottom <= inView, `over the keyboard: ${JSON.stringify([blocks.top, blocks.bottom, inView])}`);
+        await page.keyboard.press("Backspace");
+        await page.keyboard.type("@Harbor");
+        await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /^Harbor 1/ }).waitFor();
+        const pages = await seen("Pages");
+        assert.ok(pages.bottom <= inView && endsInside(pages), `the page menu too: ${JSON.stringify(pages)}`);
+        await shots.take(page, `m3c-page-menu-ends-inside-${size.width}`, { fullPage: false });
+        await page.keyboard.press("Escape");
         await clean(page);
       } finally {
         await done(context);

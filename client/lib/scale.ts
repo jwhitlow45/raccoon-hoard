@@ -41,6 +41,13 @@ export function layoutView(): { width: number; height: number } {
   return { width: inLayout(innerWidth), height: inLayout(innerHeight) };
 }
 
+/** The same, with the part of its height that is in view, from `top` to `bottom`: a phone's keyboard covers the rest. */
+export function layoutSeen(): { width: number; height: number; top: number; bottom: number } {
+  const seen = window.visualViewport;
+  const top = inLayout(seen?.offsetTop ?? 0);
+  return { ...layoutView(), top, bottom: top + inLayout(seen?.height ?? innerHeight) };
+}
+
 /** `percent` of the window's width, for an inline style. */
 export function screenWidth(percent: number): string {
   return `calc(${percent}vw / var(${SCALE_PROPERTY}, 1))`;

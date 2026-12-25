@@ -73,7 +73,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
   "lib/scale.ts": [
     {
       why: "divides them",
-      uses: ["{ width: inLayout(innerWidth), height: inLayout(innerHeight) }", "calc(${percent}vw / var(", "calc(${percent}dvh / var(", "calc(${percent}vh / var(", "calc(env(safe-area-inset-${side}, 0px) / var("],
+      uses: ["{ width: inLayout(innerWidth), height: inLayout(innerHeight) }", "const seen = window.visualViewport;", "inLayout(seen?.height ?? innerHeight)", "calc(${percent}vw / var(", "calc(${percent}dvh / var(", "calc(${percent}vh / var(", "calc(env(safe-area-inset-${side}, 0px) / var("],
     },
     { why: "scales it", uses: ["(width >= ${Math.round(px * scale * 100) / 100}px)"] },
   ],
