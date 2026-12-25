@@ -36,19 +36,20 @@ alter table assets add column if not exists pack_unused_since timestamptz;  -- p
 alter table assets add column if not exists pack_by uuid references users on delete set null;  -- who asked, who pays, in hoard_named_campaigns()
 do $$ begin
   if exists (select 1 from pg_constraint where conrelid = 'public.assets'::regclass and conname = 'assets_pack_check'
-               and pg_get_constraintdef(oid) !~ 'pack_unused_since') then
+               and pg_get_constraintdef(oid) !~ 'pack_unused_since IS NULL\) OR COALESCE') then
     alter table assets drop constraint assets_pack_check;
   end if;
   if not exists (select 1 from pg_constraint where conrelid = 'public.assets'::regclass and conname = 'assets_pack_check') then
     -- A map size with a job state, past 2,048 px. A made pack has its name and bytes, a failed one its reason, and a
-    -- pending one its upload's time, and only a pending one waits for a use.
+    -- pending one its upload's time, and only a pending one waits for a use. Each state is compared so a null state
+    -- answers false, since a check lets a null pass.
     alter table assets add constraint assets_pack_check check (
       (map_width is null) = (map_height is null) and (map_width is null) = (pack_state is null)
       and (map_width is null or greatest(map_width, map_height) > 2048)
       and coalesce(pack_state = 'made', false) = (pack_bytes is not null) and (pack_bytes is null) = (pack_name is null)
       and coalesce(pack_state = 'failed', false) = (pack_error is not null)
       and coalesce(pack_state = 'pending', false) = (pack_since is not null)
-      and (pack_unused_since is null or pack_state = 'pending'));
+      and (pack_unused_since is null or coalesce(pack_state = 'pending', false)));
   end if;
 end $$;
 create index if not exists assets_pack_pending on assets (pack_since) where pack_state = 'pending';
@@ -113,6 +114,7 @@ create table if not exists map_pins (
   created_at timestamptz not null default clock_timestamp(),
   updated_at timestamptz not null default clock_timestamp(),
   unique (campaign_id, id),
+  unique (campaign_id, page_id, id),       -- for a history row's or a checklist item's key, which holds its map too
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   foreign key (campaign_id, target_id) references pages (campaign_id, id) on delete set null (target_id),
   check (target_id is null or had_target),
@@ -150,6 +152,7 @@ create table if not exists map_paths (
   created_at timestamptz not null default clock_timestamp(),
   updated_at timestamptz not null default clock_timestamp(),
   unique (campaign_id, id),
+  unique (campaign_id, page_id, id),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade,
   check (cardinality(points) between 4 and 1000 and cardinality(points) % 2 = 0
          and 0 <= all (points) and 1000000 >= all (points)),
@@ -184,12 +187,15 @@ declare
   k record;
 begin
   for k in select * from (values
-      ('reveals', 'reveals_pin_fkey', 'foreign key (campaign_id, pin_id) references map_pins (campaign_id, id) on delete cascade'),
-      ('reveals', 'reveals_path_fkey', 'foreign key (campaign_id, path_id) references map_paths (campaign_id, id) on delete cascade'),
+      -- A history row and a checklist item name a mark with its map, so neither names a mark of another map.
+      ('reveals', 'reveals_pin_fkey',
+       'foreign key (campaign_id, page_id, pin_id) references map_pins (campaign_id, page_id, id) on delete cascade'),
+      ('reveals', 'reveals_path_fkey',
+       'foreign key (campaign_id, page_id, path_id) references map_paths (campaign_id, page_id, id) on delete cascade'),
       ('session_clues', 'session_clues_pin_fkey',
-       'foreign key (campaign_id, target_pin_id) references map_pins (campaign_id, id) on delete cascade'),
+       'foreign key (campaign_id, target_page_id, target_pin_id) references map_pins (campaign_id, page_id, id) on delete cascade'),
       ('session_clues', 'session_clues_path_fkey',
-       'foreign key (campaign_id, target_path_id) references map_paths (campaign_id, id) on delete cascade'),
+       'foreign key (campaign_id, target_page_id, target_path_id) references map_paths (campaign_id, page_id, id) on delete cascade'),
       ('item_shares', 'item_shares_pin_fkey', 'foreign key (campaign_id, pin_id) references map_pins (campaign_id, id) on delete cascade'),
       ('reveals', 'reveals_mark_check',
        'check ((item = ''pin'') = (pin_id is not null) and (item = ''path'') = (path_id is not null) and (not link_changed or item = ''pin''))'))
@@ -222,10 +228,13 @@ begin
   end if;
   if not exists (select 1 from pg_constraint where conrelid = 'public.session_clues'::regclass
                    and conname = 'session_clues_target_ids_check') then
+    -- Each kind compared so a null kind answers false, as milestone 7's form does: a note holds no mark's ID.
     alter table session_clues add constraint session_clues_target_ids_check
-      check ((target_page_id is null) = (target_item is null) and (target_item = 'secret') = (target_secret_id is not null)
-             and (target_item in ('title', 'field')) = (target_part is not null)
-             and (target_item = 'pin') = (target_pin_id is not null) and (target_item = 'path') = (target_path_id is not null));
+      check ((target_page_id is null) = (target_item is null)
+             and (target_item is not distinct from 'secret') = (target_secret_id is not null)
+             and coalesce(target_item in ('title', 'field'), false) = (target_part is not null)
+             and (target_item is not distinct from 'pin') = (target_pin_id is not null)
+             and (target_item is not distinct from 'path') = (target_path_id is not null));
   end if;
   -- Milestone 6's shares take a pin as a third kind of item, one row a pin and recipient.
   if exists (select 1 from pg_constraint where conrelid = 'public.item_shares'::regclass and conname = 'item_shares_check'
@@ -315,7 +324,7 @@ Each table follows m2-campaigns.md section 2's template, with milestone 4's view
 - `hoard_map_use_moved()`, a trigger on `asset_uses`, starts a pending image's 10 minutes when its last use as a DMs' map goes and stops them when one comes (section 5.2).
 - `hoard_note_outside_write()`, after each write that changes what P or a mark's form reads, raises the server's count in `mark_outside_writes` unless the transaction set `hoard.hold` (section 5.8).
 - `hoard_files_gone()`, the mover and `image_files_gone` carry `pack_name`, so the sweep, the trash and the backup move or delete an image's pack with its three files.
-- `reveals_item_check` and milestone 7's `session_clues_target_item_check` gain the two kinds, `reveals_item_check` keeping milestone 7's `entry`, `reveals_mark_check` ties each kind to its one ID column, `session_clues_target_ids_check` ties a checklist item's kind to `target_pin_id` or `target_path_id`, the checklist's open-target index `session_clues_target` takes both columns so two marks on one map are two targets, and foreign keys with the campaign delete a history row and a checklist item with their pin or path. schema.sql holds each of these once, with every milestone's kinds, and this commit widens main's, milestone 6's and milestone 7's statements in place, each replaced only while a kind or column of 7b's is missing, so no run swaps one back. Milestone 6's key `item_shares_one` takes `pin_id` under the same name, which `hoard_record_shares()` names, and main's `asset_uses_part_check` is replaced only while `true_cover` is missing, not while its text differs from main's list. `item_shares` takes a pin as it takes a page or a note (section 5.9).
+- `reveals_item_check` and milestone 7's `session_clues_target_item_check` gain the two kinds, `reveals_item_check` keeping milestone 7's `entry`, `reveals_mark_check` ties each kind to its one ID column, `session_clues_target_ids_check` ties a checklist item's kind to `target_pin_id` or `target_path_id`, the checklist's open-target index `session_clues_target` takes both columns so two marks on one map are two targets, each kind is compared so a null kind answers false, since a check lets a null pass, and foreign keys with the campaign and the map delete a history row and a checklist item with their pin or path and let neither name a mark of another map. schema.sql holds each of these once, with every milestone's kinds, and this commit widens main's, milestone 6's and milestone 7's statements in place, each replaced only while a kind or column of 7b's is missing, so no run swaps one back. Milestone 6's key `item_shares_one` takes `pin_id` under the same name, which `hoard_record_shares()` names, and main's `asset_uses_part_check` is replaced only while `true_cover` is missing, not while its text differs from main's list. `item_shares` takes a pin as it takes a page or a note (section 5.9).
 - Every insert, update and delete policy starts with `(select hoard_no_preview())`, and every definer that writes checks `hoard_no_preview()` first, as main's do since 5234fe64 and dbc17fc0, after this note's base: the take-down's steps, `hoard_lock_page()`, the pack's steps, the pass and the DMs' reset of the count of pins placed. A trigger function writes only after a write that one of these let through.
 - The catalog test checks each new definer, the no-scope test covers the map tables, `mark_outside_writes` and `map_pins_placed`, and the policy-text test finds the preview helper first and `hoard_can_write()` in every write policy and no viewer function in any of them. Main's `previewWrites.itest.ts` covers the new tables and definers: in a preview every write policy refuses and every writing definer does nothing. Its lists place the definers above among those that write, and `hoard_map_dms()`, `hoard_map_party()`, `hoard_map_players()`, `hoard_member_reads_page()`, `hoard_map_owners()`, `hoard_dm_reads_pin()`, `hoard_map_passed_full()`, `hoard_marks_affected()`, `hoard_image_is_dms_map()` and `hoard_pending_packs()` among those that only read, each stable and calling only stable functions. `hoard_clean_map_readers()` writes and runs only inside main's reader cleanup, so the app's role may not execute it, and it joins `WRITING_DEFINERS` with its case: with a preview set it raises `insufficient_privilege` and changes nothing, as `hoard_pass_map_pins()` does and main's catalog test asks of every writing definer, those only other functions call included. `hoard_marks_sum()` is no definer: it reads as the app's role under the view's policies. Its triggers on the account tables gain `users_outside_write`, which writes the server's count alone and no campaign row.
 

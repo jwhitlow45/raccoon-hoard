@@ -107,10 +107,12 @@ create table if not exists session_clues (
   foreign key (target_page_id, target_secret_id) references page_secrets (page_id, id) on delete cascade,
   foreign key (target_page_id, target_part) references page_true_values (page_id, part) on delete cascade,
   constraint session_clues_note_or_link_check check ((note is null) = (target_page_id is not null)),
-  -- Named, as is target_item's check (session_clues_target_item_check), since milestone 7b widens both by name.
+  -- Named, as is target_item's check (session_clues_target_item_check), since milestone 7b widens both by name. Each
+  -- kind is compared so a null kind answers false, not null, which a check lets pass: a note holds no item's ID.
   constraint session_clues_target_ids_check
-    check ((target_page_id is null) = (target_item is null) and (target_item = 'secret') = (target_secret_id is not null)
-           and (target_item in ('title', 'field')) = (target_part is not null))
+    check ((target_page_id is null) = (target_item is null)
+           and (target_item is not distinct from 'secret') = (target_secret_id is not null)
+           and coalesce(target_item in ('title', 'field'), false) = (target_part is not null))
 );
 
 -- Each change's session, and a log entry as an item of history (sections 5.6 and 5.8).
