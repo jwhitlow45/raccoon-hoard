@@ -18,7 +18,9 @@ import { freshIp, insertPage, insertSecret, insertTrueValue, ownerPool, prepareT
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
+import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { liveOf } from "./socket.ts";
+import { loadRoom } from "./rooms.ts";
 
 /**
  * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
@@ -412,6 +414,18 @@ describe("a writer's open", () => {
       holder.release();
       leaver.release();
     }
+  });
+
+  test("marks no work done in the request whose context runs it, though it commits (ROOMS-OPUS-16)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const done = await asOneRequest(async () => {
+      const loaded = await loadRoom(pool, { warn: () => undefined, error: () => undefined })(w.campaign, w.dm.account, page);
+      assert.ok("room" in loaded && loaded.changed.has("body"), "the load stored a build");
+      loaded.room.body.ydoc.destroy();
+      return workDoneInRequest();
+    });
+    assert.equal(done, false);
   });
 
   test("loads nothing for a preview or a page in the trash, and stores nothing for them", async () => {

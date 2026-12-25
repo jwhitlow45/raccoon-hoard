@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import type { LiveDocState } from "#shared/live/messages.ts";
+import { asOneRequest } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, buildDocument, documentHolds, storedAnchors } from "../pages/secrets.ts";
@@ -330,7 +331,10 @@ function countOf(state: Uint8Array): number | null {
 export function loadRoom(pool: pg.Pool, log: RoomLog): RoomLoad {
   return async (campaign, account, page) => {
     try {
-      return await withScope(pool, { account, campaign }, async (tx) => {
+      // In a request's context of its own: the load commits, and a socket's task runs in whatever request's context
+      // started the executor's turn, whose later wait for a connection would then answer 500 where 429 is right
+      // (ROOMS-OPUS-16).
+      return await asOneRequest(() => withScope(pool, { account, campaign }, async (tx) => {
         await lockCampaignShared(tx, campaign);
         const stored = await projectDocuments(tx, campaign, page, { json: true, secrets: null, lock: true });
         if (stored === null) return { refused: "gone" } as const;
@@ -385,7 +389,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog): RoomLoad {
         const docOf = (t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc) });
         const room: Room = { campaign, page, loader: account, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, docOf(t)])) };
         return { room, changed, anchors, rev: stored.rev };
-      });
+      }));
     } catch (err) {
       if (err instanceof StoreRefused) return { refused: "busy" };
       if (!(err instanceof Unbuildable)) throw err;
