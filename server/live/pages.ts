@@ -14,21 +14,25 @@ import type { Seat } from "./registry.ts";
  * 5.2, 5.9 and 5.10): the access table and everything that keeps it exact.
  *
  * Each socket holds at most 4 pages open, one subscription each, with the
- * mode the projection gave it, read or edit, and the secrets its viewer
- * reads, and for a preview the previewed viewer. An `open` and a `close`
- * run on the campaign's executor as tasks of the socket's account, so an
- * open never reads before a change of access and joins after its recheck.
- * An open reads the page under its viewer's scope, a preview's under
- * `withReadOnlyScope()` with `hoard.preview` set (D-261222-154), and a
- * page its viewer may not read answers `closed` with `gone` before
- * anything is reserved, whatever the reason (D-261222-119).
+ * mode the projection gave it, read or edit, its reason, and the secrets
+ * its viewer reads, and for a preview the previewed viewer. An `open` runs
+ * on the campaign's executor as a task of the socket's account, its read
+ * and its join in one task, so an open never reads before a change of
+ * access and joins after its recheck. A `close` ends the subscription and
+ * any open of the page at once, and only its empty task queues, for its
+ * place in the account's bounds (D-261224-2). An open reads the page under
+ * its viewer's scope, a preview's under `withReadOnlyScope()` with
+ * `hoard.preview` set (D-261222-154), and a page its viewer may not read
+ * answers `closed` with `gone` before anything is reserved, whatever the
+ * reason (D-261222-119).
  *
  * A hold's recheck, and every 60 seconds the executor's own check
  * (server/live/rechecks.ts), read each viewer's pages once with
- * `projectLive()`, each account and each previewed viewer, and apply the
- * difference: `closed` with `gone` for a page it lost, `mode` for a mode
- * that changed, and `update` for secrets gained or lost with the page's
- * whole facts as the viewer now reads them (D-261223-138).
+ * `projectLive()`, each account and each previewed viewer, a page hold's
+ * page alone, and apply the difference: `closed` with `gone` for a page it
+ * lost, `mode` for a mode or a reason that changed, with the page's facts
+ * and a writer's revision, and `update` for secrets gained or lost with
+ * the page's whole facts as the viewer now reads them (D-261223-138).
  */
 
 /** One open page of a socket. */
@@ -196,7 +200,10 @@ export class LivePages {
     return dropped;
   }
 
-  /** Queues a task of the socket's account, answering how to take it out, or null past the account's bounds, which counts toward `4011`. */
+  /**
+   * Queues a task of the socket's account, answering how to take it out, or null past the account's bounds, which counts
+   * toward `4011`, or past the server's cap, which does not.
+   */
   #task(s: PageSocket, bytes: number, fn: () => Promise<void>): (() => boolean) | null {
     let leave: (() => boolean) | null = null;
     const queued = this.#d.executors.queue(s.campaign, s.account, bytes, (release) => {

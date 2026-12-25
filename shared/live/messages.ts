@@ -64,7 +64,12 @@ export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMo
 /** The secrets a subscription gained or lost, its new list in the viewer's order, and the page's whole facts as the viewer now reads them (D-261223-138). */
 export type UpdateMessage = { t: "update"; page: string; secrets: { add?: LiveSecret[]; remove?: string[]; order: string[] }; facts: LiveFacts };
 
-/** Why a writer reads a page it wrote: the page went to the trash, the campaign was archived, or the role changed. */
+/**
+ * Why a viewer reads a page rather than writes it: the page went to the
+ * trash, the campaign was archived, or the viewer's role writes no such
+ * page, as for a Player, a Viewer or a preview. The subscription keeps it
+ * for every reader, and a `mode` carries it when it changes.
+ */
 export type ModeWhy = "trashed" | "archived" | "role";
 
 /**

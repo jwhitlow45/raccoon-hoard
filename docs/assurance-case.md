@@ -1924,8 +1924,9 @@ first-release requirement.
   [tests](../server/live/rechecks.test.ts),
   [tests](../server/live/sessions.itest.ts),
   [tests](../server/live/holds.itest.ts)). The same check, and at once
-  each hold's recheck, reads each socket's open pages again and closes
-  those its viewer lost
+  each campaign hold's recheck, reads each socket's open pages again, and
+  a page hold's recheck reads that page's subscriptions alone, and each
+  closes those its viewer lost
   ([pages.ts](../server/live/pages.ts),
   [tests](../server/live/access.itest.ts)).
 - At most 8 sockets per session, 32 per account, 16 per address and 400
