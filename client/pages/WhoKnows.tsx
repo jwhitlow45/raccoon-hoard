@@ -249,7 +249,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
           stopsOn(err);
           throw err;
         }),
-        members: async () => {
+        members: async (newest) => {
           const [members, page] = await Promise.all([
             listMembers(campaign.id),
             item.kind === "page" ? null : session.run((id) => getPage(id, campaign.id, entry.pageId)),
@@ -257,7 +257,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
             stopsOn(err);
             throw err;
           });
-          if (sharingRef.current !== made || !stands(fence)) return members;
+          if (sharingRef.current !== made || !newest() || !stands(fence)) return members;
           if (open.kind === "player" && !members.some((m) => m.accountId === open.id && m.role === "player")) left();
           else if (page !== null) setPicking((now) => (now?.entry === entry ? { ...now, page: page.audience } : now));
           return members;

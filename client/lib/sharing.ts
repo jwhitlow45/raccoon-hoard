@@ -46,7 +46,8 @@ export type SharingTransport = {
   /** `shown` is the audience the change was made on, for a screen that sends it of a page too. */
   change: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>;
   history: () => Promise<HistoryAnswer>;
-  members: () => Promise<readonly CampaignMember[]>;
+  /** `newest` says whether no later read was asked for since, for what the screen itself takes from the answer. */
+  members: (newest: () => boolean) => Promise<readonly CampaignMember[]>;
 };
 
 export type SharingDeps = {
@@ -191,6 +192,8 @@ export class Sharing {
   readonly #deps: SharingDeps;
   /** Raised by each history read, so only the newest answer shows. */
   #historyAsk = 0;
+  /** The same for the Players and the DMs, so an answer that comes late brings back nobody who has left. */
+  #playersAsk = 0;
   #ended = false;
   /** The audience the last change answered, which **Undo** of an item sends as `from`, since the screen's read of it may not have landed. */
   #answered: PageAudience | null = null;
@@ -247,11 +250,13 @@ export class Sharing {
 
   /** Reads the campaign's Players for the picker, and counts its DMs, again each time it opens, so a Player who left is not offered. */
   async readPlayers(): Promise<void> {
+    const ask = ++this.#playersAsk;
+    const newest = () => ask === this.#playersAsk;
     try {
-      const members = await this.#deps.transport.members();
-      if (this.#stands()) this.#set({ players: members.filter((m) => m.role === "player"), dms: members.filter((m) => m.role === "dm").length, playersError: null });
+      const members = await this.#deps.transport.members(newest);
+      if (newest() && this.#stands()) this.#set({ players: members.filter((m) => m.role === "player"), dms: members.filter((m) => m.role === "dm").length, playersError: null });
     } catch (err) {
-      if (this.#stands()) this.#set({ playersError: pageReadWords(err) });
+      if (newest() && this.#stands()) this.#set({ playersError: pageReadWords(err) });
     }
   }
 

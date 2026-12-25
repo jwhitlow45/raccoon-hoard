@@ -20,7 +20,7 @@ const member = (accountId: string, displayName: string, role: CampaignMember["ro
 
 type Calls = { sent: AudienceInput[]; changed: PageAudience[]; moved: number; signedOut: number; histories: number; memberReads: number };
 
-function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
+function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>; members?: SharingDeps["transport"]["members"]; history?: () => Promise<readonly HistoryChange[] | HistoryAnswer>; stands?: () => boolean; known?: SharingDeps["known"] } = {}) {
   const calls: Calls = { sent: [], changed: [], moved: 0, signedOut: 0, histories: 0, memberReads: 0 };
   let audience: PageAudience = opts.audience ?? { kind: "dms", readers: [] };
   const players = [member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")];
@@ -35,9 +35,9 @@ function harness(opts: { audience?: PageAudience; change?: (body: AudienceInput,
         // A bare list of changes is a history the campaign's trim never cut.
         return (opts.history ? opts.history() : Promise.resolve([])).then((answer) => ("changes" in answer ? answer : { changes: [...answer], trimmed: false }));
       },
-      members: () => {
+      members: (newest) => {
         calls.memberReads += 1;
-        return Promise.resolve(players);
+        return opts.members ? opts.members(newest) : Promise.resolve(players);
       },
     },
     audience: () => audience,
@@ -70,6 +70,19 @@ test("a share made on an audience a read has replaced since is sent, said and un
   assert.equal(await sharing.share({ kind: "party", readers: [] }, picked), true);
   assert.deepEqual(sentOn, [picked]);
   assert.deepEqual(sharing.snapshot().notice, { words: "Shared with the party.", undo: { kind: "chosen", readers: ["b"] } });
+});
+
+test("only the newest read of the Players and the DMs shows, whichever answers last, refused or not", async () => {
+  const asked: Array<{ answer: (members: CampaignMember[]) => void; refuse: () => void; newest: () => boolean }> = [];
+  const { sharing } = harness({ members: (newest) => new Promise((resolve, reject) => asked.push({ answer: resolve, refuse: () => reject(new ApiError(500, undefined, null)), newest })) });
+  const shown = () => [sharing.snapshot().dms, sharing.snapshot().players?.map((p) => p.displayName), sharing.snapshot().playersError];
+  const reads = [sharing.readPlayers(), sharing.readPlayers(), sharing.readPlayers()];
+  assert.deepEqual(asked.map((a) => a.newest()), [false, false, true], "what the screen takes from an answer goes by the same order");
+  asked[2]!.answer([member("b", "Bree"), member("d", "Dana", "dm"), member("e", "Eli", "dm")]);
+  asked[0]!.answer([member("b", "Bree"), member("c", "Corin"), member("d", "Dana", "dm")]);
+  asked[1]!.refuse();
+  await Promise.all(reads);
+  assert.deepEqual(shown(), [2, ["Bree"], null]);
 });
 
 test("a share sends the audience picked, shows the answer, says what changed, and Undo sends the audience before", async () => {
