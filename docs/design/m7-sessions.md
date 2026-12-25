@@ -195,7 +195,7 @@ Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session chec
 | `POST .../spare-names/:nameId/use` | DM writer | makes the stub Person and crosses the name off | |
 | `POST .../pages/:pageId/audience` (milestone 4's) | DM writer | gains the checklist's ticks, the change's session and the recap's check | as milestone 5's |
 | `GET .../pages/:pageId/history`, `GET .../who-knows-what` (milestone 4's) | DM | each change gains its session, and Who knows what the entries a note's reveal shared | |
-| `POST .../pages`, `.../pages/:pageId/type` (milestone 3's) | writer | a Session page gains its state and plan, and a Player's Session meets milestone 6's check | the page, for a type to or from Session, narrowing when it leaves Session, since that deletes the plan's document |
+| `POST .../pages`, `.../pages/:pageId/type` (milestone 3's) | writer | a Session page gains its state and plan, and a Player's Session meets milestone 6's check | the page's narrowing hold, the widest any milestone gives the route, as milestone 6 declares it, which a type leaving Session needs too, since that deletes the plan's document |
 
 The log route and the lane read page content, so `x-hoard-preview` joins their list and the twins and the route catalog cover them. The rest answer the header `400 previewing`.
 
