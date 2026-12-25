@@ -177,7 +177,8 @@ describe("a DM's Members, end to end", () => {
       await tapIndex(corinDevice.page, PHONE, "Members");
       const corinList = corinDevice.page.getByRole("region", { name: "Members" });
       await corinList.getByRole("listitem").filter({ hasText: "Corin" }).getByText("Viewer", { exact: true }).waitFor();
-      assert.equal(await corinList.getByRole("button", { name: /^Role of / }).count(), 0, "a Viewer picks no role");
+      // The page turns into a Viewer's, who picks no role, once the campaign is read again.
+      await corinList.getByRole("button", { name: /^Role of / }).first().waitFor({ state: "detached" });
       await tapIndex(corinDevice.page, PHONE, "Home");
       await corinDevice.page.getByText(/^You're a Viewer, so you read what the party reads\. It's in the sections /).waitFor();
 
