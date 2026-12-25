@@ -126,6 +126,9 @@ export const HOLDS = { count: 1_024, bytes: 16 * 1024 * KIB, reserveCount: 256, 
 /** How often each campaign's executor checks every socket's session, role and access (section 5.2). */
 export const CHECK_MS = 60_000;
 
+/** How long a timed check whose read failed waits before it reads once more, and closes its sockets only if that fails too (D-261224-4). */
+export const CHECK_RETRY_MS = 10_000;
+
 /**
  * Settling a COMMIT whose answer was lost (section 5.2, D-261222-133,
  * D-261223-134): how long its status is read before its backend is ended,

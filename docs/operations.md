@@ -1008,6 +1008,13 @@ holds. The server goes on asking how that write ended, and once it knows
 writes a second `commit settled` line with `late` true and reads the
 campaign's members again. Several such lines mean the database is
 unreachable or overloaded.
+Each campaign with open tabs has its members read again once a minute,
+the campaigns spread over that minute. A read that fails writes a warn
+line, `membership check failed, reading again`, and tries once more 10
+seconds later. When that fails too, or when the read after a change of
+access fails, an error line, `membership recheck failed`, says that
+campaign's tabs were closed so they connect again. Several in a row mean
+the database is overloaded or unreachable.
 Image uploads also answer `503 busy` with a retry while the container's
 memory the kernel cannot reclaim passes 574 MiB, so a decode never runs
 the container out of memory.

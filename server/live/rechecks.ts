@@ -1,5 +1,5 @@
 import type { Role } from "#shared/campaigns.ts";
-import { CHECK_MS } from "#shared/live/limits.ts";
+import { CHECK_MS, CHECK_RETRY_MS } from "#shared/live/limits.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 import { liveKey } from "./keys.ts";
 import { end, type Seat } from "./registry.ts";
@@ -19,11 +19,16 @@ import { end, type Seat } from "./registry.ts";
  * the write, and one it ends refuses its upgrade `401` or closes its
  * socket `4001` as it opens.
  *
- * A recheck that fails ends every seat it was reading, since none may
- * keep access it may have lost, and those sockets connect again
- * (D-261223-111). A campaign hold whose COMMIT's outcome stays unknown
- * ends every seat of the campaign the same way, without reading, since
- * the write may still land after any read (D-261223-134).
+ * A hold's recheck that fails ends every seat it was reading, since none
+ * may keep access its write may have taken, and those sockets connect
+ * again (D-261223-111). At a timed check nothing is known to have
+ * changed, and one slow moment must not cut every tab of the server, so
+ * a check whose read failed reads that campaign once more 10 seconds
+ * later and ends its seats only when that fails too (D-261224-4). The
+ * timer spreads the campaigns' checks over its 60 seconds. A campaign
+ * hold whose COMMIT's outcome stays unknown ends every seat of the
+ * campaign the same way, without reading, since the write may still land
+ * after any read (D-261223-134).
  */
 
 /** A socket, which keeps its campaign's executor and its checks while it is open. */
@@ -43,24 +48,32 @@ export type RechecksDeps = {
   setRole: (seat: Seat, turn: number, role: Role) => void;
   log: { error(fields: Record<string, unknown>, msg: string): void; warn(fields: Record<string, unknown>, msg: string): void };
   checkMs?: number;
+  /** How long a timed check whose read failed waits to read once more. */
+  retryMs?: number;
 };
 
 export class Rechecks {
   readonly #d: RechecksDeps;
   readonly #byCampaign = new Map<string, Set<CheckedSocket>>();
-  /** Campaigns with a 60-second check queued and not yet run, so at most one waits a campaign. */
+  /** Campaigns with a timed check waiting, to start, to run or to read once more, so at most one waits a campaign. */
   readonly #checking = new Set<string>();
+  readonly #checkMs: number;
   readonly #timer: NodeJS.Timeout;
+  /** The checks the timer spread over its period, and the second reads, not yet queued. */
+  readonly #later = new Set<NodeJS.Timeout>();
 
   constructor(deps: RechecksDeps) {
     this.#d = deps;
-    // One timer for the server, which queues each campaign's check on its executor's own turn.
-    this.#timer = setInterval(() => this.#checkAll(), deps.checkMs ?? CHECK_MS);
+    this.#checkMs = deps.checkMs ?? CHECK_MS;
+    // One timer for the server, which spreads the campaigns' checks over its period, each on its executor's own turn.
+    this.#timer = setInterval(() => this.#checkAll(), this.#checkMs);
     this.#timer.unref();
   }
 
   stop(): void {
     clearInterval(this.#timer);
+    for (const timer of this.#later) clearTimeout(timer);
+    this.#later.clear();
   }
 
   /** A socket opened: its campaign keeps its executor while it has sockets. */
@@ -97,33 +110,67 @@ export class Rechecks {
       return;
     }
     try {
-      const read = new Map<string, MemberRead>();
-      for (const seat of seats) {
-        if (seat.ended) continue;
-        let r = read.get(seat.session);
-        if (!r) read.set(seat.session, (r = await this.#d.readMember(seat.session, seat.account, campaign)));
-        if (!r.live || r.member === null) end(seat);
-        else this.#d.setRole(seat, r.turn, r.member.role);
-      }
+      await this.#read(campaign, seats);
     } catch (err) {
       this.#d.log.error({ err, campaignId: campaign }, "membership recheck failed");
       for (const seat of seats) end(seat);
     }
   }
 
-  /** Runs one campaign's 60-second check now, on its executor's own turn, as the timer does. For the tests. */
+  /** Runs one campaign's timed check now, on its executor's own turn, as the timer does. For the tests. */
   async checkNow(campaign: string): Promise<void> {
-    await this.#d.executors.run(campaign, SYSTEM, 0, () => this.recheck(campaign, null));
+    await this.#d.executors.run(campaign, SYSTEM, 0, () => this.#timed(liveKey(campaign), false));
+  }
+
+  /** Reads each seat's session and membership, once a session, and ends or sets the role of each. Throws when a read fails. */
+  async #read(campaign: string, seats: readonly Seat[]): Promise<void> {
+    const read = new Map<string, MemberRead>();
+    for (const seat of seats) {
+      if (seat.ended) continue;
+      let r = read.get(seat.session);
+      if (!r) read.set(seat.session, (r = await this.#d.readMember(seat.session, seat.account, campaign)));
+      if (!r.live || r.member === null) end(seat);
+      else this.#d.setRole(seat, r.turn, r.member.role);
+    }
+  }
+
+  /** A timed check: a read that fails is tried once more after `retryMs`, and only a second failure ends the seats it was reading. */
+  async #timed(campaign: string, again: boolean): Promise<void> {
+    const seats = this.#d.seatsOf(campaign).filter((seat) => !seat.ended);
+    try {
+      await this.#read(campaign, seats);
+    } catch (err) {
+      if (!again) {
+        this.#d.log.warn({ err, campaignId: campaign }, "membership check failed, reading again");
+        this.#after(this.#d.retryMs ?? CHECK_RETRY_MS, () => this.#queue(campaign, true));
+        return;
+      }
+      this.#d.log.error({ err, campaignId: campaign }, "membership recheck failed");
+      for (const seat of seats) end(seat);
+    }
+    this.#checking.delete(campaign);
   }
 
   #checkAll(): void {
-    for (const campaign of this.#byCampaign.keys()) {
-      if (this.#checking.has(campaign)) continue;
+    const campaigns = [...this.#byCampaign.keys()].filter((campaign) => !this.#checking.has(campaign));
+    campaigns.forEach((campaign, i) => {
       this.#checking.add(campaign);
-      this.#d.executors.queue(campaign, SYSTEM, 0, (release) => {
-        this.#checking.delete(campaign);
-        this.recheck(campaign, null).finally(release);
-      });
-    }
+      this.#after(Math.floor((i * this.#checkMs) / campaigns.length), () => this.#queue(campaign, false));
+    });
+  }
+
+  #queue(campaign: string, again: boolean): void {
+    this.#d.executors.queue(campaign, SYSTEM, 0, (release) => {
+      this.#timed(campaign, again).finally(release);
+    });
+  }
+
+  #after(ms: number, fn: () => void): void {
+    const timer = setTimeout(() => {
+      this.#later.delete(timer);
+      fn();
+    }, ms);
+    timer.unref();
+    this.#later.add(timer);
   }
 }
