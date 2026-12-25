@@ -367,6 +367,40 @@ describe("going back to a build before the counts (docs/operations.md)", () => {
   });
 });
 
+describe("going back to the build before this one, the first with the counts (docs/operations.md)", () => {
+  test("that build's checks that a history has its state fail with 23514 once this build's save left a history with no state, and go in after the guide's command (ROOMS-OPUS-21, ROOMS-FABLE-12)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    const client = await pool.connect();
+    try {
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      const w = await world(pool);
+      const page = await insertPage(pool, { campaign: w.campaign, createdBy: w.dm, body: doc("Saltmere") });
+      const secret = await insertSecret(pool, { campaign: w.campaign, page, body: doc("Mira is the spy.") });
+      // What this build's save of a changed body and secret leaves: a new history with no state.
+      await pool.query("update pages set body_ydoc = null, ydoc_id = $2 where id = $1", [page, randomUUID()]);
+      await pool.query("update page_secrets set ydoc = null, ydoc_id = $3 where page_id = $1 and id = $2", [page, secret, randomUUID()]);
+      // That build's start adds the two checks again.
+      const checks = [
+        ["pages_history_has_state", "alter table pages add constraint pages_history_has_state check (ydoc_id is null or body_ydoc is not null)"],
+        ["secrets_history_has_state", "alter table page_secrets add constraint secrets_history_has_state check (ydoc_id is null or ydoc is not null)"],
+      ] as const;
+      for (const [name, sql] of checks) {
+        const refused = await errorOf(pool.query(sql));
+        assert.deepEqual([refused.code, refused.constraint], [CHECK, name], `before the command, ${name} stops that build's start`);
+      }
+      await client.query("begin");
+      for (const sql of await goingBack()) await client.query(sql);
+      await client.query("commit");
+      for (const [, sql] of checks) await pool.query(sql);
+    } finally {
+      client.release();
+      await pool.end();
+      await db.drop();
+    }
+  });
+});
+
 describe("coming back to this build after an older one (docs/operations.md)", () => {
   test("a page milestone 4c saved with a deleted secret's ID counts 64 bytes too few for it, and so does its campaign's total, until this build's next save of the page counts the whole page again (DOCSTORE-SOL-05)", async () => {
     const db = await scratchDatabase();

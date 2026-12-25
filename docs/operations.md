@@ -971,7 +971,7 @@ the test machine, and `hoard` shows `(unhealthy)` in
 `docker compose ps` until it ends. Later starts find nothing to count
 and walk the pages in under a second.
 
-**Going back to a build before these counts.** An older build refuses
+**Going back to an older build.** A build before these counts refuses
 to hide a name on a page whose state this build counted, answering
 `500`, and saves a secret's text without its state, which this build
 would later take over that text. So before the older build starts, with
@@ -987,7 +987,12 @@ campaign's total, until this build's next stored save of that page
 counts the whole page again. Until then the missing bytes count as
 growth, so a full disk or a full budget can refuse a save of that page
 that leaves its text as it was, and the count stays short until a save
-is stored.
+is stored. The build before this one, the first with these counts, needs
+the same step: its start adds two checks that a page's or a secret's
+history comes with its state, and this build leaves a history with no
+state at each save that changes a document's text, so without the step
+that build stops at its start with error `23514` naming
+`pages_history_has_state` or `secrets_history_has_state`.
 
 ```bash
 docker compose -f docker-compose.server.yml stop hoard
