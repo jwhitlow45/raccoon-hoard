@@ -209,6 +209,18 @@ test("a document holds its JSON only when it converts equal with as many blocks 
   assert.equal(documentHolds(built, rich), true, "a build of the JSON holds it");
   built.destroy();
 
+  // A mention and a line break made bold, as selecting a line and pressing bold leaves them: the shared document keeps
+  // marks on text alone, so its own build holds no mark there and must still hold the JSON (ROOMS-OPUS-1).
+  const bold = doc({ type: "paragraph", content: [{ type: "pageMention", attrs: { link: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", text: "Mira" }, marks: [{ type: "bold" }] }, { type: "hardBreak", marks: [{ type: "bold" }, { type: "italic" }] }, { type: "text", marks: [{ type: "bold" }], text: "at dusk" }] });
+  const boldBuilt = buildDocument(bold, 41);
+  assert.equal(documentHolds(boldBuilt, bold), true, "a build of a page with a bold mention holds its JSON");
+  boldBuilt.destroy();
+  // The text's own mark still counts.
+  const plain = doc({ type: "paragraph", content: [{ type: "pageMention", attrs: { link: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d", text: "Mira" } }, { type: "hardBreak" }, { type: "text", text: "at dusk" }] });
+  const plainBuilt = buildDocument(plain, 41);
+  assert.equal(documentHolds(plainBuilt, bold), false, "text that lost its bold is refused");
+  plainBuilt.destroy();
+
   // An empty list between two paragraphs, which the schema refuses and the conversion deletes from the document.
   const two = doc(p("one"), p("two"));
   const listed = () => {

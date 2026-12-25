@@ -294,6 +294,12 @@ export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
  * repair never reaches a room. ProseMirror's own equality reads attributes
  * by key, so y-prosemirror's attributes, which have no prototype, compare
  * equal to the JSON's.
+ *
+ * The JSON is compared as the shared document can hold it. y-prosemirror
+ * keeps marks on text alone, so a mention or a line break made bold, which
+ * the editor allows, holds no mark in any build, and comparing with the
+ * mark would refuse every build of such a page and give it a new history
+ * at each load (ROOMS-OPUS-1, MENTION-MARKS).
  */
 export function documentHolds(ydoc: Y.Doc, json: BodyJson): boolean {
   const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
@@ -306,12 +312,20 @@ export function documentHolds(ydoc: Y.Doc, json: BodyJson): boolean {
   ydoc.on("update", repair);
   try {
     const node = yXmlFragmentToProseMirrorRootNode(fragment, editorSchema);
-    return !repaired && node.eq(editorSchema.nodeFromJSON(json));
+    return !repaired && node.eq(editorSchema.nodeFromJSON(textMarksOnly(json)));
   } catch {
     return false;
   } finally {
     ydoc.off("update", repair);
   }
+}
+
+type JsonNode = { type?: unknown; marks?: unknown; content?: unknown[] };
+
+/** A node and its children with the marks of every node but text taken off, as a build from it holds them. */
+function textMarksOnly<T>(node: T): T {
+  const { marks, content, ...rest } = node as JsonNode;
+  return { ...rest, ...(marks !== undefined && rest.type === "text" ? { marks } : {}), ...(content !== undefined ? { content: content.map(textMarksOnly) } : {}) } as T;
 }
 
 /**

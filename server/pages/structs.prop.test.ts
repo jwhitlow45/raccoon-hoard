@@ -5,14 +5,14 @@ import * as Y from "yjs";
 import { holds } from "#core/testing/property.ts";
 import { checkBody } from "#shared/editor/check.ts";
 import { documents } from "#shared/editor/generated.ts";
-import { BODY_FRAGMENT, buildAnchors } from "./secrets.ts";
+import { BODY_FRAGMENT, buildAnchors, buildDocument, documentHolds } from "./secrets.ts";
 import { buildBound, structCount } from "./structs.ts";
 
 /*
  * Struct counts (docs/design/m5-coediting.md, section 1, D-261222-40): the
  * count read from a state's bytes is the decoded document's, deletions and
- * edits by other clients included, and the schema's bound holds every build
- * of the editor's generated documents.
+ * edits by other clients included, the schema's bound holds every build
+ * of the editor's generated documents, and every such build holds its JSON.
  */
 
 /** The structs a document holds once decoded, counted in its store. */
@@ -85,6 +85,21 @@ test("a build from JSON makes no more structs than the schema's bound: 2 a node,
       const json = stored(doc);
       const count = structCount(buildAnchors(json as Parameters<typeof buildAnchors>[0], []).state);
       assert.ok(count <= buildBound(json), `${count} structs past the bound ${buildBound(json)}`);
+    }),
+    300,
+  );
+});
+
+test("every build of a generated document holds its own JSON, so a room takes the state it stored as stored (ROOMS-OPUS-1)", () => {
+  holds(
+    fc.property(documents, fc.integer({ min: 1, max: 2 ** 32 - 1 }), (doc, client) => {
+      const json = stored(doc) as Parameters<typeof buildDocument>[0];
+      const built = buildDocument(json, client);
+      try {
+        assert.ok(documentHolds(built, json));
+      } finally {
+        built.destroy();
+      }
     }),
     300,
   );
