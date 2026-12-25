@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
@@ -167,7 +168,7 @@ async function connect(w: World, who: TestSession): Promise<TestSocket> {
   return s;
 }
 
-function call(w: World, who: TestSession, method: "POST" | "DELETE", path: string, body?: unknown) {
+function call(w: World, who: TestSession, method: "GET" | "POST" | "DELETE", path: string, body?: unknown) {
   return app.inject({
     method,
     url: `/api/campaigns/${w.campaign}${path}`,
@@ -279,6 +280,32 @@ test("the access read marks no work done in the request whose context runs it, i
 });
 
 describe("a DM's preview", () => {
+  test("closes gone when its DM becomes a Player", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    const dm = await connect(w, w.dm);
+    const preview = dm.open(page, w.player.account);
+    assert.equal((await dm.next("opened")).mode, "read");
+    // A second DM, so the first may stop being one.
+    assert.equal((await call(w, w.dm, "POST", `/members/${w.viewer.account}/role`, { role: "dm" })).statusCode, 200);
+    const demoted = await call(w, w.viewer, "POST", `/members/${w.dm.account}/role`, { role: "player" });
+    assert.equal(demoted.statusCode, 200, demoted.body);
+    assert.deepEqual(await dm.next("closed"), { t: "closed", page, o: preview, why: "gone" });
+    dm.ws.close();
+  });
+
+  test("closes gone when its Player becomes a Viewer", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    const dm = await connect(w, w.dm);
+    const preview = dm.open(page, w.player.account);
+    assert.equal((await dm.next("opened")).mode, "read");
+    const changed = await call(w, w.dm, "POST", `/members/${w.player.account}/role`, { role: "viewer" });
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.deepEqual(await dm.next("closed"), { t: "closed", page, o: preview, why: "gone" });
+    dm.ws.close();
+  });
+
   test("of a Player who leaves the campaign closes gone, and the DM's own page stays", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
@@ -348,6 +375,48 @@ describe("access narrowed", () => {
     const hidePage = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
     assert.equal(hidePage.statusCode, 200, hidePage.body);
     assert.deepEqual(await player.next("closed"), { t: "closed", page, o: 1, why: "gone" });
+    player.ws.close();
+  });
+
+  test("a change of role sends the mode with the page's facts as its viewer now reads them, and the revision for a writer, on a page with no secret", async () => {
+    const w = await world();
+    const hidden = await insertPage(owner, { campaign: w.campaign, audience: "dms", title: "Hidden" });
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    await owner.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret, label)
+       values ($1, $2, $3, 'body', $4, '', 0, 0, null, null, 'A label')`,
+      [page, randomUUID(), w.campaign, hidden],
+    );
+    /** The page's facts and revision as the Player's HTTP read gives them now. */
+    const asHttp = async () => {
+      const res = await call(w, w.player, "GET", `/pages/${page}`);
+      assert.equal(res.statusCode, 200, res.body);
+      const p = (res.json() as { page: { links: unknown; images: unknown; labels?: unknown; bodyRev?: number } }).page;
+      return { facts: { links: p.links, images: p.images, ...(p.labels === undefined ? {} : { labels: p.labels }) }, rev: p.bodyRev };
+    };
+    const player = await connect(w, w.player);
+    player.open(page);
+    const opened = await player.next("opened");
+    const reader = await asHttp();
+    assert.deepEqual(opened.facts, reader.facts);
+    assert.equal(reader.facts.labels, undefined);
+    const promoted = await call(w, w.dm, "POST", `/members/${w.player.account}/role`, { role: "dm" });
+    assert.equal(promoted.statusCode, 200, promoted.body);
+    const edit = await player.next("mode");
+    const writer = await asHttp();
+    assert.equal(edit.mode, "edit");
+    assert.deepEqual(edit.facts, writer.facts);
+    assert.notDeepEqual(writer.facts, reader.facts, "a writer reads the link to the DMs' page and the labels");
+    assert.equal(typeof writer.rev, "number");
+    assert.equal(edit.rev, writer.rev);
+    const demoted = await call(w, w.dm, "POST", `/members/${w.player.account}/role`, { role: "player" });
+    assert.equal(demoted.statusCode, 200, demoted.body);
+    const read = await player.next("mode");
+    assert.equal(read.mode, "read");
+    assert.equal(read.why, "role");
+    assert.deepEqual(read.facts, (await asHttp()).facts);
+    assert.deepEqual(read.facts, reader.facts);
+    assert.equal(read.rev, undefined);
     player.ws.close();
   });
 
