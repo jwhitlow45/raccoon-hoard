@@ -159,7 +159,7 @@ The pages policies do not change, and each new table reads through its page's R 
 
 | Table | Read | Insert | Update | Delete |
 | --- | --- | --- | --- | --- |
-| `game_sessions` | its page's R | its page's W, for a DM, on a page with no owner | its page's W, for a DM: `state`, `started_*`, `ended_*`, `recap_id`, `recap_changed`, and never `recap_rev`, which only the definer behind `recap_source` raises | its page's W, for a DM (**Change type** out of Session) |
+| `game_sessions` | its page's R | its page's W, for a DM, on a page with no owner: `campaign_id` and `page_id` alone, so it starts planned with `recap_rev` at 0 | its page's W, for a DM: `state`, `started_*`, `ended_*`, `recap_id`, `recap_changed`, and never `recap_rev`, which only the definer behind `recap_source` raises | its page's W, for a DM (**Change type** out of Session) |
 | `page_secrets` (4c's) | unchanged: its page's R and its own audience, so the plan only to a DM | unchanged, and the check holds a plan to `dms` | unchanged, and a plan's `tab` and audience never change | unchanged |
 | `session_log` | its page's R and its own audience, read as a secret's: a DM, the party for `party`, a chosen Player for `chosen` | its page's W, for a DM | its page's W, for a DM: `body`, `bytes`, `at`, `rev`, `content_rev`, `content_by`, `kind`, `filed_to`, `recap_mark`, and through `server/audiences/` alone `audience` and `readers` | its page's W, for a DM |
 | `session_log_deleted` | its page's W | its page's W, for a DM | none | none: it goes with its page |
@@ -1031,7 +1031,10 @@ create policy links_read on page_links for select using (
                                         where e.page_id = page_links.source_page_id and e.id = page_links.source_entry)));
 
 -- Grants to the app's role.
-grant select, insert, delete on game_sessions, session_log, session_clues, spare_names to <app>;
+grant select, insert, delete on session_log, session_clues, spare_names to <app>;
+-- A run is inserted as planned, by its page and campaign alone, so recap_rev starts at 0 and only recap_source raises it.
+grant select, delete on game_sessions to <app>;
+grant insert (campaign_id, page_id) on game_sessions to <app>;
 grant update (state, started_at, started_by, ended_at, ended_by, recap_id, recap_changed) on game_sessions to <app>;
 grant update (body, bytes, at, rev, content_rev, content_by, content_seq, kind, filed_to, recap_mark, audience, readers) on session_log to <app>;
 grant update (done_at, done_in, done_change, done_entry, position) on session_clues to <app>;
