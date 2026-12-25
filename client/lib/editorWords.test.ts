@@ -21,7 +21,9 @@ test("the page's status says Saved only once none of its writes is on its way an
   const saved = line(EDITOR_WORDS.saved);
   assert.deepEqual([says(saved, false, false), says(saved, true, false), says(saved, true, true), says(saved, false, true)], ["Saved", "Saving…", "Saving…", "Not saved yet"]);
   assert.deepEqual([says(null, false, false), says(null, true, false), says(null, false, true)], [null, "Saving…", "Not saved yet"], "before the editor has loaded");
-  for (const words of [EDITOR_WORDS.saving, EDITOR_WORDS.offline, EDITOR_WORDS.notSaved]) assert.equal(says(line(words), true, true), words);
+  for (const words of [EDITOR_WORDS.saving, EDITOR_WORDS.offline, EDITOR_WORDS.notSaved]) assert.equal(says({ ...line(words), keeps: true }, true, true), words);
+  const keeps = { ...saved, keeps: true };
+  assert.deepEqual([says(keeps, false, false), says(keeps, true, false), says({ ...saved, keeps: false }, false, false)], ["Not saved yet", "Saving…", "Saved"], "beside a line that says a change wasn't saved");
   assert.equal(pageStatusLine(saved, { writes: false, waits: true })?.tone, "warning");
 });
 

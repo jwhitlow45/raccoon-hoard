@@ -878,8 +878,8 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const detail = status === "saving" && view.waiting ? waitingWords(view.waiting.why, view.waiting.at, now, copyKept) : null;
     // Offline with no copy on the device, closing the tab loses the text, so the status warns as Not saved does.
     const warns = status === "not_saved" || (status === "offline" && !copyKept);
-    onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet" });
-  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline]);
+    onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet", keeps: kept.length > 0 });
+  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline, kept]);
   useEffect(() => () => onStatus(null), []);
 
   /** **Edit here**, from a tab that shows the page read only. Its fence is taken before it asks (M3D-SEC-12). */

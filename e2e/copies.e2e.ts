@@ -1014,6 +1014,7 @@ describe("unsaved edits kept on the device", () => {
       await again.getByText(words).waitFor({ timeout: 20_000 });
       await again.getByRole("button", { name: "Copy my text" }).waitFor();
       await layoutOk(again, PHONE, "field-kept-apart");
+      assert.equal(await status(again), "Not saved yet");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();
       const question = "Discard this change to Status? This can't be undone.";
       const step = again.getByRole("group", { name: question });
@@ -1028,6 +1029,7 @@ describe("unsaved edits kept on the device", () => {
       await layoutOk(again, PHONE, "field-discard");
       await step.getByRole("button", { name: "Discard", exact: true }).tap();
       await waitFor("the line gone", async () => (await again.getByText(words).count()) === 0 || null);
+      assert.equal(await status(again), "Saved");
       await waitFor("the copy deleted", async () => (await kept(again)).copies.length === 0 || null);
     } finally {
       await context.close();

@@ -71,19 +71,20 @@ export const EDITOR_WORDS = {
 } as const;
 
 /** What the row under the page's title shows at its end: the save status and, after a temporary failure, what waits. */
-export type StatusLine = { words: string; detail: string | null; tone: "quiet" | "warning" };
+export type StatusLine = { words: string; detail: string | null; tone: "quiet" | "warning"; /** A line over the page's text holds one that wasn't saved, as after a reload one whose field is gone. */ keeps?: boolean };
 
 /**
  * That status for the whole page, whose reader takes the editor's "Saved" for
  * all of it: "Saving…" as long as the page's store has a write queued or
  * out (`writes`), and then "Not saved yet" while a text of the title or a
- * field `waits` for an answer (D-261225-15). Anything else the `editor`
- * says of the page's text comes first.
+ * field `waits` for an answer, or one that wasn't saved is kept in a line
+ * of its own (D-261225-15). Anything else the `editor` says of the page's
+ * text comes first.
  */
 export function pageStatusLine(editor: StatusLine | null, { writes, waits }: { writes: boolean; waits: boolean }): StatusLine | null {
   if (editor !== null && editor.words !== EDITOR_WORDS.saved) return editor;
   if (writes) return { words: EDITOR_WORDS.saving, detail: null, tone: "quiet" };
-  return waits ? { words: EDITOR_WORDS.notSavedYet, detail: null, tone: "warning" } : editor;
+  return waits || editor?.keeps === true ? { words: EDITOR_WORDS.notSavedYet, detail: null, tone: "warning" } : editor;
 }
 
 /** The status beside the page's title row. Offline, it says whether the device keeps the edits (`kept`). */

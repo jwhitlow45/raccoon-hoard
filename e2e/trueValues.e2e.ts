@@ -1561,6 +1561,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         await editorReady(page);
         await gone.waitFor();
         assert.equal(await gone.count(), 1);
+        await says(page, "Not saved yet");
         await press(size, button(page.getByRole("main"), "Discard"));
         const step = page.getByRole("group", { name: "Discard this change to Class and level? This can't be undone.", exact: true });
         await press(size, button(step, "Discard"));
