@@ -438,7 +438,7 @@ export class LivePages {
 
   /**
    * After a load that gave documents a new history: `reset` to each subscription holding one but the opener's, and the
-   * anchors of a body built again or given a history go to each reader of those secrets whose anchor they change, one
+   * anchors of a body built again go to each reader of those secrets whose anchor they change, one
    * that held the body without a state having none (Appendix J, STORED-DOCS-OPUS-11).
    */
   #loaded(opener: PageSocket | null, loaded: Extract<Loaded, { room: Room }>): void {
@@ -457,7 +457,7 @@ export class LivePages {
         if (doc === "body") sub.bodyState = true;
         this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
       }
-      // Anchors come only from a body built again or given a history, whose reset above went to every subscription,
+      // Anchors come only from a body built again, whose reset above went to every subscription,
       // so each now holds a state its anchors point into. An anchor at the body's start has the same bytes in every
       // build and goes to no one again (ROOMS-OPUS-7, ROOMS-OPUS-17).
       const moved = sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id));

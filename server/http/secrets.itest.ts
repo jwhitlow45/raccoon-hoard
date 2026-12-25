@@ -731,7 +731,7 @@ describe("saving secrets", () => {
     }
   });
 
-  test("Duplicate stores its copy's body state with its struct count and no history, each copied anchor resolving there, and no secret's state (docs/design/m5-coediting.md, Appendix J)", async () => {
+  test("Duplicate stores no body state for its copy, each copied anchor resolving in the body built from its JSON, and no secret's state (docs/design/m5-coediting.md, Appendix J, ROOMS-FABLE-11)", async () => {
     const { dm, campaign } = await table();
     const page = await made(dm, campaign);
     const [s1, s2] = idPair();
@@ -743,17 +743,17 @@ describe("saving secrets", () => {
     const res = await call("POST", `/api/campaigns/${campaign}/pages/${page.id}/duplicate`, dm, {});
     assert.equal(res.statusCode, 201, res.body);
     const copy = res.json<{ page: Page }>().page.id;
-    const row = await owner.query<{ body: BodyJson; body_ydoc: Buffer; ydoc_id: string | null; ydoc_structs: number; ydoc_build_structs: number | null }>(
+    const row = await owner.query<{ body: BodyJson; body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null }>(
       "select body, body_ydoc, ydoc_id, ydoc_structs, ydoc_build_structs from pages where id = $1",
       [copy],
     );
     const stored = row.rows[0]!;
-    assert.ok(stored.body_ydoc !== null);
-    assert.deepEqual([stored.ydoc_structs, stored.ydoc_id, stored.ydoc_build_structs], [structCount(stored.body_ydoc), null, null], "a writer's first load begins its history");
+    assert.deepEqual([stored.body_ydoc, stored.ydoc_structs, stored.ydoc_id, stored.ydoc_build_structs], [null, null, null, null], "a writer's first load builds the body");
+    const built = Buffer.from(buildAnchors(stored.body, []).state);
     const secrets = await storedSecrets(copy);
     assert.equal(secrets.length, 2);
     for (const s of secrets) {
-      assert.equal(anchorIndex(stored.body_ydoc, s.anchor), s.at, `secret ${s.id}'s anchor resolves to its at`);
+      assert.equal(anchorIndex(built, s.anchor), s.at, `secret ${s.id}'s anchor resolves to its at`);
       assert.deepEqual(await secretState(copy, s.id), { ydoc: null, ydoc_id: null, ydoc_structs: null, ydoc_build_structs: null });
     }
     const counted = await owner.query<{ ok: boolean }>("select text_bytes = hoard_page_bytes(id) as ok from pages where id = $1", [copy]);

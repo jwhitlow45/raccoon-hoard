@@ -4,12 +4,15 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
+import type { BodyJson } from "#shared/editor/check.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { bytesHold, bytesOf, clientsOf, comparableStream, docsOf } from "../fixtures/liveStates.ts";
-import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { buildAnchors } from "../pages/secrets.ts";
+import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 import { DRAWN_CLIENT_MIN } from "./rooms.ts";
 import { liveOf } from "./socket.ts";
@@ -221,6 +224,60 @@ describe("the bytes of every state a reader receives", () => {
       assert.ok(s.messages.some((m) => bytesOf(m).length > 0));
     }
     for (const s of [...Object.values(sockets), writer]) s.ws.terminate();
+    await until("every socket closed", () => liveOf(app).sockets.size === 0);
+  });
+
+  test("of a page Duplicate made, and of one whose state was stored as 4c stored it, are alike whether or not the page holds a secret it cannot read (ROOMS-FABLE-11)", async () => {
+    const dm = await signedIn(owner);
+    const bree = await signedIn(owner);
+    const campaign = await seedCampaign(owner, [
+      [dm.account, "dm"],
+      [bree.account, "player"],
+    ]);
+    const w: World = { campaign, dm, bree, corin: bree, vale: bree };
+    const words = doc(paragraph(text("Harbor lights over the water")));
+    const hiddenText = canary("Krakenmoot");
+
+    // Duplicate: one source holds a secret only the DMs read, the other none. Each copy goes to the party.
+    const made = async () => ((await call(w, dm, "POST", "/pages", { type: "place", title: "The Docks" })).page as { id: string }).id;
+    const [withSecret, without] = [await made(), await made()];
+    await call(w, dm, "POST", `/pages/${withSecret}/body`, { baseRev: 0, saveId: randomUUID(), doc: doc(paragraph(text("Harbor lights over the water")), secret(randomUUID(), paragraph(text(hiddenText)))) });
+    await call(w, dm, "POST", `/pages/${without}/body`, { baseRev: 0, saveId: randomUUID(), doc: words });
+    const copy = async (page: string) => ((await call(w, dm, "POST", `/pages/${page}/duplicate`, {})).page as { id: string }).id;
+    const copies = [await copy(withSecret), await copy(without)] as const;
+    for (const page of copies) await call(w, dm, "POST", `/pages/${page}/audience`, { audience: "party" });
+
+    // 4c: a save of a page that holds a secret stored the body's state as the fixed client 1 with no history, and a
+    // save of one that holds none stored no state.
+    const planted = await insertPage(owner, { campaign, audience: "party", body: words });
+    const hidden = await insertSecret(owner, { campaign, page: planted, audience: "dms", at: 1, body: doc(paragraph(text(hiddenText))) });
+    const built = buildAnchors(words as BodyJson, [{ id: hidden, at: 1 }]);
+    await owner.query("update pages set body_ydoc = $2, ydoc_structs = $3 where id = $1", [planted, Buffer.from(built.state), structCount(built.state)]);
+    await owner.query("update page_secrets set anchor = $2 where id = $1", [hidden, Buffer.from(built.anchors.get(hidden)!)]);
+    const plain = await insertPage(owner, { campaign, audience: "party", body: words });
+
+    for (const [what, pair] of [["a copy", copies], ["a page 4c stored", [planted, plain]]] as const) {
+      // A DM's open loads each room, then the Player opens each on a socket of her own.
+      const writer = await connect(w, dm);
+      for (const page of pair) assert.equal((await answer(writer, writer.open(page))).mode, "edit");
+      const opened = [];
+      for (const page of pair) {
+        const s = await connect(w, bree);
+        opened.push(await answer(s, s.open(page)));
+        s.ws.terminate();
+      }
+      writer.ws.terminate();
+      for (const m of opened) {
+        assert.equal(m.t, "opened");
+        for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${what}: client ${n}, which no build drew`);
+        assert.equal(carries([m], hiddenText, true), null, `${what}: the hidden secret's text`);
+      }
+      const seen = (m: Record<string, unknown>) => {
+        const [n] = comparableStream([m]) as Array<{ body: unknown; secrets: unknown; bytes: number }>;
+        return { body: n!.body, secrets: n!.secrets, bytes: n!.bytes };
+      };
+      assert.deepStrictEqual(seen(opened[0]!), seen(opened[1]!), `${what}: the Player's open of the page holding a hidden secret is the open of the page holding none`);
+    }
     await until("every socket closed", () => liveOf(app).sockets.size === 0);
   });
 });

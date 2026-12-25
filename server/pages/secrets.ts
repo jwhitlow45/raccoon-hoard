@@ -225,11 +225,12 @@ export function documentSources(body: BodyJson, secrets: ReadonlyArray<{ id: str
 }
 
 /**
- * The Yjs client the server builds a body's state as. Fixed, so one public
- * body always gives the same state and the same anchors, byte for byte,
- * and the bytes a page counts never depend on chance. Each build is a new
- * document, and in this milestone the state never leaves the server, so
- * no two documents built as this client ever meet.
+ * The Yjs client a save builds a body as, to make its secrets' anchors.
+ * Fixed, so one public body always gives the same anchors, byte for byte.
+ * No state built as this client is stored any more, and a load never takes
+ * one 4c or Duplicate stored, since it has no history: a room builds the
+ * body again under a drawn client, so a state built as this client never
+ * reaches a reader (ROOMS-FABLE-11).
  */
 const BUILD_CLIENT = 1;
 

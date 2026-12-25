@@ -10,7 +10,10 @@ import { closeTwin, buildCase, canariesFor, hiddenChange, hiddenChangeOn, hidden
 import { insertSession, openSocket, refusedUpgradeWhole, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { openLiveTwin, type LiveTwin, type TwinClock } from "../fixtures/liveTwins.ts";
 import { bytesHold, clientsOf, comparableStream, haveOf } from "../fixtures/liveStates.ts";
-import { seedWorld, type SeedPage, type SeedWorld } from "../itesting.ts";
+import type { BodyJson } from "#shared/editor/check.ts";
+import { insertPage, insertSecret, seedWorld, type SeedPage, type SeedWorld } from "../itesting.ts";
+import { buildAnchors } from "../pages/secrets.ts";
+import { structCount } from "../pages/structs.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
 import { DRAWN_CLIENT_MIN } from "./rooms.ts";
 import { liveOf } from "./socket.ts";
@@ -37,7 +40,10 @@ import { liveOf } from "./socket.ts";
  * one moved in both, and an alias set with no room held, then a hidden
  * secret saved alone in twin B and another deleted in twin B alone,
  * and a hidden page's narrowing hold in twin B alone, and a Player is
- * removed while connected. Every other step's hidden change is on a page
+ * removed while connected. Before those writes, a party page whose body
+ * state was stored as 4c stored it and a copy Duplicate made, each holding
+ * a secret only the DMs read in twin B alone, open alike in both for a
+ * viewer that cannot read it (ROOMS-FABLE-11). Every other step's hidden change is on a page
  * the viewer holds open, where one is left to make. Its stream of
  * messages, the headers of its accepted upgrade and the close it met, or
  * its whole refused upgrade, must be equal in both, each state by its
@@ -235,7 +241,8 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           assert.deepStrictEqual(comparableStream(p.b.messages), comparableStream(p.a.messages), `${VIEWER_LABELS[name]}: the streams are alike ${where}`);
           clean(`${VIEWER_LABELS[name]} ${where}`, p.a.messages, canaries, c.campaign);
           clean(`${VIEWER_LABELS[name]} ${where}`, p.b.messages, canaries, c.campaign);
-          // The twins seed no state, so every client the viewer meets is one a build drew, never a number from data.
+          // Every client the viewer meets is one a build drew, never a number from data, as a stored state with no history
+          // built as the fixed client 1 would carry (ROOMS-FABLE-11).
           for (const s of [p.a, p.b]) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${VIEWER_LABELS[name]} ${where}: a ${String(m.t)} holds client ${n}, which no build drew`);
           for (const msg of p.a.messages) seen.add(String(msg.t));
         };
@@ -329,6 +336,82 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             await until("the early builder's close", () => s.messages.filter((m) => m.t === "pong").length > pongs, WAIT_MS);
           }
           if (early) for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, early.id);
+
+          // A party page whose body state was stored as the fixed client 1 with no history, as 4c's saves stored it for a
+          // page that holds a secret, and a copy Duplicate made: each holds a secret only the DMs read in twin B alone, so
+          // the case is for a viewer that cannot read it. A DM's open builds each, and the viewer's open of each, on a
+          // socket of its own, is alike in both twins but for the page's ID (ROOMS-FABLE-11). The pages go afterward,
+          // so no viewer after this one meets them.
+          if (readerOnly) {
+            const words = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Harbor lights over the water" }] }] };
+            const hiddenWords = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `Krakenmoot${randomUUID().slice(0, 8)}` }] }] };
+            const opens: Array<Array<Record<string, unknown>>> = [];
+            const made: Array<[LiveTwin, string[]]> = [];
+            try {
+              for (const [side, t] of [a, b].entries()) {
+                const planted = await insertPage(t.owner, { campaign: c.campaign, audience: "party", body: words });
+                const source = await insertPage(t.owner, { campaign: c.campaign, audience: "party", body: words });
+                made.push([t, [planted, source]]);
+                if (side === 1) {
+                  const hidden = await insertSecret(t.owner, { campaign: c.campaign, page: planted, audience: "dms", at: 1, body: hiddenWords });
+                  const built = buildAnchors(words as BodyJson, [{ id: hidden, at: 1 }]);
+                  await t.owner.query("update pages set body_ydoc = $2, ydoc_structs = $3 where id = $1", [planted, Buffer.from(built.state), structCount(built.state)]);
+                  await t.owner.query("update page_secrets set anchor = $2 where id = $1", [hidden, Buffer.from(built.anchors.get(hidden)!)]);
+                  await insertSecret(t.owner, { campaign: c.campaign, page: source, audience: "dms", at: 1, body: hiddenWords });
+                }
+                // Twin B's DMs are past their cap of pages and their budget, rows no reader reads, so its Duplicate would
+                // be refused there alone. Both twins lift the DMs' caps for the Duplicate alone.
+                const caps = { pages: t.config.PAGES_PER_CAMPAIGN, bytes: t.config.PAGE_BYTES_DMS };
+                t.config.PAGES_PER_CAMPAIGN = 100_000;
+                t.config.PAGE_BYTES_DMS = 2 ** 40;
+                let copy: string;
+                try {
+                  const res = await t.app.inject({
+                    method: "POST",
+                    url: `/api/campaigns/${c.campaign}/pages/${source}/duplicate`,
+                    remoteAddress: "10.9.0.1",
+                    headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: dms[side]!.cookie, [PAGE_SESSION_HEADER]: dms[side]!.id },
+                    payload: "{}",
+                  });
+                  assert.equal(res.statusCode, 201, `a DM's duplicate: ${res.body}`);
+                  copy = res.json<{ page: { id: string } }>().page.id;
+                  made.at(-1)![1].push(copy);
+                  const shared = await call(t, dms[side]!, "10.9.0.1", "POST", `/api/campaigns/${c.campaign}/pages/${copy}/audience`, { audience: "party" });
+                  assert.ok(shared < 300, `the copy shared: ${shared}`);
+                } finally {
+                  t.config.PAGES_PER_CAMPAIGN = caps.pages;
+                  t.config.PAGE_BYTES_DMS = caps.bytes;
+                }
+                const dmSocket = await openSocket({ port: t.port, campaign: c.campaign, headers: { "cf-connecting-ip": "10.9.0.5" }, cookie: dms[side]!.cookie });
+                builders.push(dmSocket);
+                await dmSocket.hello(dms[side]!);
+                const viewer = await openSocket(opts(t));
+                builders.push(viewer);
+                await viewer.hello(session);
+                const got: Array<Record<string, unknown>> = [];
+                for (const page of [planted, copy]) {
+                  const built = dmSocket.open(page);
+                  await until("the DM's open", () => dmSocket.messages.some((m) => m.t === "opened" && m.o === built), WAIT_MS);
+                  const o = viewer.open(page, device.preview);
+                  await until("the viewer's open", () => viewer.messages.some((m) => (m.t === "opened" || m.t === "closed") && m.o === o), WAIT_MS);
+                  got.push(viewer.messages.find((m) => (m.t === "opened" || m.t === "closed") && m.o === o)!);
+                  dmSocket.send({ t: "close", page });
+                  viewer.send({ t: "close", page });
+                }
+                for (const m of got) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${VIEWER_LABELS[name]}: a ${String(m.t)} of a page 4c or Duplicate stored holds client ${n}, which no build drew`);
+                clean(`${VIEWER_LABELS[name]}: a page 4c or Duplicate stored`, got, canaries, c.campaign);
+                assert.ok(!JSON.stringify(got).includes(hiddenWords.content[0]!.content[0]!.text), "the hidden secret's words");
+                opens.push(got.map((m) => ({ ...m, page: "the page" })));
+              }
+              assert.deepStrictEqual(comparableStream(opens[1]!), comparableStream(opens[0]!), `${VIEWER_LABELS[name]}: a page 4c stored and a copy Duplicate made are alike`);
+            } finally {
+              for (const [t, pages] of made) {
+                for (const page of pages) liveOf(t.app).rooms.unload(c.campaign, page);
+                await t.owner.query("delete from pages where id = any($1::uuid[])", [pages]);
+              }
+            }
+          }
+
           for (const page of [secret?.page, hide?.id, own?.id]) {
             if (page === undefined) continue;
             const o = p.a.open(page, device.preview);

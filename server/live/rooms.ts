@@ -5,7 +5,7 @@ import type { LiveDocState } from "#shared/live/messages.ts";
 import { asOneRequest } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
-import { anchorsIn, buildDocument, documentHolds, storedAnchors } from "../pages/secrets.ts";
+import { anchorsIn, buildDocument, documentHolds } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 
@@ -62,13 +62,10 @@ export type Room = {
 };
 
 /**
- * What a load answers: the room, with the documents whose history it gave
- * or changed, `body` or a secret's ID, and the anchors of a body it built
- * again or gave a history, by secret ID, base64, or `gone` for a page its
- * loader may not read, or `busy`. A body given a history keeps its stored
- * anchors, which still go, since a reader that held the page before had
- * its body with no state and so no anchor (STORED-DOCS-OPUS-11). An open
- * of a room already loaded changes nothing.
+ * What a load answers: the room, with the documents it built, each under a
+ * new history, `body` or a secret's ID, and the anchors of a body it built,
+ * by secret ID, base64, or `gone` for a page its loader may not read, or
+ * `busy`. An open of a room already loaded changes nothing.
  */
 /** A room an open took, with the page's revision its load read, or null for a room loaded before the open. */
 export type Loaded = { room: Room; changed: Set<string>; anchors: Map<string, string>; rev: number | null } | { refused: "gone" | "busy" };
@@ -272,8 +269,8 @@ function b64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
-/** A document a load took or built, what its store must write, and whether it was built over a stored state that held other text. */
-type Taken = { ydoc: Y.Doc; history: string; write: "none" | "history" | "built"; structs: number; differed: boolean };
+/** A document a load took or built, whether its store must write it, and whether it was built over a stored state that held other text. */
+type Taken = { ydoc: Y.Doc; history: string; built: boolean; structs: number; differed: boolean };
 
 /** Why a document could not be built, for its log line. */
 class Unbuildable extends Error {
@@ -291,12 +288,16 @@ class StoreRefused extends Error {}
  * Takes or builds one document by Appendix J's rule. A stored state that
  * applies but holds other text than its JSON is built again from the
  * JSON, by the same path as one the counting step marked unreadable.
+ * A stored state with no history is never taken: 4c's saves, Duplicate
+ * and a restore leave such states, and the first two built theirs as the
+ * fixed client 1, which only pages that hold or held a secret have, so a
+ * reader would learn that from its number and its size (ROOMS-FABLE-11).
  * Throws Unbuildable for JSON the schema refuses.
  */
 function take(doc: string, stored: StoredDocument): Taken {
-  const count = stored.state === null ? null : stored.structs ?? countOf(stored.state);
+  const count = stored.state === null || stored.history === null ? null : stored.structs ?? countOf(stored.state);
   let differed = false;
-  if (stored.state !== null && count !== null && count >= 0) {
+  if (stored.state !== null && stored.history !== null && count !== null && count >= 0) {
     const ydoc = new Y.Doc({ gc: true });
     let applied = false;
     try {
@@ -305,10 +306,7 @@ function take(doc: string, stored: StoredDocument): Taken {
     } catch {
       // Bytes that counted and then failed to apply are built again from the JSON, as unreadable ones are.
     }
-    if (applied && (stored.json === null || documentHolds(ydoc, stored.json))) {
-      if (stored.history !== null) return { ydoc, history: stored.history, write: "none", structs: count, differed };
-      return { ydoc, history: randomUUID(), write: "history", structs: count, differed };
-    }
+    if (applied && (stored.json === null || documentHolds(ydoc, stored.json))) return { ydoc, history: stored.history, built: false, structs: count, differed };
     differed = applied;
     ydoc.destroy();
   }
@@ -319,7 +317,7 @@ function take(doc: string, stored: StoredDocument): Taken {
   } catch (err) {
     throw new Unbuildable(doc, err);
   }
-  return { ydoc, history: randomUUID(), write: "built", structs: structCount(Y.encodeStateAsUpdate(ydoc)), differed };
+  return { ydoc, history: randomUUID(), built: true, structs: structCount(Y.encodeStateAsUpdate(ydoc)), differed };
 }
 
 function countOf(state: Uint8Array): number | null {
@@ -334,8 +332,7 @@ function countOf(state: Uint8Array): number | null {
  * The room's load from the database (Appendix J): under the writer's
  * scope, one transaction takes the campaign's lock in shared mode, reads
  * every document with its JSON while holding the page's row, takes or
- * builds each, and stores what it built or gave a history before it
- * commits, so a reader never takes a history that is not stored. The
+ * builds each, and stores what it built before it commits, so a reader never takes a history that is not stored. The
  * campaign's lock comes first, as a save's does (section 6, rule 1): the
  * reader cleanup takes it alone and then secrets' rows before their
  * page's, the order opposite a load's, so without it the two deadlock
@@ -378,25 +375,17 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         const changed = new Set<string>();
         let wrote = false;
         for (const [doc, t] of taken) {
-          if (t.write === "none") continue;
+          if (!t.built) continue;
           changed.add(doc);
           wrote = true;
-          const state = t.write === "built" ? Buffer.from(Y.encodeStateAsUpdate(t.ydoc)) : null;
-          if (doc === "body") {
-            const done =
-              state === null
-                ? await tx.query("update pages set ydoc_id = $3, ydoc_structs = $4, ydoc_build_structs = $4 where campaign_id = $1 and id = $2 and ydoc_id is null", [campaign, page, t.history, t.structs])
-                : await tx.query("update pages set body_ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where campaign_id = $1 and id = $2", [campaign, page, state, t.history, t.structs]);
-            if (done.rowCount !== 1) throw new StoreRefused();
-          } else {
-            const done =
-              state === null
-                ? await tx.query("update page_secrets set ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where campaign_id = $1 and page_id = $2 and id = $3 and ydoc_id is null", [campaign, page, doc, t.history, t.structs])
-                : await tx.query("update page_secrets set ydoc = $4, ydoc_id = $5, ydoc_structs = $6, ydoc_build_structs = $6 where campaign_id = $1 and page_id = $2 and id = $3", [campaign, page, doc, state, t.history, t.structs]);
-            if (done.rowCount !== 1) throw new StoreRefused();
-          }
+          const state = Buffer.from(Y.encodeStateAsUpdate(t.ydoc));
+          const done =
+            doc === "body"
+              ? await tx.query("update pages set body_ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where campaign_id = $1 and id = $2", [campaign, page, state, t.history, t.structs])
+              : await tx.query("update page_secrets set ydoc = $4, ydoc_id = $5, ydoc_structs = $6, ydoc_build_structs = $6 where campaign_id = $1 and page_id = $2 and id = $3", [campaign, page, doc, state, t.history, t.structs]);
+          if (done.rowCount !== 1) throw new StoreRefused();
         }
-        if (body.write === "built" && stored.secrets.size > 0) {
+        if (body.built && stored.secrets.size > 0) {
           const built = anchorsIn(body.ydoc, [...stored.secrets].map(([id, s]) => ({ id, at: s.at })));
           const ids = [...built.keys()];
           await tx.query("update page_secrets s set anchor = v.a from unnest($3::uuid[], $4::bytea[]) as v (id, a) where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id", [
@@ -406,8 +395,6 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
             ids.map((id) => Buffer.from(built.get(id)!)),
           ]);
           for (const [id, anchor] of built) anchors.set(id, b64(anchor));
-        } else if (body.write === "history") {
-          for (const [id, s] of await storedAnchors(tx, campaign, page)) if (stored.secrets.has(id)) anchors.set(id, b64(s.anchor));
         }
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const docOf = (t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc) });

@@ -13,7 +13,6 @@ import { documentSentences, LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
 import { buildAnchors, checkState, documentSources, holdSecretsCap, insertSecrets } from "./secrets.ts";
-import { structCount } from "./structs.ts";
 import { fieldSentences, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
 
@@ -31,8 +30,9 @@ import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
  * is always of its source's budget, so it adds no image and its uses pass
  * the budget's rule as its source's did (docs/design/m4b-images.md,
  * section 5.7, D-261206-17). Each secret is copied with a new ID at its
- * place, only you, with its links and uses, and the copy's body gets its
- * Yjs state and anchors as a save builds them, so no reveal is copied
+ * place, only you, with its links and uses, and each secret its anchor as
+ * a save builds it, with no body state, which a writer's first load builds
+ * (ROOMS-FABLE-11), so no reveal is copied
  * (docs/design/m4-audiences.md, section 5.6). A link
  * keeps its target only where the copier reads it, so a copy never points
  * at a page its maker cannot read, and a target deleted for good and one
@@ -269,16 +269,10 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
     if (put.rowCount !== 1) throw new Error("a copied field was not stored");
   }
   if (copy.secrets.length > 0) {
-    // The copy's body state, built from its JSON with each secret's anchor (D-261206-19), with its struct count and no
-    // history, so a writer's first load takes it and begins one (docs/design/m5-coediting.md, Appendix J).
+    // Each secret's anchor, built from the copy's JSON (D-261206-19). The body's state built with them is not stored: a
+    // load never takes a state with no history, and a writer's first load builds the body and its anchors again
+    // (docs/design/m5-coediting.md, Appendix J, ROOMS-FABLE-11).
     const anchors = buildAnchors(copy.body as BodyJson, copy.secrets);
-    const kept = await tx.query("update pages set body_ydoc = $3, ydoc_structs = $4 where campaign_id = $1 and id = $2", [
-      actor.campaign,
-      copyId,
-      Buffer.from(anchors.state),
-      structCount(anchors.state),
-    ]);
-    if (kept.rowCount !== 1) throw new Error("a copy's Yjs state was not stored");
     await insertSecrets(tx, actor.campaign, copyId, copy.secrets, anchors.anchors);
     await holdSecretsCap(tx, copy.secrets.length, 0);
   }
