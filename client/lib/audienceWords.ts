@@ -142,7 +142,7 @@ export function pickerHeading(item: RevealItem["kind"]): string {
 /** The most readers the picker's line of who sees it now names. */
 const NAMED_NOW = 3;
 
-/** Whether a change led to the audience a page or an item has, so that it tells since when. */
+/** Whether a change led to the audience a page or an item has, so that it tells who gave it that and when. */
 export function ledTo(audience: PageAudience, change: HistoryChange | null): change is HistoryChange {
   const ids = (readers: ReadonlyArray<{ id: string }>) => readers.map((r) => r.id).sort().join();
   return change !== null && change.to.kind === audience.kind && ids(change.to.readers) === ids(audience.readers ?? []);
@@ -157,27 +157,25 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
 }
 
 /**
- * The picker's line as it opens: who can read it at this moment, and since
- * when, "Now: Bree, Corin and you, since Dec 6, 9:41 pm · by Ash", and who may
- * remember it when that change hid it from somebody. An item (`item`, its
- * kind) tells no since when, as its page may have been shared after it. It
- * dates its own change apart: "Now: Bree and you. Shared Dec 6, 9:41 pm ·
- * Ash". `set` is the audience
+ * The picker's line as it opens: who can read it at this moment, then when
+ * it was set so, "Now: Bree, Corin and you. Shared Dec 6, 9:41 pm · by Ash",
+ * and who may remember it when that change hid it from somebody. It never
+ * says that they have read it since then: an item's page may have been
+ * shared after it, and a page may have been in the trash meanwhile, which no
+ * history tells. `set` is the audience
  * the page or the item has, and `reads` who can read it by that, which for
  * an item its page may cut (`readsNow()`). While the page is still being
  * read `reads` is null, and the line says how the item is shared and
  * nothing of now. `past` says who its page keeps from it, as the warning at
  * a wider choice does, and who the trash does (`onceRestored()`), and the
- * change of its own audience then tells no since when.
+ * change of its own audience is then left out.
  * `last` is the newest change the history keeps of it, and `none` says what
  * a history without one can't.
  */
-export function nowWords({ item = "page", set, reads, dmCount, past = null }: { item?: RevealItem["kind"]; set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
-  const dated = past === null && ledTo(set, last) ? [historyWhen(last.at, now), ...changedBy(last)].join(" · ") : null;
-  const since = dated !== null && item === "page" ? `, since ${dated}` : "";
-  const own = dated !== null && last !== null && item !== "page" && reads !== null ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${dated}` : null;
+export function nowWords({ set, reads, dmCount, past = null }: { set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
+  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[historyWhen(last.at, now), ...changedBy(last)].join(" · ")}` : null;
   const more = [none, own, past].filter((words) => words !== null);
-  return `${whoNow(set, reads, dmCount)}${since}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
+  return `${whoNow(set, reads, dmCount)}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
 }
 
 function whoNow(set: PageAudience, reads: PageAudience | null, dmCount: number): string {

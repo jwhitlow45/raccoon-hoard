@@ -161,7 +161,7 @@ test("the picker's button says what it does and to whom, and counts those it cha
   assert.equal(changeLabel(chosen("b"), chosen("b"), names), "Share");
 });
 
-test("who sees it now and since when, by the change that led there, and what a history without one can't say", () => {
+test("who sees it now and when it was set so, by the change that led there, and what a history without one can't say", () => {
   const now = new Date(2026, 11, 24, 12, 0);
   const at = new Date(2026, 11, 23, 2, 15).toISOString();
   const none = { kind: "dms" as const, readers: [] };
@@ -169,12 +169,12 @@ test("who sees it now and since when, by the change that led there, and what a h
   const readers = [bree, corin];
   /** The page's own line, or an item's whose page lets everyone read it. */
   const of = (set: PageAudience, dmCount = 1) => ({ set, reads: set, dmCount });
-  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree, Corin and you, since Dec 23, 2:15 am · by Ash");
+  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree, Corin and you. Shared Dec 23, 2:15 am · by Ash");
   assert.equal(nowWords(of({ kind: "chosen", readers: [bree] }), null, null, now), "Now: Bree and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin] }), null, null, now), "Now: Ash, Bree, Corin and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }), null, null, now), "Now: 4 players and you");
-  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: everyone in the campaign, since Dec 23, 2:15 am · by a former member");
-  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · by Ash · Bree may remember", "hidden again");
+  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: everyone in the campaign. Shared Dec 23, 2:15 am · by a former member");
+  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you. Hidden Dec 23, 2:15 am · by Ash · Bree may remember", "hidden again");
   assert.equal(nowWords(of(none), null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
   assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "party", readers: [] }), null, now), "Now: Bree, Corin and you", "a change that led elsewhere tells nothing of now");
   // Every DM reads it, so a campaign with more than one names them.
@@ -201,22 +201,22 @@ test("an item whose page keeps it from somebody says so after who reads it now, 
   const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 23, 2, 15).toISOString(), by: "Ash", from: { kind: "dms", readers: [] }, to: { kind: "chosen", readers: [bree] } };
   const set = { kind: "chosen" as const, readers: [bree] };
   const past = "Bree can't read this page yet, so Bree sees this once you share the page.";
-  assert.equal(nowWords({ set, reads: readsNow(set, { kind: "dms", readers: [] }), dmCount: 1, past }, last, null, now), `Now: only you. ${past}`, "no since when, which would be the item's");
-  assert.equal(nowWords({ item: "secret", set, reads: null, dmCount: 1 }, last, null, now), "Shared with Bree");
+  assert.equal(nowWords({ set, reads: readsNow(set, { kind: "dms", readers: [] }), dmCount: 1, past }, last, null, now), `Now: only you. ${past}`, "no date, which would be the item's");
+  assert.equal(nowWords({ set, reads: null, dmCount: 1 }, last, null, now), "Shared with Bree");
   assert.equal(nowWords({ set: { kind: "party", readers: [] }, reads: null, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Shared with the party. Shared before the history kept.");
   assert.equal(nowWords({ set: { kind: "dms", readers: [] }, reads: null, dmCount: 2 }, null, null, now), "Now: only you and the other DMs", "which no page can change");
 });
 
-test("an item tells when its own sharing changed, and never since when somebody reads it, which its page may have let them only later", () => {
+test("the line tells when the sharing changed, and never since when somebody reads it, which an item's page or the trash may have let them only later", () => {
   const now = new Date(2026, 11, 24, 12, 0);
   const only = { kind: "dms" as const, readers: [] };
   const set = { kind: "chosen" as const, readers: [bree] };
   // Shared on Dec 22, while only the DMs read its page, and the page two days later.
   const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 22, 21, 41).toISOString(), by: "Ash", from: only, to: set };
-  assert.equal(nowWords({ item: "secret", set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · by Ash");
-  assert.equal(nowWords({ item: "field", set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm · by Ash · Bree may remember");
-  assert.equal(nowWords({ item: "title", set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · by Ash · Corin may remember");
-  assert.equal(nowWords({ item: "secret", set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
+  assert.equal(nowWords({ set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · by Ash");
+  assert.equal(nowWords({ set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm · by Ash · Bree may remember");
+  assert.equal(nowWords({ set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · by Ash · Corin may remember");
+  assert.equal(nowWords({ set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
 });
 
 test("a page in the trash is read by the DMs alone, and says who sees it once it is restored", () => {
@@ -231,7 +231,7 @@ test("a page in the trash is read by the DMs alone, and says who sees it once it
   assert.equal(onceRestored(party, "secret"), "The party sees it once you restore the page.");
   assert.equal(onceRestored(only), null);
   const last: HistoryChange = { id: "h", item: "page", at: new Date(2026, 11, 23, 2, 15).toISOString(), by: "Ash", from: only, to: party };
-  assert.equal(nowWords({ set: party, reads: only, dmCount: 1, past: onceRestored(party) }, last, null), "Now: only you. The party sees it once you restore it.", "no since when, which would be the share's");
+  assert.equal(nowWords({ set: party, reads: only, dmCount: 1, past: onceRestored(party) }, last, null), "Now: only you. The party sees it once you restore it.", "no date, which would be the share's");
   // A change made there reaches nobody before the page is restored.
   assert.equal(changeLine({ kind: "dms", readers: [] }, { kind: "party", readers: [] }, new Map(), "Mira Vell", "page"), "The party sees it once you restore it. You can hide it again, but anyone who read it will remember.");
   assert.equal(changeLine({ kind: "dms", readers: [] }, { kind: "chosen", readers: ["b"] }, new Map([["b", "Bree"]]), "this secret", "secret"), "Bree sees it once you restore the page. You can hide it again, but anyone who read it will remember.");

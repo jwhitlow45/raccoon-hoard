@@ -173,7 +173,7 @@ async function openPicker(page: Page, size: Size, words: string, title: string):
   await dialog.getByText(title, { exact: true }).waitFor();
   // Its choices and its history, since it opens without them where they take more than 300 ms.
   await dialog.getByRole("radio").first().waitFor();
-  await dialog.getByText(/^Now: .*(, since | Not shared| once you restore)/).waitFor();
+  await dialog.getByText(/^Now: .*\. (Shared|Hidden|Not shared|.* once you restore) /).waitFor();
   return dialog;
 }
 
@@ -587,7 +587,7 @@ describe("a history that comes in late", () => {
       await pressSpot(page, PHONE, spot);
       await waitFor("a tap that counts", () => picker.getByRole("checkbox", { name: "Dana", exact: true }).isChecked());
       // The newest change stands in the line of who sees it now, and what came before opens under its button.
-      await picker.getByText(/^Now: only you, since /).waitFor();
+      await picker.getByText(/^Now: only you\. Hidden /).waitFor();
       await pastDoubleTap(page);
       await press(PHONE, picker.getByRole("button", { name: "Earlier changes", exact: true }));
       assert.deepEqual((await picker.getByRole("listitem").allTextContents()).map((words) => words.split(" · ")[0]), ["Shared with the party"]);
@@ -679,7 +679,7 @@ describe("what comes in while the audience picker is open", () => {
       await boxButton(page, "Shared with Bree").waitFor();
       await page.unroute(history);
       const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
-      await picker.getByText(/^Now: Bree and the DMs, since .* · by Wren$/).waitFor();
+      await picker.getByText(/^Now: Bree and the DMs\. Shared .* · by Wren$/).waitFor();
     } finally {
       await done(context);
     }
@@ -727,7 +727,7 @@ describe("what comes in while the audience picker is open", () => {
         const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      await picker.getByText(/^Now: Bree, Corin and the DMs, since /).waitFor();
+      await picker.getByText(/^Now: Bree, Corin and the DMs\. Shared /).waitFor();
       await picker.getByRole("button", { name: "Earlier changes", exact: true }).waitFor();
       // Corin, whom the other DM added, joins the tick this one made.
       await waitFor("Corin ticked too", async () => (await names(picker, ":checked")).join() === "Bree,Corin,Dana" || null);

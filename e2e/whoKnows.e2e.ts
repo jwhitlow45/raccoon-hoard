@@ -381,7 +381,7 @@ describe("Share again asks first (D-261223-41)", () => {
       await picker.waitFor();
       // Its history comes with an answer of its own, and moves the button until it stands.
       await picker.getByRole("checkbox", { name: "Bree", exact: true }).waitFor();
-      await picker.getByText(/^Now: only you, since /).waitFor();
+      await picker.getByText(/^Now: only you\. Hidden /).waitFor();
       await draws(page);
       const button = await middle(picker.getByRole("button", { name: "Share with Bree", exact: true }));
       await page.touchscreen.tap(...button);
