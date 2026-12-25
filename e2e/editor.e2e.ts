@@ -728,6 +728,48 @@ describe("outside links", () => {
       await done(context);
     }
   });
+
+  test("a link that gets another address or is removed keeps its words when the next letter is typed", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Links");
+    const target = await newPage(dm, campaign.id, "place", "Saltmere");
+    await seedBody(made.id, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "See " }, { type: "text", marks: [{ type: "link", attrs: { href: "https://example.com/map" } }], text: "the old map" }, { type: "text", text: " first." }] }] });
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      const text = editorOf(page);
+      const link = text.locator("a");
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+      const press = (name: string) => page.getByRole("button", { name, exact: true }).tap();
+      const field = page.getByRole("combobox", { name: "Address or page" });
+      const chosen = () => page.evaluate(() => String((globalThis as unknown as { getSelection(): object }).getSelection()));
+      await link.tap();
+      await press("Edit");
+      await field.fill("https://example.com/chart");
+      await press("Save link");
+      await text.locator('a[href="https://example.com/chart"]').waitFor();
+      assert.equal(await chosen(), "", "after another address");
+      // From an address to a page and back, which take different ways.
+      await press("Edit");
+      await field.fill("Saltmere");
+      await page.getByRole("option", { name: /^Saltmere/ }).tap();
+      await text.locator(`a[data-hoard-page="${target.id}"]`).waitFor();
+      assert.equal(await chosen(), "", "after a page in place of the address");
+      await press("Edit");
+      await field.fill("https://example.com/coast");
+      await press("Save link");
+      await text.locator('a[href="https://example.com/coast"]').waitFor();
+      assert.equal(await chosen(), "", "after an address in place of the page");
+      await press("Remove");
+      await link.waitFor({ state: "detached" });
+      assert.equal(await chosen(), "", "after Remove");
+      await page.keyboard.type("zz");
+      assert.equal((await text.innerText()).trim().replace("zz", ""), "See the old map first.");
+      await clean(page);
+    } finally {
+      await done(context);
+    }
+  });
 });
 
 describe("read only", () => {

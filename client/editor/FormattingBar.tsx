@@ -1,4 +1,4 @@
-import type { Editor } from "@tiptap/core";
+import type { ChainedCommands, Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
 import { Children, Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
@@ -567,11 +567,21 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     else menu?.drop();
   }, [menu, pageMode, text]);
 
+  /**
+   * Changes the whole link at the cursor, or the words chosen, and leaves
+   * the cursor or those words as they were: a link's words left chosen would
+   * go with the next letter typed.
+   */
+  const onLink = (mark: "link" | "pageLink", change: (chain: ChainedCommands) => ChainedCommands): boolean => {
+    const { from, to } = editor.state.selection;
+    return change(editor.chain().focus().extendMarkRange(mark)).setTextSelection({ from, to }).run();
+  };
+
   if (!editing) {
     // Each keeps the body's focus as the bar's buttons do, since on a phone the bar goes when the body loses it, and
     // the tap's click would land on what stands under it.
     const keep = (e: { preventDefault: () => void }) => e.preventDefault();
-    const remove = () => (handle !== null ? editor.chain().focus().extendMarkRange("pageLink").unsetMark("pageLink").run() : editor.chain().focus().extendMarkRange("link").unsetLink().run());
+    const remove = () => (handle !== null ? onLink("pageLink", (chain) => chain.unsetMark("pageLink")) : onLink("link", (chain) => chain.unsetLink()));
     return (
       <div style={{ ...row, ...edge(over) }}>
         {handle !== null ? (
@@ -614,7 +624,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     if (links === null || creating.current !== null) return;
     const link = crypto.randomUUID();
     links.view.made(link, page.id, { pageId: page.id, title: page.title, type: page.type, status: page.status });
-    const done = editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink") ? insertLinkedPage(editor, page.text, link) : editor.chain().focus().extendMarkRange(editor.isActive("link") ? "link" : "pageLink").setMark("pageLink", { link }).run();
+    const done = editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink") ? insertLinkedPage(editor, page.text, link) : onLink(editor.isActive("link") ? "link" : "pageLink", (chain) => chain.setMark("pageLink", { link }));
     if (done) close();
   };
   /**
@@ -680,8 +690,8 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
       editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink")
         ? insertLinkedAddress(editor, stored)
         : editor.isActive("pageLink")
-          ? editor.chain().focus().extendMarkRange("pageLink").unsetMark("pageLink").setLink({ href: stored }).run()
-          : editor.chain().focus().extendMarkRange("link").setLink({ href: stored }).run();
+          ? onLink("pageLink", (chain) => chain.unsetMark("pageLink").setLink({ href: stored }))
+          : onLink("link", (chain) => chain.setLink({ href: stored }));
     if (done) close();
   };
 
