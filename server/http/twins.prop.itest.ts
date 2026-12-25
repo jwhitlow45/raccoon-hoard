@@ -694,7 +694,7 @@ describe("no reader reads a real name in any text after an alias, whenever they 
     const out = new Map<string, { statusCode: number; body: string }>();
     const get = async (url: string) => out.set(`GET ${url}`, await ask("GET", url, who, undefined, preview));
     await get(`/api/campaigns/${t.campaign}`);
-    for (const type of ["person", "place", "handout", "quest"]) for (const sort of ["name", "changed"]) await get(`${w.base}?type=${type}&sort=${sort}`);
+    for (const type of ["type=person&", "type=place&", "type=handout&", "type=quest&", "", "limit=8&"]) for (const sort of ["name", "changed"]) await get(`${w.base}?${type}sort=${sort}`);
     const words = [...new Set([...Object.values(w.real), ...more].flatMap((n) => n.toLowerCase().split(" ")))];
     for (const q of ["", ...words]) out.set(`match ${q}`, await ask("POST", `${w.base}/match`, who, { q }, preview));
     for (const page of w.pages) for (const part of ["", "/preview", "/linked-from", "/history"]) await get(`${w.base}/${page.id}${part}`);

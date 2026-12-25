@@ -2566,7 +2566,7 @@ export async function sweep(
     const r = v.reads;
     for (const id of narrow ? [C] : [C, C2, madeUpCampaign]) await run.call("GET /api/campaigns/:id", `/api/campaigns/${id}`, r);
     await run.call("HEAD /api/campaigns/:id", `/api/campaigns/${C}`, r);
-    for (const type of narrow ? ["person"] : LIST_TYPES) for (const sort of ["name", "changed"]) await run.call("GET /api/campaigns/:id/pages", `/api/campaigns/${C}/pages?type=${type}&sort=${sort}`, r);
+    for (const type of [...(narrow ? ["person"] : LIST_TYPES).map((t) => `type=${t}&`), ""]) for (const sort of ["name", "changed"]) await run.call("GET /api/campaigns/:id/pages", `/api/campaigns/${C}/pages?${type}sort=${sort}`, r);
     await run.call("HEAD /api/campaigns/:id/pages", `/api/campaigns/${C}/pages?type=person`, r);
     for (const [i, id] of ids.entries()) await run.call("GET /api/campaigns/:id/pages", `/api/campaigns/${C}/pages?type=${pageOf(id)?.type ?? "person"}&sort=${i % 2 ? "changed" : "name"}&after=${id}`, r);
     if (!narrow) await run.call("GET /api/campaigns/:id/pages", `/api/campaigns/${C2}/pages?type=place`, r);

@@ -1383,11 +1383,13 @@ itself, these must not leak:
   the request's body, never its URL.
 - **Counts, tags, sort positions and activity**, computed over what the
   viewer can read. Positions a player receives say nothing about the rows
-  between them. The index's counts and a type's list count and order only
-  the pages their reader can read outside the trash, and a list's cursor is
-  a page ID whose place is read under the policies, so an unreadable one
-  answers as a missing one ([project.ts](../server/pages/project.ts),
-  [tests](../server/http/pages.itest.ts)).
+  between them. The index's counts, a type's list and the list of every
+  type, which a DM's Home shows, count and order only the pages their
+  reader can read outside the trash, and a list's cursor is a page ID whose
+  place is read under the policies, so an unreadable one answers as a
+  missing one ([project.ts](../server/pages/project.ts),
+  [tests](../server/http/pages.itest.ts), and for every type together
+  [tests](../server/http/preview.itest.ts)).
 - **Timestamps.** A page's "edited" time for a viewer is the newest change
   among the parts they can read: its public body and fields, each secret
   and DM-only field value they read, each swap of two such secrets'
@@ -1499,8 +1501,8 @@ itself, these must not leak:
   one more use of the page, of part `cover`, so the same policies give a
   cover, its point, its description and its picture to exactly the page's
   readers, and its picture also to its budget's writers. Every answer that
-  names a page with its cover, the page, a type's list, the menu's
-  matches and recent pages, the link maps, a preview, **Linked from**,
+  names a page with its cover, the page, the lists of one type and of
+  every type, the menu's matches and recent pages, the link maps, a preview, **Linked from**,
   **Who knows what** and the trash, reads it through one join in the
   projection under those policies, after the answer's own limit, so a page
   the viewer cannot read is never a row to join, and twin campaigns apart

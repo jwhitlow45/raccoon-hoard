@@ -40,7 +40,8 @@ import { registerTrashRoutes } from "./trash.ts";
 
 /**
  * Pages (docs/design/m3-pages.md, sections 4, 5.2, 5.3, 5.5, 5.7 to 5.9):
- * a type's list, a new page, one page, a writer's changes to its body, its
+ * a type's list or that of every type together, a new page, one page, a
+ * writer's changes to its body, its
  * properties, its type and its cover (docs/design/m4b-covers.md, section
  * 5.1), a copy of a page (docs/design/m4-audiences.md, section 5.6), and
  * the page menu's matches, a page's preview and its Linked from. Every
@@ -74,7 +75,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       const actor = actorOf(session.accountId, req);
       return withViewer(pool, actor, req, async (tx) => {
         await requireMember(tx, actor);
-        const list = await projectList(tx, actor.campaign, { type: query.type, sort: query.sort, after: query.after?.toLowerCase() });
+        const list = await projectList(tx, actor.campaign, { type: query.type, sort: query.sort, after: query.after?.toLowerCase(), limit: query.limit });
         // A cursor the actor cannot read answers as a missing one, so it says nothing about which pages exist.
         if (list === "no_cursor") throw new HttpError(400, "invalid_body", { extra: { field: "after" } });
         return list;

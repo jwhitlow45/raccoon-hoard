@@ -1128,9 +1128,10 @@ export async function projectCounts(q: Queryable, campaignId: string): Promise<P
 export type ListAnswer = { pages: PageListRow[]; after: string | null } | "no_cursor";
 
 /**
- * A type's list of readable pages outside the trash, 100 at a time, by
+ * A type's list of readable pages outside the trash, `limit` at a time, by
  * title or by last change, newest first, each with its Status and its first
- * Other name (section 5.9), and its cover, joined to the rows sent after
+ * Other name (section 5.9). Without a type it lists what the types' lists
+ * do in one (D-261225-23). Each row has its cover, joined to the rows sent after
  * the limit (docs/design/m4b-covers.md, section 5.2). `after` is the last
  * row's page ID, whose place is read under the policies, in the trash or
  * not and of any type, so neither titles nor typed text reach a URL. Ties
@@ -1140,7 +1141,8 @@ export type ListAnswer = { pages: PageListRow[]; after: string | null } | "no_cu
  * the party's, and who sees its Status where only some do (section 5.3),
  * both read for the rows sent, after the limit.
  */
-export async function projectList(q: Queryable, campaignId: string, opts: { type: PageType; sort: PageSort; after?: string | undefined }): Promise<ListAnswer> {
+export async function projectList(q: Queryable, campaignId: string, opts: { type?: PageType | undefined; sort: PageSort; after?: string | undefined; limit?: number }): Promise<ListAnswer> {
+  const limit = opts.limit ?? PAGE_LIST_SIZE;
   if (opts.after !== undefined) {
     const { rowCount } = await q.query("select 1 from pages c where c.campaign_id = $1 and c.id = $2", [campaignId, opts.after]);
     if (rowCount !== 1) return "no_cursor";
@@ -1161,15 +1163,15 @@ export async function projectList(q: Queryable, campaignId: string, opts: { type
        from (select p.id, p.campaign_id, p.audience, p.readers, ${VIEWER_TITLE("p")} as title, p.type, ${VIEWER_STATUS("p")} as status, ${VIEWER_FIELD("p", "other_names")} ->> 0 as other_name,
                     ${VIEWER_UPDATED_AT("p")} as updated_at
                from pages p
-              where p.campaign_id = $1 and p.type = $2 and p.trashed_at is null ${place}
-              order by ${order("p", VIEWER_TITLE("p"), VIEWER_UPDATED_AT("p"))} limit ${PAGE_LIST_SIZE + 1}) p
+              where p.campaign_id = $1 and ($2::text is null or p.type = $2) and p.trashed_at is null ${place}
+              order by ${order("p", VIEWER_TITLE("p"), VIEWER_UPDATED_AT("p"))} limit ${limit + 1}) p
        ${STATUS_AUDIENCE("p")}
        ${COVER("p")}
       order by ${order("p", "p.title", "p.updated_at")}`,
-    opts.after === undefined ? [campaignId, opts.type] : [campaignId, opts.type, opts.after],
+    [campaignId, opts.type ?? null, ...(opts.after === undefined ? [] : [opts.after])],
   );
-  const more = rows.length > PAGE_LIST_SIZE;
-  const pages: PageListRow[] = rows.slice(0, PAGE_LIST_SIZE).map((r) => ({
+  const more = rows.length > limit;
+  const pages: PageListRow[] = rows.slice(0, limit).map((r) => ({
     id: r.id,
     title: r.title,
     type: r.type,

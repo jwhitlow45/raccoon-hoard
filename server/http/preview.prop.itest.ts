@@ -146,9 +146,10 @@ function requests(w: World, cursors: number[]): Array<{ route: string; method: I
     { route: "HEAD /api/campaigns/:id", method: "HEAD", url: c },
     { route: "HEAD /api/campaigns/:id/pages", method: "HEAD", url: `${c}/pages?type=person&sort=name` },
   ];
-  for (const type of TYPES) {
+  // Home's list has no type.
+  for (const type of [...TYPES, null]) {
     for (const sort of ["name", "changed"]) {
-      for (const after of [undefined, ...cursors.map((n) => ids[n % ids.length]!)]) out.push({ route: "GET /api/campaigns/:id/pages", method: "GET", url: `${c}/pages?type=${type}&sort=${sort}${after ? `&after=${after}` : ""}` });
+      for (const after of [undefined, ...cursors.map((n) => ids[n % ids.length]!)]) out.push({ route: "GET /api/campaigns/:id/pages", method: "GET", url: `${c}/pages?${type === null ? "" : `type=${type}&`}sort=${sort}${after ? `&after=${after}` : ""}` });
     }
   }
   for (const [q, types] of [["", undefined], ["a", undefined], ["B", undefined], ["ab", undefined], ["", ["place"]], ["b", ["person", "character"]]] as const) {

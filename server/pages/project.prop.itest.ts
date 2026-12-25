@@ -1037,12 +1037,12 @@ function countsOf(w: World, account: number, campaign: number): PageCounts {
   return counts;
 }
 
-function listOf(w: World, account: number, campaign: number, type: PageType, sort: PageSort, after: string | undefined): ListAnswer {
+function listOf(w: World, account: number, campaign: number, type: PageType | undefined, sort: PageSort, after: string | undefined): ListAnswer {
   const at = (p: PageModel) => viewerUpdatedAt(w, account, campaign, p);
   // By the title the account reads, the cursor's included, so no page is placed by a name its reader does not see (section 5.10).
   const title = (p: PageModel) => titleOf(w, account, campaign, p);
   const before = (a: PageModel, b: PageModel): boolean => (sort === "name" ? title(a) < title(b) || (title(a) === title(b) && a.id < b.id) : at(a) > at(b) || (at(a) === at(b) && a.id > b.id));
-  let rows = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && p.type === type).sort((a, b) => (before(a, b) ? -1 : 1));
+  let rows = w.pages.filter((p) => readable(w, account, campaign, p) && !p.trashed && (type === undefined || p.type === type)).sort((a, b) => (before(a, b) ? -1 : 1));
   if (after !== undefined) {
     const cursor = w.pages.find((p) => p.id === after && readable(w, account, campaign, p));
     if (!cursor) return "no_cursor";
@@ -1222,8 +1222,8 @@ type PreviewAs = number | "party";
  * the Player or a Viewer in the world the preview reads.
  */
 async function answers(w: World, account: number, campaign: number, cursors: string[], ids: string[], preview?: PreviewAs): Promise<{ got: unknown; want: unknown }> {
-  const lists: Array<[PageType, PageSort, string | undefined]> = [];
-  for (const type of TYPES) for (const sort of ["name", "changed"] as const) for (const after of [undefined, ...cursors]) lists.push([type, sort, after]);
+  const lists: Array<[PageType | undefined, PageSort, string | undefined]> = [];
+  for (const type of [...TYPES, undefined]) for (const sort of ["name", "changed"] as const) for (const after of [undefined, ...cursors]) lists.push([type, sort, after]);
   const scope = { account: accounts[account]!, campaign: w.campaigns[campaign]!.id };
   // One statement at a time, as a route runs them on its transaction's one connection.
   const read = preview === undefined

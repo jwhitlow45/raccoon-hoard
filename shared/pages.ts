@@ -732,11 +732,16 @@ export const PROPERTIES_REQUEST_MAX_BYTES = 640 * 1024;
 /** `POST .../pages/:pageId/type`. */
 export const ChangeTypeBody = z.object({ type: z.enum(PAGE_TYPE_KEYS) });
 
-/** `GET .../pages?type=&sort=&after=`: a type's list, by name or last change, after a page ID's place. */
+/**
+ * `GET .../pages?type=&sort=&after=&limit=`: a type's list, by name or
+ * last change, after a page ID's place. Without a type it lists the pages
+ * of every type together, as a DM's Home does (D-261225-23).
+ */
 export const PageListQuery = z.object({
-  type: z.enum(PAGE_TYPE_KEYS),
+  type: z.enum(PAGE_TYPE_KEYS).optional(),
   sort: z.enum(PAGE_SORTS).default("name"),
   after: z.string().max(64).optional(),
+  limit: z.coerce.number().int().min(1).max(PAGE_LIST_SIZE).default(PAGE_LIST_SIZE),
 });
 
 /**

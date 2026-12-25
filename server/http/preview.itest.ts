@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import type { Role } from "#shared/campaigns.ts";
+import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import { PAGE_SESSION_HEADER, type Page, type PageCounts } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
@@ -127,6 +128,7 @@ function reads(campaign: string, pages: readonly string[]): Array<[InjectOptions
     ["HEAD", `/api/campaigns/${campaign}`, undefined],
     ["GET", `/api/campaigns/${campaign}/pages?type=person&sort=name`, undefined],
     ["HEAD", `/api/campaigns/${campaign}/pages?type=person&sort=changed`, undefined],
+    ["GET", `/api/campaigns/${campaign}/pages?sort=changed&limit=8`, undefined],
     ["POST", `/api/campaigns/${campaign}/pages/match`, { q: "page" }],
     ["POST", `/api/campaigns/${campaign}/pages/match`, { q: "" }],
   ];
@@ -198,6 +200,67 @@ describe("a DM's preview reads as the Player or the party", () => {
     assert.deepEqual(ok, new Set([t.pages.party]));
     const vale = (await call("GET", `/api/campaigns/${t.campaign}`, t.vale)).json<CampaignAnswer>();
     assert.deepEqual({ ...vale, onlyMePages: 0, pageCounts: { ...vale.pageCounts, person: vale.pageCounts.person - 1 } }, c, "the Viewer's own answer but her only-me page");
+  });
+
+  test("the list of every type answers each member and each preview the rows of the types' own lists and no other (D-261225-23)", async () => {
+    const t = await table();
+    const page = (opts: Partial<Parameters<typeof insertPage>[1]>) => insertPage(owner, { campaign: t.campaign, title: `Page ${randomUUID().slice(0, 8)}`, ...opts });
+    const place = await page({ type: "place", title: "The Docks", audience: "party" });
+    const quest = await page({ type: "quest", title: "Find the crane", owner: t.corin.id });
+    await page({ type: "item", title: "A sunk bell", audience: "party", trashedAt: new Date() });
+    // The page itself holds the alias, and its real name is Bree's and the DMs'.
+    const mira = await page({ type: "character", title: "The Harbormaster", audience: "party" });
+    await owner.query("insert into page_true_values (campaign_id, page_id, id, part, value, keys, audience, readers) values ($1, $2, $3, 'title', '\"Mira Vell\"', array['miravell'], 'chosen', $4)", [t.campaign, mira, randomUUID(), [t.bree.id]]);
+    await owner.query("update pages set updated_at = now() - interval '1 hour' where campaign_id = $1 and id <> $2", [t.campaign, place]);
+    await insertPage(owner, { campaign: t.other, title: "Another campaign's", audience: "party" });
+
+    type Row = { id: string; type: string; title: string; updatedAt: string };
+    type List = { pages: Row[]; after: string | null };
+    const base = `/api/campaigns/${t.campaign}/pages`;
+    const { dms, party, bree, corin, breeOwn, valeOwn, ashOwn } = t.pages;
+    const everyone = [party, place, mira];
+    for (const [what, who, preview, reads, name] of [
+      ["Ash", t.ash, undefined, [...everyone, dms, bree, corin, ashOwn], "Mira Vell"],
+      ["Wren", t.wren, undefined, [...everyone, dms, bree, corin], "Mira Vell"],
+      ["Bree", t.bree, undefined, [...everyone, bree, breeOwn], "Mira Vell"],
+      ["Corin", t.corin, undefined, [...everyone, corin, quest], "The Harbormaster"],
+      ["Vale", t.vale, undefined, [...everyone, valeOwn], "The Harbormaster"],
+      ["a preview as Bree", t.ash, t.bree.id, [...everyone, bree], "Mira Vell"],
+      ["a preview as Corin", t.ash, t.corin.id, [...everyone, corin], "The Harbormaster"],
+      ["a preview as the party", t.ash, "party", everyone, "The Harbormaster"],
+    ] as const) {
+      const list = async (query: string) => {
+        const res = await call("GET", `${base}?${query}`, who, { ...(preview === undefined ? {} : { preview }) });
+        assert.equal(res.statusCode, 200, `${what}: ${res.body}`);
+        return res.json<List>();
+      };
+      for (const sort of ["name", "changed"]) {
+        const all = await list(`sort=${sort}`);
+        assert.deepEqual(all.pages.map((p) => p.id).sort(), [...reads].sort(), `${what}, by ${sort}`);
+        assert.equal(all.after, null);
+        assert.equal(all.pages.find((p) => p.id === mira)!.title, name, what);
+        for (const type of PAGE_TYPE_KEYS) assert.deepEqual((await list(`type=${type}&sort=${sort}`)).pages, all.pages.filter((p) => p.type === type), `${what}, ${type} by ${sort}`);
+        // Two at a time, each after the last one's place.
+        const some: Row[] = [];
+        for (let after: string | null = ""; after !== null; ) {
+          const next: List = await list(`sort=${sort}&limit=2${after === "" ? "" : `&after=${after}`}`);
+          assert.ok(next.pages.length <= 2);
+          some.push(...next.pages);
+          after = next.after;
+        }
+        assert.deepEqual(some, all.pages, `${what}, two at a time by ${sort}`);
+        if (sort === "changed") {
+          // Its real name is the newest write of all, which moves the page only for those who read it.
+          assert.equal(all.pages[0]!.id, name === "Mira Vell" ? mira : place, `${what}: the newest first`);
+          assert.deepEqual(all.pages.map((p) => p.updatedAt), all.pages.map((p) => p.updatedAt).sort().reverse(), what);
+        }
+      }
+    }
+    assert.equal((await call("GET", `${base}?sort=changed`, t.stranger)).statusCode, 404);
+    assert.equal((await call("GET", `${base}?sort=changed`, null)).statusCode, 401);
+    const unread = await call("GET", `${base}?sort=changed&after=${dms}`, t.bree);
+    assert.deepEqual([unread.statusCode, unread.json()], [400, { error: "invalid_body", field: "after" }], "a cursor she can't read is a missing one");
+    for (const query of ["limit=0", "limit=101", "limit=1.5", "limit=many", "limit=", "limit=2&limit=3", "type=", "type=dragon"]) assert.equal((await call("GET", `${base}?${query}`, t.ash)).statusCode, 400, query);
   });
 
   test("an upper-case ID reads as its lower-case form, on every previewable route", async () => {

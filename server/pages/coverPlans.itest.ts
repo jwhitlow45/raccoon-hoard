@@ -156,6 +156,7 @@ function answers(s: Seeded): Array<{ name: string; sent: number; run: (q: Querya
   return [
     { name: "a type's list by name", sent: 101, run: (q) => projectList(q, s.campaign, { type: "person", sort: "name" }) },
     { name: "a type's list by last change", sent: 101, run: (q) => projectList(q, s.campaign, { type: "person", sort: "changed" }) },
+    { name: "the pages changed last of every type, as Home lists them", sent: 9, run: (q) => projectList(q, s.campaign, { sort: "changed", limit: 8 }) },
     { name: "the matches for a key every page has", sent: 8, run: (q) => projectMatches(q, s.campaign, "mira", undefined) },
     { name: "the menu's recent pages", sent: 8, run: (q) => projectMatches(q, s.campaign, "", undefined) },
     { name: "a preview", sent: 1, run: (q) => projectPreview(q, s.campaign, s.target) },
@@ -199,7 +200,7 @@ describe("the cover's lookups", () => {
 
   test("the cost, with covers and without, the median of 7 runs as a Player, recorded and not bounded (FABLE-16)", async (t) => {
     const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
-    for (const name of ["a type's list by name", "the menu's recent pages"]) {
+    for (const name of ["a type's list by name", "the pages changed last of every type, as Home lists them", "the menu's recent pages"]) {
       const timings: string[] = [];
       for (const [label, s] of [
         ["no cover", bare],
