@@ -66,7 +66,7 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
  */
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
-  s.pages.set(page, { page, preview: null, mode: "read", secrets: [] });
+  s.pages.set(page, { page, o: 0, preview: null, mode: "read", secrets: [] });
   s.asked.add(page);
 }
 
@@ -101,12 +101,12 @@ describe("pages a socket holds", () => {
     const t = table();
     const s = socket();
     for (const page of ["p1", "p2", "p3"]) held(s, page);
-    t.pages.open(s, "p4", null, 10);
+    t.pages.open(s, "p4", null, 1, 10);
     assert.equal(s.opening.size, 1);
-    t.pages.open(s, "p5", null, 10);
-    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p5", why: "too_many_pages" }]);
+    t.pages.open(s, "p5", null, 2, 10);
+    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p5", o: 2, why: "too_many_pages" }]);
     // Opening a page held again replaces it and counts once.
-    t.pages.open(s, "p1", null, 10);
+    t.pages.open(s, "p1", null, 3, 10);
     assert.equal(s.ws.sent.length, 1);
     assert.equal(s.opening.size, 2);
   });
@@ -116,7 +116,7 @@ describe("pages a socket holds", () => {
     const s = socket("b");
     for (const page of ["p1", "p2", "p3", "p4"]) held(s, page);
     t.pages.close(s, "p1", 10);
-    t.pages.open(s, "p5", null, 10);
+    t.pages.open(s, "p5", null, 4, 10);
     assert.deepEqual(s.ws.sent, []);
     assert.equal(s.opening.has("p5"), true);
     assert.equal(s.pages.has("p1"), true, "the subscription goes when its task runs");
@@ -125,11 +125,11 @@ describe("pages a socket holds", () => {
   test("an open of a page already opening takes the earlier one out of the queue", () => {
     const t = table();
     const s = socket();
-    t.pages.open(s, "p1", null, 10);
+    t.pages.open(s, "p1", null, 5, 10);
     const first = s.opening.get("p1");
-    t.pages.open(s, "p1", "party", 10);
+    t.pages.open(s, "p1", "party", 6, 10);
     assert.notEqual(s.opening.get("p1"), first);
-    assert.equal(first?.(), false, "the first open already left the queue");
+    assert.equal(first?.leave(), false, "the first open already left the queue");
     assert.equal(s.waiting.size, 1);
   });
 });
@@ -138,19 +138,19 @@ describe("past the account's waiting bounds", () => {
   test(`an open answers busy with ${BUSY_RETRY_S} seconds, and another account still queues`, () => {
     const t = table();
     const s = socket();
-    t.pages.open(s, "p1", null, 10);
-    t.pages.open(s, "p2", null, 10);
-    t.pages.open(s, "p3", null, 10);
-    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p3", why: "busy", retry: BUSY_RETRY_S }]);
+    t.pages.open(s, "p1", null, 7, 10);
+    t.pages.open(s, "p2", null, 8, 10);
+    t.pages.open(s, "p3", null, 9, 10);
+    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p3", o: 9, why: "busy", retry: BUSY_RETRY_S }]);
     assert.equal(s.opening.has("p3"), false);
     assert.equal(s.asked.has("p3"), false);
     // A page held and opened again past the bounds is closed for the tab, so its subscription goes too.
     held(s, "p0");
-    t.pages.open(s, "p0", null, 10);
-    assert.deepEqual(s.ws.sent.at(-1), { t: "closed", page: "p0", why: "busy", retry: BUSY_RETRY_S });
+    t.pages.open(s, "p0", null, 10, 10);
+    assert.deepEqual(s.ws.sent.at(-1), { t: "closed", page: "p0", o: 10, why: "busy", retry: BUSY_RETRY_S });
     assert.equal(s.pages.has("p0") || s.asked.has("p0"), false);
     const other = socket("b");
-    t.pages.open(other, "p1", null, 10);
+    t.pages.open(other, "p1", null, 11, 10);
     assert.equal(other.ws.sent.length, 0);
     assert.equal(other.opening.size, 1);
   });
@@ -159,14 +159,14 @@ describe("past the account's waiting bounds", () => {
     const t = table();
     const s = socket();
     held(s, "p1");
-    t.pages.open(s, "p2", null, 10);
-    t.pages.open(s, "p3", null, 10);
+    t.pages.open(s, "p2", null, 12, 10);
+    t.pages.open(s, "p3", null, 13, 10);
     const queued = s.opening.get("p2");
     t.pages.close(s, "p1", 10);
     t.pages.close(s, "p2", 10);
     assert.equal(s.pages.has("p1"), false);
     assert.equal(s.opening.has("p2"), false);
-    assert.equal(queued?.(), false, "the open left the queue");
+    assert.equal(queued?.leave(), false, "the open left the queue");
     assert.deepEqual(s.ws.sent, []);
     assert.deepEqual(s.closedBy, []);
   });
@@ -174,19 +174,19 @@ describe("past the account's waiting bounds", () => {
   test(`a socket that goes on past them for ${BUSY_CLOSE_MS / 1000} seconds closes 4011, and an admitted task starts the time again`, () => {
     const t = table();
     const s = socket();
-    t.pages.open(s, "p1", null, 10);
-    t.pages.open(s, "p2", null, 10);
-    t.pages.open(s, "p3", null, 10);
+    t.pages.open(s, "p1", null, 14, 10);
+    t.pages.open(s, "p2", null, 15, 10);
+    t.pages.open(s, "p3", null, 16, 10);
     t.tick(BUSY_CLOSE_MS - 1);
     t.pages.close(s, "p9", 10);
     assert.deepEqual(s.closedBy, []);
     // One task leaves the queue, so the next is admitted and the time starts again.
-    s.opening.get("p1")?.();
-    t.pages.open(s, "p4", null, 10);
+    s.opening.get("p1")?.leave();
+    t.pages.open(s, "p4", null, 17, 10);
     assert.equal(s.busySince, null);
-    t.pages.open(s, "p5", null, 10);
+    t.pages.open(s, "p5", null, 18, 10);
     t.tick(BUSY_CLOSE_MS - 1);
-    t.pages.open(s, "p5", null, 10);
+    t.pages.open(s, "p5", null, 19, 10);
     assert.deepEqual(s.closedBy, []);
     t.tick(1);
     t.pages.close(s, "p9", 10);
@@ -200,7 +200,7 @@ describe("a socket's close", () => {
     const t = table();
     const s = socket();
     held(s, "p1");
-    t.pages.open(s, "p2", null, 10);
+    t.pages.open(s, "p2", null, 20, 10);
     t.pages.close(s, "p1", 10);
     const tasks = [...s.waiting];
     assert.equal(tasks.length, 2);
@@ -209,15 +209,15 @@ describe("a socket's close", () => {
     for (const leave of tasks) assert.equal(leave(), false);
     // The account's room came back: two more tasks queue.
     const again = socket();
-    t.pages.open(again, "p1", null, 10);
-    t.pages.open(again, "p2", null, 10);
+    t.pages.open(again, "p1", null, 21, 10);
+    t.pages.open(again, "p2", null, 22, 10);
     assert.equal(again.ws.sent.length, 0);
   });
 
   test("a task that reaches its turn once its socket is closing runs nothing and gives back its turn", async () => {
     const t = table();
     const s = socket();
-    t.pages.open(s, "p1", null, 10);
+    t.pages.open(s, "p1", null, 23, 10);
     s.closing = true;
     t.letGo();
     await new Promise((resolve) => setImmediate(resolve));

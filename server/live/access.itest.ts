@@ -175,7 +175,7 @@ describe("opening pages", () => {
     const shared = await insertSecret(owner, { campaign: w.campaign, page: partyPage, audience: "party", at: 1 });
     const dm = await connect(w, w.dm);
     const player = await connect(w, w.player);
-    dm.send({ t: "open", page: partyPage });
+    dm.open(partyPage);
     const opened = await dm.next("opened");
     assert.equal(opened.mode, "edit");
     assert.deepEqual(
@@ -183,9 +183,9 @@ describe("opening pages", () => {
       [hidden, shared],
     );
     assert.equal(typeof opened.rev, "number");
-    player.send({ t: "open", page: dmPage });
-    assert.deepEqual(await player.next("closed"), { t: "closed", page: dmPage, why: "gone" });
-    player.send({ t: "open", page: partyPage });
+    const refused = player.open(dmPage);
+    assert.deepEqual(await player.next("closed"), { t: "closed", page: dmPage, o: refused, why: "gone" });
+    player.open(partyPage);
     const read = await player.next("opened");
     assert.equal(read.mode, "read");
     assert.equal(read.rev, undefined);
@@ -202,14 +202,14 @@ describe("opening pages", () => {
     const pages = await Promise.all([0, 1, 2, 3, 4].map(() => insertPage(owner, { campaign: w.campaign, audience: "party" })));
     const player = await connect(w, w.player);
     for (const page of pages.slice(0, 4)) {
-      player.send({ t: "open", page });
+      player.open(page);
       await player.next("opened");
     }
-    player.send({ t: "open", page: pages[4] });
-    assert.deepEqual(await player.next("closed"), { t: "closed", page: pages[4], why: "too_many_pages" });
+    const fifth = player.open(pages[4]!);
+    assert.deepEqual(await player.next("closed"), { t: "closed", page: pages[4], o: fifth, why: "too_many_pages" });
     player.send({ t: "close", page: pages[0] });
-    player.send({ t: "open", page: pages[4], preview: "party" });
-    assert.deepEqual(await player.next("closed"), { t: "closed", page: pages[4], why: "gone" });
+    const preview = player.open(pages[4]!, "party");
+    assert.deepEqual(await player.next("closed"), { t: "closed", page: pages[4], o: preview, why: "gone" });
     player.ws.close();
   });
 
@@ -219,16 +219,16 @@ describe("opening pages", () => {
     const readable = await Promise.all([0, 1, 2, 3, 4].map(() => insertPage(owner, { campaign: w.campaign, audience: "party" })));
     const player = await connect(w, w.player);
     for (const id of hidden) {
-      player.send({ t: "open", page: id });
-      assert.deepEqual(await player.next("closed"), { t: "closed", page: id, why: "gone" });
+      const o = player.open(id);
+      assert.deepEqual(await player.next("closed"), { t: "closed", page: id, o, why: "gone" });
     }
-    player.send({ t: "open", page: readable[0] });
+    player.open(readable[0]!);
     assert.equal((await player.next("opened")).page, readable[0]);
     // A Player's preview is refused, and the page it would have replaced goes with it.
-    player.send({ t: "open", page: readable[0], preview: "party" });
-    assert.deepEqual(await player.next("closed"), { t: "closed", page: readable[0], why: "gone" });
+    const preview = player.open(readable[0]!, "party");
+    assert.deepEqual(await player.next("closed"), { t: "closed", page: readable[0], o: preview, why: "gone" });
     for (const id of readable.slice(1)) {
-      player.send({ t: "open", page: id });
+      player.open(id);
       assert.equal((await player.next("opened")).page, id);
     }
     player.ws.close();
@@ -240,7 +240,7 @@ describe("opening pages", () => {
     await insertSecret(owner, { campaign: w.campaign, page });
     const shared = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1 });
     const dm = await connect(w, w.dm);
-    dm.send({ t: "open", page, preview: w.player.account });
+    dm.open(page, w.player.account);
     const opened = await dm.next("opened");
     assert.equal(opened.mode, "read");
     assert.equal(opened.rev, undefined);
@@ -258,13 +258,13 @@ describe("a DM's preview", () => {
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const own = await insertPage(owner, { campaign: w.campaign });
     const dm = await connect(w, w.dm);
-    dm.send({ t: "open", page, preview: w.player.account });
+    const preview = dm.open(page, w.player.account);
     assert.equal((await dm.next("opened")).mode, "read");
-    dm.send({ t: "open", page: own });
+    dm.open(own);
     await dm.next("opened");
     const removed = await call(w, w.dm, "DELETE", `/members/${w.player.account}`, { endSharedInvites: false });
     assert.equal(removed.statusCode, 204, removed.body);
-    assert.deepEqual(await dm.next("closed"), { t: "closed", page, why: "gone" });
+    assert.deepEqual(await dm.next("closed"), { t: "closed", page, o: preview, why: "gone" });
     assert.deepEqual(about(dm, own), ["opened"]);
     dm.ws.close();
   });
@@ -273,11 +273,11 @@ describe("a DM's preview", () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const dm = await connect(w, w.dm);
-    dm.send({ t: "open", page, preview: "party" });
+    dm.open(page, "party");
     assert.equal((await dm.next("opened")).mode, "read");
     const other = await insertPage(owner, { campaign: w.campaign, audience: "party" });
-    dm.send({ t: "open", page: other, preview: w.viewer.account });
-    assert.deepEqual(await dm.next("closed"), { t: "closed", page: other, why: "gone" });
+    const viewerPreview = dm.open(other, w.viewer.account);
+    assert.deepEqual(await dm.next("closed"), { t: "closed", page: other, o: viewerPreview, why: "gone" });
     dm.ws.close();
   });
 });
@@ -288,7 +288,7 @@ describe("access narrowed", () => {
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const secret = await insertSecret(owner, { campaign: w.campaign, page });
     const player = await connect(w, w.player);
-    player.send({ t: "open", page });
+    player.open(page);
     await player.next("opened");
     const shared = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "party", item: { kind: "secret", id: secret } });
     assert.equal(shared.statusCode, 200, shared.body);
@@ -300,7 +300,7 @@ describe("access narrowed", () => {
     assert.deepEqual((removed.secrets as { remove: string[] }).remove, [secret]);
     const hidePage = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
     assert.equal(hidePage.statusCode, 200, hidePage.body);
-    assert.deepEqual(await player.next("closed"), { t: "closed", page, why: "gone" });
+    assert.deepEqual(await player.next("closed"), { t: "closed", page, o: 1, why: "gone" });
     player.ws.close();
   });
 
@@ -309,15 +309,15 @@ describe("access narrowed", () => {
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const dm = await connect(w, w.dm);
     const player = await connect(w, w.player);
-    dm.send({ t: "open", page });
+    dm.open(page);
     await dm.next("opened");
-    player.send({ t: "open", page });
+    player.open(page);
     await player.next("opened");
     assert.equal((await call(w, w.dm, "DELETE", `/pages/${page}`)).statusCode, 204);
     const mode = await dm.next("mode");
     assert.equal(mode.mode, "read");
     assert.equal(mode.why, "trashed");
-    assert.deepEqual(await player.next("closed"), { t: "closed", page, why: "gone" });
+    assert.deepEqual(await player.next("closed"), { t: "closed", page, o: 1, why: "gone" });
     assert.equal((await call(w, w.dm, "POST", `/pages/${page}/restore`)).statusCode, 200);
     assert.equal((await dm.next("mode")).mode, "edit");
     assert.equal((await call(w, w.dm, "POST", "/archive")).statusCode, 200);
@@ -360,7 +360,7 @@ function about(s: TestSocket, page: string): string[] {
 describe("an open and the 60-second check against a write's hold", () => {
   type Race = { name: string; write: (w: World, page: string, secret: string) => Promise<{ statusCode: number }>; after: (s: TestSocket, page: string, secret: string) => Promise<void> };
   const gone = async (s: TestSocket, page: string) => {
-    assert.deepEqual(await s.next("closed"), { t: "closed", page, why: "gone" });
+    assert.deepEqual(await s.next("closed"), { t: "closed", page, o: 1, why: "gone" });
   };
   const ended = async (s: TestSocket) => {
     assert.equal((await s.closed).code, CLOSE.ended);
@@ -386,7 +386,7 @@ describe("an open and the 60-second check against a write's hold", () => {
       const secret = await insertSecret(owner, { campaign: w.campaign, page, audience: "party" });
       const player = await connect(w, w.player);
       const held = holdNextRead();
-      player.send({ t: "open", page });
+      player.open(page);
       await held.reached;
       const writing = race.write(w, page, secret);
       assert.equal(await settlesWithin(writing, 300), false, "the write waits for the open to join");
@@ -403,7 +403,7 @@ describe("an open and the 60-second check against a write's hold", () => {
       const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
       const secret = await insertSecret(owner, { campaign: w.campaign, page, audience: "party" });
       const player = await connect(w, w.player);
-      player.send({ t: "open", page });
+      player.open(page);
       await player.next("opened");
       const held = holdNextRead();
       const checking = liveOf(app).rechecks.checkNow(w.campaign);
@@ -424,7 +424,7 @@ describe("an open and the 60-second check against a write's hold", () => {
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const secret = await insertSecret(owner, { campaign: w.campaign, page });
     const player = await connect(w, w.player);
-    player.send({ t: "open", page });
+    player.open(page);
     await player.next("opened");
     const [shown, hidden] = await Promise.all([
       call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "party", item: { kind: "secret", id: secret } }),
@@ -451,13 +451,13 @@ describe("a COMMIT whose answer was lost", () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const player = await connect(w, w.player);
-    player.send({ t: "open", page });
+    player.open(page);
     await player.next("opened");
     const before = log.entries().length;
     loseCommit = "landed";
     const res = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
     assert.equal(res.statusCode, 500);
-    assert.deepEqual(await player.next("closed"), { t: "closed", page, why: "gone" });
+    assert.deepEqual(await player.next("closed"), { t: "closed", page, o: 1, why: "gone" });
     const settled = log.entries().slice(before).filter((e) => e.msg === "commit settled");
     assert.deepEqual(
       settled.map((e) => [e.campaignId, e.task, e.outcome]),
@@ -471,13 +471,13 @@ describe("a COMMIT whose answer was lost", () => {
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const other = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const player = await connect(w, w.player);
-    player.send({ t: "open", page });
+    player.open(page);
     await player.next("opened");
     const before = log.entries().length;
     loseCommit = "unsent";
     const res = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
     assert.equal(res.statusCode, 500);
-    player.send({ t: "open", page: other });
+    player.open(other);
     assert.equal((await player.next("opened")).page, other);
     assert.equal(log.entries().slice(before).find((e) => e.msg === "commit settled")?.outcome, "aborted");
     assert.deepEqual(about(player, page), ["opened"]);
@@ -491,10 +491,10 @@ describe("a COMMIT whose answer was lost", () => {
     const dm = await connect(w, w.dm);
     const player = await connect(w, w.player);
     for (const s of [dm, player]) {
-      s.send({ t: "open", page });
+      s.open(page);
       await s.next("opened");
     }
-    player.send({ t: "open", page: other });
+    player.open(other);
     await player.next("opened");
     const before = log.entries().length;
     loseCommit = "unsent";
@@ -502,13 +502,13 @@ describe("a COMMIT whose answer was lost", () => {
     const res = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
     settleBlind = false;
     assert.equal(res.statusCode, 500);
-    for (const s of [dm, player]) assert.deepEqual(await s.next("closed"), { t: "closed", page, why: "gone" });
+    for (const s of [dm, player]) assert.deepEqual(await s.next("closed"), { t: "closed", page, o: 1, why: "gone" });
     const lines = log.entries().slice(before);
     assert.equal(lines.find((e) => e.msg === "commit settled")?.outcome, "unknown");
     assert.ok(lines.some((e) => e.msg === "pages closed for a commit whose outcome is unknown" && e.pageId === page && e.pages === 2));
     // The sockets stay, with the other page open, and the page opens again from a fresh read.
     assert.deepEqual(about(player, other), ["opened"]);
-    dm.send({ t: "open", page });
+    dm.open(page);
     assert.equal((await dm.next("opened")).page, page);
     dm.ws.close();
     player.ws.close();

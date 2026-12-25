@@ -113,17 +113,24 @@ describe("violations close 4003", () => {
       "an open with a field it does not have",
       async (s, dm) => {
         await s.hello(dm);
-        s.send({ t: "open", page: randomUUID(), as: "dm" });
+        s.send({ t: "open", page: randomUUID(), o: 1, as: "dm" });
       },
     ],
     [
       "a preview that is not the party or a Player's ID",
       async (s, dm) => {
         await s.hello(dm);
-        s.send({ t: "open", page: randomUUID(), preview: "dms" });
+        s.send({ t: "open", page: randomUUID(), o: 1, preview: "dms" });
       },
     ],
-    ["an open before hello", (s) => s.send({ t: "open", page: randomUUID() })],
+    [
+      "an open with no number",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "open", page: randomUUID() });
+      },
+    ],
+    ["an open before hello", (s) => s.send({ t: "open", page: randomUUID(), o: 1 })],
     ["a message before hello", (s) => s.send({ t: "ping" })],
     [
       "a second hello",

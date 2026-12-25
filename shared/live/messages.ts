@@ -24,8 +24,16 @@ export const PingMessage = z.strictObject({ t: z.literal("ping") });
 /** Who a DM's preview reads as: the party, or one Player by account ID (docs/design/m4-audiences.md, section 5.4). */
 export const LivePreview = z.union([z.literal("party"), LiveId]);
 
+/**
+ * The tab's own number for an open, which the `opened` or `closed` that
+ * answers it carries, and the `closed` that later ends its subscription,
+ * so an answer already on its way when the tab opened the page again, as
+ * a preview or back as itself, never reads as the new open's (D-261225-1).
+ */
+export const OpenNumber = z.number().int().min(0).max(2_147_483_647);
+
 /** Opens a page, as the socket's own viewer or, from a DM's socket only, as a preview. */
-export const OpenMessage = z.strictObject({ t: z.literal("open"), page: LiveId, preview: LivePreview.optional() });
+export const OpenMessage = z.strictObject({ t: z.literal("open"), page: LiveId, o: OpenNumber, preview: LivePreview.optional() });
 
 export const CloseMessage = z.strictObject({ t: z.literal("close"), page: LiveId });
 
@@ -46,12 +54,12 @@ export type LiveSecret = { id: string; anchor: string };
 export type LiveFacts = { links: LinkMap; images: PageImage[]; labels?: Record<string, string> };
 
 /**
- * A page opened: its mode and the mode's number, which each `mode` raises,
- * the page's revision for a writer, the secrets the viewer reads and the
- * page's facts. Milestone 5a's third commit adds the documents' histories
- * and states.
+ * A page opened: the open's number, its mode and the mode's number, which
+ * each `mode` raises, the page's revision for a writer, the secrets the
+ * viewer reads and the page's facts. Milestone 5a's third commit adds the
+ * documents' histories and states.
  */
-export type OpenedMessage = { t: "opened"; page: string; mode: LiveMode; m: number; rev?: number; secrets: LiveSecret[]; facts: LiveFacts };
+export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMode; m: number; rev?: number; secrets: LiveSecret[]; facts: LiveFacts };
 
 /** The secrets a subscription gained or lost, its new list in the viewer's order, and the page's whole facts as the viewer now reads them (D-261223-138). */
 export type UpdateMessage = { t: "update"; page: string; secrets: { add?: LiveSecret[]; remove?: string[]; order: string[] }; facts: LiveFacts };
@@ -68,7 +76,8 @@ export type ModeMessage = { t: "mode"; page: string; mode: LiveMode; m: number; 
  */
 export type ClosedWhy = "gone" | "busy" | "too_many_pages";
 
-export type ClosedMessage = { t: "closed"; page: string; why: ClosedWhy; retry?: number };
+/** Carries the number of the open it refuses, or of the open whose subscription it ends. */
+export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedWhy; retry?: number };
 
 export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ClosedMessage;
 

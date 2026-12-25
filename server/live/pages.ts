@@ -33,6 +33,8 @@ import type { Seat } from "./registry.ts";
 /** One open page of a socket. */
 export type Subscription = {
   readonly page: string;
+  /** The number of the open it came from, which the `closed` that ends it carries (D-261225-1). */
+  readonly o: number;
   /** The previewed viewer, `party` or a Player's account ID, or null for the socket's own. */
   readonly preview: string | null;
   mode: LiveMode;
@@ -51,8 +53,8 @@ export type PageSocket = Omit<Subscriber, "pages"> & {
    * `open` frees its place though its task has not run yet.
    */
   readonly asked: Set<string>;
-  /** Each page an open is queued for, with how to take it out of the queue. */
-  readonly opening: Map<string, () => boolean>;
+  /** Each page an open is queued for, with the open's number and how to take it out of the queue. */
+  readonly opening: Map<string, Opening>;
   /** Tasks queued and not yet started, which leave the queue with the socket. */
   readonly waiting: Set<() => boolean>;
   /** The last mode number given, raised by each `opened` and `mode`, so no number is reused on a socket. */
@@ -62,6 +64,9 @@ export type PageSocket = Omit<Subscriber, "pages"> & {
   /** The most pages open at once. */
   mostPages: number;
 };
+
+/** An open waiting for its turn, or reading. */
+export type Opening = { readonly o: number; readonly leave: () => boolean };
 
 /** Who reads: an account, alone or previewing. */
 type Viewer = { account: string; preview: string | null };
@@ -97,27 +102,30 @@ export class LivePages {
    * socket holds or is opening replaces it: only the latest open of a page
    * joins.
    */
-  open(s: PageSocket, page: string, preview: string | null, bytes: number): void {
+  open(s: PageSocket, page: string, preview: string | null, o: number, bytes: number): void {
     if (!s.asked.has(page) && s.asked.size >= PAGES_A_SOCKET) {
-      this.#closed(s, page, "too_many_pages");
+      this.#closed(s, page, o, "too_many_pages");
       return;
     }
-    s.opening.get(page)?.();
+    s.opening.get(page)?.leave();
+    // Set before the task can start, since a task never starts inside the executor's `queue()`.
+    let opening: Opening | null = null;
     const leave = this.#task(s, bytes, async () => {
       try {
-        await this.#join(s, page, preview, () => s.opening.get(page) === leave);
+        await this.#join(s, page, preview, o, () => s.opening.get(page) === opening);
       } finally {
-        if (s.opening.get(page) === leave) s.opening.delete(page);
+        if (s.opening.get(page) === opening) s.opening.delete(page);
       }
     });
     if (leave === null) {
       // The tab reads the page as closed, so a subscription it held goes too, and an earlier open still reading never joins.
       s.opening.delete(page);
-      this.#lost(s, page, "busy", BUSY_RETRY_S);
+      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
       return;
     }
     s.asked.add(page);
-    s.opening.set(page, leave);
+    opening = { o, leave };
+    s.opening.set(page, opening);
   }
 
   /** `close`: the subscription goes on the executor, after any open queued before it, and its place in the 4 at once. */
@@ -128,7 +136,7 @@ export class LivePages {
     });
     // Past the bounds the subscription goes at once, since losing a page early only narrows what the socket receives (D-261224-2).
     if (leave === null) {
-      s.opening.get(page)?.();
+      s.opening.get(page)?.leave();
       s.opening.delete(page);
       s.pages.delete(page);
     }
@@ -161,10 +169,11 @@ export class LivePages {
     for (const s of sockets) {
       const opening = s.opening.get(page);
       s.opening.delete(page);
-      const held = s.pages.has(page);
-      if (!opening?.() && !held) continue;
+      const held = s.pages.get(page);
+      if (!opening?.leave() && !held) continue;
       dropped++;
-      this.#lost(s, page, "gone");
+      // An open still queued replaced the subscription, so the tab waits for that open's answer.
+      this.#lost(s, page, opening?.o ?? held!.o, "gone");
     }
     return dropped;
   }
@@ -205,7 +214,7 @@ export class LivePages {
   }
 
   /** An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins nothing. */
-  async #join(s: PageSocket, page: string, preview: string | null, latest: () => boolean): Promise<void> {
+  async #join(s: PageSocket, page: string, preview: string | null, o: number, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
     const viewer = { account: s.account, preview };
     const read = await this.#read(s.campaign, viewer, [page], (access) => (access.has(page) ? [page] : []));
@@ -215,13 +224,13 @@ export class LivePages {
     if (!access || !facts) {
       // This open answers for itself, so its place in the 4 goes with it.
       s.opening.delete(page);
-      this.#lost(s, page, "gone");
+      this.#lost(s, page, o, "gone");
       return;
     }
-    const sub: Subscription = { page, preview, mode: access.edit ? "edit" : "read", secrets: access.secrets.map((x) => x.id) };
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", secrets: access.secrets.map((x) => x.id) };
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
-    const opened: OpenedMessage = { t: "opened", page, mode: sub.mode, m: ++s.modes, secrets: access.secrets, facts };
+    const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, secrets: access.secrets, facts };
     if (access.rev !== null) opened.rev = access.rev;
     this.#send(s, opened);
   }
@@ -240,7 +249,7 @@ export class LivePages {
       if (s.closing || s.pages.get(sub.page) !== sub) continue;
       const access = read?.access.get(sub.page);
       if (!access) {
-        this.#lost(s, sub.page, "gone");
+        this.#lost(s, sub.page, sub.o, "gone");
         continue;
       }
       const mode: LiveMode = access.edit ? "edit" : "read";
@@ -295,14 +304,14 @@ export class LivePages {
   }
 
   /** Ends a page's subscription and its place in the 4, unless an open of it is still queued, which answers for itself. */
-  #lost(s: PageSocket, page: string, why: ClosedWhy, retry?: number): void {
+  #lost(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
     s.pages.delete(page);
     if (!s.opening.has(page)) s.asked.delete(page);
-    this.#closed(s, page, why, retry);
+    this.#closed(s, page, o, why, retry);
   }
 
-  #closed(s: PageSocket, page: string, why: ClosedWhy, retry?: number): void {
-    this.#send(s, retry === undefined ? { t: "closed", page, why } : { t: "closed", page, why, retry });
+  #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
+    this.#send(s, retry === undefined ? { t: "closed", page, o, why } : { t: "closed", page, o, why, retry });
   }
 }
 

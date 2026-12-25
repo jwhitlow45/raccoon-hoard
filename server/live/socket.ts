@@ -18,7 +18,7 @@ import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
-import { LivePages, type PageSocket, type Subscription } from "./pages.ts";
+import { LivePages, type Opening, type PageSocket, type Subscription } from "./pages.ts";
 import { Rechecks } from "./rechecks.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
@@ -109,7 +109,7 @@ export class LiveSocket implements PageSocket {
   readonly timers = new Set<NodeJS.Timeout>();
   readonly pages = new Map<string, Subscription>();
   readonly asked = new Set<string>();
-  readonly opening = new Map<string, () => boolean>();
+  readonly opening = new Map<string, Opening>();
   readonly waiting = new Set<() => boolean>();
   modes = 0;
   busySince: number | null = null;
@@ -528,7 +528,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         const bytes = Buffer.byteLength(text);
         if (msg.t === "open") {
           // A preview is a DM's alone: anyone else's reads as a page they may not read.
-          pages.open(s, msg.page, msg.preview ?? null, bytes);
+          pages.open(s, msg.page, msg.preview ?? null, msg.o, bytes);
           return;
         }
         pages.close(s, msg.page, bytes);

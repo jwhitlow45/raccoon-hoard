@@ -47,6 +47,8 @@ export type TestSocket = {
   /** The next message of type `t`, or a failure after `ms`. */
   next(t: string, ms?: number): Promise<Record<string, unknown>>;
   send(msg: unknown): void;
+  /** Sends `open` for the page, numbered one past this socket's last open, and answers the number. */
+  open(page: string, preview?: string): number;
   /** Sends `hello` for the session, and waits for `welcome`. */
   hello(session: TestSession, opts?: { v?: number }): Promise<Record<string, unknown>>;
 };
@@ -78,6 +80,7 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
     ws.on("error", () => undefined);
     ws.once("unexpected-response", (_req, res) => reject(new Error(`refused ${res.statusCode}`)));
     const taken = new WeakSet<object>();
+    let opens = 0;
     const socket: TestSocket = {
       ws,
       messages,
@@ -102,6 +105,11 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
       },
       send(msg) {
         ws.send(typeof msg === "string" ? msg : JSON.stringify(msg));
+      },
+      open(page, preview) {
+        const o = ++opens;
+        socket.send({ t: "open", page, o, ...(preview === undefined ? {} : { preview }) });
+        return o;
       },
       async hello(session, helloOpts = {}) {
         socket.send({ t: "hello", v: helloOpts.v ?? LIVE_VERSION, session: session.id, tab: randomUUID() });

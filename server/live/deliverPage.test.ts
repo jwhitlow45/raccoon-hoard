@@ -61,7 +61,7 @@ describe("the subscription guard", () => {
   test("an opened, update or mode for a page the socket does not hold throws and sends nothing", () => {
     const o = subscriber({ p1: [] });
     const messages: SubscriptionMessage[] = [
-      { t: "opened", page: "p2", mode: "read", m: 1, secrets: [], facts },
+      { t: "opened", page: "p2", o: 1, mode: "read", m: 1, secrets: [], facts },
       { t: "update", page: "p2", secrets: { order: [] }, facts },
       { t: "mode", page: "p2", mode: "read", m: 2, why: "role" },
     ];
@@ -71,9 +71,9 @@ describe("the subscription guard", () => {
 
   test("an opened naming a secret its subscription does not read throws", () => {
     const o = subscriber({ p1: ["s1"] });
-    assert.throws(() => send(o, { t: "opened", page: "p1", mode: "read", m: 1, secrets: [secret("s1"), secret("s2")], facts }), /names a secret the subscription does not read/);
+    assert.throws(() => send(o, { t: "opened", page: "p1", o: 1, mode: "read", m: 1, secrets: [secret("s1"), secret("s2")], facts }), /names a secret the subscription does not read/);
     assert.deepEqual(o.ws.sent, []);
-    assert.equal(send(o, { t: "opened", page: "p1", mode: "edit", m: 1, rev: 3, secrets: [secret("s1")], facts }), true);
+    assert.equal(send(o, { t: "opened", page: "p1", o: 1, mode: "edit", m: 1, rev: 3, secrets: [secret("s1")], facts }), true);
     assert.equal(o.ws.sent.length, 1);
   });
 
@@ -93,13 +93,13 @@ describe("the subscription guard", () => {
 
   test("a closed goes with no subscription, since it follows the subscription's end", () => {
     const o = subscriber({});
-    assert.equal(send(o, { t: "closed", page: "p1", why: "gone" }), true);
-    assert.equal(send(o, { t: "closed", page: "p2", why: "busy", retry: 2 }), true);
+    assert.equal(send(o, { t: "closed", page: "p1", o: 1, why: "gone" }), true);
+    assert.equal(send(o, { t: "closed", page: "p2", o: 1, why: "busy", retry: 2 }), true);
     assert.deepEqual(
       o.ws.sent.map((s) => JSON.parse(s) as unknown),
       [
-        { t: "closed", page: "p1", why: "gone" },
-        { t: "closed", page: "p2", why: "busy", retry: 2 },
+        { t: "closed", page: "p1", o: 1, why: "gone" },
+        { t: "closed", page: "p2", o: 1, why: "busy", retry: 2 },
       ],
     );
   });
@@ -111,7 +111,7 @@ describe("the subscription guard", () => {
     assert.throws(() => send(closing, { t: "mode", page: "p2", mode: "read", m: 2 }), /does not hold/);
     const shut = subscriber({ p1: [] });
     shut.ws.readyState = shut.ws.CLOSED;
-    assert.equal(send(shut, { t: "closed", page: "p1", why: "gone" }), false);
+    assert.equal(send(shut, { t: "closed", page: "p1", o: 1, why: "gone" }), false);
     assert.deepEqual([closing.ws.sent, shut.ws.sent], [[], []]);
   });
 });
