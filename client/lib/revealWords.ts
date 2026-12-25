@@ -157,14 +157,14 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * The words under a DM's title that count a page's items by who reads them
  * (section 5.12, Appendix C): "Only you: 2 secrets, 1 value", "Bree: 1
  * secret, real name", "The party: 1 secret". They tell an item's own
- * setting, and end in "once shared" where its page still keeps it from all
- * of those it is set for (D-261225-9). The order is
- * only you, which more DMs read as "Only the DMs", chosen Players, the
- * party. A real name that chosen Players read
- * counts, while the alias's own words over these say the rest: "For
- * players: The Harbormaster" leaves it to the DMs, and "For players: the
- * real name" gives it to the party. Empty for a reader, whose answer names
- * no audience of an item, and for a page with none.
+ * setting, and end in "once they see the page" where its page still keeps
+ * it from all of those it is set for (D-261225-9). The order is only you,
+ * which more DMs read as "Only the DMs", chosen Players, the party. A real
+ * name that chosen Players read counts, while the alias's own words over
+ * these say the rest: "For players: The Harbormaster" leaves it to the
+ * DMs, and "For players: the real name" gives it to the party. Empty for a
+ * reader, whose answer names no audience of an item, and for a page with
+ * none.
  */
 export function itemCounts(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: number): ItemCount[] {
   const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; waits: boolean; secrets: number; title: boolean; values: number }>();
@@ -186,7 +186,7 @@ export function itemCounts(page: Pick<Page, "audience" | "secrets" | "values">, 
   const who = (g: { audience: SharedAudience; names: string[] }) => (g.audience === "dms" ? (dmCount > 1 ? "Only the DMs" : AUDIENCE_WORDS.onlyYou) : g.audience === "party" ? AUDIENCE_WORDS.theParty : playersWords(g.names));
   return [...groups.values()]
     .sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))
-    .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value"), g.waits ? "once shared" : null].filter((part) => part !== null).join(", ")}` }));
+    .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value"), g.waits ? "once they see the page" : null].filter((part) => part !== null).join(", ")}` }));
 }
 
 /** "1 secret", "2 secrets", or null for none. */
