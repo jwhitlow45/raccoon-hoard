@@ -33,7 +33,7 @@ import { useLook } from "../lib/look.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
-import { pageStatusLine, type StatusLine } from "../lib/editorWords.ts";
+import { EDITOR_WORDS, pageStatusLine, type StatusLine } from "../lib/editorWords.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
@@ -382,7 +382,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
   };
   const status = pageStatus(page, dmCount);
-  const autosave = pageStatusLine(saveStatus, { writes: writing(state), waits: textWaits(state) });
+  const waits = textWaits(state);
+  const autosave = pageStatusLine(saveStatus, { writes: writing(state), waits });
   const namesValues = archived || preview ? null : values;
   const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
@@ -523,7 +524,13 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: autosave?.tone === "warning" ? color.dangerText : color.textMuted }}>
             {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
                 move under the row's other words first, so short words keep to one line. */}
-            {autosave && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{autosave.words}</span>}
+            <span style={{ display: "grid", gridTemplateColumns: "minmax(0, auto)", justifyItems: "end", minWidth: 0 }}>
+              {/* The room of "Saving…", or of the longer words for which it comes while a text waits. A press on what stands
+                  under them leaves the field and starts the save, so a line more or less here would move that away between the
+                  finger's down and its up. */}
+              {canEdit && <span data-room={waits ? EDITOR_WORDS.notSavedYet : EDITOR_WORDS.saving} aria-hidden="true" style={{ gridArea: "1 / 1", visibility: "hidden" }} />}
+              {autosave && <span style={{ gridArea: "1 / 1", minWidth: 0, overflowWrap: "anywhere" }}>{autosave.words}</span>}
+            </span>
             {autosave?.detail && <span>{autosave.detail}</span>}
           </span>
         </div>

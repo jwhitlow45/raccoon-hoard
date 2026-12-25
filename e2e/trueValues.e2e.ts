@@ -1572,6 +1572,111 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     });
   }
 
+  // At 390 px Saved fits on the row under this page's title and Saving… just doesn't, and at 410 px the same goes for Saving… and Not saved yet.
+  for (const width of [390, 410]) {
+    test(`a press right after typing meets what it was made on, as Saving… takes the place of Saved or of Not saved yet, under a Status that others read otherwise, at ${width} px`, async () => {
+      const size: Size = { width, height: 740, phone: true };
+      const w = await shared(size);
+      const at = `/api/campaigns/${w.id}/pages/${w.lio.id}/properties`;
+      await ok(await api(w.dm, "POST", at, { fields: { status: "alive" } }));
+      await ok(await api(w.dm, "POST", at, { trueValues: { status: "dead" } }));
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+      try {
+        await editorReady(page);
+        const panel = await detailsOf(page, (line) => press(size, line));
+        const field = panel.getByLabel(/^Class and level, (only you|shared with)/);
+        const box = aliasBox(page, "The Lamplighter");
+        const card = page.getByRole("group", { name: valueWords.alias, exact: true });
+        for (const [text, opens] of [["Duelist 4", true], ["Duelist 5", false]] as const) {
+          await says(page, "Saved");
+          await field.fill(text);
+          await press(size, box);
+          assert.equal(await card.count(), opens ? 1 : 0, `${text}: the press ${opens ? "opens" : "shuts"} the card`);
+          await waitFor(`${text} stored`, async () => (await w.stored()).class === text || null);
+        }
+        // One text asks, and another is typed and saved meanwhile.
+        await says(page, "Saved");
+        await field.fill("Duelist 6");
+        await w.setFor(w.cass, "class", "party");
+        await field.press("Enter");
+        await asks(panel, PARTY).waitFor();
+        await says(page, "Not saved yet");
+        await page.getByRole("textbox", { name: "Title", exact: true }).fill("Lio of the Vell");
+        await press(size, box);
+        assert.equal(await card.count(), 1, "the press opens the card beside a question");
+        await waitFor("the title stored", async () => (await w.stored()).title === "Lio of the Vell" || null);
+        await says(page, "Not saved yet");
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
+  test("the row under a page's title is as high with Saving… as with what it takes the place of, Saved or Not saved yet, with a Status that others read otherwise, at every width where one of them just doesn't fit", async () => {
+    const w = await shared(LAPTOP);
+    const bree = (await db.query<{ id: string }>("select id from users where email = $1", [w.bree.email])).rows[0]!.id;
+    const write = async (page: PageAnswer, body: object) => ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${page.id}/properties`, body));
+    const person = async (title: string, status: string) => {
+      const made = await newPage(w.dm, w.id, "person", title);
+      await write(made, { fields: { status: "alive" } });
+      await write(made, { trueValues: { status } });
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: "party" }));
+      return made;
+    };
+    const chosen = await person("Mira Vell", "missing");
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${chosen.id}/audience`, asShown(await readBy(w.dm, w.id, chosen.id), { audience: "chosen", readers: [bree], item: { kind: "field", key: "status" } })));
+    // On a phone, a tablet and beside the details. Between these ranges every word fits on the row, or none does.
+    const widths = [[320, 460], [630, 750], [1030, 1070]].flatMap(([from, to]) => Array.from({ length: (to! - from!) / 10 + 1 }, (_, i) => from! + 10 * i));
+    const moved: string[] = [];
+    for (const [kind, made] of [["only the DM's", await person("Tobben Lusk", "dead")], ["Bree's", chosen]] as const) {
+      const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        await editorReady(page);
+        // Each write waits until it is let go, and then the server has no room for it.
+        let refuse = () => {};
+        await page.route("**/properties", async (route) => {
+          await new Promise<void>((go) => (refuse = go));
+          await route.fulfill({ status: 409, json: { error: "page_space" } });
+        });
+        const heights = async (words: string) => {
+          await says(page, words);
+          const read: number[] = [];
+          for (const width of widths) {
+            await page.setViewportSize({ width, height: 800 });
+            // The first time the screen's parts for this width come up, and the second time they stand.
+            await draws(page);
+            await draws(page);
+            read.push(await page.getByRole("status", { name: "Autosave" }).evaluate((el) => Math.round((el as unknown as { parentElement: { offsetHeight: number } }).parentElement.offsetHeight)));
+          }
+          return read;
+        };
+        const save = async (field: Locator, text: string) => {
+          await field.fill(text);
+          await field.press("Enter");
+        };
+        const check = async (before: string, saves: () => Promise<void>) => {
+          const stood = await heights(before);
+          await page.setViewportSize({ width: LAPTOP.width, height: LAPTOP.height });
+          await saves();
+          const saving = await heights("Saving…");
+          widths.forEach((width, i) => {
+            if (stood[i] !== saving[i]) moved.push(`${kind}, ${before}, ${width} px: ${stood[i]}, ${saving[i]}`);
+          });
+        };
+        await check("Saved", () => save(page.getByRole("textbox", { name: "Title", exact: true }), `${made.title} II`));
+        refuse();
+        // The title waits, refused, while another name is on its way.
+        await check("Not saved yet", async () => {
+          await page.getByRole("button", { name: "Add a name", exact: true }).click();
+          await save(page.getByRole("textbox", { name: "Other name" }), "The Ferrier");
+        });
+      } finally {
+        await done(context);
+      }
+    }
+    assert.deepEqual(moved, []);
+  });
+
   test("a DM alone on two devices is asked only over what they shared on the other one while they typed", async () => {
     const w = await shared(LAPTOP);
     const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];

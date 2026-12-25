@@ -1094,6 +1094,47 @@ describe("autosave", () => {
     }
   });
 
+  test("Saving… keeps to the line Saved stands on, so a save moves none of the text, at every width a phone has", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const at = `/api/campaigns/${campaign.id}/pages/${made.id}`;
+    // A Status that others read otherwise fills the line but for a word: "Person", "Dead", "the party sees Alive", "Saved".
+    await pageRoute(dm, `${at}/properties`, { fields: { status: "alive" } });
+    await pageRoute(dm, `${at}/properties`, { trueValues: { status: "dead" } });
+    await pageRoute(dm, `${at}/audience`, { audience: "party" });
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${made.id}`, dm);
+    try {
+      await editorOf(page).waitFor();
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+      const top = async () => (await editorOf(page).boundingBox())!.y + (await page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY));
+      const moved: string[] = [];
+      for (let width = 320; width <= 430; width += 10) {
+        await page.setViewportSize({ width, height: PHONE.height });
+        await saved(page);
+        let release = () => {};
+        const held = new Promise<void>((go) => (release = go));
+        await page.route("**/body", async (route) => {
+          await held;
+          await route.continue();
+        });
+        await editorOf(page).tap();
+        const before = await top();
+        await page.keyboard.type("x");
+        await waitFor("Saving…", async () => (await status(page)) === "Saving…" || null);
+        const during = await top();
+        release();
+        await saved(page);
+        await page.unroute("**/body");
+        if (during !== before || (await top()) !== before) moved.push(`${width} px: ${before}, ${during}, ${await top()}`);
+      }
+      assert.deepEqual(moved, []);
+      await clean(page);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a page left a moment after typing keeps that typing, and a save waiting to retry is never sent after a sign-out, nor under the account that signs in next", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const codm = await signedUpAccount(server, { email: newAddress("codm"), displayName: "Ash" });

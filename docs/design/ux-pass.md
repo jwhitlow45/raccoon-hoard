@@ -193,6 +193,11 @@ something that can't be taken back. So:
   place is as tall as the longest words any choice there can bring, at any
   width and with any names, and says what is so while there is nothing
   else to say: "Nothing changed yet." (`client/components/HeldRoom.tsx`)
+  The save status under a page's title holds the room of **Saving…**, and
+  of **Not saved yet** while a text waits for an answer. **Saving…** comes
+  with each pause and as a field is left. Where it fits on the row no
+  more, it would push what stands under it down a line, and the press that
+  left the field would miss what it was made on.
 - What a control brings in comes on the side where it moves neither the
   control nor the ones beside it. The formatting bar's rows, a link's
   address or the table's menu, stand under its buttons, and over them where
