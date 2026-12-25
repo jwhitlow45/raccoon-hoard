@@ -5,12 +5,14 @@ import { namePattern } from "./nameInText.ts";
 /** What of a real name a page's text may still say under an alias (docs/design/m4-audiences.md, section 5.10, D-261225-20). */
 
 const said = (name: string, text: string, alias = "") => {
-  const says = namePattern(name, alias);
-  return says === null ? null : [...text.matchAll(says)].map((match) => match[0]);
+  const pattern = namePattern(name, alias);
+  return pattern === null ? null : [...text.matchAll(pattern.found)].map((match) => match[0]);
 };
 
-test("a name is said whole or by one of its words, which begins with a capital, has three letters or more and stands alone in the same case", () => {
-  assert.deepEqual(said("Maren", "Maren runs the docks. Ask maren, MAREN, Marens or Maren's crew."), ["Maren", "Maren"]);
+test("a name is said whole or by one of its words, which begins with a capital, has three letters or more and stands alone in the same case or in capitals", () => {
+  assert.deepEqual(said("Maren", "Maren runs the docks. Ask maren, MAREN, Marens, MARENS or Maren's crew."), ["Maren", "MAREN", "Maren"]);
+  assert.deepEqual(said("Maren Vosk", "MAREN VOSK pays VOSK."), ["MAREN VOSK", "VOSK"]);
+  assert.deepEqual(said("the old man", "THE OLD MAN waits."), ["THE OLD MAN"]);
   assert.deepEqual(said("Maren Vosk", "Maren Vosk pays Vosk, and Maren smiles."), ["Maren Vosk", "Vosk", "Maren"], "the whole name in one place counts once");
   assert.deepEqual(said("The Harbor of the North", "The lamp of the harbor went out. North of the Harbor, the tide turned."), ["North", "Harbor"]);
   assert.deepEqual(said("The Harbor of the North", "We met at The Harbor of the North."), ["The Harbor of the North"]);
@@ -29,4 +31,26 @@ test("a word that the alias says too gives nothing away", () => {
   assert.deepEqual(said("Maren Vosk", "Maren Vosk pays Vosk, and Maren smiles.", "Captain Vosk"), ["Maren Vosk", "Maren"]);
   assert.equal(said("Maren", "Maren smiles.", "Maren the Grey"), null);
   assert.deepEqual(said("Maren", "Maren smiles.", "Marenka"), ["Maren"]);
+  assert.deepEqual(said("Maren Vosk", "VOSK pays MAREN.", "Captain Vosk"), ["MAREN"], "nor does it in capitals");
+});
+
+test("a letter with a mark counts whether it is written as one sign or as two", () => {
+  const [one, two] = ["Éowyn".normalize("NFC"), "Éowyn".normalize("NFD")];
+  assert.notEqual(one, two);
+  for (const name of [one, two]) assert.deepEqual(said(name, `${one} rides. ${two} rests. ${two.toUpperCase()}`), [one, two, two.toUpperCase()]);
+  assert.deepEqual(said("Eowyn", `${two} rides.`), [], "another letter");
+  assert.deepEqual(said("Marine", `${"Mariné".normalize("NFD")} rides.`), [], "a mark on the last letter makes it another");
+});
+
+test("a name in a script that puts no spaces between words counts with letters right beside it, and one that does counts only alone", () => {
+  assert.deepEqual(said("マレン", "私はマレンに会った。マレン、"), ["マレン", "マレン"]);
+  assert.deepEqual(said("マレー", "マレーは港にいる。"), ["マレー"]);
+  assert.deepEqual(said("林冲", "我见到林冲了。"), ["林冲"]);
+  assert.deepEqual(said("มาเรน", "ฉันพบมาเรนที่ท่าเรือ"), ["มาเรน"]);
+  assert.deepEqual(said("Agent 林", "Agent 林は来た。XAgent 林"), ["Agent 林"], "each end by its own letter");
+});
+
+test("a match is told by the way of saying the name it is, in the name's own letters", () => {
+  const { says } = namePattern("Éowyn Vosk".normalize("NFC"), "")!;
+  assert.deepEqual(["Éowyn".normalize("NFD"), "VOSK", "Éowyn Vosk".toUpperCase().normalize("NFD")].map(says), ["Éowyn".normalize("NFC"), "Vosk", "Éowyn Vosk".normalize("NFC")]);
 });

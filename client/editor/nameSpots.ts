@@ -16,21 +16,21 @@ export type NameSpot = { from: number; to: number; says: string };
 
 /**
  * Every place of the document that says the name and that somebody besides
- * the DMs reads, in order. `shared` tells of a secret, by its ID, whether a
+ * the DMs reads once the page is shared, in order. `shared` tells of a secret, by its ID, whether a
  * player reads it: one only the DMs read may hold the real name. A
  * mention holds no text of its own, and says the alias to whoever reads
  * that.
  */
 export function nameSpots(doc: ProseMirrorNode, { name, alias }: LookedFor, shared: (secret: string) => boolean): NameSpot[] {
   const spots: NameSpot[] = [];
-  const says = namePattern(name, alias);
-  if (says === null) return spots;
+  const pattern = namePattern(name, alias);
+  if (pattern === null) return spots;
   doc.descendants((node, pos) => {
     if (node.type.name === "secret") return shared(String(node.attrs.id ?? ""));
     if (!node.isTextblock) return true;
     // One character for each mention, image and line break, as long as each is in the document, so a place in the words is one there.
     const text = node.textBetween(0, node.content.size, undefined, "\ufffc");
-    for (const { 0: said, index } of text.matchAll(says)) spots.push({ from: pos + 1 + index, to: pos + 1 + index + said.length, says: said });
+    for (const { 0: match, index } of text.matchAll(pattern.found)) spots.push({ from: pos + 1 + index, to: pos + 1 + index + match.length, says: pattern.says(match) });
     return false;
   });
   return spots;
