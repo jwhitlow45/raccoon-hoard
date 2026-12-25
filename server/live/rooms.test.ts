@@ -29,7 +29,7 @@ function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {
   const made = new Rooms({
     load: async (_campaign, _account, page): Promise<Loaded> => {
       loads++;
-      return { room: room(page), changed: new Set(["body"]), anchors: new Map() };
+      return { room: room(page), changed: new Set(["body"]), anchors: new Map(), rev: 1 };
     },
     executors: new Executors(),
     log: { warn: () => undefined, error: () => undefined },
@@ -96,7 +96,7 @@ describe("rooms", () => {
         await new Promise<void>((resolve) => {
           finish = resolve;
         });
-        return { room: made, changed: new Set(["body"]), anchors: new Map() };
+        return { room: made, changed: new Set(["body"]), anchors: new Map(), rev: 1 };
       },
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },

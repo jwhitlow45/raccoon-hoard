@@ -344,8 +344,8 @@ export class LivePages {
       this.#lost(s, page, o, "busy", BUSY_RETRY_S);
       return;
     }
-    const access = read?.access.get(page);
-    const facts = read?.facts.get(page);
+    let access = read?.access.get(page);
+    let facts = read?.facts.get(page);
     if (s.closing || s.seat.ended || !latest()) return;
     if (!access || !facts) {
       this.#lost(s, page, o, "gone");
@@ -388,6 +388,27 @@ export class LivePages {
         // unloads after its time (ROOMS-ASTRA-05, ROOMS-OPUS-10).
         this.#editors(s.campaign, page, s.closing || s.seat.ended ? s : null);
         return;
+      }
+      if (loaded.rev !== null && loaded.rev !== access.rev) {
+        // A save that committed between the open's read and its load gave the room text that read does not match, as a
+        // secret the save added that the access lacks, so the access is read again, once. A page that moved again
+        // meanwhile answers `busy`, and that save's own recheck follows it (ROOMS-OPUS-6, D-261225-11).
+        let again: AccessFound | null;
+        try {
+          again = await this.#d.read(s.campaign, viewer, [page], (a) => (a.has(page) ? [page] : []));
+        } catch (err) {
+          if (!(err instanceof PoolBusy)) throw err;
+          again = null;
+        }
+        const now = again?.access.get(page);
+        const nowFacts = again?.facts.get(page);
+        if (s.closing || s.seat.ended || !latest() || !now?.edit || !nowFacts || now.rev !== loaded.rev) {
+          if (!(s.closing || s.seat.ended || !latest())) this.#lost(s, page, o, again !== null && !now ? "gone" : "busy", again !== null && !now ? undefined : BUSY_RETRY_S);
+          this.#editors(s.campaign, page, s.closing || s.seat.ended ? s : null);
+          return;
+        }
+        access = now;
+        facts = nowFacts;
       }
       room = loaded.room;
       anchors = loaded.anchors;

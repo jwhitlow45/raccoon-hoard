@@ -69,7 +69,8 @@ export type Room = {
  * its body with no state and so no anchor (STORED-DOCS-OPUS-11). An open
  * of a room already loaded changes nothing.
  */
-export type Loaded = { room: Room; changed: Set<string>; anchors: Map<string, string> } | { refused: "gone" | "busy" };
+/** A room an open took, with the page's revision its load read, or null for a room loaded before the open. */
+export type Loaded = { room: Room; changed: Set<string>; anchors: Map<string, string>; rev: number | null } | { refused: "gone" | "busy" };
 
 export type RoomLoad = (campaign: string, account: string, page: string) => Promise<Loaded>;
 
@@ -118,7 +119,7 @@ export class Rooms {
     const held = this.#rooms.get(key(campaign, page));
     if (held) {
       this.#writing(held);
-      return { room: held.room, changed: new Set(), anchors: new Map() };
+      return { room: held.room, changed: new Set(), anchors: new Map(), rev: null };
     }
     if (this.#stopped) return { refused: "busy" };
     const loaded = await this.#d.load(campaign, account, page);
@@ -365,7 +366,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog): RoomLoad {
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const docOf = (t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc) });
         const room: Room = { campaign, page, loader: account, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, docOf(t)])) };
-        return { room, changed, anchors };
+        return { room, changed, anchors, rev: stored.rev };
       });
     } catch (err) {
       if (err instanceof StoreRefused) return { refused: "busy" };

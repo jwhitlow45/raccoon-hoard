@@ -499,6 +499,37 @@ describe("a room", () => {
     assert.ok(!dm.messages.some((m) => m.t === "opened"), "the closed open joined nothing");
   });
 
+  test("an open whose load read a save that committed after its own read reads its access again, so it opens at the save's revision with the secret the save added (ROOMS-OPUS-6)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const added = randomUUID();
+    const waiting = async () => Number((await owner.query<{ n: string }>("select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0]!.n);
+    // The page's row held in another transaction keeps the save waiting, which nothing holds yet, so it takes no hold,
+    // and the open's load queues behind it after the open's read.
+    const blocker = await owner.connect();
+    let o = -1;
+    let saving: ReturnType<typeof call> | null = null;
+    try {
+      await blocker.query("begin");
+      await blocker.query("select 1 from pages where id = $1 for update", [page]);
+      saving = call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: 0, saveId: randomUUID(), doc: doc(paragraph(text("Harbor lights")), secret(added, paragraph(text("The keeper lies")))) });
+      await until("the save waits for the page's row", async () => (await waiting()) >= 1);
+      o = dm.open(page);
+      await until("the load waits too", async () => (await waiting()) >= 2);
+      await blocker.query("commit");
+    } finally {
+      blocker.release();
+    }
+    const saved = await saving!;
+    assert.equal(saved.statusCode, 200, saved.body);
+    const opened = await answer(dm, o);
+    assert.equal(opened.t, "opened");
+    assert.equal(opened.rev, 1, "the revision the room holds");
+    assert.deepEqual((opened.secrets as SecretDoc[]).map((x) => x.id), [added], "with the secret the save added");
+    assert.ok(contentOf((opened.secrets as SecretDoc[])[0]!.state!).includes("keeper"));
+  });
+
   test("a save to a page a room holds holds the page, and the room loads again from what the save stored, with reset to every subscription holding a document whose JSON the save changed, none for a secret it sent unchanged, and a deleted secret taken away (D-261225-6)", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
