@@ -2,10 +2,10 @@ import type { Campaign } from "#shared/campaigns.ts";
 import { CAMPAIGN_WORDS } from "../lib/campaignWords.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { newPagePath } from "../lib/router.ts";
-import { color, font, gap, leading, space, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 import { usePageRows } from "../lib/usePageRows.ts";
 import { Button, ButtonLink } from "./Button.tsx";
-import { PageRows } from "./PageRows.tsx";
+import { PageRows, typesRowHeight } from "./PageRows.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 import { TryAgain } from "./TryAgain.tsx";
 
@@ -42,7 +42,7 @@ export function LastChanged({ campaign, pages, dmCount, narrow, retry }: { campa
           <PageRows campaignId={campaign.id} dmCount={dmCount} rows={listed.rows} types narrow={narrow} guard={guard} />
         )
       ) : listed.status === "loading" ? (
-        <p role="status" style={{ ...muted, minHeight: rows * (touch + space(3)) + (rows - 1) * gap.within }}>
+        <p role="status" style={{ ...muted, minHeight: rows * typesRowHeight(narrow) + (rows - 1) * gap.within }}>
           {PAGE_WORDS.loadingList}
         </p>
       ) : (

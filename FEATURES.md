@@ -200,7 +200,7 @@ This page lists what Raccoon Hoard does today, grouped by area. [docs/design/bui
 - An open page or list reads itself again when the tab is shown again, so a change made elsewhere shows.
 - A page the account can't read, or one that is gone, says "This page isn't available. It may have been deleted."
 - In an archived campaign every page is read only.
-- Layout: the properties sit at the right of the text from 1,024 px, else after it. A title ends in an ellipsis in the breadcrumb and, from 640 px, in a type's list, takes a second line in a list on a phone, and the page shows it whole.
+- Layout: the properties sit at the right of the text from 1,024 px, else after it. A title ends in an ellipsis in the breadcrumb and, from 640 px, in a type's list, takes a second line in a list on a phone, where "Changed 3 days ago" has a line of its own in every row, and the page shows it whole.
 
 ## Page text
 

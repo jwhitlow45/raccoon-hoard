@@ -45,25 +45,26 @@ export const wordsStart = (rows: readonly PageListRow[]) => (hasCovers(rows) ? R
  * that is not the party's, which only a DM is told, its Status word, with
  * a lock or an eye where only some see that Status, and its first Other name.
  * A list of every type together says the type in place of the Status and
- * the name. When it changed stands before the arrow, or on a phone after
- * the rest, where the title takes a second line too. In a list with a
- * cover in it every row keeps the cover's slot, so the names line up
- * (docs/design/m4b-covers.md, section 5.3).
+ * the name. When it changed stands before the arrow, or on a phone on a
+ * line of its own under the rest, at one place in every row whatever else
+ * a row says (WORDS-FABLE-17). There the title takes a second line too. In
+ * a list with a cover in it every row keeps the cover's slot, so the names
+ * line up (docs/design/m4b-covers.md, section 5.3).
  */
 function Row({ campaignId, dmCount, row, covers, types, narrow }: { campaignId: string; dmCount: number; row: PageListRow; covers: boolean; types: boolean; narrow: boolean }) {
   const status = types ? null : statusWords(row.type, row.status);
   const also = types ? PAGE_TYPES[row.type].label : row.otherName === null ? null : `also ${row.otherName}`;
-  const changed = <span style={{ ...(narrow ? { minWidth: 0 } : { flex: "0 0 auto", whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
+  const changed = <span style={{ flex: narrow ? "1 0 100%" : "0 0 auto", ...(narrow ? {} : { whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
   const size = covers ? AVATAR.list : ROW.mark;
   return (
-    <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: ROW.gap, minHeight: touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
+    <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: ROW.gap, minHeight: types ? typesRowHeight(narrow) : touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
       {/* Level with the title, or a cover's middle with the middle of the row's first two lines. */}
       <span style={{ flex: "0 0 auto", display: "flex", alignSelf: "flex-start", marginTop: covers ? 0 : (TITLE_LINE - size) / 2 }}>
         <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={size} />
       </span>
-      <span style={{ flex: "1 1 0", display: "flex", flexDirection: "column", justifyContent: "center", gap: 2, minWidth: 0, ...(covers ? { minHeight: size } : {}) }}>
+      <span style={{ flex: "1 1 0", display: "flex", flexDirection: "column", justifyContent: "center", gap: LINES_APART, minWidth: 0, ...(covers ? { minHeight: size } : {}) }}>
         <MarkedName title={row.title} mark={types ? null : markOf(row.type, row.status)} whole={narrow} style={{ fontWeight: weight.strong, lineHeight: `${TITLE_LINE}px` }} />
-        <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, lineHeight: 18 / 13, color: color.textMuted, minWidth: 0 }}>
+        <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, lineHeight: `${WORDS_LINE}px`, color: color.textMuted, minWidth: 0 }}>
           {row.audience !== undefined && (
             <AudienceWord kind={audienceLook(row.audience.kind)} quiet>
               {audienceInWords(row.audience, dmCount)}
@@ -88,8 +89,13 @@ function Row({ campaignId, dmCount, row, covers, types, narrow }: { campaignId: 
 /** Who sees a page whose row doesn't say. */
 const PARTYS = { kind: "party" } as const;
 
-/** The height of a row's title. */
+/** The height of a row's title, how far under it the rest begins, and the height of each line there. */
 const TITLE_LINE = 20;
+const LINES_APART = 2;
+const WORDS_LINE = 18;
+
+/** How tall a row of every type's list is with its edge, one line each for the title, who sees it with its type, and on a phone when it changed. A longer name takes more. */
+export const typesRowHeight = (narrow: boolean) => TITLE_LINE + LINES_APART + (narrow ? 2 : 1) * WORDS_LINE + 2 * space(2) + 2;
 
 /** A Status, with the sign and the color of who sees it where only some do, so the list never says it as if everybody knew. */
 function Status({ words, look, heard }: { words: string } & ReturnType<typeof statusSeen>) {

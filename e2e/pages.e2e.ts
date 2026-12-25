@@ -264,6 +264,28 @@ describe("a DM's pages, end to end", () => {
         await list.getByRole("link", { name: /The Docks/ }).waitFor();
         assert.deepEqual((await rows()).map((row) => row.replace(/ \| Changed.*/, "")), ["Maren Vosk | Only you | Person", "The Docks | Place", "Find the sunk bell | Only you | Quest", "The Lantern Guild | Only you | Faction", "The Tide | Only you | Lore", "Corin Ashdown | Only you | Character", "Low water | Only you | Session", "A letter | Only you | Handout"]);
         assert.match((await rows())[1]!, /Changed 2 days ago$/);
+        // On a phone it has a line of its own at one place in every row, whatever else the row says (WORDS-FABLE-17).
+        const stand = await list.getByRole("listitem").evaluateAll((items) =>
+          (items as unknown as Array<{ getBoundingClientRect(): { left: number; top: number; height: number }; querySelectorAll(s: string): Iterable<{ textContent: string; children: { length: number }; getBoundingClientRect(): { left: number; top: number } }> }>).map((item) => {
+            const row = item.getBoundingClientRect();
+            const changed = [...item.querySelectorAll("span")].find((el) => el.children.length === 0 && el.textContent.startsWith("Changed "))!.getBoundingClientRect();
+            return [row.height, changed.left - row.left, changed.top - row.top];
+          }),
+        );
+        assert.equal(new Set(stand.map((at) => (size.phone ? at : at.slice(0, 1)).join())).size, 1, `every row alike: ${JSON.stringify(stand)}`);
+        // Their room is held while they load, so what stands under them stays.
+        const tall = (await list.boundingBox())!.height;
+        let answer = () => {};
+        const waits = new Promise<void>((resolve) => (answer = resolve));
+        const read = (url: URL) => url.pathname === `/api/campaigns/${campaign.id}/pages`;
+        await page.route(read, async (route) => (await waits, await route.continue()));
+        await page.reload();
+        await list.getByText("Loading…", { exact: true }).waitFor();
+        assert.equal((await list.boundingBox())!.height, tall);
+        answer();
+        await page.unrouteAll({ behavior: "wait" });
+        await list.getByRole("link", { name: /The Docks/ }).waitFor();
+        assert.equal((await list.boundingBox())!.height, tall);
         await layoutOk(page, size, "home-last-changed");
         await press(size, list.getByRole("link", { name: /The Docks/ }));
         await page.waitForURL(/\/pages\/[0-9a-f-]{36}$/);
