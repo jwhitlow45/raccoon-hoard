@@ -249,9 +249,7 @@ export type Anchors = { state: Uint8Array; anchors: Map<string, Uint8Array> };
  * client (`BUILD_CLIENT`), the same body gives the same bytes.
  */
 export function buildAnchors(body: BodyJson, secrets: ReadonlyArray<{ id: string; at: number }>): Anchors {
-  const ydoc = new Y.Doc();
-  ydoc.clientID = BUILD_CLIENT;
-  prosemirrorJSONToYXmlFragment(editorSchema, body, ydoc.getXmlFragment(BODY_FRAGMENT));
+  const ydoc = buildDocument(body, BUILD_CLIENT);
   const anchors = anchorsIn(ydoc, secrets);
   const state = Y.encodeStateAsUpdate(ydoc);
   ydoc.destroy();
@@ -260,6 +258,24 @@ export function buildAnchors(body: BodyJson, secrets: ReadonlyArray<{ id: string
 
 /** A stored secret's index among the public blocks and its anchor, as a save finds them. */
 export type StoredAnchor = { at: number; anchor: Uint8Array };
+
+/**
+ * A document built from its JSON as `clientId`, with garbage collection on
+ * (docs/design/m5-coediting.md, section 1): a room's under a client drawn
+ * at random for that build (Appendix J, D-261222-152), and the anchors'
+ * under `BUILD_CLIENT`. Throws for JSON the schema refuses.
+ */
+export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
+  const ydoc = new Y.Doc({ gc: true });
+  ydoc.clientID = clientId;
+  try {
+    prosemirrorJSONToYXmlFragment(editorSchema, json, ydoc.getXmlFragment(BODY_FRAGMENT));
+  } catch (err) {
+    ydoc.destroy();
+    throw err;
+  }
+  return ydoc;
+}
 
 /**
  * Each secret's anchor into a body's stored state, by ID, which a save
