@@ -1333,6 +1333,10 @@ function EditorSurface({
   const barRoom = useRef(0);
   const coverBy = useCallback((covered: BarCover) => {
     barCover.current = covered;
+    // The browser brings what Tab reaches just inside the window, where the bar would lie over it. The 8 px are the cursor's own.
+    const clear = (over: number) => (over > 0 ? `${inLayout(over) + 8}px` : "");
+    document.documentElement.style.scrollPaddingTop = clear(covered.top);
+    document.documentElement.style.scrollPaddingBottom = clear(covered.bottom);
     const room = inLayout(covered.bottom);
     if (room <= barRoom.current) return;
     barRoom.current = room;
