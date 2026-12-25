@@ -19,7 +19,7 @@ test("a new invite says what its link and code do, and a DM invite names its lin
 
 test("Day one's code line groups the code, and a row says its role, uses and code", () => {
   assert.equal(codeLine("K7QH2MXA4F", "hoard.example.com"), "Or type this code at hoard.example.com/join within 24 hours: K7QH 2MXA 4F");
-  assert.equal(inviteSummary({ role: "player", uses: 2, maxUses: 6 }), "Player · 2 of 6 joined");
+  assert.equal(inviteSummary({ role: "player", uses: 2, maxUses: 6 }), "Player ·\u00a02 of 6 joined");
   assert.equal(inviteCodeWords({ codeExpiresAt: null, byEmail: false }), "No code");
   assert.equal(inviteCodeWords({ codeExpiresAt: SOON, byEmail: true }), "Sent by email");
   assert.match(inviteCodeWords({ codeExpiresAt: SOON, byEmail: false }), /^Code works until /);

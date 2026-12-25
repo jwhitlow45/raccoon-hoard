@@ -1,4 +1,5 @@
 import { narrows, widens, type Audience, type AudienceIds, type HistoryAudience, type HistoryChange, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import { DOT } from "./dot.ts";
 import type { Audience as Look } from "./theme.ts";
 
 /**
@@ -179,7 +180,7 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
  * a history without one can't.
  */
 export function nowWords({ set, reads, dmCount, past = null }: { set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
-  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[historyWhen(last.at, now), ...changedBy(last)].join(" · ")}` : null;
+  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[historyWhen(last.at, now), ...changedBy(last)].join(DOT)}` : null;
   const more = [none, own, past].filter((words) => words !== null);
   return `${whoNow(set, reads, dmCount)}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
 }
@@ -394,7 +395,7 @@ export function historyWhen(at: string, now: Date = new Date()): string {
 export function historyLine(change: HistoryChange, now: Date = new Date()): string {
   const { gain, lose } = wentTo(change);
   const what = [gain === null ? null : "party" in gain ? "Shared with the party" : `Shared with ${playersWords(gain.players)}`, lose === null ? null : gain === null ? `Hidden from ${lose}` : `hidden from ${lose}`].filter((w) => w !== null).join(" and ");
-  return [what, historyWhen(change.at, now), ...changedBy(change)].join(" · ");
+  return [what, historyWhen(change.at, now), ...changedBy(change)].join(DOT);
 }
 
 /** Who made a change, and who may remember what it hid from them. */

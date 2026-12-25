@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, getMembers } from "../lib/api.ts";
+import { DOT } from "../lib/dot.ts";
 import { endPreview, startPreview, type PreviewAs } from "../lib/preview.ts";
 import { bannerWords, PREVIEW_WORDS, rowName } from "../lib/previewWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
@@ -130,7 +131,7 @@ function PreviewAsList({ campaignId, chosen }: { campaignId: string; chosen: () 
                 {as.kind === "party" ? (
                   <>
                     {PREVIEW_WORDS.viewer}
-                    <span style={{ color: color.textMuted, fontWeight: weight.regular }}> · {PREVIEW_WORDS.viewerDetail}</span>
+                    <span style={{ color: color.textMuted, fontWeight: weight.regular }}>{DOT}{PREVIEW_WORDS.viewerDetail}</span>
                   </>
                 ) : (
                   as.name

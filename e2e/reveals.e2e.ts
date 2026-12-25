@@ -215,7 +215,7 @@ const labelOf = (within: Locator, item: string) => within.getByRole("button", { 
 /** Waits until the open picker says that Bree reads the item and who shared it, or tells what is on the page in its place. */
 async function saysSharedNow(page: Page): Promise<void> {
   try {
-    await pickerOf(page).getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
+    await pickerOf(page).getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* ·\\sby Ash$`)).waitFor();
   } catch (err) {
     const [pickers, labels] = [await pickerOf(page).allInnerTexts(), await page.getByRole("button", { name: /^Who sees / }).evaluateAll((all) => (all as unknown as Array<{ getAttribute(n: string): string | null }>).map((el) => el.getAttribute("aria-label")))];
     throw new Error(`${pickers.length === 0 ? "no picker is open" : `the picker says ${JSON.stringify(pickers)}`}, the page has ${labels.join(", ")}, and the focus is on ${await focusedName(page)}`, { cause: err });

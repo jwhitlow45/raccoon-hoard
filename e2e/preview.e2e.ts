@@ -244,7 +244,7 @@ describe("Preview as, end to end", () => {
       try {
         await page.getByRole("textbox", { name: "Title" }).waitFor();
         const list = await previewList(page, size);
-        const names = (await list.getByRole("button").allTextContents()).map((t) => t.trim());
+        const names = (await list.getByRole("button").allTextContents()).map((t) => t.trim().replaceAll("\u00a0", " "));
         assert.deepEqual(names, [...[...PLAYER_NAMES].sort((a, b) => a.localeCompare(b)), "A Viewer · what the party sees"]);
         await layoutOk(page, size, "preview-menu", { fullPage: false });
 

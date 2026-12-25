@@ -3,6 +3,7 @@ import { formatInviteCode } from "#shared/inviteCode.ts";
 import { commonWords, inMinutes, slowedWords } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
 import { roleWord } from "./campaignWords.ts";
+import { DOT } from "./dot.ts";
 import { reloadAccount, signedOut } from "./session.ts";
 
 /**
@@ -156,12 +157,12 @@ export function codeLine(code: string, host: string = location.host): string {
 
 /** A row of the invites that still work: "Player · 2 of 6 joined". */
 export function inviteSummary(invite: Pick<CampaignInvite, "role" | "uses" | "maxUses">): string {
-  return `${roleWord(invite.role)} · ${invite.uses} of ${invite.maxUses} joined`;
+  return `${roleWord(invite.role)}${DOT}${invite.uses} of ${invite.maxUses} joined`;
 }
 
 /** "Until Dec 8 · made by Bree". */
 export function inviteMadeBy(invite: Pick<CampaignInvite, "expiresAt" | "madeBy">): string {
-  return `Until ${dayWords(invite.expiresAt)} · made by ${invite.madeBy}`;
+  return `Until ${dayWords(invite.expiresAt)}${DOT}made by ${invite.madeBy}`;
 }
 
 /** "Code works until 10:30 PM", "No code", or "Sent by email". */

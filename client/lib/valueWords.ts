@@ -1,3 +1,5 @@
+import { DOT } from "./dot.ts";
+
 /*
  * The words of an alias and of a value only the DMs see
  * (docs/design/m4-audiences.md, section 5.10, Appendix C). A real name is
@@ -48,5 +50,5 @@ export const valueWords = {
   forPlayers: (alias: string) => `For players: ${alias}`,
   forPlayersReal: "For players: the real name",
   /** A field's two values for a DM: "Status: Alive · Only you: Dead". */
-  bothValues: (label: string, pageWide: string | null, only: string) => (pageWide === null ? `${label}: Only you: ${only}` : `${label}: ${pageWide} · Only you: ${only}`),
+  bothValues: (label: string, pageWide: string | null, only: string) => (pageWide === null ? `${label}: Only you: ${only}` : `${label}: ${pageWide}${DOT}Only you: ${only}`),
 } as const;

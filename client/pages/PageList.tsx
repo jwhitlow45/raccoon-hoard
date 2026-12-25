@@ -18,6 +18,7 @@ import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
+import { DOT } from "../lib/dot.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
@@ -321,7 +322,7 @@ function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string;
           {(status !== null || also !== null) && (
             <span style={{ minWidth: 0, ...(narrow ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>
               {status !== null && <Status words={status} {...statusSeen(row.audience ?? PARTYS, row.statusAudience, dmCount)} />}
-              {status !== null && also !== null && " · "}
+              {status !== null && also !== null && DOT}
               {also}
             </span>
           )}

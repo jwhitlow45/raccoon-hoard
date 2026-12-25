@@ -1,5 +1,6 @@
 import type { Role } from "#shared/campaigns.ts";
 import { roleWord } from "./campaignWords.ts";
+import { DOT } from "./dot.ts";
 import { roleHint } from "./inviteWords.ts";
 
 /**
@@ -112,7 +113,7 @@ export function heldSeatsWords(count: number): string {
 
 /** A held seat's row: "Corin · held until Jan 1". */
 export function heldSeatWords(name: string, until: string): string {
-  return `${name} · held until ${until}`;
+  return `${name}${DOT}held until ${until}`;
 }
 
 /** **Free this seat now**'s step (D-261202-30): "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone." */

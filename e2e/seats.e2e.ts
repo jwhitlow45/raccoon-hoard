@@ -120,7 +120,7 @@ async function seatFreed(campaignId: string, email: string): Promise<boolean> {
   return found === null || found.freed;
 }
 
-const HELD = (name: string) => new RegExp(`^${name} · held until [A-Z][a-z]{2} \\d{1,2}(, \\d{4})?$`);
+const HELD = (name: string) => new RegExp(`^${name} ·\\sheld until [A-Z][a-z]{2} \\d{1,2}(, \\d{4})?$`);
 
 describe("departures, end to end", () => {
   test("a Player's only-me page stays theirs: the DM never sees it, Leave says what becomes of it, and its box frees the seat as they go", async () => {
@@ -165,8 +165,8 @@ describe("departures, end to end", () => {
       await dm.page.goto(`${server.origin}/c/${campaign.id}/members`);
       const list = dm.page.getByRole("region", { name: "Members" });
       await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
-      assert.match(((await list.getByText(/· held until/).textContent()) ?? "").trim(), HELD("Dana"));
-      assert.equal(await list.getByText(/^Corin · held until/).count(), 0, "a freed seat holds nothing");
+      assert.match(((await list.getByText(/·\sheld until/).textContent()) ?? "").trim(), HELD("Dana"));
+      assert.equal(await list.getByText(/^Corin ·\sheld until/).count(), 0, "a freed seat holds nothing");
     } finally {
       await Promise.all([dm.context.close(), asCorin.context.close(), asDana.context.close()]);
     }
@@ -191,7 +191,7 @@ describe("departures, end to end", () => {
       await corinRow.getByRole("button", { name: "Remove", exact: true }).tap();
       await corinRow.getByText("Removed", { exact: true }).waitFor();
       await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
-      assert.match(((await list.getByText(/· held until/).textContent()) ?? "").trim(), HELD("Corin"));
+      assert.match(((await list.getByText(/·\sheld until/).textContent()) ?? "").trim(), HELD("Corin"));
 
       // Free this seat now, after its warning, with Cancel first.
       await list.getByRole("button", { name: "Free this seat now" }).tap();

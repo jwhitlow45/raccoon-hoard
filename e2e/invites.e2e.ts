@@ -215,7 +215,7 @@ describe("inviting and joining, end to end", () => {
       assert.equal(await panel.getByLabel("Invite link").inputValue(), link);
       const live = page.getByRole("region", { name: "Invites that still work" });
       await live.getByText("Player · 2 of 6 joined").waitFor();
-      await live.getByText(/^Until .+ · made by Bree$/).waitFor();
+      await live.getByText(/^Until .+ ·\smade by Bree$/).waitFor();
       await live.getByText(/^Code works until /).waitFor();
 
       await live.getByRole("button", { name: "New code" }).scrollIntoViewIfNeeded();

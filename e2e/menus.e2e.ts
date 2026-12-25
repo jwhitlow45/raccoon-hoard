@@ -155,7 +155,7 @@ describe("the page's menu", () => {
       const rows = menu.getByRole("group", { name: "Preview as" }).getByRole("button");
       await rows.nth(2).waitFor();
       assert.equal(await preview.getAttribute("aria-expanded"), "true");
-      assert.deepEqual(await rows.allTextContents(), ["Bree", "Corin", "A Viewer · what the party sees"]);
+      assert.deepEqual((await rows.allTextContents()).map((words) => words.replaceAll("\u00a0", " ")), ["Bree", "Corin", "A Viewer · what the party sees"]);
       const looks = await rows.evaluateAll((all) => all.map((el) => {
         const { backgroundColor, color, borderTopColor } = (globalThis as unknown as { getComputedStyle(el: unknown): Record<string, string> }).getComputedStyle(el);
         return [backgroundColor, color, borderTopColor].join(" ");

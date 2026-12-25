@@ -20,7 +20,7 @@ const line = (page: Page, refused: string | null = null) => tags(html(DetailsFol
 
 test("the line names the first facts, and no Status, which stands under the title", () => {
   const { words, attributes } = line(person());
-  assert.equal(words, "Details Saltmere, Old Marrow · The Tide");
+  assert.equal(words, "Details Saltmere, Old Marrow ·\u00a0The Tide");
   assert.equal(attributes["aria-expanded"], "false");
 });
 

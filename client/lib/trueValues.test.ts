@@ -227,7 +227,7 @@ test("the words never call a real name a true title, nor a value only you see a 
     assert.ok(!/true (title|value)|dm-only/i.test(words), words);
     assert.ok(!words.includes("\u2014"), words);
   }
-  assert.equal(valueWords.bothValues("Status", "Alive", "Dead"), "Status: Alive · Only you: Dead");
+  assert.equal(valueWords.bothValues("Status", "Alive", "Dead"), "Status: Alive ·\u00a0Only you: Dead");
   assert.equal(valueWords.aliasLine("Mira Vell", 0), "Players see this name in place of Mira Vell. Anyone who already read Mira Vell may remember it.");
 });
 

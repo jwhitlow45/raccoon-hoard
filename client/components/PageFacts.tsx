@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { pageWideFields, type Page } from "#shared/pages.ts";
 import { OTHER_NAMES, PAGE_TYPES } from "#shared/pageTypes.ts";
+import { DOT } from "../lib/dot.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { pagesEntries } from "../lib/pageState.ts";
 import { PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
@@ -25,11 +26,11 @@ function factsOf(page: Pick<Page, "type" | "fields" | "links" | "labels">, calls
       const named = pagesEntries(value, field.key, page.links, page.labels);
       if (named.length === 0) return [];
       // A page that the reader can open goes by its title now, which its link shows too, and the rest are words, as Other names are.
-      const text = named.map((n) => n.target?.title ?? n.text).join(" · ");
+      const text = named.map((n) => n.target?.title ?? n.text).join(DOT);
       if (named.every((n) => n.target === null)) return [{ ...fact, links: false, value: text, text }];
       return [{ ...fact, links: true, value: <PageNames named={named} campaignId={calls.campaignId} />, text }];
     }
-    if (field.key === OTHER_NAMES) return Array.isArray(value) && value.length > 0 ? [{ ...fact, links: false, value: value.join(" · "), text: value.join(" · ") }] : [];
+    if (field.key === OTHER_NAMES) return Array.isArray(value) && value.length > 0 ? [{ ...fact, links: false, value: value.join(DOT), text: value.join(DOT) }] : [];
     const said = shownValue(field, value);
     // A number says nothing without what it counts.
     return [{ ...fact, links: false, value: said, text: field.kind === "number" ? `${field.label} ${said}` : said }];

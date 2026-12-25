@@ -2,6 +2,7 @@ import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { PageAudience } from "#shared/pages.ts";
 import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
 import { playersWords } from "./audienceWords.ts";
+import { DOT } from "./dot.ts";
 import { shortDayWords } from "./trashWords.ts";
 import { letsRead } from "./whoKnows.ts";
 
@@ -58,9 +59,6 @@ export function showRestWords(more: number, hidden: number): string {
 export function whoWords(who: KnowsWho): string {
   return who.kind === "party" ? "The party" : who.displayName;
 }
-
-/** What joins the parts of a line: it breaks before the dot and never after it, so a new line starts with the dot and no line ends on one. */
-const DOT = " ·\u00a0";
 
 /**
  * What one entry says after its title (Appendix C), without what its list

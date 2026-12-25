@@ -44,7 +44,7 @@ test("Leave counts the leaver's only-me pages, one alone included, and offers th
 test("Members' held seats, their step and its outcome", () => {
   assert.equal(heldSeatsWords(3), "3 seats are held for members who left in the last 30 days.");
   assert.equal(heldSeatsWords(1), "1 seat is held for a member who left in the last 30 days.");
-  assert.equal(heldSeatWords("Corin", "Jan 1"), "Corin · held until Jan 1");
+  assert.equal(heldSeatWords("Corin", "Jan 1"), "Corin ·\u00a0held until Jan 1");
   assert.equal(freeSeatWords("Corin"), "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone.");
   assert.equal(seatFreedWords("Corin"), "Corin's seat is free.");
   assert.equal(MEMBER_WORDS.freeSeatNow, "Free this seat now");

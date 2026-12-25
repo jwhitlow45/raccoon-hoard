@@ -321,15 +321,15 @@ describe("sharing a page, end to end", () => {
 
         // The history in the picker, newest first, under the change that led to who sees the page now.
         const again = await openPicker(page, size, "Shared with 5 players", title);
-        await again.getByText(/^Now: .* · by Ash$/).waitFor();
+        await again.getByText(/^Now: .* ·\sby Ash$/).waitFor();
         await press(size, again.getByRole("button", { name: "Earlier changes", exact: true }));
         const history = again.getByRole("list", { name: "History" });
-        await history.getByRole("listitem").first().filter({ hasText: /^Hidden from Bree · / }).waitFor();
+        await history.getByRole("listitem").first().filter({ hasText: /^Hidden from Bree ·\s/ }).waitFor();
         const lines = await history.getByRole("listitem").allTextContents();
         assert.equal(lines.length, 3);
-        assert.match(lines[0]!, /^Hidden from Bree · [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m · by Ash · Bree may remember$/);
-        assert.match(lines[1]!, /^Hidden from everyone but 5 players · .* · by Ash · everyone but 5 players may remember$/);
-        assert.match(lines[2]!, /^Shared with the party · .* · by Ash$/);
+        assert.match(lines[0]!, /^Hidden from Bree ·\s[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m ·\sby Ash ·\sBree may remember$/);
+        assert.match(lines[1]!, /^Hidden from everyone but 5 players ·\s.* ·\sby Ash ·\severyone but 5 players may remember$/);
+        assert.match(lines[2]!, /^Shared with the party ·\s.* ·\sby Ash$/);
         await layoutOk(page, size, "history", { dialog: true });
         // The box says who sees the page, and the panel says it no second time.
         assert.equal(await page.getByRole("heading", { name: "Who sees this", exact: true }).count(), 0);
@@ -595,7 +595,7 @@ describe("a history that comes in late", () => {
       await picker.getByText(/^Now: only you\. Hidden /).waitFor();
       await pastDoubleTap(page);
       await press(PHONE, picker.getByRole("button", { name: "Earlier changes", exact: true }));
-      assert.deepEqual((await picker.getByRole("listitem").allTextContents()).map((words) => words.split(" · ")[0]), ["Shared with the party"]);
+      assert.deepEqual((await picker.getByRole("listitem").allTextContents()).map((words) => words.split(" ·")[0]), ["Shared with the party"]);
     } finally {
       await done(context);
     }
@@ -702,7 +702,7 @@ describe("what comes in while the audience picker is open", () => {
       await boxButton(page, "Shared with Bree").waitFor();
       await page.unroute(history);
       const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
-      await picker.getByText(/^Now: Bree and the DMs\. Shared .* · by Wren$/).waitFor();
+      await picker.getByText(/^Now: Bree and the DMs\. Shared .* ·\sby Wren$/).waitFor();
     } finally {
       await done(context);
     }
@@ -934,7 +934,7 @@ describe("sharing's review fixes", () => {
       const panel = await detailsOf(page);
       const history = panel.getByRole("list", { name: "History" });
       await history.getByRole("listitem").first().waitFor();
-      assert.deepEqual((await history.getByRole("listitem").allTextContents()).map((line) => line.replace(/ · .* · /, " · ")), ["Shared with the party · by Ash"]);
+      assert.deepEqual((await history.getByRole("listitem").allTextContents()).map((line) => line.replace(/ ·\s.* ·\s/, " · ")), ["Shared with the party · by Ash"]);
       await page.getByText("The party sees this page", { exact: true }).first().waitFor();
       assert.equal(await page.getByRole("button", { name: /^Who sees this page/ }).count(), 0, "no picker in an archived campaign");
       await panel.getByText("No page links here yet.", { exact: true }).waitFor();

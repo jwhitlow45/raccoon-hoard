@@ -649,7 +649,7 @@ describe("Who knows what, refused and gated", () => {
         const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      await picker.getByText(/^Now: Corin and you\. Hidden .+ · Bree may remember$/).waitFor();
+      await picker.getByText(/^Now: Corin and you\. Hidden .+ ·\sBree may remember$/).waitFor();
     } finally {
       await done(context);
     }

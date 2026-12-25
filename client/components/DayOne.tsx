@@ -3,6 +3,7 @@ import type { Campaign } from "#shared/campaigns.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { makeInvite } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, createdWords, joinedWords } from "../lib/campaignWords.ts";
+import { DOT } from "../lib/dot.ts";
 import { codeLine, INVITE_WORDS, inviteLinkLabel, inviteRefusal } from "../lib/inviteWords.ts";
 import { rememberMadeInvite, useInvitesOnScreen, useMadeInvites } from "../lib/madeInvites.ts";
 import { inlineMarkdown } from "../lib/markdown.ts";
@@ -91,7 +92,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
         </aside>
       }
     >
-      <PageTitle line={<>D&D 2024 rules · {createdWords(campaign.createdAt)}</>}>{campaign.name}</PageTitle>
+      <PageTitle line={<>D&D 2024 rules{DOT}{createdWords(campaign.createdAt)}</>}>{campaign.name}</PageTitle>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: gap.within, marginBottom: gap.within - gap.between }}>
         <h2 style={{ margin: 0, fontSize: font.heading, fontWeight: weight.bold, minWidth: 0 }}>Two steps to your first session</h2>
         <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, whiteSpace: "nowrap" }}>{(invited ? 1 : 0) + (paged ? 1 : 0)} of 2 done</span>
