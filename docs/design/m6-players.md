@@ -961,7 +961,29 @@ create policy bytes_read on page_bytes for select using (
 
 **Previews** (milestone 4's PREVIEW-WRITE-POLICIES). Every definer above that writes checks `public.hoard_no_preview()` first, beside missing input, and in a preview answers as for missing input, so each refusal of a preview above is that check: `hoard_count_page()` and `hoard_pass_to_dms()` return no row, `hoard_count_note()` null, `hoard_lock_page()`, `hoard_take_down()` and `hoard_restore_taken_down()` false, `hoard_place_secrets()` 0, and `hoard_alias_sources()`, `hoard_drop_hidden_values()`, `hoard_sync_body()` and `hoard_sync_note()` nothing, each touching and locking no row, while `hoard_clean_note_readers()` and `hoard_pass_account()` raise (`42501`), as main's `hoard_clean_readers()`, which calls the first, and `hoard_forget_account()` do. `hoard_secret_anchors()` and `hoard_new_for_you()` only read, so each is marked stable and calls no volatile function. `hoard_join_campaign()` and `hoard_purge_campaign()` keep milestone 4's first check, which now covers the budgets the join reads and the DMs' parts the purge deletes. The trigger functions need no check, since each runs only for a row that a policy, a definer or an account's deletion let through. A departure and a member's removal run with no preview, so they and the pass that follows them go through as before.
 
-The app's role gains `select`, `insert (campaign_id, page_id, id, author_id, audience, readers, party_edits, body)`, `update (audience, readers, party_edits, body, ydoc, ydoc_id, ydoc_structs, ydoc_build_structs, store_rev, updated_at, trashed_at, trashed_by)` and `delete` on `page_notes`, as `pages` is granted by column, `insert (party_edits)` and `update (party_edits, cut_rev)` on `pages`, `update (store_rev)` on `page_secrets`, `select` alone on `note_links`, `select, insert, update (place), delete` on `page_pins`, `select, insert, delete` on `page_favorites`, `select, insert, update` on `note_choices`, `select` on `item_shares`, `update (ui_scale, easy_font)` on `users`, and `execute` on the definer functions above but `hoard_pass_to_dms()`, `hoard_clean_note_readers()`, the purge's inner count step and the trigger functions, which only other definers or triggers call, so schema.sql revokes their execute from PUBLIC and the app's role, and loses `update (text_bytes)` on `pages`.
+The app's role gains `select`, `insert (campaign_id, page_id, id, author_id, audience, readers, party_edits, body)`, `update (audience, readers, party_edits, body, ydoc, ydoc_id, ydoc_structs, ydoc_build_structs, store_rev, updated_at, trashed_at, trashed_by)` and `delete` on `page_notes`, as `pages` is granted by column, `insert (party_edits)` and `update (party_edits, cut_rev)` on `pages`, `update (store_rev)` on `page_secrets`, `select` alone on `note_links`, `select, insert, update (place), delete` on `page_pins`, `select, insert, delete` on `page_favorites`, `select, insert, update` on `note_choices`, `select` on `item_shares`, as the block below grants them, and `execute` on the definer functions above but `hoard_pass_to_dms()`, `hoard_clean_note_readers()`, the purge's inner count step and the trigger functions, which only other definers or triggers call, so schema.sql revokes their execute from PUBLIC and the app's role, and loses `update (text_bytes)` on `pages`.
+
+```sql
+-- The app's grants on this milestone's tables and columns, by the role's name as db/schema.sql gives it. Each
+-- definer's grant stands beside the function.
+do $$
+declare
+  app text := current_setting('hoard.app_role');
+begin
+  execute format('revoke all on page_notes, note_links, item_shares, page_pins, page_favorites, note_choices from %I', app);
+  execute format('grant select, delete on page_notes to %I', app);
+  execute format('grant insert (campaign_id, page_id, id, author_id, audience, readers, party_edits, body) on page_notes to %I', app);
+  execute format('grant update (audience, readers, party_edits, body, ydoc, ydoc_id, ydoc_structs, ydoc_build_structs, store_rev, '
+                 'updated_at, trashed_at, trashed_by) on page_notes to %I', app);
+  execute format('grant select on note_links, item_shares to %I', app);
+  execute format('grant select, insert, delete, update (place) on page_pins to %I', app);
+  execute format('grant select, insert, delete on page_favorites to %I', app);
+  execute format('grant select, insert, update on note_choices to %I', app);
+  execute format('grant insert (party_edits), update (party_edits, cut_rev) on pages to %I', app);
+  execute format('revoke update (text_bytes) on pages from %I', app);
+  execute format('grant update (store_rev) on page_secrets to %I', app);
+end $$;
+```
 
 ## Appendix F. Measured numbers
 
