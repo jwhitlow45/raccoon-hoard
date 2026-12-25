@@ -121,18 +121,21 @@ export class SendBuffers {
 
   /**
    * The socket inside `o`'s share whose queue has not moved for longest,
-   * of those whose account is above its floor, the one holding the most on
-   * a tie, and another than `o` after that, so the message goes, or null
-   * when every account inside it is within its floor. The queue that stopped
-   * moving is the browser that stopped reading, where the largest can be an
-   * honest tab partway through a large `opened` (M5A1-FABLE-22).
+   * of those whose account is above its floor and that hold bytes, the one
+   * holding the most on a tie, and another than `o` after that, so the
+   * message goes, or null when no such socket is inside it. The queue that
+   * stopped moving is the browser that stopped reading, where the largest
+   * can be an honest tab partway through a large `opened` (M5A1-FABLE-22).
+   * An empty queue frees nothing, however long ago it last moved, so it
+   * never pays, `o`'s own included: with nothing else to free, `queue()`
+   * closes `o` (ROOMS-ASTRA-03).
    */
   stalledInShare(o: Outlet, share: Share): Outlet | null {
     const holders = share === "socket" ? [o] : (share === "session" ? this.#sessionOutlets.get(o.session) : this.#addressOutlets.get(o.address)) ?? [];
     let pick: Outlet | null = null;
     for (const h of holders) {
       if ((this.#byAccount.get(h.account)?.bytes ?? 0) <= this.limits.floor) continue;
-      if (h.queued === 0 && h !== o) continue;
+      if (h.queued === 0) continue;
       if (pick === null || this.#staler(h, pick, o)) pick = h;
     }
     return pick;

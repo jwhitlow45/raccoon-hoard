@@ -326,6 +326,22 @@ describe("the send buffer", () => {
     assert.ok(!reading.closing && !sender.closing, "the tab partway through its large answer stays");
   });
 
+  test("an empty queue never pays for a share, though it last moved before every other, so the socket holding the bytes closes (ROOMS-ASTRA-03)", () => {
+    let clock = 0;
+    const buffers = new SendBuffers({ server: 1024 * MIB, perMessage: 0 }, () => clock);
+    const [sender, holder] = [outlet("a", "s", "x1"), outlet("a", "s", "x2")];
+    assert.ok(queue(sender, Buffer.alloc(MIB), buffers, quiet));
+    clock = 1_000;
+    buffers.written(sender, MIB);
+    clock = 2_000;
+    assert.ok(queue(holder, Buffer.alloc(7 * MIB), buffers, quiet));
+    clock = 3_000;
+    assert.ok(queue(sender, Buffer.alloc(4 * MIB), buffers, quiet), "the message goes, past the session's 10 MiB with the other's");
+    assert.ok(overloaded(holder), "the socket holding 7 MiB closes");
+    assert.ok(!sender.closing, "never the empty one being sent to");
+    assert.equal(sender.queued, 4 * MIB);
+  });
+
   test("a message that alone passes the room above the floors closes its own socket, never one inside its floor", () => {
     const buffers = new SendBuffers({ server: 2 * 128 * KIB + 256 * KIB, floorAccounts: 2, perMessage: 0 });
     const inside = outlet("inside");
