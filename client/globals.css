@@ -160,6 +160,12 @@ a:hover {
   outline-offset: 2px;
 }
 
+/* A control without a box reaches past its column to be hit, on a phone as far as the window's edge. Its ring stands in that empty room, where a ring around it would be cut. !important, since the control's own look is inline. */
+[data-hangs]:focus-visible,
+[data-hangs] > button:focus-visible {
+  outline-offset: -2px !important;
+}
+
 /* What a control changes under a pointer, in the values its kind gives it
    (lib/kinds.ts). A touch screen would keep the look of a mouse over the
    control after a tap, so that look is for a mouse alone. !important, since

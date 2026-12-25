@@ -419,7 +419,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
           {(canEdit || dmMenu) && (
             <div style={{ position: "relative", flex: "0 0 auto" }}>
-              <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
+              <IconButton ref={actionsButton} kind="open" hangs={false} icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
               {menuOpen && (
                 <Menu id="page-actions" label="Page actions" button={actionsButton} itself={menuCameItself} close={() => setMenuOpen(false)}>
                   {canEdit && session !== null ? (

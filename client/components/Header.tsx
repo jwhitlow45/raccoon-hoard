@@ -69,7 +69,9 @@ export function Header({ crumbs, back = false, narrow, onMenu, account }: { crum
       {back && (
         // On a phone the header stands 4 px nearer to the window's edge than the page, whose edge the arrow keeps.
         <span style={{ flex: "1 1 auto", display: "flex", marginLeft: narrow ? space(1) : 0 }}>
-          <BackButton onClick={() => goBack("/campaigns")}>Back</BackButton>
+          <BackButton room={narrow ? space(4) : undefined} onClick={() => goBack("/campaigns")}>
+            Back
+          </BackButton>
         </span>
       )}
       {/*

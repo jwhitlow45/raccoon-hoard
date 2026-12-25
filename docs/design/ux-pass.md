@@ -286,7 +286,10 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   **Shared with Bree** are an Open without a box, in the audience's own color
   between its sign and an arrow down (`AudienceOpen`). Who can't change it
   reads the same words on the same spot, without the arrow. **Undo** of a
-  change stands beside them.
+  change stands beside them. The page's own label is a box (`AudienceBox`),
+  since it stands alone among words that only tell. A part's has none: it is
+  inside the secret's frame or right over its field, and a second box there
+  would weigh more than what it labels.
 - **In a bar, one icon in two forms** says whether a thing is on, before words
   that stay, with the yellow ring as well while it is on (`turnOnBar`). A
   switch never stands inside a box, where it reads as two controls. Where no
