@@ -1441,6 +1441,47 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     }
   });
 
+  test("the browser asks before a reload takes a value typed in the page's second tab, which keeps no copy of it, and nothing in the first, which does (SAY-OPUS-8)", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page: first } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    try {
+      await editorReady(first);
+      const second = await context.newPage();
+      await second.goto(first.url());
+      await editorReady(second);
+      const field = (page: Page) => page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
+      const asked: string[] = [];
+      let stay = true;
+      for (const page of [first, second]) {
+        page.on("dialog", (dialog) => {
+          asked.push(`${page === first ? "first" : "second"} ${dialog.type()}`);
+          void (stay ? dialog.dismiss() : dialog.accept());
+        });
+      }
+      const reload = (page: Page) => page.evaluate(() => (globalThis as unknown as { location: { reload(): void } }).location.reload());
+      await field(second).click();
+      await field(second).fill("Duelist 4");
+      await reload(second);
+      await waitFor("the browser's question", () => asked.length > 0);
+      assert.equal(await field(second).inputValue(), "Duelist 4", "staying keeps the text");
+      stay = false;
+      await reload(second);
+      await waitFor("what the page has stored", async () => (await field(second).inputValue({ timeout: 1_000 }).catch(() => null)) === "Duelist 3");
+      assert.deepEqual(asked.splice(0), ["second beforeunload", "second beforeunload"]);
+      // As soon as the first key, before its copy's next write.
+      stay = true;
+      await field(first).click();
+      await field(first).fill("Duelist 5");
+      await first.reload();
+      await editorReady(first);
+      await waitFor("the text the copy kept", async () => (await field(first).inputValue()) === "Duelist 5");
+      assert.deepEqual(asked, []);
+      assert.equal((await w.stored()).class, "Duelist 3");
+    } finally {
+      await done(context);
+    }
+  });
+
   for (const size of [PHONE, LAPTOP]) {
     test(`two DMs who typed offline are both asked before either goes over a third one's, each about the value stored by then, at ${size.width} px (D-261225-21)`, async () => {
       const w = await shared(size);

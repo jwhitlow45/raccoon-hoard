@@ -6,7 +6,7 @@ import { ApiError } from "./api.ts";
 import { idsOf, sameAudience } from "./audienceIds.ts";
 import { followProps, type PropsCopy } from "./copyProps.ts";
 import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
-import { dropTyped, keepTyped, pageKey, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
+import { dropTyped, keepTyped, pageKey, typedAlone, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
 import { asksOf, strays, textOf, textWaits, TITLE } from "./pageState.ts";
@@ -118,7 +118,7 @@ function screen(server: Server, { online, lost, held, key, timers }: Opts = {}) 
       },
       signedOut: () => undefined,
       retry: () => undefined,
-      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, title, ended) => keepTyped(key, { ...NAMED, title }, drafts, ended) } }),
+      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, title, ended, alone) => keepTyped(key, { ...NAMED, title }, drafts, ended, alone) } }),
     },
   );
   return {
@@ -420,6 +420,33 @@ test("a text is this tab's to keep and to count until the device says it recorde
     const next = await copied(new Server(), { props: null, drafts }, { key, full: true, online: () => false });
     assert.deepEqual([next.text(part), typedUnsaved()], ["missing", false]);
     next.store.end();
+  }
+});
+
+test("a text is in this tab alone, so the browser asks before it goes, where no copy is about to take it (SAY-OPUS-8)", async () => {
+  for (const part of PARTS) {
+    const key = pageKey("c1", `alone-${part}`);
+    const s = await opened(new Server(), { key });
+    assert.equal(typedAlone(), false);
+    // A second tab of the page, or a device that keeps no copy.
+    s.type(part, "alive");
+    assert.equal(typedAlone(), true);
+    s.drop(part);
+    assert.equal(typedAlone(), false);
+    let takes = true;
+    const device = copy(true);
+    s.store.keepCopies({ ...KEEPS, takes: () => takes });
+    const { stop } = followProps(s.store, device.hooks, { props: null, drafts: null });
+    s.type(part, "alive");
+    assert.deepEqual([typedUnsaved(), typedAlone()], [true, false], "the copy writes it as the page is asked to go");
+    takes = false;
+    assert.equal(typedAlone(), true, "the device refused it");
+    takes = true;
+    device.flush();
+    assert.deepEqual([typedUnsaved(), typedAlone()], [false, false]);
+    s.drop(part);
+    stop();
+    s.store.end();
   }
 });
 

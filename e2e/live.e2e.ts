@@ -28,9 +28,10 @@ import { setLook } from "./lookScreens.ts";
  * failed, shown, or left before that answer, which asks only when the
  * device refused to keep the page's copy, a closed editor's text that
  * waits for the device's storage after its last save was refused, a
- * changed form field or a refused title, an invite on screen or its role
- * chosen, an invite still on its way, a dialog opened while it runs, while
- * Hoard can't be reached, pressed in the banner or in its question, which
+ * changed form field or a refused title, a real name that its tab alone
+ * has, after which the browser asks nothing of its own, an invite on
+ * screen or its role chosen, an invite still on its way, a dialog opened
+ * while it runs, while Hoard can't be reached, pressed in the banner or in its question, which
  * gives the focus back to the banner's **Reload**, with its question closed
  * while the index is asked again, with its banner leaving the screen, and
  * with a reload that never finishes. Then a copy another tab took before
@@ -905,6 +906,46 @@ describe("Reload after a new version's 4005", () => {
       await reloadQuestion(page).waitFor({ timeout: 10_000 });
       assert.equal(stand.hellos(), 1);
       assert.equal(await title.inputValue(), "Saltmere Ruins", "the refused title still shows");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("Reload asks once about a real name that its tab alone has, and the browser asks nothing after it (SAY-OPUS-8)", async () => {
+    const { context, page, stand, campaign, made, dm } = await updatingPage();
+    try {
+      const aliased = await fetch(`${server.origin}/api/campaigns/${campaign}/pages/${made}/properties`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(dm) },
+        body: JSON.stringify({ alias: "The Locked Door" }),
+      });
+      assert.equal(aliased.status, 200);
+      // The page's first tab has its copy on the device, so this one keeps none.
+      const first = await context.newPage();
+      await go(first, `/c/${campaign}/pages/${made}`);
+      await editing(first);
+      await go(page, `/c/${campaign}/pages/${made}`);
+      await editing(page);
+      await waitFor("the first socket", () => stand.hellos() >= 1);
+      await page.route("**/properties", (route) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "invalid_body" }) }));
+      stand.latest()!.close({ code: CLOSE.version });
+      const asked: string[] = [];
+      page.on("dialog", (dialog) => {
+        asked.push(dialog.type());
+        void dialog.dismiss();
+      });
+      const title = page.getByRole("textbox", { name: "Title", exact: true });
+      await title.fill("Saltmere Ruins");
+      const refused = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith("/properties"));
+      await title.press("Enter");
+      await refused;
+      await page.evaluate(() => (globalThis as unknown as { location: { reload(): void } }).location.reload());
+      await waitFor("the browser's own question", () => asked.length === 1);
+      await banner(page).getByRole("button", { name: "Reload" }).click();
+      await reloadQuestion(page).waitFor({ timeout: 10_000 });
+      await reloadQuestion(page).getByRole("button", { name: "Reload" }).click();
+      await waitFor("the reloaded page's socket", () => stand.hellos() >= 2, 20_000);
+      assert.deepEqual(asked, ["beforeunload"]);
     } finally {
       await context.close();
     }

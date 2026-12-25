@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { changesLanded, changesOutNow } from "../lib/api.ts";
 import { keptUnsaved } from "../lib/keptText.ts";
-import { typedUnsaved } from "../lib/keptTyped.ts";
-import { reloadPage, stopReload } from "../lib/navigation.ts";
+import { onTyped, typedAlone, typedUnsaved } from "../lib/keptTyped.ts";
+import { reloadPage, reloadsNow, stopReload } from "../lib/navigation.ts";
 import { closedUnsaved } from "../lib/pageStore.ts";
 import { onPreviewChange, readGeneration } from "../lib/preview.ts";
 import { FieldChanges, ReloadPress, SAVES_ITSELF_SELECTOR, settleSources, sourcesUnsaved, type FieldReader, type PressDeps, type PressView, type Unsaved } from "./reload.ts";
@@ -64,6 +64,19 @@ export function watchFields(doc: Document): void {
   };
   for (const type of ["focusin", "pointerdown", "beforeinput"]) doc.addEventListener(type, touching, true);
   for (const type of ["input", "change"]) doc.addEventListener(type, changed, true);
+}
+
+/**
+ * Has the browser ask before a reload or a closed tab takes a text that this
+ * tab alone holds (docs/design/m4-audiences.md, D-261225-15), and never for
+ * the app's own **Reload**, which has asked. It listens only while there is
+ * one, since some browsers keep no page to come back to that listens for this.
+ */
+export function guardTyped(win: Window): void {
+  const leaves = (event: Event) => {
+    if (typedAlone() && !reloadsNow()) event.preventDefault();
+  };
+  onTyped(() => (typedUnsaved() ? win.addEventListener("beforeunload", leaves) : win.removeEventListener("beforeunload", leaves)));
 }
 
 /**

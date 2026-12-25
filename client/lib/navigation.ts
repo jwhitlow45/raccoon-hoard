@@ -231,6 +231,9 @@ export function reloadPage(): void {
   location.reload();
 }
 
+/** Whether the app's own **Reload** is loading the page again, which has asked about what goes with it. */
+export const reloadsNow = (): boolean => reloading;
+
 /** Stops a reload that never came, on a page that then goes on as it was. */
 export function stopReload(): void {
   window.stop();

@@ -705,7 +705,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     copyLetGo.current = false;
     if (opened.copy !== null) {
       const copy = opened.copy;
-      store.keepCopies({ sending: (req) => copy.sending(req), current: () => copy.current() });
+      store.keepCopies({ sending: (req) => copy.sending(req), current: () => copy.current(), takes: () => copy.state() !== "unkept" });
       // Lines show at this opening only.
       copy.linesShown();
       // A copy made for a later editor is written at once, so what the copy before it kept goes from the device.

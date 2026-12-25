@@ -23,7 +23,7 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
 /** The page the drafts are of, as the header names it. */
 type PageNamed = Pick<CopyListing, "campaign" | "page" | "title">;
 
-const kept = new Map<string, { page: PageNamed; drafts: CopyDrafts; stays: boolean }>();
+const kept = new Map<string, { page: PageNamed; drafts: CopyDrafts; stays: boolean; alone: () => boolean }>();
 const listeners = new Set<() => void>();
 let listed: readonly CopyListing[] = [];
 
@@ -50,10 +50,14 @@ export function pageKey(campaignId: string, pageId: string): string {
 
 const current = (key: string): boolean => key.startsWith(`${sessionGeneration()}:`) && !signInTakenOver();
 
-/** Keeps `drafts` as all the page's screen holds, null for nothing. `stays`: that screen has closed and sends nothing more, so they wait for the page's next one. */
-export function keepTyped(key: string, page: PageNamed, drafts: CopyDrafts | null, stays: boolean): void {
+/**
+ * Keeps `drafts` as all the page's screen holds, null for nothing. `stays`:
+ * that screen has closed and sends nothing more, so they wait for the page's
+ * next one. `alone` says whether no copy on the device is about to take them.
+ */
+export function keepTyped(key: string, page: PageNamed, drafts: CopyDrafts | null, stays: boolean, alone: () => boolean = () => true): void {
   if (drafts === null || !current(key)) kept.delete(key);
-  else kept.set(key, { page, drafts, stays });
+  else kept.set(key, { page, drafts, stays, alone });
   changed();
 }
 
@@ -73,16 +77,21 @@ export function typedUnsaved(): boolean {
   return [...kept.keys()].some(current);
 }
 
+/** Whether a reload or a closed tab would lose any, since this tab alone has it: a second tab of the page, a full device, or one that keeps no copy. */
+export function typedAlone(): boolean {
+  return [...kept].some(([key, { alone }]) => current(key) && alone());
+}
+
+/** Hears each time a page's texts come to this tab's memory or leave it. */
+export function onTyped(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 /** The pages whose copies on this device, or whose text in this tab alone, are not stored yet, for the header and the sign-out step, each page once. */
 export function useUnsavedPages(account: string | null): readonly CopyListing[] {
   const copies = useCopies(account);
-  const typed = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => listed,
-  );
+  const typed = useSyncExternalStore(onTyped, () => listed);
   return useMemo(() => unsavedPages(copies, account === null ? [] : typed), [account, copies, typed]);
 }
 

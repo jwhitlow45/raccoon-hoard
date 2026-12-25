@@ -7,7 +7,7 @@ import { captureLinkFragment } from "./lib/linkFragment.ts";
 import { pageScreen, startLook } from "./lib/look.ts";
 import { lookHeard } from "./lib/lookSave.ts";
 import { leftForProvider, openTrip, takeReturn } from "./lib/ssoTrip.ts";
-import { watchFields } from "./live/tabReload.ts";
+import { guardTyped, watchFields } from "./live/tabReload.ts";
 import "./globals.css";
 
 // A link's secret leaves the address bar before the app renders
@@ -43,6 +43,7 @@ window.addEventListener("storage", lookHeard);
 // **Reload** in the live banner asks first while a field the person changed still differs from its value before, so
 // the fields are watched from before anything is typed (client/live/reload.ts).
 watchFields(document);
+guardTyped(window);
 
 createRoot(root).render(
   <StrictMode>
