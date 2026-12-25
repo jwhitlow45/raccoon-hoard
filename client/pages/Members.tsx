@@ -14,6 +14,7 @@ import { MemberList, type InvitesState } from "../components/MemberList.tsx";
 import { OpenButton } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { useUnsaved } from "../live/reload.ts";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, listInvites, makeInvite, replaceInviteCode, revokeInvite, sendInviteByEmail } from "../lib/api.ts";
@@ -445,9 +446,7 @@ function LiveInvites({
       {state.status === "failed" && (
         <>
           <p style={muted}>{commonWords(state.error)}</p>
-          <Button onClick={reload} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain error={state.error} again={reload} />
         </>
       )}
       {state.status === "ready" && rows.length === 0 && <p style={muted}>{INVITE_WORDS.noInvites}</p>}

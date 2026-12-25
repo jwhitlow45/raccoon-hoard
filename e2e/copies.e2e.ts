@@ -219,6 +219,49 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
+  for (const size of [PHONE, LAPTOP])
+    test(`offline, a page with unsaved changes that is opened again says they are kept on this device, and it opens by itself once the connection is back, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "lore", "The Tide");
+      const context = await newContext(size, dm);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/lore`);
+        const lost = page.getByText("Can't reach the server. Check your connection and try again.", { exact: true });
+        const keptHere = page.getByText("Your unsaved changes to this page are kept on this device.", { exact: true });
+        await page.getByRole("link", { name: "The Tide" }).click();
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        await editorOf(page).click();
+        await context.setOffline(true);
+        await page.keyboard.type("It takes the lamps first.");
+        await waitFor("the copy", () => copyHolds(page, "It takes the lamps first."));
+
+        // The list it came from has no copy to speak of, and the page has.
+        await page.goBack();
+        await lost.waitFor();
+        assert.equal(await keptHere.count(), 0);
+        await page.goForward();
+        await keptHere.waitFor();
+        await lost.waitFor();
+        await layoutOk(page, size, "offline-page-kept");
+
+        await context.setOffline(false);
+        await editorOf(page).getByText("It takes the lamps first.").waitFor();
+        await waitFor("the words stored", async () => (await storedText(made.id)).text.includes("It takes the lamps first.") || null);
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+        assert.equal(await page.getByText(/^This page changed somewhere else/).count(), 0);
+
+        // A list does the same.
+        await context.setOffline(true);
+        await page.goBack();
+        await lost.waitFor();
+        await context.setOffline(false);
+        await page.getByRole("link", { name: "The Tide" }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
   test("a save the server stored, whose answer was lost before a reload, goes again first and unchanged, and the edits since build on it", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

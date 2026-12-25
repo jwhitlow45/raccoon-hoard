@@ -5,7 +5,7 @@ import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, typ
 import { fieldOf, PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn, TakenOver } from "../components/CampaignHome.tsx";
-import { linkAlone } from "../components/Form.tsx";
+import { linkAlone, muted } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
 import { visuallyHidden } from "../components/Index.tsx";
 import { Icon } from "../components/Icon.tsx";
@@ -26,6 +26,7 @@ import { ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, 
 import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
 import { MoreSeeStep } from "../components/MoreSee.tsx";
 import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
 import { AudienceGroups, AudienceWord } from "../components/Audience.tsx";
 import { Foot } from "../components/Foot.tsx";
@@ -38,13 +39,13 @@ import { EDITOR_WORDS, pageStatusLine, type StatusLine } from "../lib/editorWord
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
-import { forgottenSeen, wasForgotten, wasForgottenAsFormerDm } from "../lib/device.ts";
+import { forgottenSeen, useCopies, wasForgotten, wasForgottenAsFormerDm } from "../lib/device.ts";
 import { imageCalls, useImageFetch } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
-import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
+import { accountId, sessionGeneration, signedOut, useSession } from "../lib/session.ts";
 import { PageText } from "../lib/nameInText.ts";
 import { asksOf, editable, readsAlone, shownPage, textOf, textWaits, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, writing, type PageStore } from "../lib/pageStore.ts";
@@ -106,6 +107,18 @@ class EditorBoundary extends Component<{ body: unknown; links: LinkMap; images: 
       </div>
     );
   }
+}
+
+/** On a page that couldn't be read: that what its writer changed and the server doesn't have yet is still on this device (section 5.6). */
+function CopyKept({ pageId }: { pageId: string }) {
+  const session = useSession();
+  const copies = useCopies(session.status === "ready" ? (session.account?.id ?? null) : null);
+  if (!copies.some((copy) => copy.page === pageId)) return null;
+  return (
+    <p role="status" style={muted}>
+      {PAGE_WORDS.copyKept}
+    </p>
+  );
 }
 
 /**
@@ -310,9 +323,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   if (state.view === "failed") {
     return (
       <CampaignLoadingColumn narrow={narrow} words={commonWords(state.error)}>
-        <Button onClick={() => store.dispatch({ type: "read" })} style={{ alignSelf: "flex-start" }}>
-          Try again
-        </Button>
+        {!preview && <CopyKept pageId={pageId} />}
+        <TryAgain error={state.error} again={() => store.dispatch({ type: "read" })} />
       </CampaignLoadingColumn>
     );
   }

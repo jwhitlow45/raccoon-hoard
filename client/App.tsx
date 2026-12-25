@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import type { Account as AccountData } from "#shared/accounts.ts";
 import { ArchivedBanner } from "./components/ArchivedBanner.tsx";
-import { Button } from "./components/Button.tsx";
 import { CampaignGone, CampaignLoading, MemberHome, TakenOver } from "./components/CampaignHome.tsx";
 import { CampaignShell } from "./components/CampaignShell.tsx";
 import type { Crumb } from "./components/Header.tsx";
@@ -15,6 +14,7 @@ import { card, muted, pageHeading } from "./components/Form.tsx";
 import { PageColumn } from "./components/PageColumn.tsx";
 import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
+import { TryAgain } from "./components/TryAgain.tsx";
 import { commonWords } from "./lib/accountWords.ts";
 import { ApiError, getCampaign, getSignedIn } from "./lib/api.ts";
 import { campaignAsk, campaignTold } from "./lib/fence.ts";
@@ -402,9 +402,7 @@ function Unreachable({ error }: { error: unknown }) {
           {commonWords(error)}
         </p>
         <Foot>
-          <Button kind="main" onClick={() => void loadSession()}>
-            Try again
-          </Button>
+          <TryAgain kind="main" error={error} again={() => void loadSession()} />
         </Foot>
       </section>
     </SignedOutShell>

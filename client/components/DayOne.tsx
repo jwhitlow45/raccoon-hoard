@@ -29,6 +29,7 @@ import { visuallyHidden } from "./Index.tsx";
 import { InviteLink } from "./InviteLink.tsx";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
+import { TryAgain } from "./TryAgain.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 
 /**
@@ -250,11 +251,7 @@ function AddPageStep({ campaign, began, dmCount, current, retry }: { campaign: P
         <p role="status" style={{ margin: 0, lineHeight: leading.body }}>
           {binding.status === "failed" ? pageReadWords(binding.error) : PAGE_WORDS.loadingForm}
         </p>
-        {binding.status === "failed" && (
-          <Button onClick={again} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
-        )}
+        {binding.status === "failed" && <TryAgain error={binding.error} again={again} />}
       </div>
     );
   }

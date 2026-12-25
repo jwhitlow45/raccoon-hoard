@@ -14,6 +14,7 @@ import { MarkedName } from "../components/MarkedName.tsx";
 import { ShowMore } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
@@ -222,9 +223,7 @@ export function PageList({ campaign, role, dmCount, section, type, count, narrow
           <p role="status" style={muted}>
             {pageReadWords(listed.error)}
           </p>
-          <Button onClick={() => load()} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain error={listed.error} again={() => load()} />
         </>
       ) : listed.rows.length === 0 ? (
         <p style={muted}>{writer ? section.empty : PAGE_WORDS.nothingShared}</p>

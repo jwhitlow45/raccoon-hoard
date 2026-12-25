@@ -6,6 +6,7 @@ import { Field, selectStyle } from "../components/Field.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { navigate } from "../lib/navigation.ts";
 import { makePage, makesPages } from "../lib/newPage.ts";
 import { useBoundScreen } from "../lib/pageSession.ts";
@@ -76,9 +77,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
             <p role="status" style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>
               {pageReadWords(binding.error)}
             </p>
-            <Button type="button" onClick={again} style={{ alignSelf: "flex-start" }}>
-              Try again
-            </Button>
+            <TryAgain error={binding.error} again={again} />
           </>
         ) : writer ? (
           <>

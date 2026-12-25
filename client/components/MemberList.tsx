@@ -38,6 +38,7 @@ import { breaksAnywhere, card, cardRow, Checkbox, muted, StatusLine } from "./Fo
 import { visuallyHidden } from "./Index.tsx";
 import { Menu, MenuChoice, MenuDivider, MenuLine } from "./Menu.tsx";
 import { OpenButton } from "./OpenButton.tsx";
+import { TryAgain } from "./TryAgain.tsx";
 import { guardPage, usePressGuard } from "./rowsInPlace.ts";
 import { Words } from "./Words.tsx";
 
@@ -257,9 +258,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
           <p role="status" style={muted}>
             {commonWords(state.error)}
           </p>
-          <Button onClick={load} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain error={state.error} again={load} />
         </>
       )}
       {state.status === "ready" && (

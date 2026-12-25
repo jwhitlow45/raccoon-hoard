@@ -8,6 +8,7 @@ import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { ApiError, deletePageForGood, listTrash, restorePage } from "../lib/api.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
@@ -172,9 +173,7 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
           <p role="status" style={muted}>
             {pageReadWords(listed.error)}
           </p>
-          <Button onClick={load} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain error={listed.error} again={load} />
         </>
       ) : listed.rows.length === 0 ? (
         <p style={muted}>{TRASH_WORDS.empty}</p>

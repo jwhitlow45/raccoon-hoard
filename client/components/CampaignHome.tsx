@@ -11,6 +11,7 @@ import { muted } from "./Form.tsx";
 import { pressing, pressWords, ReloadQuestion, useReloadFocus } from "./LiveBanner.tsx";
 import { Link } from "./Link.tsx";
 import { PageColumn, PageTitle } from "./PageColumn.tsx";
+import { TryAgain } from "./TryAgain.tsx";
 
 /**
  * A Player's or Viewer's Home (docs/design/m2-campaigns.md, section 8,
@@ -49,11 +50,7 @@ export function CampaignLoading({ narrow, error, retry }: { narrow: boolean; err
       <p role="status" style={muted}>
         {error === undefined ? CAMPAIGN_WORDS.loadingCampaign : commonWords(error)}
       </p>
-      {error !== undefined && (
-        <Button onClick={retry} style={{ alignSelf: "flex-start" }}>
-          Try again
-        </Button>
-      )}
+      {error !== undefined && <TryAgain error={error} again={retry} />}
     </PageColumn>
   );
 }

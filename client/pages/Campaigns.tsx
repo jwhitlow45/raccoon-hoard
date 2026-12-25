@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CampaignListing } from "#shared/campaigns.ts";
-import { Button, ButtonLink } from "../components/Button.tsx";
+import { ButtonLink } from "../components/Button.tsx";
 import { breaksAnywhere, muted } from "../components/Form.tsx";
 import { Crest } from "../components/Index.tsx";
 import { GoArrow, goRow } from "../components/GoRow.tsx";
 import { Link } from "../components/Link.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { Words } from "../components/Words.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, listCampaigns } from "../lib/api.ts";
@@ -76,9 +77,7 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
           <p role="status" style={muted}>
             {commonWords(state.error)}
           </p>
-          <Button onClick={load} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain error={state.error} again={load} />
         </>
       )}
       {state.status === "ready" && state.campaigns.length === 0 && <p style={muted}>{CAMPAIGN_WORDS.empty}</p>}
