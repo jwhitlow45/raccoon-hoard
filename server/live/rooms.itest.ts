@@ -528,6 +528,32 @@ describe("a room", () => {
     assert.equal((again.body as Doc).history, (await storedPage(page)).ydoc_id);
   });
 
+  test("a recheck sends a room it loads again by the access it reads after, so a secret a write hides never reaches its old reader with the text a write no recheck followed gave it (ROOMS-OPUS-3, ROOMS-FABLE-2)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const cult = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("The cult meets at dusk"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.deepEqual((read.secrets as SecretDoc[]).map((x) => x.id), [cult]);
+    // The secret's text changes with no recheck after it, so the room holds the text from before.
+    await owner.query(
+      "update page_secrets set body = $3::jsonb, ydoc = null, ydoc_id = gen_random_uuid(), ydoc_structs = null, ydoc_build_structs = null where page_id = $1 and id = $2",
+      [page, cult, JSON.stringify(doc(paragraph(text("The cult meets at dawn"))))],
+    );
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    const before = player.messages.length;
+    assert.equal((await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms", item: { kind: "secret", id: cult } })).statusCode, 200);
+    await settled(player);
+    const after = player.messages.slice(before).filter((m) => m.page === page);
+    assert.deepEqual(after.map((m) => m.t), ["update"], "the secret goes, and no reset of it first");
+    assert.deepEqual((after[0]!.secrets as { remove?: string[] }).remove, [cult]);
+    await settled(dm);
+    const reset = dm.messages.find((m) => m.t === "reset" && m.doc === cult);
+    assert.ok(reset && contentOf(reset.state as string).includes("dawn"), "the DM, who still reads it, takes the reload");
+  });
+
   test("a reader of a page no one loaded hears of each write that changes the JSON it reads, a save's and a hide's rewrite, again after it opens the page anew, and of none that changes only a secret it cannot read (ROOMS-ASTRA-01)", async () => {
     const w = await world();
     const made = async (title: string) => ((await call(w, w.dm, "POST", "/pages", { type: "person", title })).json<{ page: { id: string } }>().page.id);

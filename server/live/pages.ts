@@ -220,7 +220,7 @@ export class LivePages {
    * read again. A failed read throws, and its caller ends the sockets.
    */
   async recheck(campaign: string, sockets: readonly PageSocket[], page: string | null): Promise<void> {
-    await this.#refresh(campaign, page);
+    const loads = await this.#refresh(campaign, page);
     const viewers = new Map<string, { viewer: Viewer; subs: Array<{ s: PageSocket; sub: Subscription }> }>();
     for (const s of sockets) {
       if (s.closing || s.seat.ended) continue;
@@ -232,7 +232,7 @@ export class LivePages {
         group.subs.push({ s, sub });
       }
     }
-    for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs);
+    for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs, loads);
     for (const room of this.#d.rooms.list(campaign, page)) this.#editors(campaign, room.page, null);
   }
 
@@ -438,12 +438,15 @@ export class LivePages {
    * Each room of the campaign, or of the page, read again under the scope of a writer with the page open in edit mode,
    * or with none its loader's: a room whose documents a write outside it gave another history, as a save or the hide's
    * rewrite does, unloads, and while that writer still writes the page loads again from what is stored, under its
-   * scope, which sends `reset` to every subscription holding a document it built (section 6, rule 3, D-261225-6). A
-   * page its writer no longer writes, as after a trash or an archive, unloads alone. A load that fails leaves the room
-   * unloaded, and the subscriptions whose documents no longer match what is stored close `busy` in the recheck that
-   * follows (D-261225-12).
+   * scope (section 6, rule 3, D-261225-6). Answers each load by page, whose `reset`s `#apply()` sends each
+   * subscription only after its viewer's access is read again, and only for the documents that access still lists, so
+   * a write that took a document from a viewer never sends that viewer its new text first (ROOMS-OPUS-3,
+   * ROOMS-FABLE-2). A page its writer no longer writes, as after a trash or an archive, unloads alone. A load that fails
+   * leaves the room unloaded, and the subscriptions whose documents no longer match what is stored close `busy` in the
+   * recheck that follows (D-261225-12).
    */
-  async #refresh(campaign: string, page: string | null): Promise<void> {
+  async #refresh(campaign: string, page: string | null): Promise<Map<string, Extract<Loaded, { room: Room }>>> {
+    const loads = new Map<string, Extract<Loaded, { room: Room }>>();
     for (const room of this.#d.rooms.list(campaign, page)) {
       const editor = this.#d.socketsOf(campaign).find((s) => s.pages.get(room.page)?.mode === "edit");
       const account = editor?.account ?? room.loader;
@@ -461,9 +464,10 @@ export class LivePages {
         continue;
       }
       if ("refused" in loaded) continue;
-      this.#loaded(null, loaded);
+      loads.set(room.page, loaded);
       this.#editors(campaign, room.page, null);
     }
+    return loads;
   }
 
   /** Tells the rooms how many subscriptions in edit mode the page keeps, `gone` no longer among them. */
@@ -474,11 +478,12 @@ export class LivePages {
   }
 
   /**
-   * Applies one viewer's new access to each of its subscriptions. One holding a document whose history is no longer
-   * the one stored, as a write of its JSON outside a room leaves when no load followed, closes `busy`, so its tab
-   * opens the page again and takes the document as it now is.
+   * Applies one viewer's new access to each of its subscriptions: first the `reset` of each document a room the
+   * recheck loaded again built, of those the access still lists, then the rest. One holding a document whose history
+   * is no longer the one stored, as a write of its JSON outside a room leaves when no load followed, closes `busy`, so
+   * its tab opens the page again and takes the document as it now is.
    */
-  async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>): Promise<void> {
+  async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>): Promise<void> {
     const pages = [...new Set(subs.map((x) => x.sub.page))];
     // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's
     // subscriptions, and the stored documents of each secret one gains that no room holds.
@@ -508,6 +513,8 @@ export class LivePages {
         this.#lost(s, sub.page, sub.o, "gone");
         continue;
       }
+      const load = loads.get(sub.page);
+      if (load && this.#d.rooms.get(campaign, sub.page) === load.room) this.#resetDocs(s, sub, load, access);
       if (staleDocs(sub, access)) {
         this.#lost(s, sub.page, sub.o, "busy", BUSY_RETRY_S);
         continue;
@@ -524,10 +531,11 @@ export class LivePages {
       }
       const ids = access.secrets.map((x) => x.id);
       // Each secret it read before and reads now whose stored anchor is no longer the one it holds, as a save that moves
-      // a secret leaves it. Access read at this moment, so an anchor reaches only who reads its secret now, and a save
-      // keeps an anchor whose place stays, so a save of secrets it cannot read moves none (DOCSTORE-SOL-04).
+      // a secret leaves it, or all of them once a reload's `reset` gave it the body's state. Access read at this moment,
+      // so an anchor reaches only who reads its secret now, and a save keeps an anchor whose place stays, so a save of
+      // secrets it cannot read moves none (DOCSTORE-SOL-04).
       const anchored = sub.bodyState;
-      const moved = access.secrets.filter((x) => sub.anchors.has(x.id) && sub.anchors.get(x.id) !== x.anchor);
+      const moved = anchored ? access.secrets.filter((x) => sub.secrets.includes(x.id) && sub.anchors.get(x.id) !== x.anchor) : [];
       for (const x of moved) sub.anchors.set(x.id, x.anchor);
       const anchors = moved.length > 0 ? { anchors: Object.fromEntries(moved.map((x) => [x.id, x.anchor])) } : {};
       if (same(sub.secrets, ids)) {
@@ -553,6 +561,18 @@ export class LivePages {
         if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
       }
       this.#send(s, { t: "update", page: sub.page, secrets: { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids, ...anchors }, facts });
+    }
+  }
+
+  /** The `reset` of each document a reload built that the subscription holds and its viewer's access, just read, still lists. */
+  #resetDocs(s: PageSocket, sub: Subscription, load: Extract<Loaded, { room: Room }>, access: LiveAccess): void {
+    for (const doc of load.changed) {
+      if (!sub.docs.has(doc) || (doc !== "body" && !access.histories.secrets.has(doc))) continue;
+      const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
+      if (!held) continue;
+      sub.docs.set(doc, held.history);
+      if (doc === "body") sub.bodyState = true;
+      this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: Buffer.from(Y.encodeStateAsUpdate(held.ydoc)).toString("base64"), rebase: false });
     }
   }
 
