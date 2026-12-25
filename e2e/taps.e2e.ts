@@ -1382,6 +1382,31 @@ describe("the text bar", () => {
     }
   }
 
+  test("a double click on a word of the text, which shuts an @ menu whose page couldn't be made, chooses the word, on a wide window (WORDS-OPUS-6)", async () => {
+    const { context, page, w, text } = await writing(LAPTOP, [words("Kept by "), ...Array.from({ length: 24 }, (_, i) => words(`Barrel ${i + 1} stands by the old crane.`))]);
+    try {
+      await page.route(`${server.origin}/api/campaigns/${w.id}/pages`, (route) => (route.request().method() === "POST" ? route.fulfill({ status: 507, contentType: "application/json", body: JSON.stringify({ error: "storage_full" }) }) : route.continue()));
+      await page.keyboard.press("Meta+ArrowRight");
+      await page.keyboard.type("@Grenna");
+      const menu = page.getByRole("listbox", { name: "Pages" });
+      await press(LAPTOP, menu.getByRole("option", { name: /^Create / }));
+      await page.getByRole("status").filter({ hasText: /storage|space/i }).first().waitFor();
+      const box = (await text.getByText("Barrel 8 stands by the old crane.", { exact: true }).boundingBox())!;
+      await page.mouse.move(box.x + 20, box.y + box.height / 2);
+      await holdClock(page);
+      for (const clickCount of [1, 2]) {
+        await page.mouse.down({ clickCount });
+        await page.mouse.up({ clickCount });
+        // The editor takes in where the cursor went a moment later, well within a double click's time.
+        await waitFor("the menu shut", async () => (await page.clock.runFor(20), (await menu.count()) === 0) || null);
+      }
+      await sleep(200);
+      assert.equal(await page.evaluate(() => String((globalThis as unknown as { getSelection(): unknown }).getSelection()).trim()), "Barrel");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [SMALL, PHONE]) {
     test(`a double tap on a link low on the window leaves it as it was, whatever the bar brings over it, at ${size.width} px`, async () => {
       const many = Array.from({ length: 30 }, (_, i) => words(`Barrel ${i + 1}.`));
@@ -1941,10 +1966,10 @@ describe("what a press brings", () => {
   }
 });
 
-test("no page logged an error or a warning but the refused type's and the refused list's", () => {
+test("no page logged an error or a warning but the refused type's, page's and list's", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
-  // Chrome logs every answer of 400 or more as a failed resource, such as the type's and the list's that this suite refuses.
-  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/type\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/];
+  // Chrome logs every answer of 400 or more as a failed resource, such as the type's, the page's and the list's that this suite refuses.
+  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/(?:type|pages)\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/];
   for (const watch of consoles) {
     assert.deepEqual(watch.errors.filter((e) => !refused.some((known) => known.test(e))), []);
     assert.deepEqual(watch.warnings, []);

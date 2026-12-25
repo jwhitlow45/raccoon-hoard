@@ -232,7 +232,8 @@ something that can't be taken back. So:
   lines is pressed, and the text comes up right there. The second tap would
   put the cursor in another paragraph, or on a phone choose a word that the
   next letter writes over. So for half a second after that a second tap
-  there does nothing either.
+  there does nothing either. A menu that stays, as where the page couldn't
+  be made, holds back nothing once a later press or key closes it.
 - What a press brings in stands where the finger is: the page that an answer
   opens, the field behind an **Add**, the list that **Try again** reads.
   **Forgot password?** comes up under **Save password**, and a second tap

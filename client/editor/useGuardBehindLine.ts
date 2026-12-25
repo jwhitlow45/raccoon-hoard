@@ -7,15 +7,20 @@ import { guardDoubleTap } from "../components/doubleTap.ts";
  * second tap of a double tap would put the cursor, or on a phone choose a
  * word that the next letter writes over. So for a moment a second tap there
  * does nothing (`guardDoubleTap()`). A press beside the menu, a key and
- * what is typed on close it as well, and hold back nothing. Returns what a
- * press on a line calls.
+ * what is typed on close it as well, and hold back nothing, also after a
+ * press on a line that left the menu standing, as where the page couldn't be
+ * made (WORDS-OPUS-6). Returns what a press on a line calls.
  */
 export function useGuardBehindLine(open: boolean): () => void {
   const pressed = useRef(false);
   useLayoutEffect(() => {
     if (!open) return;
-    pressed.current = false;
+    // Every press and key takes it back first, and one on a line says so again after.
+    const another = () => void (pressed.current = false);
+    another();
+    for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, another, true);
     return () => {
+      for (const type of ["pointerdown", "keydown"]) window.removeEventListener(type, another, true);
       if (pressed.current) guardDoubleTap();
     };
   }, [open]);
