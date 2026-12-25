@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
@@ -73,6 +74,8 @@ export type Subscription = {
   bodyState: boolean;
   /** The history of each document it holds, `body` or a secret's ID, which names its JSON with a state or without, null for one with none yet. */
   docs: Map<string, string | null>;
+  /** A digest of the facts last sent, so a document's change that changes them sends them, and one that does not sends nothing. */
+  facts: string;
 };
 
 /** What the access table needs of a socket. */
@@ -421,7 +424,7 @@ export class LivePages {
     // makes every anchor again in a build, and a reader would meet other bytes for a secret no one changed.
     const anchored = body.state !== null;
     const secrets: LiveSecretDoc[] = access.secrets.map((x) => ({ id: x.id, ...(anchored ? { anchor: anchors.get(x.id) ?? x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map() };
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), facts: factsDigest(facts) };
     if (anchored) for (const x of access.secrets) sub.anchors.set(x.id, anchors.get(x.id) ?? x.anchor);
     sub.docs.set("body", body.history);
     for (const x of secrets) sub.docs.set(x.id, x.history);
@@ -522,7 +525,8 @@ export class LivePages {
   async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>, states: Map<RoomDoc, string>): Promise<void> {
     const pages = [...new Set(subs.map((x) => x.sub.page))];
     // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's
-    // subscriptions, and the stored documents of each secret one gains that no room holds.
+    // subscriptions, or a document it reads, as a reload that sends `reset` changes it, and the stored documents of each
+    // secret one gains that no room holds. A document it cannot read never asks for them (ROOMS-ASTRA-02).
     const read = await this.#d.read(
       campaign,
       viewer,
@@ -530,7 +534,7 @@ export class LivePages {
       (access) =>
         pages.filter((page) => {
           const now = access.get(page);
-          return now !== undefined && subs.some(({ sub }) => sub.page === page && (changedMode(sub, now) || !same(sub.secrets, now.secrets.map((x) => x.id))));
+          return now !== undefined && subs.some(({ sub }) => sub.page === page && (changedMode(sub, now) || !same(sub.secrets, now.secrets.map((x) => x.id)) || changedDocs(sub, now)));
         }),
       (access) =>
         pages.flatMap((page) => {
@@ -560,6 +564,7 @@ export class LivePages {
         if (!facts) throw new Error("a page whose mode changed was read without its facts");
         sub.mode = access.edit ? "edit" : "read";
         sub.why = access.why;
+        sub.facts = factsDigest(facts);
         const msg: ModeMessage = { t: "mode", page: sub.page, mode: sub.mode, m: ++s.modes, facts };
         if (access.why !== null) msg.why = access.why;
         if (access.rev !== null) msg.rev = access.rev;
@@ -575,7 +580,11 @@ export class LivePages {
       for (const x of moved) sub.anchors.set(x.id, x.anchor);
       const anchors = moved.length > 0 ? { anchors: Object.fromEntries(moved.map((x) => [x.id, x.anchor])) } : {};
       if (same(sub.secrets, ids)) {
-        if (moved.length > 0) this.#send(s, { t: "update", page: sub.page, secrets: { order: ids, ...anchors } });
+        // Facts a document's change moved go with the anchors, if any, as a link or an image a save put in, or a name a
+        // hide rewrote (ROOMS-ASTRA-02).
+        const newFacts = facts !== undefined && factsDigest(facts) !== sub.facts ? facts : undefined;
+        if (newFacts) sub.facts = factsDigest(newFacts);
+        if (moved.length > 0 || newFacts) this.#send(s, { t: "update", page: sub.page, secrets: { order: ids, ...anchors }, ...(newFacts ? { facts: newFacts } : {}) });
         continue;
       }
       const before = new Set(sub.secrets);
@@ -596,6 +605,7 @@ export class LivePages {
         sub.docs.set(x.id, x.history);
         if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
       }
+      sub.facts = factsDigest(facts);
       this.#send(s, { t: "update", page: sub.page, secrets: { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids, ...anchors }, facts });
     }
   }
@@ -635,6 +645,18 @@ function wholeState(states: Map<RoomDoc, string>, doc: RoomDoc): string {
   let state = states.get(doc);
   if (state === undefined) states.set(doc, (state = Buffer.from(Y.encodeStateAsUpdate(doc.ydoc)).toString("base64")));
   return state;
+}
+
+/** Whether a document the viewer reads now has another history than the subscription holds, as a write leaves it. */
+function changedDocs(sub: Subscription, now: LiveAccess): boolean {
+  if (sub.docs.get("body") !== now.histories.body) return true;
+  for (const [id, history] of now.histories.secrets) if (sub.docs.has(id) && sub.docs.get(id) !== history) return true;
+  return false;
+}
+
+/** A digest of a page's facts, which a subscription keeps in place of the facts. */
+function factsDigest(facts: LiveFacts): string {
+  return createHash("sha256").update(JSON.stringify(facts)).digest("base64");
 }
 
 /**

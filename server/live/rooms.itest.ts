@@ -770,6 +770,43 @@ describe("a room", () => {
     assert.ok(reset && contentOf(reset.state as string).includes("dawn"), "the DM, who still reads it, takes the reload");
   });
 
+  test("a reload's reset brings the page's facts where a document's change moved them, none where it left them, and a hidden secret's change sends nothing (ROOMS-ASTRA-02)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const target = await insertPage(owner, { campaign: w.campaign, audience: "party", title: "The Lighthouse" });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 1, body: doc(paragraph(text("Only the DMs"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.deepEqual((read.facts as { links: Record<string, unknown> }).links, {});
+    const before = player.messages.length;
+    const handle = randomUUID();
+    const linked = doc(paragraph(text("Harbor lights by "), { type: "pageMention", attrs: { link: handle, text: "The Lighthouse" } }), secret(hidden, paragraph(text("Only the DMs"))));
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: built.rev, saveId: randomUUID(), doc: linked, newLinks: { [handle]: target } });
+    assert.equal(saved.statusCode, 200, saved.body);
+    await settled(player);
+    const after = player.messages.slice(before).filter((m) => m.page === page);
+    assert.deepEqual(after.map((m) => [m.t, m.doc]), [["reset", "body"], ["update", undefined]]);
+    const links = (after[1]!.facts as { links: Record<string, { title?: string }> }).links;
+    assert.deepEqual(Object.keys(links), [handle], "the new link, with its entry");
+    // A save of the body's words alone sends the reset and no facts, since they are the same.
+    const words = player.messages.length;
+    const reworded = doc(paragraph(text("Harbor lights, dim, by "), { type: "pageMention", attrs: { link: handle, text: "The Lighthouse" } }), secret(hidden, paragraph(text("Only the DMs"))));
+    const wordsSave = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: (built.rev as number) + 1, saveId: randomUUID(), doc: reworded });
+    assert.equal(wordsSave.statusCode, 200, wordsSave.body);
+    await settled(player);
+    assert.deepEqual(player.messages.slice(words).filter((m) => m.page === page).map((m) => [m.t, m.doc]), [["reset", "body"]]);
+    // A save of the secret the Player cannot read alone, with a link of its own: nothing reaches the Player.
+    const quiet = player.messages.length;
+    const other = randomUUID();
+    const inHidden = doc(paragraph(text("Harbor lights, dim, by "), { type: "pageMention", attrs: { link: handle, text: "The Lighthouse" } }), secret(hidden, paragraph(text("Only the DMs, at "), { type: "pageMention", attrs: { link: other, text: "The Lighthouse" } })));
+    const hiddenSave = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: (built.rev as number) + 2, saveId: randomUUID(), doc: inHidden, newLinks: { [other]: target } });
+    assert.equal(hiddenSave.statusCode, 200, hiddenSave.body);
+    await settled(player);
+    assert.deepEqual(player.messages.slice(quiet).filter((m) => m.page === page), [], "the hidden secret's change sends the Player nothing");
+  });
+
   test("a reader of a page no one loaded hears of each write that changes the JSON it reads, a save's and a hide's rewrite, again after it opens the page anew, and of none that changes only a secret it cannot read (ROOMS-ASTRA-01)", async () => {
     const w = await world();
     const made = async (title: string) => ((await call(w, w.dm, "POST", "/pages", { type: "person", title })).json<{ page: { id: string } }>().page.id);

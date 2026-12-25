@@ -78,7 +78,7 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
 
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
-  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), bodyState: false, docs: new Map([["body", null]]) });
+  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), bodyState: false, docs: new Map([["body", null]]), facts: "" });
 }
 
 /**

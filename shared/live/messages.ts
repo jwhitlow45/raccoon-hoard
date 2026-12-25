@@ -150,7 +150,8 @@ export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMo
  * it reads that a build of the body or a save moved, sent only while it
  * holds the body's state, and the page's whole facts as the viewer now
  * reads them (D-261223-138), which an update that only moves anchors
- * leaves out, since no access changed.
+ * leaves out, since no access changed. One that follows a `reset` carries
+ * them where the document's change moved them (ROOMS-ASTRA-02).
  */
 export type UpdateMessage = {
   t: "update";
