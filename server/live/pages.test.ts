@@ -3,11 +3,12 @@ import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import type { WebSocket } from "ws";
-import { BUSY_CLOSE_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
+import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
 import type { LiveFacts } from "#shared/live/messages.ts";
 import type { LiveAccess } from "../pages/project.ts";
+import { PoolBusy } from "../db.ts";
 import { SendBuffers } from "./deliver.ts";
-import { Executors, SYSTEM } from "./executor.ts";
+import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 
@@ -57,6 +58,7 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
     waiting: new Set(),
     modes: 0,
     busySince: null,
+    busyLast: null,
     mostPages: 0,
     closedBy: [],
   };
@@ -72,9 +74,9 @@ function held(s: PageSocket, page: string): void {
  * the test lets go, so tasks wait behind it. Its read is never reached:
  * an open that runs would throw, so each open here stays queued.
  */
-function table() {
+function table(opts: { input?: WaitingInput } = {}) {
   let clock = 0;
-  const executors = new Executors({ limits: { tasks: 2, bytes: 1_000 } });
+  const executors = new Executors({ limits: { tasks: 2, bytes: 1_000 }, ...(opts.input ? { input: opts.input } : {}) });
   const warns: string[] = [];
   const pages = new LivePages({
     read: () => Promise.reject(new Error("no read here")),
@@ -184,13 +186,15 @@ describe("past the account's waiting bounds", () => {
     assert.deepEqual(s.closedBy, []);
   });
 
-  test(`a socket that goes on past them for ${BUSY_CLOSE_MS / 1000} seconds closes 4011, and an admitted task starts the time again`, () => {
+  test(`a socket that goes on past them for ${BUSY_CLOSE_MS / 1000} seconds closes 4011, and an admitted task or a gap of ${BUSY_GAP_MS / 1000} seconds starts the time again`, () => {
     const t = table();
     const s = socket();
     t.pages.open(s, "p1", null, 14, 10);
     t.pages.open(s, "p2", null, 15, 10);
     t.pages.open(s, "p3", null, 16, 10);
-    t.tick(BUSY_CLOSE_MS - 1);
+    t.tick(BUSY_GAP_MS - 1);
+    t.pages.close(s, "p9", 10);
+    t.tick(BUSY_GAP_MS - 1);
     t.pages.close(s, "p9", 10);
     assert.deepEqual(s.closedBy, []);
     // One task leaves the queue, so the next is admitted and the time starts again.
@@ -198,13 +202,75 @@ describe("past the account's waiting bounds", () => {
     t.pages.open(s, "p4", null, 17, 10);
     assert.equal(s.busySince, null);
     t.pages.open(s, "p5", null, 18, 10);
-    t.tick(BUSY_CLOSE_MS - 1);
+    // A refusal a gap after the last starts the time again, so two refusals far apart never close the socket.
+    t.tick(BUSY_GAP_MS);
     t.pages.open(s, "p5", null, 19, 10);
+    t.tick(BUSY_GAP_MS - 1);
+    t.pages.close(s, "p9", 10);
+    t.tick(BUSY_GAP_MS - 1);
+    t.pages.close(s, "p9", 10);
     assert.deepEqual(s.closedBy, []);
-    t.tick(1);
+    t.tick(2);
     t.pages.close(s, "p9", 10);
     assert.deepEqual(s.closedBy, [CLOSE.waiting]);
     assert.ok(t.warns.includes("socket abuse"));
+  });
+
+  test("the server's cap answers busy and never counts toward 4011", () => {
+    // 100 bytes above the floors, all held by another account's task, so this account's first open passes the server's cap.
+    const t = table({ input: new WaitingInput({ server: 300, floor: 100, floorAccounts: 2 }) });
+    const other = socket("b");
+    t.pages.open(other, "p1", null, 1, 200);
+    assert.equal(other.opening.size, 1);
+    const s = socket();
+    t.pages.open(s, "p2", null, 2, 150);
+    t.tick(BUSY_CLOSE_MS);
+    t.pages.open(s, "p2", null, 3, 150);
+    assert.deepEqual(s.ws.sent, [
+      { t: "closed", page: "p2", o: 2, why: "busy", retry: BUSY_RETRY_S },
+      { t: "closed", page: "p2", o: 3, why: "busy", retry: BUSY_RETRY_S },
+    ]);
+    assert.equal(s.busySince, null);
+    assert.deepEqual(s.closedBy, []);
+    assert.ok(t.warns.includes("server overload"));
+  });
+});
+
+describe("an open's read", () => {
+  function reading(err: Error) {
+    const closedBy: number[] = [];
+    const pages = new LivePages({
+      read: () => Promise.reject(err),
+      executors: new Executors(),
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: (_s, code) => {
+        closedBy.push(code);
+      },
+      now: () => 0,
+    });
+    return { pages, closedBy };
+  }
+
+  test(`with no free connection answers busy with ${BUSY_RETRY_S} seconds, and the socket's other pages stay`, async () => {
+    const t = reading(new PoolBusy("in_use", false, new Error("timeout exceeded when trying to connect")));
+    const s = socket();
+    held(s, "p1");
+    t.pages.open(s, "p2", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p2", o: 1, why: "busy", retry: BUSY_RETRY_S }]);
+    assert.deepEqual([...s.pages.keys()], ["p1"]);
+    assert.equal(s.opening.size, 0);
+    assert.deepEqual(t.closedBy, []);
+  });
+
+  test("that fails otherwise ends the socket 1011", async () => {
+    const t = reading(new Error("the database went away"));
+    const s = socket();
+    t.pages.open(s, "p2", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(t.closedBy, [CLOSE.internal]);
+    assert.deepEqual(s.ws.sent, []);
   });
 });
 

@@ -112,6 +112,7 @@ export class LiveSocket implements PageSocket {
   readonly waiting = new Set<() => boolean>();
   modes = 0;
   busySince: number | null = null;
+  busyLast: number | null = null;
   /** The most pages open at once, for the close's line. */
   mostPages = 0;
 

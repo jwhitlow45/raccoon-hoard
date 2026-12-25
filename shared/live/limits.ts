@@ -115,6 +115,9 @@ export const BUSY_RETRY_S = 2;
 /** How long a socket may go on sending past its account's waiting bounds before it closes `4011`. */
 export const BUSY_CLOSE_MS = 10_000;
 
+/** A refusal this long after the socket's last one starts `BUSY_CLOSE_MS` again, since the socket stopped going on past the bounds. */
+export const BUSY_GAP_MS = 5_000;
+
 /** Pages a socket may hold open, one subscription each (section 7). One more answers `closed` with `too_many_pages`. */
 export const PAGES_A_SOCKET = 4;
 

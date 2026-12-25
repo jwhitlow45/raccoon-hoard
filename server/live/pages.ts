@@ -1,8 +1,9 @@
 import type pg from "pg";
-import { BUSY_CLOSE_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
+import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
 import type { ClosedWhy, LiveFacts, LiveMode, OpenedMessage } from "#shared/live/messages.ts";
 import { PREVIEW_PARTY } from "#shared/preview.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
+import { PoolBusy } from "../db.ts";
 import { projectLive, projectLiveFacts, type LiveAccess } from "../pages/project.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
@@ -57,8 +58,14 @@ export type PageSocket = Omit<Subscriber, "pages"> & {
   readonly waiting: Set<() => boolean>;
   /** The last mode number given, raised by each `opened` and `mode`, so no number is reused on a socket. */
   modes: number;
-  /** When the socket first met its account's waiting bounds without an admitted task since, else null. */
+  /**
+   * When the socket first met its account's own waiting bounds, with no
+   * admitted task and no gap of `BUSY_GAP_MS` between refusals since, else
+   * null.
+   */
   busySince: number | null;
+  /** When the socket last met its account's own waiting bounds, else null. */
+  busyLast: number | null;
   /** The most pages open at once. */
   mostPages: number;
 };
@@ -200,9 +207,14 @@ export class LivePages {
         .finally(release);
     });
     if ("refused" in queued) {
-      if (queued.refused === "server") this.#d.log.warn({ cap: "waiting", bytes: this.#d.executors.input.total }, "server overload");
+      // The server's cap answers `busy` alone: only the account's own bounds count toward `4011` (D-261222-161).
+      if (queued.refused === "server") {
+        this.#d.log.warn({ cap: "waiting", bytes: this.#d.executors.input.total }, "server overload");
+        return null;
+      }
       const now = this.#d.now();
-      s.busySince ??= now;
+      if (s.busySince === null || s.busyLast === null || now - s.busyLast >= BUSY_GAP_MS) s.busySince = now;
+      s.busyLast = now;
       if (now - s.busySince >= BUSY_CLOSE_MS && !s.closing) {
         this.#d.log.warn({ campaignId: s.campaign, accountId: s.account, socketId: s.id, rate: "waiting" }, "socket abuse");
         this.#d.close(s, CLOSE.waiting, "waiting");
@@ -210,6 +222,7 @@ export class LivePages {
       return null;
     }
     s.busySince = null;
+    s.busyLast = null;
     const taken = (leave = () => {
       s.waiting.delete(taken);
       return queued.leave();
@@ -222,7 +235,16 @@ export class LivePages {
   async #join(s: PageSocket, page: string, preview: string | null, o: number, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
     const viewer = { account: s.account, preview };
-    const read = await this.#d.read(s.campaign, viewer, [page], (access) => (access.has(page) ? [page] : []));
+    let read: AccessFound | null;
+    try {
+      read = await this.#d.read(s.campaign, viewer, [page], (access) => (access.has(page) ? [page] : []));
+    } catch (err) {
+      // No free connection is the server's to answer: the tab opens the page again, and its other pages stay.
+      if (!(err instanceof PoolBusy)) throw err;
+      if (s.closing || s.seat.ended || !latest()) return;
+      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
+      return;
+    }
     const access = read?.access.get(page);
     const facts = read?.facts.get(page);
     if (s.closing || s.seat.ended || !latest()) return;
