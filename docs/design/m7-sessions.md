@@ -885,6 +885,23 @@ create policy game_sessions_make on game_sessions for insert with check (
                 and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
                 and (select hoard_role(hoard_campaign_id())) = 'dm'));
 -- game_sessions_change (update, using and with check) and game_sessions_delete are the same predicate.
+drop policy if exists game_sessions_change on game_sessions;
+create policy game_sessions_change on game_sessions for update using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = game_sessions.campaign_id and p.id = game_sessions.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'))
+  with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = game_sessions.campaign_id and p.id = game_sessions.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
+drop policy if exists game_sessions_delete on game_sessions;
+create policy game_sessions_delete on game_sessions for delete using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = game_sessions.campaign_id and p.id = game_sessions.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
 
 -- Every insert, update and delete policy below starts with (select hoard_no_preview()), as the schema's other write
 -- policies do (m4-audiences.md), so a preview writes nothing. The functions this note adds are trigger functions, which run only for a row a policy
@@ -906,7 +923,37 @@ create policy log_make on session_log for insert with check (
                 and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
                 and (select hoard_role(hoard_campaign_id())) = 'dm'));
 -- log_change (update, using and with check) and log_delete are the same predicate as log_make.
+drop policy if exists log_change on session_log;
+create policy log_change on session_log for update using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = session_log.campaign_id and p.id = session_log.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'))
+  with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = session_log.campaign_id and p.id = session_log.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
+drop policy if exists log_delete on session_log;
+create policy log_delete on session_log for delete using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = session_log.campaign_id and p.id = session_log.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
 -- session_log_deleted: read, insert under the same predicate, and no update or delete.
+alter table session_log_deleted enable row level security;
+drop policy if exists log_deleted_read on session_log_deleted;
+create policy log_deleted_read on session_log_deleted for select using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = session_log_deleted.campaign_id and p.id = session_log_deleted.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
+drop policy if exists log_deleted_make on session_log_deleted;
+create policy log_deleted_make on session_log_deleted for insert with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = session_log_deleted.campaign_id and p.id = session_log_deleted.page_id
+                and p.owner_id is null and p.type = 'session' and (select hoard_can_write())
+                and (select hoard_role(hoard_campaign_id())) = 'dm'));
 
 -- Checklist items and spare names: DMs alone, so no preview reads one.
 alter table session_clues enable row level security;
@@ -925,14 +972,55 @@ create policy clues_make on session_clues for insert with check (
                                           and (t.owner_id is null or (t.audience <> 'author' and t.trashed_at is null))))
   and (session_id is null or exists (select 1 from pages s where s.campaign_id = session_clues.campaign_id
                                       and s.id = session_clues.session_id and s.owner_id is null and s.type = 'session')));
--- clues_change and clues_delete: the first line of clues_make. spare_names: the same four, with no target.
+-- clues_change and clues_delete: clues_make's first two lines, a DM who writes. spare_names: the same four, with no target.
+drop policy if exists clues_change on session_clues;
+create policy clues_change on session_clues for update using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm')
+  with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm');
+drop policy if exists clues_delete on session_clues;
+create policy clues_delete on session_clues for delete using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm');
+alter table spare_names enable row level security;
+drop policy if exists spare_names_read on spare_names;
+create policy spare_names_read on spare_names for select using (
+  campaign_id = (select hoard_campaign_id()) and (select hoard_viewer_role()) = 'dm');
+drop policy if exists spare_names_make on spare_names;
+create policy spare_names_make on spare_names for insert with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm');
+drop policy if exists spare_names_change on spare_names;
+create policy spare_names_change on spare_names for update using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm')
+  with check (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm');
+drop policy if exists spare_names_delete on spare_names;
+create policy spare_names_delete on spare_names for delete using (
+  (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
+  and (select hoard_role(hoard_campaign_id())) = 'dm');
 
--- A link inside an entry reads under the entry's own policy, as one inside a secret does.
+-- A link inside an entry reads under the entry's own policy, as one inside a secret does: milestone 4c's predicate,
+-- unchanged, and a last clause for source_entry.
 drop policy if exists links_read on page_links;
 create policy links_read on page_links for select using (
-  -- milestone 4c's predicate, unchanged, and:
-  ... and (source_entry is null or exists (select 1 from session_log e
-                                            where e.page_id = page_links.source_page_id and e.id = page_links.source_entry)));
+  campaign_id = (select hoard_campaign_id())
+  and exists (select 1 from pages p where p.campaign_id = page_links.campaign_id and p.id = page_links.source_page_id
+                and ((p.owner_id is null and (select hoard_viewer_role()) = 'dm')
+                  or (p.owner_id = (select hoard_account_id()) and (select hoard_preview()) = '')
+                  or page_links.target_page_id is null
+                  or exists (select 1 from pages t where t.campaign_id = page_links.campaign_id
+                                                    and t.id = page_links.target_page_id)))
+  and (source_secret is null or exists (select 1 from page_secrets s
+                                         where s.page_id = page_links.source_page_id and s.id = page_links.source_secret))
+  and (source_value is null or exists (select 1 from page_true_values v
+                                        where v.page_id = page_links.source_page_id and v.id = page_links.source_value))
+  and (source_entry is null or exists (select 1 from session_log e
+                                        where e.page_id = page_links.source_page_id and e.id = page_links.source_entry)));
 
 -- Grants to the app's role.
 grant select, insert, delete on game_sessions, session_log, session_clues, spare_names to <app>;
