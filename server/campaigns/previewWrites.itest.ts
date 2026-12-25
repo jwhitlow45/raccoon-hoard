@@ -150,6 +150,7 @@ async function seed(): Promise<World> {
   await insertSecret(owner, { campaign: one, page, id: first, audience: "party" });
   await insertSecret(owner, { campaign: one, page, id: second, audience: "party", place: 1 });
   await owner.query("insert into secret_order_changes (campaign_id, page_id, first_id, second_id) values ($1, $2, $3, $4)", [one, page, first, second]);
+  await owner.query("insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) values ($1, $2, $3, 1)", [one, page, randomUUID()]);
   await insertTrueValue(owner, { campaign: one, page, part: "title", value: "Mira Vell", audience: "party" });
   await owner.query("insert into secret_stamps (campaign_id, page_id, reader) values ($1, $2, null), ($1, $2, $3)", [one, page, player]);
 

@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import pg from "pg";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { withScope } from "../campaigns/scope.ts";
+import { PREVIEW_PARTY } from "#shared/preview.ts";
+import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { prepareDatabase, provisionLogin, runSchemaOn } from "../db.ts";
 import { insertAccount, insertPage, insertSecret, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
 import { forgetSchemaRun } from "../schemaRun.ts";
@@ -230,6 +231,13 @@ describe("milestone 5a's document columns and table", () => {
       await put(w.dm, party, gone);
       assert.deepEqual(await seen(w.dm), [gone], "the DM reads the page's deleted secrets");
       assert.deepEqual(await seen(w.player), [], "a Player who reads the page reads none of them");
+      for (const preview of [w.player, PREVIEW_PARTY]) {
+        const previewed: number | null = await withReadOnlyScope(app, { account: w.dm, campaign: w.campaign }, async (tx) => {
+          await setPreview(tx, preview);
+          return (await tx.query("select id from page_deleted_secrets")).rowCount;
+        });
+        assert.equal(previewed, 0, `a DM's preview of ${preview === PREVIEW_PARTY ? "the party" : "a Player"} reads none of them`);
+      }
       for (const [actor, page, why] of [
         [w.player, party, "a reader who does not write the page"],
         [w.player, own, "the owner of a page with an owner, which holds no secret"],
