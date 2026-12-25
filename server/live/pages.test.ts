@@ -1,21 +1,25 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
-import type pg from "pg";
+import fc from "fast-check";
 import type { WebSocket } from "ws";
 import { BUSY_CLOSE_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
+import type { LiveFacts } from "#shared/live/messages.ts";
+import type { LiveAccess } from "../pages/project.ts";
 import { SendBuffers } from "./deliver.ts";
-import { Executors } from "./executor.ts";
-import { LivePages, type PageSocket } from "./pages.ts";
+import { Executors, SYSTEM } from "./executor.ts";
+import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 
 /**
- * The access table's own counts and bounds (docs/design/m5-coediting.md,
- * sections 5.2 and 7), with no database: 4 pages a socket, an open or a
- * close past its account's waiting bounds, which answers `busy` or drops
- * the subscription at once (D-261224-2), and a socket that goes on past
- * them for 10 seconds, which closes `4011`. Reading a page's access is
- * server/live/access.itest.ts's.
+ * The access table's own counts, bounds and orders
+ * (docs/design/m5-coediting.md, sections 5.2 and 7), with no database: 4
+ * pages a socket, a `close` that ends the page and any open of it at once
+ * (D-261224-2), an open past its account's waiting bounds, which answers
+ * `busy`, and a socket that goes on past them for 10 seconds, which closes
+ * `4011`. Random orders of opens, closes, rechecks and drops run against a
+ * stand-in read the test lets go. Reading a page's access from the
+ * database is server/live/access.itest.ts's.
  */
 
 class FakeWs extends EventEmitter {
@@ -49,7 +53,6 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
     closing: false,
     closedWith: null,
     pages: new Map(),
-    asked: new Set(),
     opening: new Map(),
     waiting: new Set(),
     modes: 0,
@@ -59,23 +62,22 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
   };
 }
 
-/**
- * An access table whose executor holds 2 tasks an account, with a stall
- * the test lets go, so tasks wait behind it. Its pool is never reached:
- * an open that runs would throw, so each open here stays queued.
- */
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
   s.pages.set(page, { page, o: 0, preview: null, mode: "read", secrets: [] });
-  s.asked.add(page);
 }
 
+/**
+ * An access table whose executor holds 2 tasks an account, with a stall
+ * the test lets go, so tasks wait behind it. Its read is never reached:
+ * an open that runs would throw, so each open here stays queued.
+ */
 function table() {
   let clock = 0;
   const executors = new Executors({ limits: { tasks: 2, bytes: 1_000 } });
   const warns: string[] = [];
   const pages = new LivePages({
-    pool: {} as pg.Pool,
+    read: () => Promise.reject(new Error("no read here")),
     executors,
     buffers: new SendBuffers(),
     log: { warn: (_f, msg) => warns.push(msg), error: (_f, msg) => warns.push(msg) },
@@ -111,15 +113,27 @@ describe("pages a socket holds", () => {
     assert.equal(s.opening.size, 2);
   });
 
-  test("a close frees its place at once, though its task waits, so an open sent right after it is taken", () => {
+  test("a close ends its subscription and its place at once, though its task waits, so an open sent right after it is taken", () => {
     const t = table();
     const s = socket("b");
     for (const page of ["p1", "p2", "p3", "p4"]) held(s, page);
     t.pages.close(s, "p1", 10);
+    assert.equal(s.pages.has("p1"), false);
+    assert.equal(s.waiting.size, 1, "the close's task still waits, for its place in the bounds");
     t.pages.open(s, "p5", null, 4, 10);
     assert.deepEqual(s.ws.sent, []);
     assert.equal(s.opening.has("p5"), true);
-    assert.equal(s.pages.has("p1"), true, "the subscription goes when its task runs");
+  });
+
+  test("a close takes a queued open of its page out of the queue, within the bounds too", () => {
+    const t = table();
+    const s = socket();
+    t.pages.open(s, "p1", null, 1, 10);
+    const queued = s.opening.get("p1");
+    t.pages.close(s, "p1", 10);
+    assert.equal(s.opening.has("p1"), false);
+    assert.equal(queued?.leave(), false, "the open left the queue");
+    assert.deepEqual(s.ws.sent, []);
   });
 
   test("an open of a page already opening takes the earlier one out of the queue", () => {
@@ -143,12 +157,11 @@ describe("past the account's waiting bounds", () => {
     t.pages.open(s, "p3", null, 9, 10);
     assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p3", o: 9, why: "busy", retry: BUSY_RETRY_S }]);
     assert.equal(s.opening.has("p3"), false);
-    assert.equal(s.asked.has("p3"), false);
     // A page held and opened again past the bounds is closed for the tab, so its subscription goes too.
     held(s, "p0");
     t.pages.open(s, "p0", null, 10, 10);
     assert.deepEqual(s.ws.sent.at(-1), { t: "closed", page: "p0", o: 10, why: "busy", retry: BUSY_RETRY_S });
-    assert.equal(s.pages.has("p0") || s.asked.has("p0"), false);
+    assert.equal(s.pages.has("p0") || s.opening.has("p0"), false);
     const other = socket("b");
     t.pages.open(other, "p1", null, 11, 10);
     assert.equal(other.ws.sent.length, 0);
@@ -229,5 +242,176 @@ describe("a socket's close", () => {
     });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(ran, true);
+  });
+});
+
+/**
+ * The orders a socket can meet, at random with a fixed seed: opens, as
+ * itself and as a preview, closes, hides and shows of a page each with its
+ * recheck, rechecks of every page, drops of a page whose write's outcome
+ * stayed unknown, reads let go one at a time, a stall that fills the
+ * account's bounds, and the socket's close. The tab keeps what each page
+ * is to it from its own words and the answers it read, and holds the
+ * table to these rules:
+ *
+ * - The socket never holds or opens more than 4 pages.
+ * - An `opened` answers the tab's latest open of the page, and after a
+ *   `close` nothing about the page goes out before its next `open`.
+ *   Every other `closed` carries the number of an open of the page sent
+ *   since its last `close`.
+ * - Once nothing waits, every open the tab still waits on was answered,
+ *   the pages the tab reads as open are the ones the socket holds, each
+ *   from the open it answered, and the socket holds no page its viewer
+ *   may not read.
+ * - Once the socket closed, nothing of it is queued or counted.
+ */
+describe("random orders", () => {
+  const PAGES = ["p1", "p2", "p3", "p4", "p5", "p6"];
+  type Step =
+    | { kind: "open"; page: number; preview: boolean }
+    | { kind: "close"; page: number }
+    | { kind: "hide" | "show" | "drop"; page: number }
+    | { kind: "recheck" }
+    | { kind: "letRead" }
+    | { kind: "stall" | "unstall" };
+  const stepShape: fc.Arbitrary<Step> = fc.oneof(
+    { weight: 6, arbitrary: fc.record({ kind: fc.constant("open" as const), page: fc.nat(PAGES.length - 1), preview: fc.boolean() }) },
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant("close" as const), page: fc.nat(PAGES.length - 1) }) },
+    { weight: 2, arbitrary: fc.record({ kind: fc.constantFrom("hide" as const, "show" as const, "drop" as const), page: fc.nat(PAGES.length - 1) }) },
+    { weight: 1, arbitrary: fc.constant({ kind: "recheck" as const }) },
+    { weight: 6, arbitrary: fc.constant({ kind: "letRead" as const }) },
+    { weight: 1, arbitrary: fc.constantFrom({ kind: "stall" as const }, { kind: "unstall" as const }) },
+  );
+
+  /** What a page is to the tab: its latest open and whether it waits on it, reads it open, or reads it closed, and the opens sent since its last close. */
+  type TabPage = { o: number; state: "waiting" | "open" | "closed"; since: Set<number> };
+
+  async function run(steps: Step[], previewsAllowed: boolean): Promise<void> {
+    const hidden = new Set<string>();
+    const reads: Array<() => void> = [];
+    const read: AccessRead = async (_campaign, viewer, pages) => {
+      await new Promise<void>((resolve) => reads.push(resolve));
+      if (viewer.preview !== null && !previewsAllowed) return null;
+      const access = new Map<string, LiveAccess>(pages.filter((page) => !hidden.has(page)).map((page) => [page, { edit: false, why: null, rev: null, secrets: [] }]));
+      return { access, facts: new Map<string, LiveFacts>([...access.keys()].map((page) => [page, { links: {}, images: [] }])) };
+    };
+    const executors = new Executors({ limits: { tasks: 3, bytes: 1_000 } });
+    const pages = new LivePages({
+      read,
+      executors,
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: (sock) => {
+        sock.closing = true;
+      },
+      now: () => 0,
+    });
+    const s = socket();
+    const tab = new Map<string, TabPage>();
+    let opens = 0;
+    let seen = 0;
+    const stalls: Array<() => void> = [];
+    let systemRunning = 0;
+    const onSystem = (fn: () => Promise<unknown> | void) => {
+      systemRunning++;
+      void executors.run(CAMPAIGN, SYSTEM, 0, async () => fn()).finally(() => systemRunning--);
+    };
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    /** Reads the messages sent since the last look, as the tab would, and holds each to the rules. */
+    const look = (at: string) => {
+      for (const msg of s.ws.sent.slice(seen)) {
+        const page = String(msg.page);
+        const p = tab.get(page);
+        const where = `${JSON.stringify(msg)} at ${at}`;
+        assert.ok(p && p.since.size > 0, `nothing about a page goes out before an open of it, nor after its close: ${where}`);
+        if (msg.t === "opened") {
+          assert.ok(msg.o === p.o && p.state === "waiting", `an opened answers the latest open: ${where}`);
+          p.state = "open";
+        } else if (msg.t === "closed") {
+          assert.ok(p.since.has(msg.o as number), `a closed carries an open sent since the last close: ${where}`);
+          if (msg.o === p.o) p.state = "closed";
+        }
+      }
+      seen = s.ws.sent.length;
+      assert.ok(s.pages.size <= PAGES_A_SOCKET, `at most 4 pages held: ${at}`);
+      assert.ok(new Set([...s.pages.keys(), ...s.opening.keys()]).size <= PAGES_A_SOCKET, `at most 4 pages held or opening: ${at}`);
+    };
+
+    for (const [n, step] of steps.entries()) {
+      const at = `step ${n} ${JSON.stringify(step)}`;
+      switch (step.kind) {
+        case "open": {
+          const page = PAGES[step.page]!;
+          const o = ++opens;
+          const p = tab.get(page) ?? { o, state: "closed" as const, since: new Set<number>() };
+          tab.set(page, { o, state: "waiting", since: p.since.add(o) });
+          pages.open(s, page, step.preview ? "party" : null, o, 10);
+          break;
+        }
+        case "close": {
+          const page = PAGES[step.page]!;
+          tab.set(page, { o: 0, state: "closed", since: new Set() });
+          pages.close(s, page, 10);
+          break;
+        }
+        case "hide":
+        case "show": {
+          const page = PAGES[step.page]!;
+          onSystem(() => {
+            if (step.kind === "hide") hidden.add(page);
+            else hidden.delete(page);
+            return pages.recheck(CAMPAIGN, [s], page);
+          });
+          break;
+        }
+        case "drop": {
+          const page = PAGES[step.page]!;
+          onSystem(() => {
+            pages.drop([s], page);
+          });
+          break;
+        }
+        case "recheck":
+          onSystem(() => pages.recheck(CAMPAIGN, [s], null));
+          break;
+        case "letRead":
+          reads.shift()?.();
+          break;
+        case "stall":
+          onSystem(() => new Promise<void>((resolve) => stalls.push(resolve)));
+          break;
+        case "unstall":
+          stalls.shift()?.();
+          break;
+      }
+      await flush();
+      look(at);
+    }
+
+    // Everything waiting is let go, so every open still waited on answers.
+    for (let i = 0; i < 1_000 && (reads.length > 0 || stalls.length > 0 || systemRunning > 0 || s.opening.size > 0 || s.waiting.size > 0); i++) {
+      stalls.shift()?.();
+      reads.shift()?.();
+      await flush();
+      look("the end");
+    }
+    assert.equal(s.opening.size + s.waiting.size + systemRunning, 0, "nothing still queued or opening");
+    for (const page of PAGES) {
+      const p = tab.get(page);
+      assert.notEqual(p?.state, "waiting", `every open the tab waits on was answered: ${page}`);
+      const sub = s.pages.get(page);
+      assert.equal(sub?.o, p?.state === "open" ? p.o : undefined, `the tab reads ${page} as the socket holds it`);
+      if (sub) assert.ok(!hidden.has(page) && (sub.preview === null || previewsAllowed), `the socket holds only pages its viewer reads: ${page}`);
+    }
+    pages.detach(s);
+    assert.deepEqual(executors.of(CAMPAIGN).waiting(s.account), { tasks: 0, bytes: 0 }, "nothing of the socket counted");
+  }
+
+  test("keep the 4, every answer and the tab's last word equal to what the socket holds", { timeout: 60_000 }, async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(stepShape, { minLength: 1, maxLength: 60 }), fc.boolean(), (steps, previews) => run(steps, previews)),
+      { seed: 20261225, numRuns: 2_000 },
+    );
   });
 });

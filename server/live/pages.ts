@@ -48,12 +48,10 @@ export type PageSocket = Omit<Subscriber, "pages"> & {
   readonly seat: Seat;
   readonly pages: Map<string, Subscription>;
   /**
-   * The pages the tab last asked open and has not since closed, nor been
-   * sent `closed` for: what the 4 count, so a `close` sent just before an
-   * `open` frees its place though its task has not run yet.
+   * Each page an open is queued for or reading, with the open's number and
+   * how to take it out of the queue. The 4 count these pages with those
+   * held, each once.
    */
-  readonly asked: Set<string>;
-  /** Each page an open is queued for, with the open's number and how to take it out of the queue. */
   readonly opening: Map<string, Opening>;
   /** Tasks queued and not yet started, which leave the queue with the socket. */
   readonly waiting: Set<() => boolean>;
@@ -69,10 +67,20 @@ export type PageSocket = Omit<Subscriber, "pages"> & {
 export type Opening = { readonly o: number; readonly leave: () => boolean };
 
 /** Who reads: an account, alone or previewing. */
-type Viewer = { account: string; preview: string | null };
+export type Viewer = { account: string; preview: string | null };
+
+/** One viewer's access to pages, and the facts of those `factsFor` names from it, read in one transaction. */
+export type AccessFound = { access: Map<string, LiveAccess>; facts: Map<string, LiveFacts> };
+
+/**
+ * Reads one viewer's access to `pages`, and in the same read the facts of
+ * the pages `factsFor` names from it, or null for a preview its DM may no
+ * longer take.
+ */
+export type AccessRead = (campaign: string, viewer: Viewer, pages: readonly string[], factsFor: (access: Map<string, LiveAccess>) => string[]) => Promise<AccessFound | null>;
 
 export type LivePagesDeps = {
-  pool: pg.Pool;
+  read: AccessRead;
   executors: Executors;
   buffers: SendBuffers;
   log: OverloadLog & { error(fields: Record<string, unknown>, msg: string): void };
@@ -93,7 +101,6 @@ export class LivePages {
     s.waiting.clear();
     s.opening.clear();
     s.pages.clear();
-    s.asked.clear();
   }
 
   /**
@@ -103,7 +110,7 @@ export class LivePages {
    * joins.
    */
   open(s: PageSocket, page: string, preview: string | null, o: number, bytes: number): void {
-    if (!s.asked.has(page) && s.asked.size >= PAGES_A_SOCKET) {
+    if (!s.pages.has(page) && !s.opening.has(page) && placesTaken(s) >= PAGES_A_SOCKET) {
       this.#closed(s, page, o, "too_many_pages");
       return;
     }
@@ -123,23 +130,21 @@ export class LivePages {
       this.#lost(s, page, o, "busy", BUSY_RETRY_S);
       return;
     }
-    s.asked.add(page);
     opening = { o, leave };
     s.opening.set(page, opening);
   }
 
-  /** `close`: the subscription goes on the executor, after any open queued before it, and its place in the 4 at once. */
+  /**
+   * `close`: the subscription and any open of the page go at once, so
+   * nothing about the page reaches the tab after its close, and losing a
+   * page early only narrows what the socket receives (D-261224-2). The task
+   * still queues, for its place in the account's bounds alone.
+   */
   close(s: PageSocket, page: string, bytes: number): void {
-    s.asked.delete(page);
-    const leave = this.#task(s, bytes, async () => {
-      s.pages.delete(page);
-    });
-    // Past the bounds the subscription goes at once, since losing a page early only narrows what the socket receives (D-261224-2).
-    if (leave === null) {
-      s.opening.get(page)?.leave();
-      s.opening.delete(page);
-      s.pages.delete(page);
-    }
+    s.opening.get(page)?.leave();
+    s.opening.delete(page);
+    s.pages.delete(page);
+    this.#task(s, bytes, async () => {});
   }
 
   /**
@@ -217,13 +222,11 @@ export class LivePages {
   async #join(s: PageSocket, page: string, preview: string | null, o: number, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
     const viewer = { account: s.account, preview };
-    const read = await this.#read(s.campaign, viewer, [page], (access) => (access.has(page) ? [page] : []));
+    const read = await this.#d.read(s.campaign, viewer, [page], (access) => (access.has(page) ? [page] : []));
     const access = read?.access.get(page);
     const facts = read?.facts.get(page);
     if (s.closing || s.seat.ended || !latest()) return;
     if (!access || !facts) {
-      // This open answers for itself, so its place in the 4 goes with it.
-      s.opening.delete(page);
       this.#lost(s, page, o, "gone");
       return;
     }
@@ -239,7 +242,7 @@ export class LivePages {
   async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>): Promise<void> {
     const pages = [...new Set(subs.map((x) => x.sub.page))];
     // Facts are read in the same transaction for each page whose secrets changed for any of the viewer's subscriptions.
-    const read = await this.#read(campaign, viewer, pages, (access) =>
+    const read = await this.#d.read(campaign, viewer, pages, (access) =>
       pages.filter((page) => {
         const now = access.get(page);
         return now !== undefined && subs.some(({ sub }) => sub.page === page && !same(sub.secrets, now.secrets.map((x) => x.id)));
@@ -271,13 +274,30 @@ export class LivePages {
     }
   }
 
-  /**
-   * One viewer's access to `pages`, and in the same transaction the facts
-   * of the pages `factsFor` names from it, or null for a preview its DM
-   * may no longer take: one who is no DM, or of an account that is no
-   * Player there now (docs/design/m4-audiences.md, section 5.4).
-   */
-  async #read(campaign: string, viewer: Viewer, pages: readonly string[], factsFor: (access: Map<string, LiveAccess>) => string[]): Promise<{ access: Map<string, LiveAccess>; facts: Map<string, LiveFacts> } | null> {
+  #send(s: PageSocket, msg: SubscriptionMessage): void {
+    deliverPage(s, msg, this.#d.buffers, this.#d.log);
+  }
+
+  /** Ends a page's subscription. An open of the page still queued keeps its place, and answers for itself. */
+  #lost(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
+    s.pages.delete(page);
+    this.#closed(s, page, o, why, retry);
+  }
+
+  #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
+    this.#send(s, retry === undefined ? { t: "closed", page, o, why } : { t: "closed", page, o, why, retry });
+  }
+}
+
+/**
+ * The access table's read from the database: one viewer's access to
+ * `pages` under its scope, and in the same transaction the facts of the
+ * pages `factsFor` names from it, or null for a preview its DM may no
+ * longer take: one who is no DM, or of an account that is no Player there
+ * now (docs/design/m4-audiences.md, section 5.4).
+ */
+export function readAccess(pool: pg.Pool): AccessRead {
+  return async (campaign, viewer, pages, factsFor) => {
     const actor = { account: viewer.account, campaign };
     const body = async (tx: pg.PoolClient) => {
       const access = await projectLive(tx, campaign, pages);
@@ -285,9 +305,9 @@ export class LivePages {
       for (const page of factsFor(access)) facts.set(page, await projectLiveFacts(tx, campaign, page, access.get(page)!.rev !== null));
       return { access, facts };
     };
-    if (viewer.preview === null) return withScope(this.#d.pool, actor, body);
+    if (viewer.preview === null) return withScope(pool, actor, body);
     const preview = viewer.preview;
-    return withReadOnlyScope(this.#d.pool, actor, async (tx) => {
+    return withReadOnlyScope(pool, actor, async (tx) => {
       const { rows } = await tx.query<{ dm: boolean; player: boolean }>(
         `select exists (select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2 and m.role = 'dm') as dm,
                 ($3::text = $4 or exists (select 1 from campaign_members m where m.campaign_id = $1 and m.account_id::text = $3 and m.role = 'player')) as player`,
@@ -297,22 +317,14 @@ export class LivePages {
       await setPreview(tx, preview);
       return body(tx);
     });
-  }
+  };
+}
 
-  #send(s: PageSocket, msg: SubscriptionMessage): void {
-    deliverPage(s, msg, this.#d.buffers, this.#d.log);
-  }
-
-  /** Ends a page's subscription and its place in the 4, unless an open of it is still queued, which answers for itself. */
-  #lost(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
-    s.pages.delete(page);
-    if (!s.opening.has(page)) s.asked.delete(page);
-    this.#closed(s, page, o, why, retry);
-  }
-
-  #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
-    this.#send(s, retry === undefined ? { t: "closed", page, o, why } : { t: "closed", page, o, why, retry });
-  }
+/** The pages a socket holds or is opening, each once: what the 4 count. */
+function placesTaken(s: PageSocket): number {
+  let taken = s.pages.size;
+  for (const page of s.opening.keys()) if (!s.pages.has(page)) taken++;
+  return taken;
 }
 
 function same(a: readonly string[], b: readonly string[]): boolean {

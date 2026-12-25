@@ -18,7 +18,7 @@ import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
-import { LivePages, type Opening, type PageSocket, type Subscription } from "./pages.ts";
+import { LivePages, readAccess, type Opening, type PageSocket, type Subscription } from "./pages.ts";
 import { Rechecks } from "./rechecks.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
@@ -108,7 +108,6 @@ export class LiveSocket implements PageSocket {
   closedWith: number | null = null;
   readonly timers = new Set<NodeJS.Timeout>();
   readonly pages = new Map<string, Subscription>();
-  readonly asked = new Set<string>();
   readonly opening = new Map<string, Opening>();
   readonly waiting = new Set<() => boolean>();
   modes = 0;
@@ -244,7 +243,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const executors = new Executors({ input: new WaitingInput(opts.waiting ?? {}), limits: opts.waiting ?? {} });
   // The pool's own settings, so the settler reaches the same database as the same role, outside the pool.
   const settler = new Settler(pool.options, app.log, opts.settle);
-  const pages = new LivePages({ pool, executors, buffers, log: app.log, close: (s, code, reason) => shut(s, code, reason, graceMs), now });
+  const pages = new LivePages({ read: readAccess(pool), executors, buffers, log: app.log, close: (s, code, reason) => shut(s, code, reason, graceMs), now });
   const checks = new Rechecks<LiveSocket>({
     executors,
     seatsOf: (campaign) => registry.seatsOf(campaign),
