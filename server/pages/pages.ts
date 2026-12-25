@@ -603,7 +603,9 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * `trueValues` writes or deletes a field's value only the DMs see,
  * raising its own time and never the page's. A real name or a value more
  * people read by now than the screen it was typed on showed (`saw`) is
- * refused, `409 audience_changed` with whom it is set for (D-261225-15). A DM's write that hides a
+ * refused, `409 audience_changed` with whom it is set for (D-261225-15),
+ * and so is one that waited since it was typed over another than the page
+ * holds (`base`, D-261225-21). A DM's write that hides a
  * name (`hidesName()`), its slot spent by `spendHide()` and `hide` set,
  * tries the campaign's hide lock with no wait, `429 busy` while another
  * hide holds it, then takes the campaign's lock exclusively in place of
@@ -659,13 +661,13 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // (D-261225-16). Its cover, which goes with it, moves the same time.
   if (input.alias === null && names?.realName != null && input.valueAt !== names.realNameAt) throw new HttpError(409, "audience_changed");
   // A device's copy names the titles it knows of, so one sent long after it was typed never goes over a newer name
-  // without a word (D-261223-47). Read under the page's lock, so a rename either came before or waits.
+  // without a word (D-261223-47). Read under the page's lock, so a rename either came before or waits. A real name is
+  // asked about instead, as a value is.
   const knownTitles = input.title === undefined ? undefined : input.base?.title;
-  const titleNow = names?.realName ?? names?.title ?? "";
-  if (knownTitles !== undefined && titleNow !== input.title && !knownTitles.includes(titleNow)) throw new HttpError(409, "title_changed");
-  if (input.title !== undefined && names?.realName != null && names.realName !== input.title) await refuseUnseen(tx, actor.campaign, page.id, "title", input.saw?.title);
-  // A deletion shows nobody anything, and what nobody has yet starts as the DMs' alone, which no screen can be behind.
-  for (const { key } of [...truer, ...narrowPages].filter((w) => w.value !== null && storedTrue.has(w.key))) await refuseUnseen(tx, actor.campaign, page.id, key, input.saw?.[key]);
+  const nameNow = names?.realName ?? null;
+  if (nameNow === null && knownTitles !== undefined && names?.title !== input.title && !knownTitles.includes(names?.title ?? "")) throw new HttpError(409, "title_changed");
+  if (input.title !== undefined && nameNow !== null && nameNow !== input.title) await refuseUnseen(tx, actor.campaign, page.id, { part: "title", value: input.title, stored: nameNow }, input);
+  for (const { key, value } of [...truer, ...narrowPages]) await refuseUnseen(tx, actor.campaign, page.id, { part: key, value, stored: storedTrue.get(key) }, input);
   // A title written while an alias stands, or set with one, is the real name, a value only the DMs read that the page
   // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
   const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];
@@ -787,15 +789,22 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
 }
 
 /**
- * Refuses a write of `part`, a real name or a field's value, that more
- * people read by now than `saw`, whom the screen it was typed on showed
- * (D-261225-15), under the page's lock, which any change of who reads it
- * takes too. The answer says who reads it, so the screen can ask the DM at
- * once.
+ * Refuses a write of `part`, a real name or a field's value, whose DM did
+ * not know what is stored: more people read it by now than `saw`, whom the
+ * screen it was typed on showed (D-261225-15), or for one that waited,
+ * which `base` says, the page holds another than it was typed over
+ * (D-261225-21). Under the page's lock, which any change of either takes
+ * too. The answer says who reads it and what is stored, so the screen can
+ * ask the DM at once. A deletion shows nobody anything, and what nobody
+ * has yet starts as the DMs' alone, which no screen can be behind.
  */
-async function refuseUnseen(tx: Queryable, campaignId: string, pageId: string, part: string, saw: AudienceIds = { kind: "dms", readers: [] }): Promise<void> {
-  const audience = await projectItemAudience(tx, campaignId, pageId, part === "title" ? { kind: "title" } : { kind: "field", key: part });
-  if (audience !== null && widens(saw, { kind: audience.kind, readers: (audience.readers ?? []).map((r) => r.id) })) throw new HttpError(409, "audience_changed", { extra: { part, audience } });
+async function refuseUnseen(tx: Queryable, campaignId: string, pageId: string, { part, value, stored }: { part: string; value: unknown; stored: unknown }, { saw, base }: Pick<PropertiesInput, "saw" | "base">): Promise<void> {
+  const text = typeof stored === "string" || typeof stored === "number" ? stored : null;
+  const over = base?.[part] !== undefined && !base[part].includes(String(text ?? ""));
+  if (!over && (value === null || stored === undefined)) return;
+  const audience = (await projectItemAudience(tx, campaignId, pageId, part === "title" ? { kind: "title" } : { kind: "field", key: part })) ?? { kind: "dms", readers: [] };
+  if (!over && !widens(saw?.[part] ?? { kind: "dms", readers: [] }, { kind: audience.kind, readers: (audience.readers ?? []).map((r) => r.id) })) return;
+  throw new HttpError(409, "audience_changed", { extra: { part, audience, value: text } });
 }
 
 /** Inserts a part's value only the DMs read, audience `dms`, with no readers, as every narrower value starts (section 5.10), at the write's content time. */

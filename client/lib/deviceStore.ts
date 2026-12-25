@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
-import { matchKey, READERS_MAX, SHARED_AUDIENCES, TITLE_BASE_MAX, type AudienceIds, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
+import { matchKey, READERS_MAX, SHARED_AUDIENCES, BASE_MAX, type AudienceIds, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { keysOf, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
 
@@ -126,7 +126,7 @@ export type CopyBase = { title?: string[] };
 /** `titles` with `title` as the newest, once, within the route's bound, the title first typed over always among them. */
 export function withTitle(titles: readonly string[], title: string): string[] {
   const all = [...titles.filter((t, i) => i === 0 || t !== title), ...(titles[0] === title ? [] : [title])];
-  return all.length <= TITLE_BASE_MAX ? all : [...all.slice(0, 1), ...all.slice(1 - TITLE_BASE_MAX)];
+  return all.length <= BASE_MAX ? all : [...all.slice(0, 1), ...all.slice(1 - BASE_MAX)];
 }
 
 /** The most lists `otherNamesSent` keeps, the newest, as a device offline for long sends its list again and again. */
@@ -420,7 +420,7 @@ const SaveShape = z.object({
 /** A copy written before copies kept edits has none, and each of its values counts as older than any edit. */
 const TypedShape = z.record(z.string(), z.object({ id: Short, at: z.number() }));
 
-const BaseShape = z.object({ title: z.array(z.string().max(1_024)).max(TITLE_BASE_MAX).optional() });
+const BaseShape = z.object({ title: z.array(z.string().max(1_024)).max(BASE_MAX).optional() });
 
 const SawShape = z.object({ kind: z.enum(SHARED_AUDIENCES), readers: z.array(UUID).max(READERS_MAX) });
 

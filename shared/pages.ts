@@ -613,8 +613,8 @@ const FieldInput = z.union([z.null(), z.string().max(1_024), z.number().int().mi
 /** A field's value as the properties route takes it: text, a number, a pages field's list, or null to delete it. */
 export type FieldInputValue = z.input<typeof FieldInput>;
 
-/** The most titles a write's `base` names. */
-export const TITLE_BASE_MAX = 10;
+/** The most texts a write's `base` names of one part. */
+export const BASE_MAX = 10;
 
 /**
  * `POST .../pages/:pageId/properties`: a new title, Other names (none
@@ -641,23 +641,29 @@ export const TITLE_BASE_MAX = 10;
  * `saw` says whom the real name or a true value was set for on the screen
  * its text was typed on, by part, `title` for the real name, absent read
  * as the DMs alone. A write that changes one more people read by now
- * answers `409 audience_changed` with the `part` and its `audience`, and
- * stores nothing, or a text typed for the DMs alone would go to players
- * (D-261225-15). One that fewer read by now, that nobody has yet, or that
- * is deleted, always goes.
+ * answers `409 audience_changed` with the `part`, its `audience` and its
+ * `value`, and stores nothing, or a text typed for the DMs alone would go
+ * to players (D-261225-15). One that fewer read by now, that nobody has
+ * yet, or that is deleted, always goes.
  *
- * `base` comes from a device's copy alone (docs/design/m3-pages.md,
- * D-261223-47): the titles the copy knows of, the one its title was typed
- * over and those it sent since whose answers may have been lost. A title
- * whose page holds none of them, nor the title sent, answers `409
- * title_changed`. Fields can join it, each under its own key. A write with
- * no `base`, as an open page sends, is the last one and wins.
+ * `base` comes with a text that waited, in a device's copy
+ * (docs/design/m3-pages.md, D-261223-47) or on a page that asked about it
+ * (docs/design/m4-audiences.md, D-261225-21), by part as `saw` does: what
+ * the text was typed over, "" for no value, and what its device sent since
+ * whose answers may have been lost. A title whose page holds none of them,
+ * nor the title sent, answers `409 title_changed`, and a real name or a
+ * true value `409 audience_changed` with the `value` stored now, so it
+ * never goes over another DM's newer one unasked. A write with no `base`,
+ * as an open page sends at once, is the last one and wins.
  */
 export const PropertiesBody = z
   .object({
     title: PageTitle.optional(),
     sawAlias: z.boolean().optional(),
-    base: z.object({ title: z.array(z.string().max(1_024)).min(1).max(TITLE_BASE_MAX).optional() }).optional(),
+    base: z
+      .record(z.string().regex(/^[a-z_]{1,32}$/), z.array(z.string().max(1_024)).min(1).max(BASE_MAX))
+      .refine((parts) => Object.keys(parts).length <= FIELDS_MAX + 1, "at most the fields and the title")
+      .optional(),
     otherNames: z.array(z.string().max(1_024)).max(10).optional(),
     otherNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
     fields: z

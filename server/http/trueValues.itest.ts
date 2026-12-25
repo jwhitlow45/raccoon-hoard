@@ -698,6 +698,38 @@ describe("an alias", () => {
     assert.equal((await write({ trueValues: { status: "dead" }, saw: { status: { kind: "author", readers: [] } } }) as unknown[])[1], "invalid_body");
   });
 
+  test("a real name or a value that waited is refused with what is stored once the page holds another than it was typed over, and goes over what its device knows of (D-261225-21)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, canary("Mira Vell"), "character");
+    await share(t.dm, t.campaign, mira.id);
+    await written(t.dm, t.campaign, mira.id, { alias: ALIAS, trueValues: { status: "dead", class: "Rogue 3" } });
+    const name = mira.title;
+    const write = async (body: object, who = t.dm) => {
+      const res = await properties(who, t.campaign, mira.id, body);
+      return res.statusCode === 200 ? 200 : [res.statusCode, res.json<object>()];
+    };
+    const dms = { kind: "dms", readers: [] };
+    const refused = (part: string, value: string | null, audience: object = dms) => [409, { error: "audience_changed", part, audience, value }];
+    // As typed over, each goes, and the last of two sent at once wins, as with no base at all.
+    assert.equal(await write({ title: "Mira Vayne", sawAlias: true, trueValues: { status: "missing" }, base: { title: [name], status: ["dead"] } }), 200);
+    assert.equal(await write({ title: "Mira Theirs", sawAlias: true, trueValues: { status: "alive", class: null } }, t.codm), 200);
+    assert.deepEqual(await write({ title: "Mira Mine", sawAlias: true, base: { title: [name, "Mira Vayne"] } }), refused("title", "Mira Theirs"));
+    assert.deepEqual(await write({ trueValues: { status: "dead" }, base: { status: ["missing"] } }), refused("status", "alive"));
+    assert.deepEqual(await write({ trueValues: { status: null }, base: { status: ["missing"] } }), refused("status", "alive"), "nor does it take the other away");
+    assert.deepEqual(await write({ trueValues: { class: "Rogue 4" }, base: { class: ["Rogue 3"] } }), refused("class", null), "one taken away since is another too");
+    // Over one its device sent, whose answer was lost, or the very text stored, it goes.
+    assert.equal(await write({ trueValues: { status: "dead" }, base: { status: ["missing", "alive"] } }), 200);
+    assert.equal(await write({ trueValues: { status: "dead" }, base: { status: ["missing"] } }), 200);
+    assert.equal(await write({ trueValues: { class: "Rogue 4" }, base: { class: [""] } }), 200);
+    // Where more people read it as well, one answer says both.
+    const shared = await call("POST", `/api/campaigns/${t.campaign}/pages/${mira.id}/audience`, t.codm, asShown(await read(t.codm, t.campaign, mira.id), { item: { kind: "field", key: "status" }, audience: "party" }));
+    assert.equal(shared.statusCode, 200, shared.body);
+    assert.deepEqual(await write({ trueValues: { status: "missing" }, base: { status: ["alive"] } }), refused("status", "dead", { kind: "party", readers: [] }));
+    assert.equal(await write({ trueValues: { status: "missing" }, saw: { status: { kind: "party", readers: [] } }, base: { status: ["dead"] } }), 200);
+    const now = await read(t.dm, t.campaign, mira.id);
+    assert.deepEqual([now.title, now.fields.status, now.fields.class], ["Mira Theirs", "missing", "Rogue 4"]);
+  });
+
   test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {
     const t = await aliased();
     const later = await made(t.dm, t.campaign, "Zed");
@@ -765,7 +797,7 @@ describe("an alias", () => {
     // The titles a device knows of are held against the name its title goes to: the real one while an alias stands (D-261223-47).
     await written(t.codm, t.campaign, t.mira.id, { alias: ALIAS });
     const known = await properties(t.dm, t.campaign, t.mira.id, { title: "Mira Kept", sawAlias: true, base: { title: [ALIAS] } });
-    assert.deepEqual([known.statusCode, known.json()], [409, { error: "title_changed" }]);
+    assert.deepEqual([known.statusCode, known.json()], [409, { error: "audience_changed", part: "title", audience: { kind: "dms", readers: [] }, value: "Mira Vell Again" }]);
     assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira Kept", sawAlias: true, base: { title: ["Mira Vell Again"] } })).title, "Mira Kept");
     await written(t.codm, t.campaign, t.mira.id, await unaliased(t.codm, t.campaign, t.mira.id));
     // A title sent with an alias decides which name it is, whatever the screen saw.

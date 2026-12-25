@@ -1,6 +1,6 @@
 import type { Role } from "#shared/campaigns.ts";
 import { splitDocument } from "#shared/editor/secrets.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, TITLE_BASE_MAX, type AudienceIds, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput, type RevealItem } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, BASE_MAX, type AudienceIds, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput, type RevealItem } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
@@ -1149,7 +1149,7 @@ function titleGoes(sent: readonly TitleSent[], op: Op): readonly TitleSent[] {
   if (title === undefined) return sent;
   const edit = titleEdit(op);
   const before = sent.find((t) => t.edit?.id === edit?.id);
-  return [...sent.filter((t) => t !== before), { title, edit, unheard: before?.unheard === true }].slice(-TITLE_BASE_MAX);
+  return [...sent.filter((t) => t !== before), { title, edit, unheard: before?.unheard === true }].slice(-BASE_MAX);
 }
 
 /** The titles sent once `op`'s was not stored: one refused for good leaves them, unless an earlier try of it met no answer, as this one may have (TWS-05). */
