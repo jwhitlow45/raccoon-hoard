@@ -382,9 +382,11 @@ describe("Share again asks first (D-261223-41)", () => {
       await holdClock(page);
       await page.touchscreen.tap(...spot);
       await picker.waitFor();
+      // Its history comes with an answer of its own, and moves the button until it stands.
+      await picker.getByRole("checkbox", { name: "Bree", exact: true }).waitFor();
+      await picker.getByText(/^Now: only you, since /).waitFor();
       const button = await middle(picker.getByRole("button", { name: "Share with Bree", exact: true }));
       await page.touchscreen.tap(...button);
-      await picker.getByRole("checkbox", { name: "Bree", exact: true }).waitFor();
       assert.equal(sent, 0, "the tap came before the button takes one");
       await pastDoubleTap(page);
       await page.touchscreen.tap(...button);

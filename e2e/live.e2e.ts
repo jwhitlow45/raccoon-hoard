@@ -1024,7 +1024,7 @@ describe("Reload's question and the reload itself", () => {
       const archived = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: await pageHeaders(server, dm), body: "{}" });
       assert.equal(archived.status, 200);
       // By way of the list, since this tab keeps the invite and reads the campaign anew.
-      await page.getByRole("button", { name: "Bree", exact: true }).click();
+      await page.getByRole("button", { name: "Account: Bree", exact: true }).click();
       await page.getByRole("link", { name: "Your campaigns", exact: true }).click();
       await page.getByRole("link", { name: /Lanterns of Vel/ }).click();
       const step = page.getByRole("region", { name: "Step 1: Invite your players" });

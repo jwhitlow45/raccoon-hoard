@@ -818,7 +818,8 @@ describe("the controls at every interface size", () => {
         await screenAccount(context, server, world, screen);
         await showScreen(page, server, screen);
         await lookFromAnotherTab(page, LARGE_EASY);
-        const found = await page.locator("[data-kind]").evaluateAll((all) => {
+        // A line of a card is a row as wide as its card, whose words start at its edge.
+        const found = await page.locator('[data-kind]:not([data-kind="openLine"])').evaluateAll((all) => {
           type El = { textContent: string; previousElementSibling: El | null; querySelector(s: string): El | null; getBoundingClientRect(): { right: number } };
           const w = globalThis as unknown as { document: { createRange(): { selectNodeContents(n: El): void; getClientRects(): ArrayLike<{ top: number; left: number }> } }; getComputedStyle(el: El): Record<string, string> };
           return (all as unknown as El[]).flatMap((el) => {
