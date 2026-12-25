@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { inLayout, layoutBox, onScreen } from "../lib/scale.ts";
+import { inLayout, layoutBox, onScreen, type LayoutBox } from "../lib/scale.ts";
 import { stepScroll } from "../lib/stepScroll.ts";
 import { color, gap, leading, radius } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere } from "./Form.tsx";
+import { pressedPlace } from "./rowsInPlace.ts";
 
 /**
  * The step that asks before something goes for good or changes for others
@@ -52,7 +53,7 @@ export function AskStep({
   const words = questionRef ?? ownWords;
   useEffect(() => {
     if (takesFocus) words.current?.focus({ preventScroll: true });
-    if (step.current !== null && opener.current !== null) showStep(step.current, opener.current);
+    if (step.current !== null && opener.current !== null) return keepShown(step.current, opener.current);
   }, []);
   return (
     <div ref={step} role="group" aria-labelledby={id} style={inside ? line : box}>
@@ -79,18 +80,50 @@ export function AskStep({
   );
 }
 
-/** Scrolls the page until the step shows, and stops short of putting one of its controls where the finger is. */
-function showStep(step: HTMLElement, opener: HTMLElement): void {
+const TOUCHES = ["pointerdown", "keydown", "wheel", "touchmove"] as const;
+
+/**
+ * Shows the step as it opens, and again as more of it comes in, such as the
+ * field for a password and the red button once it is known what proves who
+ * this is. Whoever has done anything since has the page where they want it.
+ */
+function keepShown(step: HTMLElement, opener: HTMLElement): () => void {
+  // A menu's line that opened the step has gone, and stood somewhere else than the opener.
+  const finger = pressedPlace() ?? layoutBox(opener.getBoundingClientRect());
+  let height = step.offsetHeight;
+  let frame = 0;
+  const grown = new ResizeObserver(() => {
+    if (step.offsetHeight === height) return;
+    height = step.offsetHeight;
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => showStep(step, finger));
+  });
+  const stop = () => {
+    grown.disconnect();
+    cancelAnimationFrame(frame);
+    for (const type of TOUCHES) window.removeEventListener(type, stop, true);
+  };
+  showStep(step, finger);
+  grown.observe(step);
+  for (const type of TOUCHES) window.addEventListener(type, stop, { capture: true, passive: true });
+  return stop;
+}
+
+/** Scrolls the page until the step shows, with none of its controls where the finger is. */
+function showStep(step: HTMLElement, finger: LayoutBox): void {
   const seen = window.visualViewport;
   const top = inLayout(seen?.offsetTop ?? 0);
-  const by = stepScroll({
-    opener: layoutBox(opener.getBoundingClientRect()),
+  step.style.marginBottom = "";
+  const { by, under } = stepScroll({
+    finger,
     step: layoutBox(step.getBoundingClientRect()),
     controls: [...step.querySelectorAll("button, input, select, label, a")].map((el) => layoutBox(el.getBoundingClientRect())),
     view: { top, bottom: top + inLayout(seen?.height ?? window.innerHeight) },
     room: inLayout(document.documentElement.scrollHeight - window.innerHeight - window.scrollY),
+    back: inLayout(window.scrollY),
   });
-  if (by > 0) window.scrollBy(0, onScreen(by));
+  if (under > 0) step.style.marginBottom = `${Math.ceil(under)}px`;
+  if (by !== 0) window.scrollBy(0, onScreen(by));
 }
 
 const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "stretch", gap: gap.between, width: "100%", minWidth: 0, boxSizing: "border-box", borderStyle: "solid", borderColor: color.border };

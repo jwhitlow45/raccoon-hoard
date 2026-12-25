@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefCallback, type RefObject } from "react";
 import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
-import { inLayout, layoutBox } from "../lib/scale.ts";
+import { inLayout, layoutBox, type LayoutBox } from "../lib/scale.ts";
 
 const LIST = "list";
 
@@ -244,10 +244,22 @@ function useHeightMoves(open: boolean, content: RefObject<HTMLElement | null> | 
 const WINDOW = "window";
 const behind = new PressGuard();
 
+/** Where the control stood that was last pressed, as it was pressed, or null after a press by keys. */
+let pressed: LayoutBox | null = null;
+
+/** Where the finger is, for what opens at a press and must not lie there. Null where the last press was one by keys. */
+export function pressedPlace(): LayoutBox | null {
+  return pressed;
+}
+
 /** Hears each press at the window, before any guard: judges it for all of them, and refuses it where a sheet or a button has just gone. */
 function hearPress(e: globalThis.MouseEvent): void {
   if (!e.isTrusted) return;
   steered = e.type === "click" && presses.press(e.detail);
+  if (e.type === "click") {
+    const control = steered || e.detail === 0 ? null : (e.target as Element).closest("button, a, label");
+    pressed = control === null ? null : layoutBox(control.getBoundingClientRect());
+  }
   if (alwaysCounts(e) || !behind.refuses(WINDOW, e.timeStamp)) return;
   e.preventDefault();
   e.stopPropagation();

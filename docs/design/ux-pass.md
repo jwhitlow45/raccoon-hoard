@@ -400,8 +400,12 @@ one somebody came for.
   lose access at once.", with the red button and **Cancel** under them. The
   focus goes to the question and not to the button that acts, and **Cancel**
   gives it back to the button that asked. A step that opens past the
-  window's edge scrolls into view, as far as leaves none of its controls
-  where the finger was (`client/lib/stepScroll.ts`).
+  window's edge scrolls into view, with none of its controls where the finger
+  is (`client/lib/stepScroll.ts`). What deletes the most stands last on its
+  page, which then has nothing more to scroll, so the step takes empty room
+  under itself for it. Where the window is too short for the question and the
+  button that acts, the question stays in sight and the button waits under
+  the finger's place.
 - **A Remove that asks on its own spot** says "Revoke?" with a red edge, as
   wide as before. The next tap acts, though not within the first half second,
   so a double tap never answers its own question. A tap elsewhere, Escape and

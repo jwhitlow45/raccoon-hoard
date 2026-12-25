@@ -920,6 +920,86 @@ describe("the controls at every interface size", () => {
     });
   }
 
+  /** Every question that ends in a red button, by the screen it is on, what is pressed for it and that button. The last thing on a page asks there. */
+  const asks: ReadonlyArray<{ name: string; as: "dm" | "player"; path: () => string; opener: (page: Page) => Locator; line?: (page: Page) => Locator; red: (page: Page) => Locator }> = [
+    { name: "delete account", as: "dm", path: () => "/account", opener: (page) => page.getByRole("button", { name: "Delete account", exact: true }), red: (page) => page.getByRole("button", { name: "Delete my account", exact: true }) },
+    { name: "delete campaign", as: "dm", path: () => `/c/${world.campaign}/settings`, opener: (page) => page.getByRole("button", { name: "Delete campaign", exact: true }), red: (page) => page.getByRole("button", { name: "Delete for everyone", exact: true }) },
+    { name: "leave campaign", as: "player", path: () => `/c/${world.campaign}/settings`, opener: (page) => page.getByRole("button", { name: "Leave campaign", exact: true }), red: (page) => page.getByRole("group").getByRole("button", { name: "Leave", exact: true }) },
+    { name: "delete now", as: "dm", path: () => `/c/${world.campaign}/trash`, opener: (page) => page.getByRole("button", { name: /^Delete now/ }).last(), red: (page) => page.getByRole("button", { name: "Delete for good", exact: true }) },
+    {
+      name: "remove a member",
+      as: "dm",
+      path: () => `/c/${world.campaign}/members`,
+      opener: (page) => page.getByRole("button", { name: /^Role of .+: Player$/ }),
+      line: (page) => page.getByRole("button", { name: "Remove from campaign", exact: true }),
+      red: (page) => page.getByRole("group").getByRole("button", { name: "Remove", exact: true }),
+    },
+    { name: "delete a secret", as: "dm", path: () => `/c/${world.campaign}/pages/${world.person}`, opener: (page) => page.getByRole("button", { name: "Delete secret", exact: true }), red: (page) => page.getByRole("group", { name: /^Delete this secret/ }).getByRole("button", { name: "Delete secret", exact: true }) },
+  ];
+
+  // Half of a small phone's height, as over its keyboard, is too short for most of them.
+  for (const [size, scale] of [[PHONE, 100], [SIZES[0]!, 130], [{ ...SIZES[0]!, height: 320 }, 130]] as const) {
+    test(`a question's red button comes up clear of the finger that asked, at the page's end too, at ${size.width} by ${size.height} px and ${scale}%`, async () => {
+      const wrong: string[] = [];
+      for (const as of ["dm", "player"] as const) {
+        const { context, page } = await openContext(size);
+        try {
+          for (const ask of asks.filter((a) => a.as === as)) {
+            const screen = { name: ask.name, as, path: ask.path() };
+            await screenAccount(context, server, world, screen);
+            await showScreen(page, server, screen);
+            await lookFromAnotherTab(page, { scale, easyFont: false });
+            const edges = async (part: Locator) => {
+              const { x, y, width, height } = await box(part);
+              return { left: x, right: x + width, top: y, bottom: y + height };
+            };
+            const opener = ask.opener(page);
+            await opener.waitFor();
+            // As far down in the window as the page lets it stand, where the question has the least room.
+            await page.evaluate((by) => (globalThis as unknown as { scrollBy(x: number, y: number): void }).scrollBy(0, by), (await edges(opener)).bottom + 6 - size.height);
+            // A press counts again half a second after what moved.
+            await sleep(600);
+            let pressed = await edges(opener);
+            const asked = (await opener.getAttribute("aria-label")) ?? (await opener.textContent());
+            const tap = () => page.touchscreen.tap((pressed.left + pressed.right) / 2, (pressed.top + pressed.bottom) / 2);
+            await tap();
+            if (ask.line !== undefined) {
+              const line = ask.line(page);
+              await line.scrollIntoViewIfNeeded();
+              await sleep(600);
+              pressed = await edges(line);
+              await tap();
+            }
+            const red = ask.red(page);
+            await red.waitFor();
+            await settledLook(page);
+            await shots.take(page, `asks-${ask.name.replaceAll(" ", "-")}-${size.width}x${size.height}-${scale}`, { fullPage: false });
+            const now = await edges(red);
+            const clear = now.top >= pressed.bottom + 3.5 || now.bottom <= pressed.top - 3.5 || now.left >= pressed.right || now.right <= pressed.left;
+            if (!clear) wrong.push(`${ask.name}: pressed at ${pressed.top} to ${pressed.bottom}, its red button at ${now.top} to ${now.bottom}`);
+            // Nor may what stands after the question come up there, as a page's text, which would bring the keyboard. What opened it may stay.
+            const after = await page.evaluate(
+              ({ x, ys }) => {
+                type El = { closest(s: string): El | null; getAttribute(name: string): string | null; textContent: string };
+                const { document } = globalThis as unknown as { document: { elementFromPoint(x: number, y: number): El | null } };
+                const there = ys.map((y) => document.elementFromPoint(x, y)?.closest('button, a, input, select, label, [contenteditable="true"] p') ?? null);
+                return there.filter((el) => el !== null).map((el) => el.getAttribute("aria-label") ?? el.textContent);
+              },
+              { x: (pressed.left + pressed.right) / 2, ys: [pressed.top + 2, (pressed.top + pressed.bottom) / 2, pressed.bottom - 2] },
+            );
+            for (const name of new Set(after)) if (name !== asked) wrong.push(`${ask.name}: "${name}" stands where the finger was`);
+            // The half window, and at 130% a member's removal with all it says, are too tall to show with their question.
+            const fits = size.height > 320 && !(scale === 130 && ask.name === "remove a member");
+            if (fits && (now.top < 0 || now.bottom > size.height)) wrong.push(`${ask.name}: its red button is off the screen, at ${now.top} to ${now.bottom}`);
+          }
+        } finally {
+          await context.close();
+        }
+      }
+      assert.deepEqual(wrong, []);
+    });
+  }
+
   test("the phone's bar is one row that scrolls sideways in a layout under 320 px, and so are a table's buttons on a 320 px phone, each with an arrow while more come", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     try {
