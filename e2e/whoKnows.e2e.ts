@@ -231,9 +231,12 @@ const lineOf = (page: Page, name: string) => page.locator("main").getByRole("reg
 /** **Share again** opens the audience picker for the entry of that list, which this answers. */
 async function openAgain(page: Page, size: Size, list: Locator, entry: string): Promise<Locator> {
   await press(size, list.getByRole("button", { name: `Share again: ${entry}`, exact: true }));
-  // The heading says what kind of thing it is, and the line under it which one, with its page.
-  const picker = page.getByRole("dialog", { name: `Who sees this ${!entry.includes(", ") ? "page" : entry.includes(", secret: ") ? "secret" : "value"}`, exact: true });
-  await picker.getByText(entry, { exact: true }).waitFor();
+  // The heading says what kind of thing it is, and the lines under it which one, as the page's own picker does, and its page.
+  const [title, item] = entry.split(", ") as [string, string?];
+  const secret = item?.startsWith("secret: ") === true;
+  const picker = page.getByRole("dialog", { name: `Who sees this ${item === undefined ? "page" : secret ? "secret" : "value"}`, exact: true });
+  await picker.getByText(title, { exact: true }).waitFor();
+  if (item !== undefined) await picker.getByText(secret ? item.slice("secret: ".length) : `${item.charAt(0).toUpperCase()}${item.slice(1)}`, { exact: true }).waitFor();
   return picker;
 }
 
@@ -814,7 +817,7 @@ describe("Who knows what, refused and gated", () => {
     }
   }
 
-  test("another DM writes another Status while Share again's picker is open: the share for Bree is refused, and the next goes out with the one the list was read with (MFL-SOL-06)", async () => {
+  test("another DM writes another Status while Share again's picker is open: the share for Bree is refused, the picker says the new one, and the next goes out with it (MFL-SOL-06, D-261225-14)", async () => {
     const w = await campaignWithCast();
     const bree = await accountId(w.players[PLAYER_NAMES.indexOf("Bree")]!);
     const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
@@ -831,7 +834,8 @@ describe("Who knows what, refused and gated", () => {
     try {
       const list = lineOf(page, "Bree");
       await openLine(list);
-      const picker = await openAgain(page, LAPTOP, list, "Mira Vell, status");
+      await list.getByText("Status: Dead", { exact: true }).waitFor();
+      const picker = await openAgain(page, LAPTOP, list, "Mira Vell, status: Dead");
       await sets("missing");
       const share = picker.getByRole("button", { name: "Share with Bree", exact: true });
       const again = page.waitForResponse((res) => res.url().endsWith(`/who-knows-what?member=${bree}`));
@@ -840,6 +844,9 @@ describe("Who knows what, refused and gated", () => {
       assert.deepEqual(await stored(), { value: "missing", audience: "dms" });
       // The list is read again behind it, so the same press goes out with the value as it is now.
       await again;
+      await picker.getByText("Status: Missing", { exact: true }).waitFor();
+      await list.getByText("Status: Missing", { exact: true }).waitFor();
+      await pastDoubleTap(page);
       await share.click();
       await picker.waitFor({ state: "hidden" });
       assert.deepEqual(await stored(), { value: "missing", audience: "chosen" });

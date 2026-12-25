@@ -322,7 +322,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * a popover under the box from 1,024 px, a modal dialog either way, so it
  * takes the browser's own focus trap and Escape. Its heading is the same
  * however it was opened, the line under it (`named`) says which page or
- * item it is of, and the next who sees it now and when it was set so. Then
+ * item it is of, one more the item's page (`on`) where the screen lists
+ * more than one page's, and the next who sees it now and when it was set so. Then
  * **Only you**, **The party** and **Chosen players** with a box for each Player,
  * the line for the audience picked, **Cancel**, and the button that says
  * what it does and to whom. **Earlier changes** opens the history over
@@ -348,6 +349,7 @@ export function AudiencePicker({
   shown,
   valueAt = null,
   named,
+  on = null,
   subject,
   page,
   trashed = false,
@@ -364,6 +366,8 @@ export function AudiencePicker({
   valueAt?: string | null;
   /** Which page or item it is of, as the reader knows it, or null for what has no words of its own. */
   named: string | null;
+  /** The page that `named` stands on, for a list of more than one page's. */
+  on?: string | null;
   subject: string;
   page: PageAudience | null;
   trashed?: boolean;
@@ -582,7 +586,7 @@ export function AudiencePicker({
             {pickerHeading(item.kind)}
           </h2>
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
-            {named !== null && <p style={{ margin: 0, fontWeight: weight.strong, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{named}</p>}
+            {[named, on].map((name, i) => name !== null && <p key={i} style={{ margin: 0, fontWeight: i === 0 ? weight.strong : undefined, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</p>)}
             <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
           </div>
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}

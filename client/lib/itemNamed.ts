@@ -1,7 +1,7 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import type { Page, RevealItem } from "#shared/pages.ts";
 import { pagesEntries } from "./pageState.ts";
-import { shownValue } from "./pageWords.ts";
+import { fieldSaid } from "./pageWords.ts";
 import { itemName } from "./revealWords.ts";
 
 /**
@@ -16,14 +16,15 @@ export function itemNamed(item: Exclude<RevealItem, { kind: "page" }>, page: Pic
   const field = PAGE_TYPES[page.type].fields.find((f) => f.key === item.key);
   const value = page.fields[item.key];
   if (field === undefined || value === undefined) return itemName(item, page);
-  const said = field.kind === "pages" ? pagesEntries(value, item.key, page.links, page.labels).map((entry) => entry.target?.title ?? entry.text).join(", ") : Array.isArray(value) ? value.join(", ") : shownValue(field, value);
-  return `${field.label}: ${said}`;
+  if (field.kind === "pages") return fieldSaid(field, pagesEntries(value, item.key, page.links, page.labels).map((entry) => entry.target?.title ?? entry.text));
+  return fieldSaid(field, value as string | number | string[]);
 }
 
 /** As many letters as **Who knows what** gives of a secret. */
 const FIRST_WORDS = 80;
 
-function firstWords(text: string): string {
+/** The first words of a longer text, on one line. */
+export function firstWords(text: string): string {
   const letters = Array.from(text.trim().replace(/\s+/g, " "));
   return letters.length <= FIRST_WORDS ? letters.join("") : `${letters.slice(0, FIRST_WORDS).join("").trimEnd()}…`;
 }

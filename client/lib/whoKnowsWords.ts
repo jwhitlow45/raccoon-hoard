@@ -3,6 +3,8 @@ import type { PageAudience } from "#shared/pages.ts";
 import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
 import { playersWords } from "./audienceWords.ts";
 import { DOT } from "./dot.ts";
+import { firstWords } from "./itemNamed.ts";
+import { fieldSaid } from "./pageWords.ts";
 import { shortDayWords } from "./trashWords.ts";
 import { letsRead } from "./whoKnows.ts";
 
@@ -133,10 +135,30 @@ export function shareAgainName(title: string, item: string | null = null): strin
   return `${KNOWS_WORDS.shareAgain}: ${withItem(title, item)}`;
 }
 
-/** An entry named with its page, for the line under its picker's heading: "Ledger", or "Ledger, secret: The ledger is forged". */
-export function entryName(entry: Pick<KnowsEntry, "title" | "item" | "excerpt" | "key" | "type">): string {
+/** An entry named with its page, for its **Undo**: "Ledger", or "Ledger, secret: The ledger is forged". */
+export function entryName(entry: Entry): string {
   return withItem(entry.title, itemWords(entry));
 }
+
+/**
+ * What the line under its picker's heading names of an entry, as the
+ * page's own picker does (`itemNamed()`): the page, the real name, the
+ * secret's first words or "Status: Dead", and `on`, the page that a
+ * secret or a value stands on, since the list holds more than one page's.
+ */
+export function entryNamed(entry: Entry): { named: string | null; on: string | null } {
+  switch (entry.item) {
+    case "page":
+    case "title":
+      return { named: entry.title, on: null };
+    case "secret":
+      return { named: entry.excerpt === undefined || entry.excerpt === "" ? null : entry.excerpt, on: entry.title };
+    case "field":
+      return { named: fieldWords(entry), on: entry.title };
+  }
+}
+
+type Entry = Pick<KnowsEntry, "title" | "item" | "excerpt" | "key" | "value" | "type">;
 
 function withItem(title: string, item: string | null): string {
   return `${title}${item === null ? "" : `, ${item.charAt(0).toLowerCase()}${item.slice(1)}`}`;
@@ -144,10 +166,11 @@ function withItem(title: string, item: string | null): string {
 
 /**
  * What an entry is of, past its page, for its row (section 5.12): "Secret:
- * The ledger is forged" with the secret's first words, "Real name", or the
- * field's label. Null for the page itself.
+ * The ledger is forged" with the secret's first words, "Real name", which
+ * is the row's title, or "Status: Dead", a long value cut as a secret is.
+ * Null for the page itself.
  */
-export function itemWords(entry: Pick<KnowsEntry, "item" | "excerpt" | "key" | "type">): string | null {
+export function itemWords(entry: Omit<Entry, "title">): string | null {
   switch (entry.item) {
     case "page":
       return null;
@@ -156,6 +179,13 @@ export function itemWords(entry: Pick<KnowsEntry, "item" | "excerpt" | "key" | "
     case "title":
       return "Real name";
     case "field":
-      return PAGE_TYPES[entry.type].fields.find((f) => f.key === entry.key)?.label ?? entry.key ?? "Field";
+      return firstWords(fieldWords(entry));
   }
+}
+
+/** A value with its field's label, "Status: Dead", or the field alone where its type lost it. */
+function fieldWords(entry: Pick<Entry, "key" | "value" | "type">): string {
+  const field = PAGE_TYPES[entry.type].fields.find((f) => f.key === entry.key);
+  if (field === undefined) return entry.key ?? "Field";
+  return entry.value === undefined ? field.label : fieldSaid(field, entry.value);
 }

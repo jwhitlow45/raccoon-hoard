@@ -844,6 +844,7 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
       via: "party" | "chosen" | null;
       item_audience: { kind: SharedAudience; readers: Array<{ id: string; displayName: string }> } | null;
       value_at: string | null;
+      value: FieldValue | null;
       secret_body: unknown;
     } & AudienceRow &
       CoverColumns
@@ -867,18 +868,18 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
   }
   const more = rows.length > KNOWS_PAGE_SIZE;
   const sent = rows.slice(0, KNOWS_PAGE_SIZE);
-  // Each secret's mentions read as the DM reads their targets, as a preview's excerpt does, in one statement for every
-  // secret sent (M4C4-FABLE-10).
+  // Each secret's mentions and each value's pages read as the DM reads their targets, as a preview's excerpt and the page
+  // do, in one statement for every entry sent (M4C4-FABLE-10).
   const titles = await markTitles(
     q,
     campaignId,
-    sent.flatMap((r) => (r.item === "secret" ? bodyHandles(r.secret_body).map((handle) => ({ source: r.id, handle })) : [])),
+    sent.flatMap((r) => (r.item === "secret" ? bodyHandles(r.secret_body) : r.item === "field" ? pagesOf(r.value).map((entry) => entry.link) : []).map((handle) => ({ source: r.id, handle }))),
   );
   const entries: KnowsEntry[] = sent.map((r) => ({
     entry: r.entry,
     item: r.item,
     ...(r.item === "secret" ? { secretId: r.ikey, excerpt: excerptOf(viewerDoc(r.secret_body, titles.get(r.id) ?? new Map()), KNOWS_EXCERPT_MAX) } : {}),
-    ...(r.item === "field" ? { key: r.ikey } : {}),
+    ...(r.item === "field" ? { key: r.ikey, ...(r.value === null ? {} : { value: saidValue(r.value, titles.get(r.id) ?? new Map()) }) } : {}),
     ...(r.value_at === null ? {} : { valueAt: r.value_at }),
     pageId: r.id,
     title: r.title,
@@ -890,6 +891,16 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     cover: listCover(r),
   }));
   return { entries, after: more ? (entries.at(-1)?.entry ?? null) : null, counts };
+}
+
+/** The pages a value names, or none for a value of any other kind. */
+function pagesOf(value: FieldValue | null): Array<{ link: string; text: string }> {
+  return Array.isArray(value) ? value.filter((entry) => typeof entry !== "string") : [];
+}
+
+/** A value as **Who knows what** says it: each page it names by its name now, or by its stored text where that is out of reach, as the page's field shows it. */
+function saidValue(value: FieldValue, titles: ReadonlyMap<string, string>): string | number | string[] {
+  return Array.isArray(value) ? value.map((entry) => (typeof entry === "string" ? entry : (titles.get(entry.link) ?? entry.text))) : value;
 }
 
 /** How much of a secret's words its entry in Who knows what carries, so the DM tells two secrets of a page apart. */
@@ -1031,7 +1042,7 @@ select w.dm, w.player, n.*, x.*
     select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
            case when si.id is not null then json_build_object('kind', ${SHOWN_KIND("si")}, 'readers', ${READERS_JSON("si")})
                 when vi.id is not null then json_build_object('kind', ${SHOWN_KIND("vi")}, 'readers', ${READERS_JSON("vi")}) end as item_audience,
-           case when vi.id is not null then ${VALUE_AT("vi")} end as value_at,
+           case when vi.id is not null then ${VALUE_AT("vi")} end as value_at, case when s.item = 'field' then vi.value end as value,
            si.body as secret_body, ${COVER_COLUMNS}, s.part, s.sort_at
       from shown s
       -- Each row's page and item by its key, one lookup for each row sent. The offset keeps each a lookup: a join planned

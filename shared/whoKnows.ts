@@ -58,7 +58,9 @@ export type KnowsChange = { at: string; hidden: boolean; via: "party" | "chosen"
 /**
  * One entry of a member's list: a page, or one of its items
  * (docs/design/m4-audiences.md, sections 5.5 and 5.12), `item` saying which,
- * with the secret's ID and its first words, or the field's key. `entry` is
+ * with the secret's ID and its first words, or the field's key and `value`,
+ * its value as a DM reads it, a field of pages by their names
+ * (D-261225-14). `entry` is
  * its place in the list, which `after` sends back. `reads` says whether
  * they read it now, from the current audiences, readers and trash, never
  * from history: an item only while they read its page too. `change` is,
@@ -77,6 +79,7 @@ export type KnowsEntry = {
   secretId?: string;
   key?: string;
   excerpt?: string;
+  value?: string | number | string[];
   valueAt?: string;
   pageId: string;
   title: string;

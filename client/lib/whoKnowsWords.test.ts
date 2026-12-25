@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
-import { itemWords, countWords, emptyWords, entryLine, entryName, entryWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
+import { itemWords, countWords, emptyWords, entryLine, entryName, entryNamed, entryWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
 
 /** The words of Who knows what (docs/design/m4-audiences.md, section 5.5, Appendix C). */
 
@@ -111,9 +111,28 @@ test("an item's row says what it is under its page's title, and its Share again 
   assert.equal(itemWords(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Secret: The ledger is forged");
   assert.equal(itemWords(entry({ item: "secret", secretId: "s", excerpt: "" })), "Secret");
   assert.equal(itemWords(entry({ item: "title" })), "Real name");
-  assert.equal(itemWords(entry({ item: "field", key: "status" })), "Status");
+  assert.equal(itemWords(entry({ item: "field", key: "status", value: "dead" })), "Status: Dead");
   assert.equal(shareAgainName("Mira Vell", "Real name"), "Share again: Mira Vell, real name");
   assert.equal(shareAgainName("Mira Vell"), "Share again: Mira Vell");
-  assert.equal(entryName(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Mira Vell, secret: The ledger is forged", "the line under its picker's heading names the page too");
+  assert.equal(entryName(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), "Mira Vell, secret: The ledger is forged");
   assert.equal(entryName(entry({})), "Mira Vell");
+});
+
+test("a value says which one it is, in its row, its Share again and its picker, as the page's own picker does (D-261225-14)", () => {
+  const status = entry({ item: "field", key: "status", value: "dead", type: "person" });
+  assert.equal(shareAgainName(status.title, itemWords(status)), "Share again: Mira Vell, status: Dead");
+  assert.equal(entryName(status), "Mira Vell, status: Dead");
+  assert.deepEqual(entryNamed(status), { named: "Status: Dead", on: "Mira Vell" });
+  assert.equal(itemWords(entry({ item: "field", key: "factions", value: ["The Tide", "The Reeds"], type: "person" })), "Factions: The Tide, The Reeds");
+  assert.equal(itemWords(entry({ item: "field", key: "date", value: "0912-03-04", type: "session" })), `Date: ${new Date(Date.UTC(912, 2, 4)).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" })}`);
+  const many = Array.from({ length: 10 }, (_, i) => `The Quiet One ${i}`);
+  const names = entry({ item: "field", key: "other_names", value: many, type: "person" });
+  assert.equal(itemWords(names), "Other names: The Quiet One 0, The Quiet One 1, The Quiet One 2, The Quiet One 3,…");
+  assert.equal(entryNamed(names).named, `Other names: ${many.join(", ")}`, "the picker's own line cuts it where its screen ends");
+  assert.equal(itemWords(entry({ item: "field", key: "ship", value: "The Gull", type: "person" })), "ship", "a field its type lost has its key alone, as in the page's picker");
+  // The others, in the picker's line.
+  assert.deepEqual(entryNamed(entry({})), { named: "Mira Vell", on: null });
+  assert.deepEqual(entryNamed(entry({ item: "title" })), { named: "Mira Vell", on: null });
+  assert.deepEqual(entryNamed(entry({ item: "secret", secretId: "s", excerpt: "The ledger is forged" })), { named: "The ledger is forged", on: "Mira Vell" });
+  assert.deepEqual(entryNamed(entry({ item: "secret", secretId: "s", excerpt: "" })), { named: null, on: "Mira Vell" });
 });

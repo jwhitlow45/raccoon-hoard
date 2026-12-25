@@ -412,6 +412,25 @@ describe("who knows what", () => {
     assert.deepEqual((await list(dm, campaign, "party")).map((e) => [e.item, e.valueAt]), [["page", undefined]]);
   });
 
+  test("an entry of a value says the value its time is of, a page it names by the name a DM reads, and one in the trash by its stored text (D-261225-14)", async () => {
+    const { dm, bree, campaign } = await table();
+    const id = await page(campaign, { audience: "party" });
+    const [docks, tide, reeds] = [await page(campaign, { type: "place", title: "The Docks" }), await page(campaign, { type: "faction", title: "The Tide" }), await page(campaign, { type: "faction", title: "The Reeds" })];
+    const write = async (of: string, body: unknown) => {
+      const res = await call("POST", `/api/campaigns/${campaign}/pages/${of}/properties`, dm, body);
+      assert.equal(res.statusCode, 200, res.body);
+    };
+    await write(id, { trueValues: { status: "dead", location: [{ pageId: docks }], factions: [{ pageId: tide }, { pageId: reeds }], other_names: ["Old Marrow", "The Quiet One"] }, trueNamesBase: [] });
+    // Only the DMs read the place's real name, and one faction is in the trash.
+    await write(docks, { alias: "Pier Nine" });
+    assert.equal((await call("DELETE", `/api/campaigns/${campaign}/pages/${reeds}`, dm)).statusCode, 204);
+    for (const key of ["status", "location", "factions", "other_names"]) await shared(dm, campaign, id, { audience: "chosen", readers: [bree.id], item: { kind: "field", key } });
+    const said = async () => Object.fromEntries((await list(dm, campaign, bree.id)).map((e) => [e.key, e.value]));
+    assert.deepEqual(await said(), { status: "dead", location: ["The Docks"], factions: ["The Tide", "The Reeds"], other_names: ["Old Marrow", "The Quiet One"] });
+    await write(id, { trueValues: { status: "missing" } });
+    assert.equal((await said())["status"], "missing");
+  });
+
   test("Share again goes through the audience route: a hidden page shared again with Bree moves to what she reads now, with Corin kept, and a Player who left is refused", async () => {
     const { dm, bree, corin, campaign } = await table();
     const page1 = await page(campaign);

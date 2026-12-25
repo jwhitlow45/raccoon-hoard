@@ -23,7 +23,7 @@ import { Sharing } from "../lib/sharing.ts";
 import { color, font, gap, leading, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { useWide } from "../lib/useWide.ts";
 import { itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
-import { countWords, emptyWords, entryName, entryWords, itemWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
+import { countWords, emptyWords, entryName, entryNamed, entryWords, itemWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
 
 type Members = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; members: readonly KnowsMember[] };
 /** The entry whose picker is open, in whose list, and for an item its page's audience, once read and again with the lists, for the lines on who reads it now and who cannot read the page yet. */
@@ -431,7 +431,7 @@ function Picker({ picking, picked, sharing, dmCount, wide, close }: { picking: P
       shown={picked.audience}
       valueAt={picked.valueAt ?? null}
       start={shareAgainTo(picked, picking.who) ?? undefined}
-      named={entryName(picked)}
+      {...entryNamed(picked)}
       subject={picking.item.kind === "page" ? picked.title : itemName(picking.item, picked)}
       page={picking.page}
       item={picking.item}

@@ -60,6 +60,11 @@ export function shownValue(field: Field, value: FieldValue): string {
   return String(value);
 }
 
+/** A field with its value, "Status: Dead", a field of pages by the names its reader has for them. */
+export function fieldSaid(field: Field, value: string | number | string[]): string {
+  return `${field.label}: ${Array.isArray(value) ? value.join(", ") : shownValue(field, value)}`;
+}
+
 /** What a name typed as the Other names locked says while they wait (D-261202-43). */
 export function heldNameWords(name: string): string {
   return `${name} isn't saved yet. It's added once these names can be changed.`;
