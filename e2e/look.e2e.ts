@@ -197,6 +197,80 @@ describe("every screen at every interface size, in both fonts", () => {
   }
 });
 
+/** Goes to the page's next control as Tab does, and says what is wrong with how it shows there. Null once it is back where it began, past the page's end and its start. */
+async function nextStop(page: Page): Promise<{ at: string; wrong: string[] } | null> {
+  await page.keyboard.press("Tab");
+  return page.evaluate(() => {
+    type Box = { left: number; right: number; top: number; bottom: number; width: number; height: number };
+    type El = { tagName: string; id: string; textContent: string; parentElement: El | null; labels?: ArrayLike<El> | null; isContentEditable: boolean; contains(other: El | null): boolean; closest(selector: string): El | null; getAttribute(name: string): string | null; getBoundingClientRect(): Box; currentCSSZoom?: number };
+    const w = globalThis as unknown as { innerWidth: number; innerHeight: number; walked?: El[]; document: { activeElement: El | null; body: El; elementFromPoint(x: number, y: number): El | null }; getComputedStyle(el: El): { outlineStyle: string; outlineWidth: string; outlineOffset: string } };
+    const el = w.document.activeElement;
+    const walked = (w.walked ??= []);
+    if (el === null || el === w.document.body) return walked.length === 0 ? null : { at: "the page's end", wrong: [] };
+    if (walked.includes(el)) return null;
+    walked.push(el);
+    const words = (el.getAttribute("aria-label") ?? (el.labels?.[0] ?? el).textContent).trim().slice(0, 40);
+    const at = `<${el.tagName.toLowerCase()}> "${words}"`;
+    // The page's text shows a caret.
+    if (el.isContentEditable) return { at, wrong: [] };
+    const wrong: string[] = [];
+    const { outlineStyle, outlineWidth, outlineOffset } = w.getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    if (words === "" && el.getAttribute("aria-labelledby") === null) wrong.push(`has no name for a screen reader: ${el.id}`);
+    if (outlineStyle === "none" || parseFloat(outlineWidth) < 1.5) wrong.push("shows no ring");
+    const past = (parseFloat(outlineWidth) + parseFloat(outlineOffset)) * (el.currentCSSZoom ?? 1);
+    if (box.left - past < -0.5 || box.right + past > w.innerWidth + 0.5) wrong.push(`its ring is cut at the window's side: ${box.left - past} to ${box.right + past} of ${w.innerWidth}`);
+    if (box.bottom <= 0 || box.top >= w.innerHeight) wrong.push(`it stands off the screen: ${box.top} to ${box.bottom} of ${w.innerHeight}`);
+    else {
+      const [x, y] = [(Math.max(0, box.left) + Math.min(w.innerWidth, box.right)) / 2, (Math.max(0, box.top) + Math.min(w.innerHeight, box.bottom)) / 2];
+      const there = w.document.elementFromPoint(x, y);
+      if (there === null || !(el.contains(there) || there.contains(el))) wrong.push(`something lies over it: <${there?.tagName.toLowerCase()}> "${there?.textContent.trim().slice(0, 40)}"`);
+    }
+    return { at, wrong };
+  });
+}
+
+/** What Tab never came to, of all that can be pressed or filled in. A group of radios is one stop, as is a toolbar. */
+const neverReached = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    type El = { tagName: string; textContent: string; type?: string; name?: string; disabled?: boolean; tabIndex: number; closest(selector: string): El | null; getAttribute(name: string): string | null; checkVisibility(options: object): boolean };
+    const w = globalThis as unknown as { walked?: El[]; document: { querySelectorAll(selector: string): ArrayLike<El> } };
+    const walked = w.walked ?? [];
+    const groups = new Set(walked.filter((el) => el.type === "radio").map((el) => el.name));
+    return Array.from(w.document.querySelectorAll('a[href], button, input:not([type="hidden"]), select, textarea, [contenteditable="true"]'))
+      .filter((el) => !walked.includes(el) && el.disabled !== true && el.checkVisibility({ visibilityProperty: true }))
+      .filter((el) => !(el.type === "radio" && groups.has(el.name)) && el.closest('[role="radiogroup"], [role="toolbar"], [contenteditable="true"]') === null)
+      .map((el) => `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") ?? el.textContent).trim().slice(0, 40)}" is never reached`);
+  });
+
+describe("every screen by keyboard", { skip: process.env.E2E_WEBKIT_PATH !== undefined && "Safari's Tab goes to the fields alone unless its settings say otherwise" }, () => {
+  for (const [size, scale] of [[LAPTOP, 100], [PHONE, 100], [SIZES[0]!, 130]] as const) {
+    test(`Tab comes to each control, whose ring shows whole and under nothing, at ${size.width} by ${size.height} px and ${scale}%`, async () => {
+      const { context, page } = await openContext(size);
+      const problems: string[] = [];
+      try {
+        for (const screen of lookScreens(world).filter((s) => !s.name.startsWith("sso-"))) {
+          // The walk goes through more screens in a minute than one address may ask for.
+          await clearLoopbackLimits();
+          await screenAccount(context, server, world, screen);
+          await showScreen(page, server, screen);
+          await lookFromAnotherTab(page, { scale, easyFont: false });
+          let stops = 0;
+          for (let stop = await nextStop(page); stop !== null; stop = await nextStop(page)) {
+            for (const wrong of stop.wrong) problems.push(`${screen.name}: ${stop.at} ${wrong}`);
+            assert.ok(++stops < 400, `${screen.name} ends`);
+          }
+          for (const missed of await neverReached(page)) problems.push(`${screen.name}: ${missed}`);
+          await lookFromAnotherTab(page, DEFAULT_LOOK);
+        }
+      } finally {
+        await context.close();
+      }
+      assert.deepEqual(problems, []);
+    });
+  }
+});
+
 /** The Look card's parts. */
 const look = (page: Page) => page.getByRole("region", { name: "Look", exact: true });
 const sizeOf = (page: Page, percent: number): Locator => look(page).getByRole("radio", { name: `${percent}%`, exact: true });
