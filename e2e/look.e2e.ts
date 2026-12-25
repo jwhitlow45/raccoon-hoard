@@ -1072,7 +1072,8 @@ describe("the controls at every interface size", () => {
         if (scale === 130) {
           assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
           const cut = await cutAt("Undo");
-          assert.ok(cut !== null && Math.abs(cut.shows - cut.hidden) <= 8, `the row ends in the middle of a button: ${JSON.stringify(cut)}`);
+          // As much of it as half its icon or more, within the whole px that the browser gives a button's place in.
+          assert.ok(cut !== null && cut.shows > 21 && cut.hidden > 17, `the row ends inside a button: ${JSON.stringify(cut)}`);
           /** The buttons that stand in the fade, 24 px of the layout, once the keyboard has come to them from the row's start. */
           const faded = await bar.getByRole("button", { name: "Undo", exact: true }).evaluate((button, by) => {
             type El = { focus(): void; textContent: string; ariaLabel: string | null; querySelectorAll(s: string): ArrayLike<El>; getBoundingClientRect(): { right: number }; scrollLeft: number; scrollWidth: number; clientWidth: number };
@@ -1100,7 +1101,7 @@ describe("the controls at every interface size", () => {
         assert.deepEqual(await rowOf("Add row above"), { tops: 1, more: true });
         assert.ok((await box(menu)).height < 60 * (scale / 100), "the table's buttons take one line");
         const cut = await cutAt("Add row above");
-        assert.ok(cut !== null && cut.shows >= 18 && cut.hidden >= 18, `and end inside one: ${JSON.stringify(cut)}`);
+        assert.ok(cut !== null && cut.shows > 21 && cut.hidden > 17, `and end inside one: ${JSON.stringify(cut)}`);
         await toEnd("Add row above");
         await waitFor("the fade gone at the table's end", async () => (await rowOf("Add row above"))?.more === false);
         await shots.take(page, `bar-rows-${scale}`, { fullPage: false });
