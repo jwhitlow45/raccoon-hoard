@@ -5,10 +5,11 @@ import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { commonWords, passwordSavedElsewhere, passwordWords, PASSWORD_REASONS, signOutToReset, WORDS } from "../lib/accountWords.ts";
 import { ApiError, resetPassword } from "../lib/api.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, type LinkSecret } from "../lib/linkFragment.ts";
-import { navigate } from "../lib/navigation.ts";
 import { sessionGeneration, signedIn, signedOut, signInTicket } from "../lib/session.ts";
 import { leaveSignInHint } from "../lib/signInHint.ts";
 import { leaveAccountNotice } from "../lib/ssoTrip.ts";
@@ -46,7 +47,7 @@ export function Reset({ config, account }: { config: ServerConfig; account: Acco
         text={passwordSavedElsewhere(savedFor, account)}
         afterSignOut={() => {
           leaveSignInHint({ email: savedFor, notice: WORDS.passwordSaved });
-          navigate("/signin", { replace: true });
+          openAfterPress("/signin", { replace: true });
         }}
       />
     );
@@ -57,9 +58,7 @@ export function Reset({ config, account }: { config: ServerConfig; account: Acco
     case "failed":
       return (
         <Notice title={TITLE} text={state.text}>
-          <Button onClick={retry} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain again={retry} />
         </Notice>
       );
     case "ok":
@@ -127,7 +126,7 @@ function ResetForm({
         forgetLinkSecret();
         outcomeReplacesControl();
         leaveAccountNotice({ card: "sso", outcome: "back" });
-        navigate("/account", { replace: true, line: "sso" });
+        openAfterPress("/account", { replace: true, line: "sso" });
         return;
       }
       // Every session of the account ended, this device's too when it was
@@ -148,7 +147,7 @@ function ResetForm({
       leaveSignInHint({ email: info.email, notice: WORDS.passwordSaved });
       // Sign in's words say the password was saved, in place of this form.
       outcomeReplacesControl();
-      navigate("/signin", { replace: true });
+      openAfterPress("/signin", { replace: true });
     } catch (err) {
       setBusy(false);
       if (!linkStillOpen(link)) return;

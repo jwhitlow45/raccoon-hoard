@@ -5,11 +5,12 @@ import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, linkTarget, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSlowedWords, signUpToJoinWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, finishSignUp } from "../lib/api.ts";
 import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen } from "../lib/linkFragment.ts";
-import { navigate } from "../lib/navigation.ts";
 import { signedIn, signInTicket } from "../lib/session.ts";
 import { leading, space } from "../lib/theme.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
@@ -53,9 +54,7 @@ function LinkPage({ state, retry, settle }: { state: LinkState; retry: () => voi
     case "failed":
       return (
         <Notice title={TITLE} text={state.text}>
-          <Button onClick={retry} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain again={retry} />
         </Notice>
       );
     case "inviteGone":
@@ -114,7 +113,7 @@ function FinishForm({ token, info, settle }: { token: string; info: LinkInfo; se
         return;
       }
       forgetLinkSecret();
-      navigate(made.campaignId ? `/c/${made.campaignId}` : "/", { replace: true });
+      openAfterPress(made.campaignId ? `/c/${made.campaignId}` : "/", { replace: true });
     } catch (err) {
       setBusy(false);
       if (!linkStillOpen(link)) return;

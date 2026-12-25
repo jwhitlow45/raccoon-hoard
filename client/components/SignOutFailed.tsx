@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords, stillSignedIn } from "../lib/accountWords.ts";
 import { useUnsavedPages } from "../lib/keptTyped.ts";
-import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { leading } from "../lib/theme.ts";
@@ -10,6 +9,7 @@ import { DOING } from "../lib/working.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
+import { openAfterPress } from "./openAfterPress.ts";
 import { Banner } from "./PageColumn.tsx";
 import { SignOutStep, useAsks } from "./SignOutStep.tsx";
 
@@ -46,7 +46,7 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
     setFailed(null);
     try {
       await signOutDevice();
-      navigate("/signin", { replace: true });
+      openAfterPress("/signin", { replace: true });
     } catch (err) {
       setAsking(false);
       setFailed(commonWords(err));

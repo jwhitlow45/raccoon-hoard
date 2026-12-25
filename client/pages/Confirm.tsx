@@ -5,6 +5,7 @@ import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, pageHeading, StatusLine } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions } from "../components/Notice.tsx";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, confirmEmail } from "../lib/api.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSecret, type LinkSecret } from "../lib/linkFragment.ts";
@@ -50,9 +51,7 @@ export function Confirm({ account }: { account: Account | null }) {
     case "failed":
       return (
         <Notice title={TITLE} text={state.text}>
-          <Button onClick={retry} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain again={retry} />
         </Notice>
       );
     case "ok":

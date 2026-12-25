@@ -233,6 +233,16 @@ something that can't be taken back. So:
   put the cursor in another paragraph, or on a phone choose a word that the
   next letter writes over. So the page takes no press for half a second
   after that either (`guardPage()`).
+- What a press brings in stands where the finger is: the page that an answer
+  opens, the field behind an **Add**, the list that **Try again** reads.
+  **Forgot password?** comes up under **Save password**, and a second tap
+  would leave Sign in and its "Password saved." for it. A second tap beside
+  a field that has just opened would shut it again while it is empty. So the
+  page takes no press there either: `openAfterPress()`, `Add` and `TryAgain`
+  call the same guard. The buttons of the page's menu and of the account's
+  take one press for a double tap, so the menu it opened stays open. A line
+  that opens and closes in place, such as **Details**, takes both, since
+  nothing is lost with it.
 
 **A line of a control or a label is 20 px tall whatever the size of its
 letters.** The browser rounds each size's letters to whole pixels inside

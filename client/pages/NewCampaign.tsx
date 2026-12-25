@@ -3,11 +3,11 @@ import { campaignNameProblem } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { card, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, createCampaign } from "../lib/api.ts";
 import { CAMPAIGN_WORDS, campaignLimitWords, nameProblemWords, newCampaignsSpentWords } from "../lib/campaignWords.ts";
-import { navigate } from "../lib/navigation.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
 import { DOING } from "../lib/working.ts";
@@ -51,7 +51,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
     const since = sessionGeneration();
     try {
       const campaign = await session.run((id) => createCampaign(id, name));
-      if (since === sessionGeneration() && shown.current) navigate(`/c/${campaign.id}`);
+      if (since === sessionGeneration() && shown.current) openAfterPress(`/c/${campaign.id}`);
     } catch (err) {
       setBusy(false);
       if (err instanceof ApiError && err.code === "no_session") {

@@ -19,7 +19,6 @@ import { valueWords } from "../lib/valueWords.ts";
 import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
-import { Button } from "./Button.tsx";
 import { useDmCount } from "./dmCount.ts";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
@@ -28,6 +27,7 @@ import { WhoSeesThis } from "./Sharing.tsx";
 import { ItemAudience, ItemLines } from "./Reveals.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 import { AliasAdd, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
+import { TryAgain } from "./TryAgain.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
 
 /**
@@ -447,7 +447,7 @@ function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) 
           <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
             {failed}
           </p>
-          <Button onClick={() => store.dispatch({ type: "read" })}>Try again</Button>
+          <TryAgain again={() => store.dispatch({ type: "read" })} />
         </>
       )}
     </>

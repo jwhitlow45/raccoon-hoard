@@ -4,12 +4,12 @@ import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { card, emailInput, type FormError, linkTarget, linkTargetPull, muted, pageHeading, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { SignInWithProvider } from "../components/SsoButton.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, PASSWORD_REASONS, slowedWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, signIn } from "../lib/api.ts";
 import { checkRefusal, checkSend } from "../lib/challenge.ts";
-import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
 import { signedIn, signInTicket } from "../lib/session.ts";
@@ -110,7 +110,7 @@ function PasswordSignIn({ next, config }: { next: string; config: ServerConfig }
       // The ticket goes with the request, so an answer another tab's sign-in or sign-out overtook is dropped (docs/design/m3-pages.md, section 5.6).
       const ticket = signInTicket();
       signedIn(await signIn({ email, password, ...(turnstileToken ? { turnstileToken } : {}) }), ticket);
-      navigate(next, { replace: true, line: hint?.line });
+      openAfterPress(next, { replace: true, line: hint?.line });
     } catch (err) {
       setBusy(false);
       const refusal = checkRefusal(err);

@@ -6,7 +6,9 @@ import { Button, ButtonLink } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, linkAlone, muted, pageHeading, StatusLine, TextField, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { useTitleStyle } from "../components/PageColumn.tsx";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, WORDS } from "../lib/accountWords.ts";
 import { ApiError, checkInvite, joinCampaign } from "../lib/api.ts";
@@ -14,7 +16,6 @@ import { heldCode, holdCode, rememberPreview } from "../lib/heldInvite.ts";
 import { alreadyIn, fullWords, INVITE_WORDS, invitedWords, joinSlowedWords, signedInAs, untilWords } from "../lib/inviteWords.ts";
 import { anotherCode, answerJoin, leaveJoin, openLink, pressCheck, pressJoin, pressRetry, resumePending, startJoin, type JoinAnswer, type JoinEffect, type JoinFlow, type JoinRequest, type JoinStep } from "../lib/joinFlow.ts";
 import { forgetLinkSecret, linkSecret, useLinkSecret } from "../lib/linkFragment.ts";
-import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
 import { screenSession } from "../lib/pageSession.ts";
@@ -147,7 +148,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
         return;
       case "joined":
         outcomeReplacesControl();
-        navigate(`/c/${effect.campaignId}`, { replace: true });
+        openAfterPress(`/c/${effect.campaignId}`, { replace: true });
         return;
     }
   }
@@ -351,9 +352,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
       ) : view.status === "failed" ? (
         <>
           {status}
-          <Button onClick={() => pressed(pressRetry(flowRef.current))} style={{ alignSelf: "flex-start" }}>
-            Try again
-          </Button>
+          <TryAgain again={() => pressed(pressRetry(flowRef.current))} />
         </>
       ) : (
         lost && <p style={{ margin: 0, lineHeight: leading.body }}>{INVITE_WORDS.lost}</p>

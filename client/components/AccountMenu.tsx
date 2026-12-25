@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { useUnsavedPages } from "../lib/keptTyped.ts";
-import { navigate } from "../lib/navigation.ts";
 import { inLayout } from "../lib/scale.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { color, font, space, touch, weight } from "../lib/theme.ts";
@@ -12,8 +11,9 @@ import { DOING } from "../lib/working.ts";
 import { breaksAnywhere } from "./Form.tsx";
 import { FIRST_TO_SHRINK } from "./Header.tsx";
 import { MENU_WORDS_EDGE, menuBox, MenuLine, MenuLink, MenuWords, UNDER_BUTTON, useClosesOutside } from "./Menu.tsx";
+import { openAfterPress } from "./openAfterPress.ts";
 import { OpenButton } from "./OpenButton.tsx";
-import { useMenuGuard } from "./rowsInPlace.ts";
+import { useMenuGuard, usePressGuard } from "./rowsInPlace.ts";
 import { SignOutStep, useAsks } from "./SignOutStep.tsx";
 
 /**
@@ -80,6 +80,8 @@ export function AccountMenu({ account }: { account: Account }) {
   // A tap elsewhere puts focus where it landed, so it closes without taking focus back.
   useClosesOutside(open, panel, button, () => setOpen(false));
   const guard = useMenuGuard(open, panel);
+  // The second press of a double one would shut the menu again that the first opened.
+  const { onClickCapture } = usePressGuard([open ? "open" : ""]);
 
   function toggle() {
     if (open) {
@@ -119,7 +121,7 @@ export function AccountMenu({ account }: { account: Account }) {
     try {
       await signOutDevice();
       setOpen(false);
-      navigate("/signin", { replace: true });
+      openAfterPress("/signin", { replace: true });
     } catch (err) {
       setAsking(false);
       setFailed(commonWords(err));
@@ -132,7 +134,7 @@ export function AccountMenu({ account }: { account: Account }) {
 
   return (
     <>
-      <OpenButton ref={button} open={open} controls={id} onClick={toggle} aria-label={`Account: ${account.displayName}`} style={{ flexShrink: narrowest ? 0 : FIRST_TO_SHRINK, minWidth: touch, maxWidth: "40%", gap: space(1.5) }}>
+      <OpenButton ref={button} open={open} controls={id} onClickCapture={onClickCapture} onClick={toggle} aria-label={`Account: ${account.displayName}`} style={{ flexShrink: narrowest ? 0 : FIRST_TO_SHRINK, minWidth: touch, maxWidth: "40%", gap: space(1.5) }}>
         {/* The name gives up its room to the path, and on the narrowest phones its first letter stands for it. */}
         {narrowest ? [...account.displayName][0] : account.displayName}
       </OpenButton>

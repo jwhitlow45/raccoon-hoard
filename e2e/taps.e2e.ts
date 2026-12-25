@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown } from "../server/fixtures/asShown.ts";
-import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -1754,12 +1754,143 @@ describe("a sheet", () => {
   });
 });
 
-test("no page logged an error or a warning but the refused type's", () => {
+describe("what a press brings", () => {
+  for (const size of [PHONE, LAPTOP]) {
+    /** Two taps on one spot, with `up` between them, which waits for what the first one brings. */
+    const twice = async (page: Page, target: Locator, up: () => Promise<unknown>) => {
+      const spot = await spotOf(target);
+      await holdClock(page);
+      await pressSpot(page, size, spot);
+      await up();
+      await pressSpot(page, size, spot);
+      await sleep(200);
+      return spot;
+    };
+
+    test(`a second tap on Sign in, which comes up under Save password, or on the first campaign, which comes up under Sign in, opens nothing, at ${size.width} px`, async () => {
+      const w = await table();
+      const link = (await admin(server, ["reset-link", w.dm.email])).split("\n").find((line) => line.includes("/reset#token="))!.trim();
+      const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, isMobile: size.phone, hasTouch: size.phone });
+      const page = await context.newPage();
+      try {
+        await page.goto(link);
+        await page.getByLabel("New password", { exact: true }).fill("harbor-kettle-otter-lantern-maple");
+        const save = page.getByRole("button", { name: "Save password", exact: true });
+        await spotOf(save);
+        await holdClock(page);
+        await pressSpot(page, size, await spotOf(save));
+        const forgot = page.getByRole("link", { name: "Forgot password?", exact: true });
+        await forgot.waitFor();
+        await pressSpot(page, size, await spotOf(forgot));
+        await sleep(200);
+        assert.equal(new URL(page.url()).pathname, "/signin");
+        await pastDoubleTap(page);
+
+        await page.getByLabel("Password", { exact: true }).fill("harbor-kettle-otter-lantern-maple");
+        await pressSpot(page, size, await spotOf(page.getByRole("button", { name: "Sign in", exact: true })));
+        const first = page.getByRole("link", { name: /^Lanterns of Vel/ }).first();
+        await first.waitFor();
+        const at = page.url();
+        await pressSpot(page, size, await spotOf(first));
+        await sleep(200);
+        assert.equal(page.url(), at);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(first));
+        await waitFor("the campaign", async () => page.url() !== at || null);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on the page's menu or the account's opens it and leaves it open, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        for (const [button, line] of [
+          [page.getByRole("button", { name: "Page actions", exact: true }), page.getByRole("button", { name: "Delete page", exact: true })],
+          [page.getByRole("button", { name: "Account: Ash", exact: true }), page.getByRole("button", { name: "Sign out", exact: true })],
+        ] as const) {
+          const spot = await twice(page, button, () => line.waitFor());
+          assert.equal(await line.isVisible(), true, "it stays open");
+          await pastDoubleTap(page);
+          await pressSpot(page, size, spot);
+          await line.waitFor({ state: "hidden" });
+          await pastDoubleTap(page);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a double tap on an Add leaves the field it brought in open and with the focus, and adds one, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [words("Mira keeps the ledger.")] }, newLinks: {} });
+      const { context, page, asked } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const panel = await detailsOf(page);
+        const focused = (field: Locator) => field.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === (el as unknown));
+        for (const [add, field] of [
+          [panel.getByRole("button", { name: "Add Status only you see", exact: true }), panel.getByLabel("Status, only you", { exact: true })],
+          [panel.getByRole("button", { name: "Add a name", exact: true }), panel.getByLabel("Other name", { exact: true })],
+          [panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }), panel.getByLabel(valueWords.aliasLabel, { exact: true })],
+        ] as const) {
+          await twice(page, add, () => field.waitFor());
+          assert.equal(await field.isVisible(), true, "the field stays");
+          assert.equal(await focused(field), true, "and what is typed next goes in it");
+          await pastDoubleTap(page);
+        }
+        const text = page.locator(".hoard-editor");
+        await twice(page, page.getByRole("button", { name: "Add text", exact: true }), () => waitFor("a line more", async () => (await text.locator(":scope > p").count()) === 2 || null));
+        assert.equal(await text.locator(":scope > p").count(), 2);
+        await pastDoubleTap(page);
+        await page.keyboard.type("She owes the docks.");
+        await twice(page, page.getByRole("button", { name: "Add a secret", exact: true }), () => text.locator(".hoard-secret").first().waitFor());
+        assert.equal(await text.locator(".hoard-secret").count(), 1);
+        assert.deepEqual(asked.filter((a) => !a.endsWith("/body")), []);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a second tap where Try again brought the list opens no page of it, at ${size.width} px`, async () => {
+      const w = await table();
+      for (const title of ["Heron Tower", "The Docks", "Old Mill"]) await newPage(w.dm, w.id, "place", title);
+      const { context, page } = await open(size, `/c/${w.id}`, w.dm);
+      try {
+        const reads = (url: URL) => url.pathname === `/api/campaigns/${w.id}/pages`;
+        const refuse = (route: Route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) });
+        await page.route(reads, refuse);
+        await page.goto(`${server.origin}/c/${w.id}/places`);
+        const again = page.getByRole("button", { name: "Try again", exact: true });
+        await again.waitFor();
+        await page.unroute(reads, refuse);
+        const at = page.url();
+        await spotOf(again);
+        await holdClock(page);
+        await pressSpot(page, size, await spotOf(again));
+        const first = page.locator("main").getByRole("link", { name: /Heron Tower/ });
+        await first.waitFor();
+        await pressSpot(page, size, await spotOf(first));
+        await sleep(200);
+        assert.equal(page.url(), at);
+        await pastDoubleTap(page);
+        await pressSpot(page, size, await spotOf(first));
+        await waitFor("the page", async () => page.url() !== at || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+test("no page logged an error or a warning but the refused type's and the refused list's", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
-  // Chrome logs every answer of 400 or more as a failed resource, such as the type's that this suite refuses.
-  const refusedType = /^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/type\)$/;
+  // Chrome logs every answer of 400 or more as a failed resource, such as the type's and the list's that this suite refuses.
+  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/type\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/];
   for (const watch of consoles) {
-    assert.deepEqual(watch.errors.filter((e) => !refusedType.test(e)), []);
+    assert.deepEqual(watch.errors.filter((e) => !refused.some((known) => known.test(e))), []);
     assert.deepEqual(watch.warnings, []);
   }
 });

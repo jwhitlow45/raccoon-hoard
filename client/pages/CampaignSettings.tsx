@@ -6,8 +6,10 @@ import { Field, selectStyle } from "../components/Field.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { LostLine } from "../components/LostLine.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
@@ -15,7 +17,6 @@ import { CAMPAIGN_WORDS, deleteCampaignQuestion, deleteWarning, nameProblemWords
 import { campaignEnded, fenceNow } from "../lib/fence.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
 import { leavePagesWords, leaveWords, MEMBER_WORDS } from "../lib/memberWords.ts";
-import { navigate } from "../lib/navigation.ts";
 import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { parseRoute } from "../lib/router.ts";
@@ -291,11 +292,11 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
   useEffect(() => {
     if (confirming && lastDm) questionRef.current?.focus();
   }, [lastDm]);
-  // Try again goes once a read answers, and the focus with it.
+  // Try again goes once a read answers, and the focus with it. A read that began by itself takes nobody's.
   useEffect(() => {
     if (readFailed !== null || !retried.current) return;
     retried.current = false;
-    questionRef.current?.focus();
+    if (document.activeElement === null || document.activeElement === document.body) questionRef.current?.focus();
   }, [readFailed]);
   // Every other member left while the step was open: the step goes, and focus waits on the words that say why.
   useEffect(() => {
@@ -356,7 +357,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
     if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
     campaignLeft(campaign.name);
     outcomeReplacesControl();
-    navigate("/campaigns", { replace: true });
+    openAfterPress("/campaigns", { replace: true });
   }
 
   return (
@@ -439,15 +440,13 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
                     <p role="status" style={muted}>
                       {commonWords(readFailed.error)}
                     </p>
-                    <Button
-                      onClick={() => {
+                    <TryAgain
+                      error={readFailed.error}
+                      again={() => {
                         retried.current = true;
                         load();
                       }}
-                      style={{ alignSelf: "flex-start" }}
-                    >
-                      Try again
-                    </Button>
+                    />
                   </>
                 )}
                 <StatusLine message={shown?.text ?? null} drawn={shown?.field === null} statusRef={statusRef} />
@@ -520,7 +519,7 @@ function DeleteCard({ campaign, session, retry }: { campaign: Campaign; session:
     if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
     campaignDeleted(campaign.name);
     outcomeReplacesControl();
-    navigate("/campaigns", { replace: true });
+    openAfterPress("/campaigns", { replace: true });
   }
 
   return (

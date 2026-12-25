@@ -15,6 +15,7 @@ import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { Menu, MENU_STEP_EDGE, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords, useMenuOpen } from "../components/Menu.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
 import { PageTextContext } from "../components/NameInText.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
@@ -177,6 +178,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const copying = useCopying(campaignId, pageId);
   const [copyError, setCopyError] = useState<string | null>(null);
   const { open: menuOpen, itself: menuCameItself, setOpen: setMenuOpen } = useMenuOpen([copyError, state?.typeError ?? null]);
+  // The second press of a double one would shut the menu again that the first opened.
+  const menuButton = usePressGuard([menuOpen ? "open" : ""]);
   const page = state === null ? null : shownPage(state);
   // A page gone or that failed to load is of no section, which the shell then marks nowhere.
   const lost = state?.view === "gone" || state?.view === "failed";
@@ -393,7 +396,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       return;
     }
     if ("copy" in done) {
-      navigate(pagePath(campaignId, done.copy.id));
+      openAfterPress(pagePath(campaignId, done.copy.id));
       window.scrollTo(0, 0);
       return;
     }
@@ -460,7 +463,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} box={titleBox} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
           {(canEdit || dmMenu) && (
             <div style={{ position: "relative", flex: "0 0 auto" }}>
-              <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
+              <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClickCapture={menuButton.onClickCapture} onClick={() => setMenuOpen(!menuOpen)} />
               {menuOpen && (
                 <Menu id="page-actions" label="Page actions" button={actionsButton} itself={menuCameItself} close={() => setMenuOpen(false)}>
                   {canEdit && session !== null ? (

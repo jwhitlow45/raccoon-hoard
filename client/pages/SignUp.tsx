@@ -5,7 +5,9 @@ import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, emailInput, linkAlone, linkTarget, muted, NewPasswordField, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { SignInWithProvider } from "../components/SsoButton.tsx";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { signsUpByAddress } from "../lib/ssoWords.ts";
 import { commonWords, fullAtSignUpWords, passwordWords, PASSWORD_REASONS, signUpSent, signUpSlowedWords, signUpToJoinWords, slowedWords, WORDS } from "../lib/accountWords.ts";
@@ -92,15 +94,13 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   if (checkFailed) {
     return (
       <Notice title="Sign up" text={commonWords(checkFailed.error)}>
-        <Button
-          onClick={() => {
+        <TryAgain
+          error={checkFailed.error}
+          again={() => {
             outcomeReplacesControl();
             setAttempt((n) => n + 1);
           }}
-          style={{ alignSelf: "flex-start" }}
-        >
-          Try again
-        </Button>
+        />
       </Notice>
     );
   }
@@ -300,7 +300,7 @@ function InviteForm({ invite, config, onGone }: { invite: string; config: Server
         return;
       }
       forgetLinkSecret();
-      navigate("/", { replace: true });
+      openAfterPress("/", { replace: true });
     } catch (err) {
       setBusy(false);
       if (!linkStillOpen(link)) return;
@@ -490,7 +490,7 @@ function CampaignForm({
           return;
         }
         outcomeReplacesControl();
-        navigate(`/c/${made.campaignId ?? joining.preview.campaign.id}`, { replace: true });
+        openAfterPress(`/c/${made.campaignId ?? joining.preview.campaign.id}`, { replace: true });
       }
       dropHeldInvite(joining);
     } catch (err) {

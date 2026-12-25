@@ -5,9 +5,9 @@ import { Button } from "../components/Button.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { TryAgain } from "../components/TryAgain.tsx";
-import { navigate } from "../lib/navigation.ts";
 import { makePage, makesPages } from "../lib/newPage.ts";
 import { pageMade } from "../lib/pageMade.ts";
 import { useBoundScreen } from "../lib/pageSession.ts";
@@ -54,7 +54,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
     if (page === "stopped") setStopped(true);
     else if (page) {
       pageMade(page.id);
-      navigate(pagePath(campaign.id, page.id));
+      openAfterPress(pagePath(campaign.id, page.id));
     }
   }
 
