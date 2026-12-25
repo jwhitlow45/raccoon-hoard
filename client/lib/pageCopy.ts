@@ -110,9 +110,9 @@ export class PageCopy<D> {
   /** The titles of the pages fields in `#props`, by key, as text (B5-OPUS-16). */
   #titles: Record<string, string> | null = null;
   #drafts: CopyDrafts | null = null;
-  /** The edits of the title and the fields this hold left in the page's record, and who hears of those another tab took out of it. */
+  /** The edits of the title and the fields this hold left in the page's record, and who hears of them. */
   #written: TypedEdits;
-  #takenOut: ((edits: Typed) => void) | null = null;
+  #heard: ((written: TypedEdits, taken: Typed) => void) | null = null;
   #kept: KeptField[];
   #lines: string[];
   #stuck: Stuck | null;
@@ -405,19 +405,15 @@ export class PageCopy<D> {
   }
 
   /**
-   * Tells `heard` the edits another tab of this device took out of the
-   * page's record since this copy wrote them there: its own edits that were
-   * stored, and the older ones a later edit of its went over. They are in
-   * this copy no more, and neither they nor any from before them may go
-   * from here (TYP-OPUS-7).
+   * Tells `heard`, after each write the device took, the edits of the title
+   * and the fields the page's record holds from then on, and those another
+   * tab of this device took out of it since this copy wrote them there: its
+   * own edits that were stored, and the older ones a later edit of its went
+   * over. They are in this copy no more, and neither they nor any from
+   * before them may go from here (TYP-OPUS-7).
    */
-  onTakenOut(heard: (edits: Typed) => void): void {
-    this.#takenOut = heard;
-  }
-
-  /** The edits of the title and the fields this hold left in the page's record, for the store's next hold to find what was taken out meanwhile. */
-  written(): TypedEdits {
-    return this.#written;
+  onWritten(heard: (written: TypedEdits, taken: Typed) => void): void {
+    this.#heard = heard;
   }
 
   /** Writes the copy now, as a handoff or a page that closes needs, answering what the device said. */
@@ -436,9 +432,9 @@ export class PageCopy<D> {
     if (result === "ok") {
       this.#written = editsIn(edits);
       this.#deps.landed?.(edits);
+      this.#heard?.(this.#written, taken);
     }
     if (this.#ended) return result;
-    if (Object.keys(taken).length > 0) this.#takenOut?.(taken);
     this.#last = result;
     if (this.edits() === null) this.#at = null;
     if (result === "ended" || result === "taken" || result === "gone") {

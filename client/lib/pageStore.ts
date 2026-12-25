@@ -12,7 +12,7 @@ import { dropTyped, keepTyped, pageKey, typedLeft } from "./keptTyped.ts";
 import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, textsLeft, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
-import { keysOf, latestOf, newEdit, seenIn, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
+import { editsIn, keysOf, latestOf, newEdit, seenIn, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { onTakenOver, screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -125,7 +125,7 @@ export type PageStoreDeps = {
   after?: PageStore | null;
   /**
    * This tab's memory of what the page's screens hold unsaved of a real
-   * name or a value only some read while the device keeps no copy of it
+   * name or a value only some read, until the device recorded that very edit
    * (client/lib/keptTyped.ts): what the last screen left, which this one
    * takes up, and what this one holds. Unset, as in a preview, nothing.
    */
@@ -258,12 +258,12 @@ export class PageStore {
     this.#settleWaiters();
   }
 
-  /** The edits this store's last hold of the page left in its copy. */
-  #left: Edits = [];
+  /** The edits the page's copy on the device holds, as this tab last wrote or found them there. */
+  #inCopy: Edits = [];
 
-  /** The page's copy, which holds the edits `left`, goes to another hold, or to none. */
-  leftInCopy(left: Edits): void {
-    this.#left = left;
+  /** The device took a write of the page's copy, which holds the edits `written` from then on. */
+  inCopy(written: Edits): void {
+    this.#inCopy = written;
     this.#tellTyped();
   }
 
@@ -273,8 +273,8 @@ export class PageStore {
    * not there any more.
    */
   copyTaken(there: Held): void {
-    const gone = takenFrom(this.#left, there);
-    this.#left = [];
+    const gone = takenFrom(this.#inCopy, there);
+    this.#inCopy = editsIn(there);
     if (Object.keys(gone).length > 0) this.takenOut(gone);
   }
 
@@ -572,7 +572,7 @@ export class PageStore {
       this.#copyAbort = new AbortController();
     }
     this.#copy = hooks;
-    this.dispatch({ type: "keep", on: hooks !== null });
+    this.dispatch({ type: "keep", on: hooks !== null, recorded: this.#recorded() });
     // Letting the copy go takes its held writes and its properties sent again out of the queue, which settle now.
     this.#settleWaiters();
   }
@@ -798,11 +798,14 @@ export class PageStore {
     this.#tellTyped();
   }
 
-  /** Tells this tab's memory what this screen holds that no copy on the device does, once it took up what the last one left there. A copy this tab keeps has it, until it is let go and says what the device took. */
+  /** The IDs of the edits the device said it recorded. */
+  #recorded(): ReadonlySet<string> {
+    return new Set(this.#inCopy.map(([, { id }]) => id));
+  }
+
+  /** Tells this tab's memory what this screen holds that the device has not recorded, once it took up what the last one left there. */
   #tellTyped(): void {
-    if (!this.#tookTyped) return;
-    const copied = new Set(this.#left.map(([, { id }]) => id));
-    this.#deps.typed?.keep(this.#copy === null ? textsLeft(this.#state, copied) : null, this.#state.server?.title ?? "", this.#state.ended);
+    if (this.#tookTyped) this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), this.#state.server?.title ?? "", this.#state.ended);
   }
 
   #set(next: PageState): void {

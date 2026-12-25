@@ -22,7 +22,7 @@ import { draftsWithout, editsRead, keyOfPart, keysOf, later, latestOf, mergeProp
  */
 
 /** The part of a page copy the properties need. `ended` says the copy takes nothing more, as after a takeover or a later body. */
-export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onTakenOut?: (heard: (edits: Typed) => void) => void; written?: () => Edits };
+export type PropsCopy = { props: (props: CopyProps | null) => void; drafts: (drafts: CopyDrafts | null) => void; keep: (fields: readonly KeptField[]) => void; ended: () => boolean; titles?: (titles: Record<string, string> | null) => void; onWritten?: (heard: (written: Edits, taken: Typed) => void) => void };
 
 /** What a copy taken up again held of the properties: the values submitted, and the drafts. */
 export type CopyReplay = { props: CopyProps | null; drafts: CopyDrafts | null; titles?: Record<string, string> | null };
@@ -217,14 +217,14 @@ export function followProps(store: PageStore, copy: PropsCopy, taken: CopyReplay
   const stopReplay = replay.listen(follow);
   const stopSuperseded = store.onSuperseded((by) => replay.supersede(by));
   replay.attach(copy);
-  copy.onTakenOut?.((edits) => {
-    if (stopped) return;
-    replay.takenOut(edits);
-    store.takenOut(edits);
+  copy.onWritten?.((written, taken) => {
+    store.inCopy(written);
+    if (stopped || Object.keys(taken).length === 0) return;
+    replay.takenOut(taken);
+    store.takenOut(taken);
   });
   const stop = () => {
     stopped = true;
-    store.leftInCopy(copy.written?.() ?? []);
     stopStore();
     stopReplay();
     stopSuperseded();

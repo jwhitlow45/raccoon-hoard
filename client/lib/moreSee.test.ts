@@ -12,7 +12,7 @@ import { asksWords, saveWords } from "./moreSeeWords.ts";
 import { asksOf, textOf, textWaits, TITLE } from "./pageState.ts";
 import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { signedOut } from "./session.ts";
-import { onlyKey } from "./typedEdits.ts";
+import { editsIn, onlyKey } from "./typedEdits.ts";
 
 /*
  * A text typed over something its DM has not seen by the time it is saved
@@ -148,18 +148,30 @@ async function opened(server = new Server(), opts: Opts = {}) {
 /** This tab keeps the page's copy on the device, so what meets no answer waits. */
 const KEEPS = { sending: async () => true, current: async () => true };
 
-/** The page's copy on the device, as `PageCopy` keeps it. */
-function copy() {
+/** The page's copy on the device, as `PageCopy` keeps it. The device takes each write at once, but for one that is `full`, until `flush` once it has room. */
+function copy(full = false) {
   const held: { props: CopyProps | null; drafts: CopyDrafts | null; kept: KeptField[] } = { props: null, drafts: null, kept: [] };
   let ended = false;
-  const hooks: PropsCopy = { props: (props) => void (ended || (held.props = props)), drafts: (drafts) => void (ended || (held.drafts = drafts)), keep: (fields) => void held.kept.push(...fields), ended: () => ended };
-  return { held, hooks, end: () => void (ended = true) };
+  let heard: Parameters<NonNullable<PropsCopy["onWritten"]>>[0] = () => undefined;
+  const flush = () => heard(editsIn(held), {});
+  const hooks: PropsCopy = {
+    props: (props) => void (ended || (held.props = props)),
+    drafts: (drafts) => {
+      if (ended) return;
+      held.drafts = drafts;
+      if (!full) flush();
+    },
+    keep: (fields) => void held.kept.push(...fields),
+    ended: () => ended,
+    onWritten: (told) => void (heard = told),
+  };
+  return { held, hooks, flush, end: () => void (ended = true) };
 }
 
 /** A screen that keeps the page's copy, on what `left` holds of it. */
-async function copied(server: Server, left: { props: CopyProps | null; drafts: CopyDrafts | null } = { props: null, drafts: null }, opts: Opts = {}) {
+async function copied(server: Server, left: { props: CopyProps | null; drafts: CopyDrafts | null } = { props: null, drafts: null }, opts: Opts & { full?: boolean } = {}) {
   const s = await opened(server, opts);
-  const device = copy();
+  const device = copy(opts.full);
   s.store.keepCopies(KEEPS);
   const { stop } = followProps(s.store, device.hooks, left);
   await settled();
@@ -375,6 +387,65 @@ test("once another tab takes the page's copy, its fields ask and the first one's
   }
 });
 
+test("a text is this tab's to keep and to count until the device says it recorded that very edit, though the page has a copy (SOL-04)", async () => {
+  for (const part of PARTS) {
+    const key = pageKey("c1", `recorded-${part}`);
+    const s = await copied(new Server(), undefined, { key, full: true, online: () => false });
+    s.type(part, "alive");
+    assert.deepEqual([s.device.held.drafts?.fields, typedLeft(key)?.fields, typedUnsaved()], [{ [keyOf(part)]: "alive" }, { [keyOf(part)]: "alive" }, true]);
+    s.device.flush();
+    assert.equal(typedUnsaved(), false, "the device has it");
+    s.type(part, "missing");
+    assert.deepEqual(typedLeft(key)?.fields, { [keyOf(part)]: "missing" }, "it has the older one alone");
+    const { drafts } = s.device.held;
+    s.save(part);
+    await settled();
+    assert.equal(typedUnsaved(), true, "a save that met no answer");
+    s.device.flush();
+    assert.equal(typedUnsaved(), false);
+    s.store.end();
+    // What the copy held as the page took it up is on the device already.
+    const next = await copied(new Server(), { props: null, drafts }, { key, full: true, online: () => false });
+    assert.deepEqual([next.text(part), typedUnsaved()], ["missing", false]);
+    next.store.end();
+  }
+});
+
+test("a text the device never recorded stays in its field, with its question, as the copy is let go, and one that asks nothing is saved from here (SOL-09)", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const key = pageKey("c1", `let-go-${part}`);
+    let online = true;
+    const s = await copied(server, undefined, { key, full: true, online: () => online });
+    s.type(part, "alive");
+    server.set[part] = party;
+    s.save(part);
+    await settled();
+    assert.notEqual(s.asks(part), null);
+    s.device.end();
+    s.store.keepCopies(null);
+    s.stop();
+    assert.deepEqual([s.text(part), s.more(part), typedLeft(key)?.fields], ["alive", { kind: "party" }, { [keyOf(part)]: "alive" }]);
+    s.drop(part);
+    assert.equal(typedUnsaved(), false);
+    // One whose save met no answer waits for the connection, and nobody else sends it.
+    const next = await copied(server, undefined, { key, full: true, online: () => online });
+    online = false;
+    next.type(part, "missing");
+    next.save(part);
+    await settled();
+    online = true;
+    assert.deepEqual([next.writes, typedUnsaved()], [[], true]);
+    next.device.end();
+    next.store.keepCopies(null);
+    next.stop();
+    await settled();
+    assert.deepEqual([server.stored[part], next.text(part), typedUnsaved()], ["missing", "missing", false]);
+    s.store.end();
+    next.store.end();
+  }
+});
+
 test("a text refused on a closed page whose tab kept no copy waits in the tab, counted, and asks on the page's next screen", async () => {
   for (const part of PARTS) {
     const server = new Server();
@@ -406,9 +477,8 @@ test("a text the device refused to keep, as when it is full, waits in the tab as
       const before = server.stored[part];
       const key = pageKey("c1", `full-${part}-${online}`);
       const s = await opened(server, { key, online: () => online });
-      const device = copy();
       s.store.keepCopies(KEEPS);
-      const { stop } = followProps(s.store, { ...device.hooks, written: () => [] }, { props: null, drafts: null });
+      const { stop } = followProps(s.store, copy(true).hooks, { props: null, drafts: null });
       s.type(part, "alive");
       server.set[part] = party;
       closeStore(key, s.store);

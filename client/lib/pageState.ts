@@ -393,7 +393,7 @@ export type PageEvent =
   /** The page's copy keeps these edits apart with why, by ID: their fields show the page's values again. */
   | { type: "keptApart"; edits: ReadonlySet<string> }
   /** This tab took or let go of the page's copy on the device. */
-  | { type: "keep"; on: boolean }
+  | { type: "keep"; on: boolean; /** The edits the device said it recorded, by ID. */ recorded?: ReadonlySet<string> }
   /**
    * The audience a DM's change of the page, or of `item` inside it, answered
    * (docs/design/m4-audiences.md, sections 5.2 and 5.12), shown at once,
@@ -769,13 +769,12 @@ function withDraftOf(state: PageState, drafts: CopyDrafts | null, key: string, d
 
 /**
  * The real name's text and those of the values only some read that this
- * screen holds unsaved, for a tab that keeps no copy of the page or whose
- * device refused it, but for the edits `copied`, which the device holds.
- * Every other text may go over a newer one, as it always did there.
+ * screen holds unsaved, but for the edits `recorded`, which the device
+ * holds. Every other text may go over a newer one, as it always did there.
  */
-export function textsLeft(state: PageState, copied: ReadonlySet<string>): CopyDrafts | null {
+export function textsLeft(state: PageState, recorded: ReadonlySet<string>): CopyDrafts | null {
   if (state.server?.values === undefined) return null;
-  const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (key === TITLE ? sawAlias === true : onlyOf(key) !== null) && !copied.has(edit?.id ?? "");
+  const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (key === TITLE ? sawAlias === true : onlyOf(key) !== null) && !recorded.has(edit?.id ?? "");
   const owed = state.owed ?? {};
   let left: CopyDrafts | null = null;
   for (const key of keysOf(owed)) if (textIn(owed, key) !== "" && goes(key, owed.sawAlias, owed.typed?.[key])) left = withDraft(left, key, textIn(owed, key), { ...seenIn(owed, key), edit: owed.typed?.[key] });
@@ -1156,7 +1155,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       return { ...state, names: null };
     case "keep":
       if (event.on === state.keeps) return state;
-      return event.on ? { ...state, keeps: true } : letGo({ ...state, keeps: false });
+      return event.on ? { ...state, keeps: true } : letGo({ ...state, keeps: false }, event.recorded ?? new Set());
     case "resend":
       // The held writes are older than anything queued since, so they go first.
       if (state.held.length === 0) return state;
@@ -1417,15 +1416,20 @@ function copyBacked(op: Op): boolean {
  * the copy is the copy's, for whoever holds it next, so they leave this
  * screen with their drafts, which show the last answer again, and the
  * intended Other names with them. None of them goes from here, as their
- * epoch may have ended (M3D-SEC-03, M3D-ASTRA-22).
+ * epoch may have ended (M3D-SEC-03, M3D-ASTRA-22). A text the device never
+ * `recorded` is this tab's alone, and is saved or asks from here, as in a
+ * tab with no copy.
  */
-function letGo(state: PageState): PageState {
+function letGo(state: PageState, recorded: ReadonlySet<string>): PageState {
   let next: PageState = { ...state, held: [], owed: null, owedDrafts: null, queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
-  // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out still lands.
   const waiting = [...next.sent, ...next.queue].flatMap((op) => Object.values(typedOf(op)).map(({ id }) => id));
-  for (const [key, draft] of Object.entries(next.drafts)) if (draft.state === "submitted" && !waiting.includes(draft.edit.id)) next = setDraft(next, key, null);
-  // So is a text whose question nobody answered: the next holder's page asks, and this one not beside it.
-  for (const [key, draft] of Object.entries(next.drafts)) if (asksOf(state, key) !== null || (draft.waited === true && draft.state === "refused")) next = setDraft(next, key, null);
+  const ours = textsLeft(state, recorded)?.fields ?? {};
+  for (const [key, draft] of Object.entries(next.drafts)) {
+    // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out
+    // still lands. So does a text whose question nobody answered: the next holder's page asks, and this one not beside it.
+    if (draft.state === "submitted" ? waiting.includes(draft.edit.id) : asksOf(state, key) === null && !(draft.waited === true && draft.state === "refused")) continue;
+    next = setDraft(next, key, ours[key] === undefined ? null : draft.state === "submitted" ? { ...draft, state: "refused", error: null, waited: true } : draft);
+  }
   return next;
 }
 

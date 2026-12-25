@@ -17,7 +17,9 @@ import { recordKnown, stillKnown } from "../editor/deviceCopy.ts";
  * (M5A1-FABLE-33): only after a write the device refused or had no room
  * for, never after another tab took the copy, whose text it may hold.
  * Which body the record holds is told with each write the device took, so
- * the editor can see another tab's write since (M5A1-ASTRA-20).
+ * the editor can see another tab's write since (M5A1-ASTRA-20). So are the
+ * edits of the title and the fields it holds from then on, which the tab
+ * keeps in its own memory until they are named here (SOL-04).
  */
 
 const BREE = "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c01";
@@ -175,6 +177,26 @@ test("a closing the device had no room for holds this tab's older text at most, 
   assert.equal(await copy.close(), "full");
   assert.equal(copy.state(), "unkept");
   assert.equal(copy.older(), true);
+});
+
+test("a copy names the edits the device holds only once a write of its landed, a last one it hears of after it ended included (SOL-04)", async () => {
+  const { store, storage, copy } = await opened();
+  const heard: string[][] = [];
+  copy.onWritten((written) => void heard.push(written.map(([, { id }]) => id)));
+  const typed = (value: string, id: string) => copy.drafts({ fields: { status: value }, typed: { status: { id, at: 1 } } });
+  typed("alive", "a.1");
+  assert.deepEqual(heard, [], "nothing is written yet");
+  assert.equal(await copy.flush(), "ok");
+  typed("missing", "a.2");
+  storage.full = true;
+  assert.equal(await copy.flush(), "refused");
+  assert.deepEqual(heard, [["a.1"]], "the device has the older one alone");
+  storage.full = false;
+  const last = copy.flush();
+  copy.end();
+  await last;
+  assert.deepEqual(heard, [["a.1"], ["a.2"]]);
+  assert.deepEqual(store.record(BREE, PAGE)?.edits?.drafts?.fields, { status: "missing" });
 });
 
 test("a copy that ended before it closed counts nothing typed after its last write as kept, and a second close changes no answer (M5A1-ASTRA-19)", async () => {
