@@ -191,7 +191,7 @@ async function world(size: Size) {
 
 describe("an alias and a value only you see", () => {
   for (const size of [SIZES[0]!, PHONE, LAPTOP]) {
-    test(`under an alias the page says in how many places its text still says the real name, and Show rings the next of them at each press and changes none, at ${size.width} px (D-261225-20)`, async () => {
+    test(`under an alias the page says in how many places its text says the real name, and Show rings them all, goes to the next at each press and changes none, at ${size.width} px (D-261225-20)`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Ash" });
       const campaign = await newCampaign(server, dm, "Lanterns of Vel");
       const maren = await newPage(dm, campaign.id, "person", "Maren Vosk");
@@ -210,10 +210,13 @@ describe("an alias and a value only you see", () => {
         await press(size, panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }));
         const says = (within: Locator, words: string) => within.getByText(words, { exact: true }).waitFor();
         await says(panel, valueWords.aliasLine("Maren Vosk", 0));
-        await says(panel, "The text on this page still says Maren Vosk, or a part of it, in 3 places.");
+        const parts = (places: number) => valueWords.textSays(null, "Maren Vosk", places);
+        await says(panel, parts(3));
         const text = await editorOf(page).innerText();
-        const show = panel.getByRole("button", { name: valueWords.showInText("Maren Vosk"), exact: true });
-        const ring = editorOf(page).locator(".hoard-name-shown");
+        const show = panel.getByRole("button", { name: /^Show (next )?Maren Vosk in the text$/ });
+        const words = async () => (await show.innerText()).trim();
+        const rings = editorOf(page).locator(".hoard-name-shown");
+        const ring = editorOf(page).locator(".hoard-name-here");
         const line = () => ring.evaluate((el) => (el as unknown as { closest(s: string): { textContent: string } }).closest("p").textContent);
         const inView = async () => {
           const box = (await ring.boundingBox())!;
@@ -222,11 +225,16 @@ describe("an alias and a value only you see", () => {
         await holdClock(page);
         await show.scrollIntoViewIfNeeded();
         const box = (await show.boundingBox())!;
+        assert.equal(await words(), valueWords.show);
         const spot = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
         const pressSpot = () => (size.phone ? page.touchscreen.tap(spot.x, spot.y) : page.mouse.click(spot.x, spot.y));
         await pressSpot();
         assert.equal(await line(), "Maren runs the docks.");
         await inView();
+        assert.deepEqual(await rings.allTextContents(), ["Maren", "Maren Vosk", "Vosk"], "every place is ringed, so reading on finds them, and a secret only the DMs read may say the name");
+        await says(panel, `${parts(3)} Place 1 of 3.`);
+        assert.equal(await words(), valueWords.showNext);
+        assert.equal((await show.boundingBox())!.width, box.width, "it had the room from the start");
         // On a phone the second tap of a double tap lands in the text that came up there. A laptop's button stands still beside the text.
         if (size.phone) await pressSpot();
         await sleep(200);
@@ -235,7 +243,7 @@ describe("an alias and a value only you see", () => {
         for (const next of ["Bree owes Maren Vosk.", "Ask for Vosk at dawn.", "Maren runs the docks."]) {
           await pastDoubleTap(page);
           await press(size, show);
-          assert.equal(await line(), next, "a secret only the DMs read may say the name");
+          assert.equal(await line(), next);
           await inView();
         }
         await panel.getByText("Place 1 of 3: Maren runs the docks.", { exact: true }).waitFor({ state: "attached" });
@@ -256,44 +264,112 @@ describe("an alias and a value only you see", () => {
         };
         await page.clock.resume();
         const stays = await change("She");
-        await says(panel, "The text on this page still says Maren Vosk, or a part of it, in 2 places.");
+        await says(panel, parts(2));
         await stays();
-        assert.equal(await ring.count(), 0, "the ring goes with the change");
+        assert.deepEqual([await ring.count(), await rings.allTextContents()], [0, ["Maren Vosk", "Vosk"]], "its ring goes with the change, and the others stay");
+        assert.equal(await words(), valueWords.showNext);
         // Once every place says the whole name the line is shorter, and on a small phone it needs a row less.
         while ((await ring.count()) === 0 || (await line()) !== "Ask for Vosk at dawn.") {
           await press(size, show);
           await sleep(600);
         }
         const keeps = await change("her");
-        await says(panel, "The text on this page still says Maren Vosk in 1 place.");
+        await says(panel, valueWords.textSays("Maren Vosk", "Maren Vosk", 1));
         await keeps();
+        // The word comes back with its ring, which Show next goes on from.
         await page.keyboard.press("ControlOrMeta+z");
-        await says(panel, "The text on this page still says Maren Vosk, or a part of it, in 2 places.");
+        await says(panel, `${parts(2)} Place 2 of 2.`);
         const field = panel.getByLabel(valueWords.aliasLabel);
         await field.fill("Captain Vosk");
         await field.press("Enter");
-        await says(panel, "The text on this page still says Maren Vosk in 1 place.");
+        await says(panel, valueWords.textSays("Maren Vosk", "Maren Vosk", 1));
         await waitFor("the text saved", async () => (await status(page)).startsWith("Saved") || null);
 
         // The card of a page that has an alias says the same.
         await page.reload();
         await editorReady(page);
         const card = await aliasOf(page, (it) => press(size, it));
-        await says(card, "The text on this page still says Maren Vosk in 1 place.");
+        await says(card, valueWords.textSays("Maren Vosk", "Maren Vosk", 1));
         await press(size, card.getByRole("button", { name: valueWords.showInText("Maren Vosk"), exact: true }));
         assert.equal(await line(), "Bree owes Maren Vosk.");
         await inView();
         await sleep(600);
         // Its first word, chosen by a double tap, is what gives the name away.
         const gone = await change("Captain");
-        await says(card, valueWords.saysNoMore("Maren Vosk"));
+        await waitFor("the line gone", async () => (await card.getByText(/^The alias doesn't change the text/).count()) === 0 || null);
         await gone();
-        assert.equal(await card.getByRole("button", { name: valueWords.showInText("Maren Vosk"), exact: true }).count(), 0);
+        assert.equal(await card.getByRole("button", { name: /^Show / }).count(), 0);
       } finally {
         await done(context);
       }
     });
   }
+
+  test("the line about the text counts as the typing pauses, and goes without a word once its last place does, as a secret is hidden again, an alias holds the name or the page is renamed, and what stands under it stays (WORDS-OPUS-1)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Ash" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const maren = await newPage(dm, campaign.id, "person", "Maren");
+    const at = `/api/campaigns/${campaign.id}/pages/${maren.id}`;
+    const p = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const spy = randomUUID();
+    const share = async (audience: "party" | "dms") => ok(await api(dm, "POST", `${at}/audience`, { audience, item: { kind: "secret", id: spy } }));
+    await ok(await api(dm, "POST", `${at}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [p("She runs the docks."), { type: "secret", attrs: { id: spy }, content: [p("Maren is a spy.")] }] }, newLinks: {} }));
+    await share("party");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${maren.id}`, dm);
+    try {
+      await editorReady(page);
+      const shownAgain = () => page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+      const panel = await detailsOf(page, (line) => press(LAPTOP, line));
+      await press(LAPTOP, panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }));
+      const says = panel.getByText(valueWords.textSays("Maren", "Maren", 1), { exact: true });
+      const under = page.getByText("Linked from", { exact: true }).first();
+      await says.waitFor();
+      const top = (await under.boundingBox())!.y;
+
+      // The whole text is looked through, so not at every key (WORDS-05).
+      await press(LAPTOP, editorOf(page).getByText("She runs the docks."));
+      await page.keyboard.press("End");
+      await holdClock(page);
+      await page.keyboard.type(" Maren");
+      await draws(page);
+      assert.equal(await says.count(), 1, "still the first count");
+      await page.clock.runFor(400);
+      await panel.getByText(valueWords.textSays("Maren", "Maren", 2), { exact: true }).waitFor();
+      await page.clock.resume();
+      for (let i = 0; i < 6; i++) await page.keyboard.press("Backspace");
+      await says.waitFor();
+      await waitFor("the text saved", async () => (await status(page)).startsWith("Saved") || null);
+
+      const gone = async (why: string, stays = true) => {
+        await waitFor(`the line gone: ${why}`, async () => (await says.count()) === 0 || null);
+        assert.equal(await panel.getByText(/no longer|says/).count(), 0, why);
+        assert.equal(await panel.getByRole("button", { name: /^Show / }).count(), 0, why);
+        if (stays) assert.equal((await under.boundingBox())!.y, top, `${why}: nothing moves`);
+      };
+
+      await share("dms");
+      await shownAgain();
+      await gone("a secret hidden again");
+      await share("party");
+      await shownAgain();
+      await says.waitFor();
+
+      const field = panel.getByLabel(valueWords.aliasLabel);
+      await field.fill("Captain Maren");
+      await field.press("Enter");
+      await gone("an alias that holds the name");
+      await field.fill("The Harbormaster");
+      await field.press("Enter");
+      await says.waitFor();
+
+      await ok(await api(dm, "POST", `${at}/properties`, { title: "Bob", sawAlias: true }));
+      await shownAgain();
+      // The words over the line hold the new title, so what stands under them can move for those.
+      await gone("a page renamed", false);
+    } finally {
+      await done(context);
+    }
+  });
 
   for (const size of SIZES) {
     test(`a DM gives a person an alias and a Status only they see, Bree reads the alias and the party's Status, and Remove alias gives the real name back, at ${size.width} px`, async () => {

@@ -1,5 +1,5 @@
 /*
- * Where a page's text still says the real name an alias stands in for
+ * Where a page's text says the real name an alias stands in for
  * (docs/design/m4-audiences.md, section 5.10, D-261225-20). An alias
  * changes the title and the links. What somebody wrote in the text stays,
  * and is theirs to change, so the app says where.
@@ -43,8 +43,8 @@ const wholeWords = (ways: readonly string[]) =>
 /** The real name that is looked for, and the alias that stands in for it, or "" while the page has none. */
 export type LookedFor = { name: string; alias: string };
 
-/** How often the text says the name, and what it says, or null where that is the name in some places and a part of it in others. */
-export type NameSaid = { places: number; says: string | null };
+/** How often the text says the name, and what it says, or null where that is the name in some places and a part of it in others. `goesOn` while the next place shown is the one after another and not the first, and `at` is the number, from the first, of the one that has the thicker ring, or null while none does. */
+export type NameSaid = { places: number; says: string | null; goesOn: boolean; at: number | null };
 
 /** What was gone to: its number from the first, how many there are, and the words around it, for a screen reader. */
 export type NameShown = { place: number; places: number; around: string };
@@ -84,14 +84,17 @@ export class PageText {
     return this.#source?.said(what) ?? null;
   }
 
-  /** Brings the next place that says the name into view, after the one shown last, or null when none is left. */
+  /** Rings every place that says the name and brings the one after that shown last into view, from the first on, or null when there is none. */
   next(what: LookedFor): NameShown | null {
-    return this.#source?.next(what) ?? null;
+    const shown = this.#source?.next(what) ?? null;
+    this.changed();
+    return shown;
   }
 
-  /** Takes the ring off the place shown last. */
+  /** Takes the rings off, so the next place shown is the first again. */
   clear(): void {
     this.#source?.clear();
+    this.changed();
   }
 
   readonly version = (): number => this.#version;

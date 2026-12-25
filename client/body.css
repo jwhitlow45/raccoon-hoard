@@ -205,11 +205,14 @@
   pointer-events: none;
 }
 
-/* The place **Show** went to, where the text says the name an alias stands in for (editor/nameSpots.ts). An outline, so no word moves. */
+/* The places where the text says the name an alias stands in for, and the one that **Show** went to (editor/nameSpots.ts). An outline, so no word moves, and one that leaves some of the space to the next word. */
 .hoard-editor .hoard-name-shown {
   border-radius: 2px;
-  outline: 2px solid #f7df00;
-  outline-offset: 2px;
+  outline: 1px solid #f7df00;
+  outline-offset: 1px;
+}
+.hoard-editor .hoard-name-here {
+  outline-width: 2px;
 }
 
 /* Read by a screen reader, drawn nowhere, as the app's visually hidden words are. */

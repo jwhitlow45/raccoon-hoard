@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import type { Page } from "#shared/pages.ts";
 import type { NameShown, PageText } from "../lib/nameInText.ts";
 import { layoutBox } from "../lib/scale.ts";
-import { color, font, gap, leading, wholeLine } from "../lib/theme.ts";
+import { color, gap, leading } from "../lib/theme.ts";
 import { TITLE_PART } from "../lib/trueValues.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
@@ -16,51 +16,67 @@ export const PageTextContext = createContext<PageText | null>(null);
 const noSubscribe = () => () => undefined;
 const noVersion = () => 0;
 
+/** How wide the sentence is before its button stands beside it, in px. In less it stands under it, at the left edge. */
+const SENTENCE = 260;
+
 /**
- * Under an alias: that the text still says the real name, and in how many
- * places, with **Show**, which goes to the next one at each press
- * (docs/design/m4-audiences.md, section 5.10, D-261225-20). The words are
- * the DM's to change, so the app changes none. Nothing while no place says
- * it, nor once the whole party reads the real name. The line keeps the
- * room of the longest words it said as they get shorter and as the last
- * place goes, since the text it stands over is being written.
+ * Under an alias: that the text keeps the real name, and in how many
+ * places, with **Show**, which rings them all and goes to the first, and
+ * from then on **Show next** (docs/design/m4-audiences.md, section 5.10,
+ * D-261225-20). The words are the DM's to change, so the app changes none.
+ * Nothing while no place says it, nor once the whole party reads the real
+ * name. The line keeps the room of the longest words it said, with the
+ * place it went to, and keeps it once no place is left, since the text it
+ * stands over is being written. It says nothing then: an alias that holds
+ * the name, a secret hidden again and a page renamed take the last place
+ * away as an edit of the text does, so "no longer says" would often be
+ * untrue (WORDS-OPUS-1).
  */
-export function NameInText({ page }: { page: Page }) {
+export function NameInText({ page, under = 0 }: { page: Page; under?: number }) {
   const text = useContext(PageTextContext);
   const version = useSyncExternalStore(text?.subscribe ?? noSubscribe, text?.version ?? noVersion);
   const open = page.values?.parts.find((p) => p.part === TITLE_PART)?.audience !== "party";
   const alias = page.values?.alias ?? "";
   const said = useMemo(() => (open ? (text?.said({ name: page.title, alias }) ?? null) : null), [text, version, page.title, alias, open]);
   const [longest, setLongest] = useState<string | null>(null);
-  const [shown, setShown] = useState<NameShown | null>(null);
+  const [went, setWent] = useState<NameShown | null>(null);
   const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => () => text?.clear(), [text]);
-  const words = said === null || said.places === 0 ? null : valueWords.stillSays(said.says, page.title, said.places);
-  if (words !== null && words.length > (longest?.length ?? 0)) setLongest(words);
+  // Another name or another alias has other places.
+  useEffect(() => () => text?.clear(), [text, page.title, alias, open]);
+  const words = said === null || said.places === 0 ? null : valueWords.textSays(said.says, page.title, said.places);
+  // One place has no next.
+  const several = said !== null && said.places > 1;
+  const room = words === null ? "" : several ? `${words} ${valueWords.shownPlace(said.places, said.places)}` : words;
+  if (room.length > (longest?.length ?? 0)) setLongest(room);
   if (!open || longest === null) return null;
+  const next = several && said.goesOn;
+  // A screen reader hears a press alone, and not what the writing makes of it since.
+  const heard = went !== null && said?.at === went.place && said.places === went.places ? went : null;
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: gap.within, width: "100%", minWidth: 0 }}>
-      <div style={{ flex: "1 1 0", minWidth: 0 }}>
-        <HeldRoom room={[longest, valueWords.saysNoMore(page.title)]} style={{ color: color.textMuted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
-          {words ?? valueWords.saysNoMore(page.title)}
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.within}px`, width: "100%", minWidth: 0, marginBottom: under }}>
+      <div style={{ flex: `1 1 ${SENTENCE}px`, minWidth: 0 }}>
+        <HeldRoom room={[longest]} style={{ color: color.textMuted, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+          {words}
+          {words !== null && several && said.at !== null && ` ${valueWords.shownPlace(said.at, said.places)}`}
         </HeldRoom>
       </div>
       <Button
         ref={button}
-        aria-label={valueWords.showInText(page.title)}
+        aria-label={next ? valueWords.showNextInText(page.title) : valueWords.showInText(page.title)}
+        widest={valueWords.showNext}
         style={words === null ? { visibility: "hidden" } : undefined}
         onClick={() => {
           const at = () => (button.current === null ? null : layoutBox(button.current.getBoundingClientRect()).top);
           const before = at();
-          setShown(text?.next({ name: page.title, alias }) ?? null);
+          setWent(text?.next({ name: page.title, alias }) ?? null);
           // The text comes up under the finger as the page moves to the place.
           if (at() !== before) guardDoubleTap();
         }}
       >
-        {valueWords.show}
+        {next ? valueWords.showNext : valueWords.show}
       </Button>
       <span role="status" style={visuallyHidden}>
-        {shown === null ? "" : valueWords.shownPlace(shown.place, shown.places, shown.around)}
+        {heard === null ? "" : valueWords.heardPlace(heard.place, heard.places, heard.around)}
       </span>
     </div>
   );

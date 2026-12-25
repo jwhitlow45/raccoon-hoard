@@ -48,14 +48,20 @@ export const valueWords = {
    */
   aliasLine: (title: string, pages: number) =>
     `Players see this name in place of ${title} in this page's title and in the links to it${pages === 0 ? "" : ` on ${pages === 1 ? "1 page" : `${pages.toLocaleString("en-US")} pages`}`}. Anyone who already read ${title} may remember it.`,
-  /** What an alias leaves as it is: the text says the real name, or in some places a part of it, which `says` is then null for. */
-  stillSays: (says: string | null, title: string, places: number) => `The text on this page still says ${says ?? `${title}, or a part of it,`} in ${places === 1 ? "1 place" : `${places.toLocaleString("en-US")} places`}.`,
-  /** The same once the last place went, while the line stands. */
-  saysNoMore: (title: string) => `The text on this page no longer says ${title}.`,
+  /**
+   * What an alias leaves as it is: the text says the real name, or in some places a part of it, which `says` is then null
+   * for. True before an alias is stored too, and no "still says", which reads as if the app had yet to get to it
+   * (WORDS-FABLE-6).
+   */
+  textSays: (says: string | null, title: string, places: number) => `The alias doesn't change the text, which says ${says ?? `${title}, or a part of it,`} in ${places === 1 ? "1 place" : `${places.toLocaleString("en-US")} places`}.`,
+  /** **Show** rings every place and goes to the first, and **Show next** to the one after. Beside each, what a screen reader hears it called. */
   show: "Show",
-  /** **Show**'s name, and what a screen reader hears of the place it went to. */
+  showNext: "Show next",
   showInText: (title: string) => `Show ${title} in the text`,
-  shownPlace: (place: number, places: number, around: string) => `Place ${place.toLocaleString("en-US")} of ${places.toLocaleString("en-US")}: ${around}`,
+  showNextInText: (title: string) => `Show next ${title} in the text`,
+  /** Which place it went to, on one line of its own words, and what a screen reader hears of it. */
+  shownPlace: (place: number, places: number) => `Place\u00a0${place.toLocaleString("en-US")}\u00a0of\u00a0${places.toLocaleString("en-US")}.`,
+  heardPlace: (place: number, places: number, around: string) => `Place ${place.toLocaleString("en-US")} of ${places.toLocaleString("en-US")}: ${around}`,
   /** **Remove alias** refused because the page's own writes, the real name's among them, aren't stored. */
   notRemovedUnsaved: "Your last changes to this page aren't saved, so the alias isn't removed yet.",
   /** The step before an alias is removed. The name stands last, since the words after one that holds a comma would read as part of it. */

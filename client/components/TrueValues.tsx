@@ -267,7 +267,8 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
         </AskStep>
       )}
       <RealName page={page} />
-      <NameInText page={page} />
+      {/* Its button has an edge, so the card's foot needs as much room as its sides. */}
+      <NameInText page={page} under={gap.between - gap.line} />
     </div>
   );
 }

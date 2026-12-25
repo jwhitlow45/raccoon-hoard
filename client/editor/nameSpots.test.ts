@@ -3,12 +3,13 @@ import { test } from "node:test";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { EditorState } from "@tiptap/pm/state";
 import type { DecorationSet } from "@tiptap/pm/view";
-import { nameShownPlugin, nameSpots, nextSpot, ringSpot } from "./nameSpots.ts";
+import { clearSpots, goesOn, nameShownPlugin, nameSpots, nextSpot, ringSpots, shownSpot } from "./nameSpots.ts";
 
 /*
  * Where a page's text says a real name that an alias stands in for
- * (docs/design/m4-audiences.md, section 5.10, D-261225-20), and the ring
- * that **Show** moves from one place to the next.
+ * (docs/design/m4-audiences.md, section 5.10, D-261225-20), and the rings
+ * that **Show** puts around them all, the thicker one going from each
+ * place to the next.
  */
 
 const SHARED = "11111111-1111-4111-8111-111111111111";
@@ -33,23 +34,80 @@ test("a place after a line break stands where the document has it, words in two 
   assert.deepEqual(spots.map(({ from, to }) => text.textBetween(from, to)), ["Maren"]);
 });
 
-test("Show goes to the next place each time, from the last to the first, and past the one just rewritten", () => {
+/** An editor's state with the rings, and what **Show** does to it. */
+function shown(...lines: string[]) {
   const plugin = nameShownPlugin();
-  let state = EditorState.create({ doc: doc(p("Maren one"), p("Maren two"), p("Maren three")), plugins: [plugin] });
-  const places = () => nameSpots(state.doc, MAREN, shared);
-  const ringed = () => (plugin.props.decorations!.call(plugin, state) as DecorationSet).find().map(({ from }) => state.doc.resolve(from).parent.textContent);
-  const show = () => {
-    const at = nextSpot(state, places())!;
-    state = state.apply(ringSpot(state, places()[at]!));
-    return ringed();
+  let state = EditorState.create({ doc: doc(...lines.map((line) => p(line))), plugins: [plugin] });
+  const rings = () =>
+    (plugin.props.decorations!.call(plugin, state) as DecorationSet).find().map((ring) => {
+      const { class: looks } = (ring as unknown as { type: { attrs: { class: string } } }).type.attrs;
+      return `${looks.includes("hoard-name-here") ? "*" : ""}${state.doc.resolve(ring.from).parent.textContent}`;
+    });
+  return {
+    rings,
+    places: () => nameSpots(state.doc, MAREN, shared),
+    apply: (step: (state: EditorState) => EditorState["tr"]) => void (state = state.apply(step(state))),
+    show() {
+      const at = nextSpot(state, this.places())!;
+      this.apply((s) => ringSpots(s, this.places(), this.places()[at]!));
+      return rings();
+    },
+    goesOn: () => goesOn(state),
+    /** Which place has the thicker ring. */
+    at: () => shownSpot(state, nameSpots(state.doc, MAREN, shared)),
   };
-  assert.deepEqual(ringed(), []);
-  assert.deepEqual([show(), show(), show(), show()], [["Maren one"], ["Maren two"], ["Maren three"], ["Maren one"]]);
-  const first = places()[0]!;
-  state = state.apply(state.tr.insertText("She", first.from, first.to));
-  assert.deepEqual(ringed(), [], "the ring goes with the first change");
-  assert.deepEqual(show(), ["Maren two"]);
-  state = state.apply(ringSpot(state, null));
-  assert.deepEqual(ringed(), []);
+}
+
+test("Show rings every place and goes to the first, then to the next each time, and from the last to the first", () => {
+  const it = shown("Maren one", "Maren two", "Maren three");
+  assert.deepEqual([it.rings(), it.goesOn()], [[], false]);
+  assert.deepEqual([it.show(), it.show(), it.show(), it.show()], [
+    ["*Maren one", "Maren two", "Maren three"],
+    ["Maren one", "*Maren two", "Maren three"],
+    ["Maren one", "Maren two", "*Maren three"],
+    ["*Maren one", "Maren two", "Maren three"],
+  ]);
+  assert.equal(it.goesOn(), true);
+  it.show();
+  assert.equal(it.at(), 1);
+  it.apply(clearSpots);
+  assert.deepEqual([it.rings(), it.goesOn()], [[], false]);
+});
+
+test("a place that is rewritten loses its ring and the others keep theirs, wherever the text before them moves them, and Show goes on after it", () => {
+  const it = shown("Maren one", "Maren two", "Maren three");
+  it.show();
+  const first = it.places()[0]!;
+  it.apply((s) => s.tr.insertText("She who", first.from, first.to));
+  assert.deepEqual([it.rings(), it.at()], [["Maren two", "Maren three"], null]);
+  assert.deepEqual(it.show(), ["*Maren two", "Maren three"]);
+  // As many letters, so nothing after them moves.
+  const second = it.places()[0]!;
+  it.apply((s) => s.tr.insertText("Edric", second.from, second.to));
+  assert.deepEqual(it.rings(), ["Maren three"]);
+});
+
+test("a place written after Show was pressed is ringed as the text is looked through again, and one whose word ran on isn't", () => {
+  const it = shown("Maren one", "Maren two", "Bree three");
+  it.show();
+  it.apply((s) => s.tr.insertText("ka", it.places()[1]!.to));
+  it.apply((s) => s.tr.insertText("Maren and ", s.doc.content.size - 11));
+  it.apply((s) => ringSpots(s, it.places()));
+  assert.deepEqual(it.rings(), ["*Maren one", "Maren and Bree three"]);
+});
+
+test("the place shown keeps its number while the text around it changes, counted among the places there are then", () => {
+  const it = shown("Bree one", "Maren two", "Maren three");
+  assert.equal(it.at(), null);
+  it.show();
+  assert.equal(it.at(), 0);
+  it.apply((s) => s.tr.insertText(" slowly", s.doc.content.size - 1));
+  assert.equal(it.at(), 0);
+  it.apply((s) => s.tr.insertText("Maren and ", 1));
+  assert.equal(it.at(), 1, "another now stands in front of it");
+});
+
+test("no place, no next one", () => {
+  const state = EditorState.create({ doc: doc(p("Nobody here.")), plugins: [nameShownPlugin()] });
   assert.equal(nextSpot(state, []), null);
 });
