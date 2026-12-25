@@ -156,14 +156,16 @@ sections below say how the design meets each one.
   email is not sent. Above its
   floor, an owner's page can open read-only when other owners' pages
   fill the room kept for them, with words that do not name the cause.
-  A save of a page a member holds open waits on the campaign's live work
-  too, so a DM's save of a part hidden from that member slows the
-  member's own answers a little, though nothing of the page reaches
+  A save of a page anyone holds open waits on the campaign's live work,
+  which runs on one executor for the whole campaign, so a DM's save of a
+  page or a part hidden from a member, held open by the DM alone, slows
+  that member's own answers a little, though nothing of the page reaches
   them. Which socket a full share of the send buffer closes follows the
   size of the message that did not fit, so a member at a DM's address,
   with a client made by hand and a queue of its own standing nearly full,
   can learn the rough size of documents it cannot read, never their
-  text. The delay, the answers above a floor and the named load answers
+  text. The server's cap of 64 MiB reads the same size, and from any
+  address once the queues of about five accounts stand nearly full. The delay, the answers above a floor and the named load answers
   are the accepted channels, and they show load and that one size, never
   content
   ([D-261222-21](design/m5-coediting.md#15-decisions),

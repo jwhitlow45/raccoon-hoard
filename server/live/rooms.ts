@@ -43,9 +43,11 @@ import { SYSTEM, type Executors } from "./executor.ts";
  * Nothing edits a room yet, so a room only serves: it unloads on the
  * system's own turn 60 seconds after its last subscription in edit mode
  * closes and 10 minutes after it loaded, with nothing to store, at
- * shutdown, and when a write outside it gave one of its documents another
+ * shutdown, when a write outside it gave one of its documents another
  * history, which server/live/pages.ts finds at each recheck and follows
- * with a load of its own (section 6, rule 3).
+ * with a load of its own (section 6, rule 3), and when a recheck covering
+ * it failed to read or its write's outcome stayed unknown, since that
+ * write may have changed what it holds (ROOMS-OPUS-2).
  */
 
 /** A room's document: its decoded state, its history and the state vector of what is stored. */

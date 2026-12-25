@@ -187,9 +187,9 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 ? await saveAnchors(tx, actor.campaign, pageId, doc, secrets) : null;
   if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, secrets, plan, images))) throw new HttpError(507, "storage_full");
   // `updated_at` moves only when the public body changed, since a reader who reads none of the secrets reads nothing
-  // else of the save (section 5.9). The comparisons read the row as it was. A body the save changes loses its state,
-  // history and counts in the statement that writes its JSON, so no load takes a state older than its JSON, and one it
-  // leaves equal keeps them, so no reader of the body hears of a save that changed a secret alone (docs/design/m5-coediting.md,
+  // else of the save (section 5.9). The comparisons read the row as it was. A body the save changes loses its state and
+  // counts and takes a new history in the statement that writes its JSON, so no load takes a state older than its JSON
+  // and a tab holding the old text hears that it changed (ROOMS-ASTRA-01), and one it leaves equal keeps them, so no reader of the body hears of a save that changed a secret alone (docs/design/m5-coediting.md,
   // section 1, D-261225-6).
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
