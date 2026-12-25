@@ -452,6 +452,30 @@ describe("a save that took no hold", () => {
   });
 });
 
+describe("a save that took no hold and whose write threw", () => {
+  test("has the page rechecked all the same once anything holds it, since a COMMIT whose answer was lost landed (ROOMS-OPUS-20, ROOMS-FABLE-13)", async () => {
+    const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party", body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Public words" }] }] } });
+    const p = await socket(player, campaign);
+    assert.equal((await answerTo(p, p.open(page))).t, "opened");
+    const { holds } = liveOf(app);
+    const live = holds.live.bind(holds);
+    let asks = 0;
+    let rechecks = 0;
+    holds.live = (c: string, pg: string) => (asks++ === 0 ? false : live(c, pg));
+    holds.recheckSoon = () => void rechecks++;
+    try {
+      // A save whose write throws, here for a revision it never read: the route asks again after it all the same.
+      const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Public words, cut" }] }] };
+      assert.equal((await call("POST", `/api/campaigns/${campaign}/pages/${page}/body`, dm, { body: { baseRev: 7, saveId: randomUUID(), doc, newLinks: {}, deleted: [] } })).status, 409);
+      assert.deepEqual([asks, rechecks], [2, 1], "asked again after the write threw, and queued the recheck");
+    } finally {
+      delete (holds as unknown as { live?: unknown }).live;
+      delete (holds as unknown as { recheckSoon?: unknown }).recheckSoon;
+    }
+  });
+});
+
 describe("a save by one who may not write the page", () => {
   test("answers the save's own refusal at once and takes no hold, though a DM holds the page open or the save names a deleted secret, so its answer and its time tell nothing of a hidden page (ROOMS-OPUS-5, ROOMS-FABLE-3)", async () => {
     const { dm, player, viewer, campaign } = await table();

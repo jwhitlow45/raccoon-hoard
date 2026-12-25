@@ -203,12 +203,16 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
         // page even when nothing holds it, since an open that starts after the ask would otherwise read the secret
         // before the save commits and keep it until the next recheck (D-261225-11).
         if (input.deleted.length === 0 && !deps.holds.live(actor.campaign, pageId)) {
-          const saved = await write();
-          // An open that started after the ask may have taken the page or loaded its room before the commit, so the page
-          // is rechecked once anything holds it, and holds the old text for a moment, not until the next timed check,
-          // whatever the save changed (ROOMS-FABLE-1, D-261225-11).
-          if (deps.holds.live(actor.campaign, pageId)) deps.holds.recheckSoon(actor.campaign, pageId);
-          return saved;
+          try {
+            return await write();
+          } finally {
+            // An open that started after the ask may have taken the page or loaded its room before the commit, so the
+            // page is rechecked once anything holds it, and holds the old text for a moment, not until the next timed
+            // check, whatever the save changed (ROOMS-FABLE-1, D-261225-11). A write that throws asks too, since a
+            // COMMIT whose answer was lost landed all the same, and after one that rolled back the recheck only reads
+            // (ROOMS-OPUS-20, ROOMS-FABLE-13).
+            if (deps.holds.live(actor.campaign, pageId)) deps.holds.recheckSoon(actor.campaign, pageId);
+          }
         }
         const narrows = input.deleted.length > 0 ? "others" : null;
         return await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows, record: input }, write);
