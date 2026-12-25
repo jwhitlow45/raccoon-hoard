@@ -1231,6 +1231,13 @@ describe("a text whose value more people see than as its typing began (D-261225-
         await field.press("Enter");
         await field.blur();
         assert.deepEqual([await step.count(), sent.length], [1, 1]);
+        if (size === PHONE) {
+          // Folded with the question open, the line over the fields says it.
+          const line = page.getByRole("region", { name: "Details", exact: true }).getByRole("button", { name: /^Details/ });
+          await press(size, line);
+          await line.getByText(`${PARTY} Save it for them too?`, { exact: true }).waitFor();
+          await press(size, line);
+        }
         await press(size, button(step, "Save for them too"));
         await step.waitFor({ state: "detached" });
         await waitFor("Bree to read it", async () => (await w.breeReads()).class === "Duelist 4, the Duke's spy" || null);
