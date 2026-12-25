@@ -14,6 +14,7 @@ import { Link } from "../components/Link.tsx";
 import { MARK_ICONS } from "../components/MarkedName.tsx";
 import { Menu, MENU_STEP_EDGE, MENU_WORDS_EDGE, MenuDivider, MenuLine, MenuPick, MenuWords, useMenuOpen } from "../components/Menu.tsx";
 import { CoverSheet, type SheetStep } from "../components/CoverSheet.tsx";
+import { PageTextContext } from "../components/NameInText.tsx";
 import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
@@ -44,6 +45,7 @@ import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
+import { PageText } from "../lib/nameInText.ts";
 import { asksOf, editable, readsAlone, shownPage, textOf, textWaits, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, writing, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
@@ -213,6 +215,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         },
   );
   const [aliasOpen, setAliasOpen] = useState(false);
+  // What the alias's card asks the page's text, which the editor hands in (docs/design/m4-audiences.md, section 5.10).
+  const [pageText] = useState(() => new PageText());
   const [detailsOpen, setDetailsOpen] = useState(false);
   const aliasCard = useRef<HTMLDivElement>(null);
   const openAlias = (open: boolean) => {
@@ -432,7 +436,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // The budget a copied image's paste names, as the editor's does: the DMs' for a DM page, the writer's own for an only-me one.
   const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
-    <RevealingContext value={revealing}>
+    <PageProvides revealing={revealing} text={pageText}>
       <PageColumn narrow={narrow} width="text" as="article" aside={wide ? panel("all") : undefined}>
         {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
         <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
@@ -625,6 +629,15 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         </EditorBoundary>
         {!wide && <div style={{ marginTop: gap.section - gap.between }}>{panel("links")}</div>}
       </PageColumn>
+    </PageProvides>
+  );
+}
+
+/** What the parts of a page ask of its screen: how to change who sees one of them, and where its text says a name. */
+function PageProvides({ revealing, text, children }: { revealing: Revealing | null; text: PageText; children: ReactNode }) {
+  return (
+    <RevealingContext value={revealing}>
+      <PageTextContext value={text}>{children}</PageTextContext>
     </RevealingContext>
   );
 }

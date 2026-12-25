@@ -210,12 +210,22 @@ test("an answer that comes once the screen closed, or under another sign-in, cha
 });
 
 test("the words never call a real name a true title, nor a value only you see a true value or a DM-only field, and hold no em dash", () => {
-  const all = [...Object.values(valueWords as Record<string, unknown>).filter((w): w is string => typeof w === "string"), valueWords.noRoomForLinks("X"), valueWords.aliasLine("X", 2), valueWords.removeStep("X"), valueWords.forPlayers("Y"), valueWords.onlyDmsSee(1), valueWords.onlyDmsSee(2)];
+  const all = [...Object.values(valueWords as Record<string, unknown>).filter((w): w is string => typeof w === "string"), valueWords.noRoomForLinks("X"), valueWords.aliasLine("X", 2), valueWords.stillSays(null, "X", 2), valueWords.saysNoMore("X"), valueWords.showInText("X"), valueWords.removeStep("X"), valueWords.forPlayers("Y"), valueWords.onlyDmsSee(1), valueWords.onlyDmsSee(2)];
   for (const words of all) {
     assert.ok(!/true (title|value)|dm-only/i.test(words), words);
     assert.ok(!words.includes("\u2014"), words);
   }
-  assert.equal(valueWords.aliasLine("Mira Vell", 0), "Players see this name in place of Mira Vell. Anyone who already read Mira Vell may remember it.");
+});
+
+test("the line under a first alias claims the title and the links alone, and the one under it says where the text still says the name (D-261225-20)", () => {
+  const rest = "Anyone who already read Mira Vell may remember it.";
+  assert.equal(valueWords.aliasLine("Mira Vell", 0), `Players see this name in place of Mira Vell in this page's title and in the links to it. ${rest}`);
+  assert.equal(valueWords.aliasLine("Mira Vell", 1), `Players see this name in place of Mira Vell in this page's title and in the links to it on 1 page. ${rest}`);
+  assert.equal(valueWords.aliasLine("Mira Vell", 1200), `Players see this name in place of Mira Vell in this page's title and in the links to it on 1,200 pages. ${rest}`);
+  assert.equal(valueWords.stillSays("Maren", "Maren", 2), "The text on this page still says Maren in 2 places.");
+  assert.equal(valueWords.stillSays("Mira", "Mira Vell", 1), "The text on this page still says Mira in 1 place.");
+  assert.equal(valueWords.stillSays(null, "Mira Vell", 3), "The text on this page still says Mira Vell, or a part of it, in 3 places.");
+  assert.equal(valueWords.saysNoMore("Mira Vell"), "The text on this page no longer says Mira Vell.");
   assert.equal(valueWords.removeStep("Sabine Orrel, the ferry's owner"), "Remove this alias? From now on, players who read this page see Sabine Orrel, the ferry's owner.", "nothing after a name that holds a comma");
 });
 

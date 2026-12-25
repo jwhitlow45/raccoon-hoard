@@ -24,6 +24,7 @@ import { useDmCount } from "./dmCount.ts";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { MoreSeeStep } from "./MoreSee.tsx";
+import { NameInText } from "./NameInText.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { ItemAudience, ItemLines } from "./Reveals.tsx";
@@ -265,6 +266,7 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
         </AskStep>
       )}
       <RealName page={page} />
+      <NameInText page={page} />
     </div>
   );
 }
@@ -292,6 +294,7 @@ export function AliasAdd({ page, values, state }: { page: Page; values: TrueValu
       <div style={{ ...column, width: "100%", marginTop: afterAdd }}>
         <AliasField page={page} values={values} state={state} id="alias-new" autoFocus />
         <p style={{ ...line, color: color.textMuted }}>{valueWords.aliasLine(page.title, page.values?.linkedFrom ?? 0)}</p>
+        <NameInText page={page} />
       </div>
     );
   }

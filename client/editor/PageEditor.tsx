@@ -58,6 +58,7 @@ import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNo
 import { imageExtension } from "./imageNode.tsx";
 import { MentionMenuView } from "./MentionMenuView.tsx";
 import { LinkView, type ShownTarget } from "./linkView.ts";
+import { NameShownMark } from "./nameSpots.ts";
 import { linkExtensions, MentionMenuStore, storeLabels, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
 import { HoardEditor } from "./plugins.ts";
@@ -65,6 +66,7 @@ import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
 import { SecretFacts } from "./secretFacts.ts";
+import { usePageText } from "./usePageText.ts";
 import { secretExtension } from "./secretNode.tsx";
 import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, showKept, type RemovedSecret, type Returned } from "./secrets.ts";
 
@@ -1443,6 +1445,7 @@ function EditorSurface({
         imageExtension(kit.deps),
         secretView,
         DeletedSecret,
+        NameShownMark,
         SecretRules.configure({
           refused: () => setSaid(EDITOR_WORDS.secretStays),
           returned: (back) => secretSteps.returned(back),
@@ -1516,6 +1519,8 @@ function EditorSurface({
   useEffect(() => {
     if (editor.isEditable !== editable) editor.setEditable(editable);
   }, [editor, editable]);
+
+  usePageText(editor, secrets.facts);
 
   // The secret is back, by its **Undo** or by Ctrl+Z, so nothing stands in its place.
   useLayoutEffect(() => {
