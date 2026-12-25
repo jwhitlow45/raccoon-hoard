@@ -1042,6 +1042,8 @@ grant update (used_at, used_page, position) on spare_names to <app>;
 grant select, insert on session_log_deleted to <app>;
 -- source_entry joins the app's insert column list on page_links, and session_id and entry_id its insert list on reveals.
 -- No update grant names source_entry, so no link row moves into or out of an entry.
+grant insert (source_entry) on page_links to <app>;
+grant insert (session_id, entry_id) on reveals to <app>;
 
 -- Readers follow the members, and the page's bytes count the log.
 -- hoard_check_readers() gains log_readers on session_log, before insert or update of readers, campaign_id, and its guard
