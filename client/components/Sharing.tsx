@@ -11,7 +11,7 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
-import { goesAlongCounts, notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
+import { goesAlongCounts, notYetRoom, notYetWords, REVEAL_WORDS, staysWords } from "../lib/revealWords.ts";
 import { idsOf, sameAudience } from "../lib/audienceIds.ts";
 import { alongOf } from "../lib/goesAlong.ts";
 import { alongKey, choiceOn, historyOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState, type Shows } from "../lib/sharing.ts";
@@ -334,9 +334,9 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * them. It is the picker of every item too (section 5.12, D-261206-33):
  * `shown` is the item's audience, `subject` names it in the lines, `page`
  * is the page's audience, for the line that says who cannot read the page
- * yet, `holds` is a page's own, whose counts say what goes out with it
- * (D-261225-17), `trashed` says that the page is in the trash, where only the DMs
- * read it, `item` picks its history, and `valueAt` is which value the
+ * yet, `holds` is a page's own, whose counts say what goes out with it, and
+ * the line under them what stays with the DMs (D-261225-17), `trashed` says
+ * that the page is in the trash, where only the DMs read it, `item` picks its history, and `valueAt` is which value the
  * screen shows of a real name or a field, which a share says with it.
  * **Share again** opens it with its choice made (`start`, D-261223-41).
  *
@@ -495,6 +495,7 @@ export function AudiencePicker({
   // What the page holds for more than the DMs goes to whoever reads it from now on.
   const shows: Shows = { valueAt, along: holds === null ? null : alongOf(holds) };
   const goes = holds === null ? [] : goesAlongCounts(holds, dmCount);
+  const stays = holds === null ? null : staysWords(holds, dmCount);
   // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
   // the meaning of a button or the order of the Players at one height: the audience it builds on, whether its page can be
   // read, the value it speaks of or what goes out with it, unless the DM wrote that here, and the Players.
@@ -601,6 +602,7 @@ export function AudiencePicker({
             {[named, on].map((name, i) => name !== null && <p key={i} style={{ margin: 0, fontWeight: i === 0 ? weight.strong : undefined, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</p>)}
             <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
             {goes.length > 0 && <AudienceGroups groups={goes} />}
+            {stays !== null && <p style={{ ...muted, overflowWrap: "anywhere" }}>{stays}</p>}
           </div>
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>

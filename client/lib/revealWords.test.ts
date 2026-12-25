@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HistoryChange, Page, PageSecret, TrueValuePart } from "#shared/pages.ts";
-import { everShared, itemAudience, itemCounts, itemName, notYetRoom, notYetWords, partLead, partWords } from "./revealWords.ts";
+import { everShared, goesAlongCounts, itemAudience, itemCounts, itemName, notYetRoom, notYetWords, partLead, partWords, staysWords } from "./revealWords.ts";
 
 /**
  * The words of revealing a page's items (docs/design/m4-audiences.md,
@@ -54,6 +54,19 @@ test("a count ends in once they see the page where none of its readers can read 
   // Bree reads the page, and is of the party.
   assert.deepEqual(words({ kind: "chosen", readers: [bree] }), ["Only you: 1 secret", "Bree: 1 secret, real name", waits[2], "The party: 1 secret, 1 value"]);
   assert.deepEqual(words({ kind: "party", readers: [] }), ["Only you: 1 secret", "Bree: 1 secret, real name", "Corin: 1 secret", "The party: 1 secret, 1 value"]);
+});
+
+test("a page's picker says what goes out with it and for whom, and what stays with the DMs (D-261225-17)", () => {
+  const says = (secrets: PageSecret[], parts: TrueValuePart[] | null, dmCount = 2) => [goesAlongCounts(page(secrets, parts), dmCount).map((c) => c.words), staysWords(page(secrets, parts), dmCount)];
+  assert.deepEqual(says([secret("a", "dms"), secret("b", "dms")], null), [[], "2 secrets stay with the DMs."]);
+  assert.deepEqual(says([secret("a", "dms")], null), [[], "1 secret stays with the DMs."]);
+  assert.deepEqual(says([secret("a", "dms")], null, 1), [[], "1 secret stays with you."]);
+  assert.deepEqual(says([], [part("title", "dms")]), [[], "The real name stays with the DMs."]);
+  assert.deepEqual(says([secret("a", "dms"), secret("b", "party")], [part("title", "dms"), part("status", "dms"), part("location", "chosen", [bree])]), [["Bree: 1 value", "The party: 1 secret"], "1 secret, the real name and 1 value stay with the DMs."]);
+  assert.deepEqual(says([], [part("status", "dms"), part("location", "dms")]), [[], "2 values stay with the DMs."]);
+  // Nothing stays, so nothing is said, as on a page with no such item at all.
+  assert.deepEqual(says([secret("a", "party")], [part("title", "party")]), [["The party: 1 secret, real name"], null]);
+  assert.deepEqual(says([], null), [[], null]);
 });
 
 test("the picker's lines name each item, and say who cannot read the page yet", () => {

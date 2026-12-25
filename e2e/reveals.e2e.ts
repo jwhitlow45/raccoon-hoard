@@ -548,12 +548,23 @@ describe("a page's share, and what goes out with it", () => {
         const picker = pickerOf(dm.page);
         await picker.getByRole("radio").first().waitFor();
         assert.equal(await picker.getByText("once they see the page").count(), 0, "nothing but the page goes out");
+        // What stays is said whoever is picked, so no choice moves a row.
+        const stays = picker.getByText("1 secret, the real name and 1 value stay with the DMs.", { exact: true });
+        await stays.waitFor();
+        const tops = async () => Promise.all((await picker.getByRole("radio").all()).map(async (radio) => Math.round((await radio.boundingBox())!.y)));
+        const before = await tops();
+        for (const choice of [1, 2, 0]) {
+          await press(size, picker.getByRole("radio").nth(choice));
+          assert.deepEqual([await stays.count(), await tops()], [1, before], `choice ${choice}`);
+        }
+        await layoutOk(dm.page, size, "share-stays", { fullPage: false });
         await change(wren, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
         await picker.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
         assert.equal(await breeReads(), 404, "the page is still only the DMs'");
         await picker.getByText("The party: 1 value, once they see the page", { exact: true }).waitFor();
+        await picker.getByText("1 secret and the real name stay with the DMs.", { exact: true }).waitFor();
         await layoutOk(dm.page, size, "share-stale", { fullPage: false });
         // The other DM types on, which no share waits for.
         const { rows } = await db.query<{ rev: number }>("select body_rev as rev from pages where id = $1", [w.mira.id]);

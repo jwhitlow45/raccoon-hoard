@@ -177,6 +177,21 @@ export function goesAlongCounts(page: Pick<Page, "audience" | "secrets" | "value
   return countsOf(page, dmCount, () => true).filter((count) => count.look !== "only");
 }
 
+/**
+ * What a page's picker says of what doesn't go out with it, whoever is
+ * picked: "2 secrets and 1 value stay with the DMs.", or with a lone DM
+ * "stay with you", or null for nothing.
+ */
+export function staysWords(page: Pick<Page, "secrets" | "values">, dmCount: number): string | null {
+  const values = (page.values?.parts ?? []).filter((part) => part.audience === "dms");
+  const realName = values.some((part) => part.part === "title");
+  const [secrets, others] = [page.secrets.filter((secret) => secret.audience === "dms").length, values.length - (realName ? 1 : 0)];
+  const what = [many(secrets, "secret"), realName ? "the real name" : null, many(others, "value")].filter((part) => part !== null);
+  if (what.length === 0) return null;
+  const words = `${[what.slice(0, -1).join(", "), what.at(-1)].filter((part) => part !== "").join(" and ")} ${secrets + values.length === 1 ? "stays" : "stay"} with ${dmCount > 1 ? "the DMs" : "you"}.`;
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 function countsOf(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: number, named: (realName: TrueValuePart) => boolean): ItemCount[] {
   const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; waits: boolean; secrets: number; title: boolean; values: number }>();
   const group = (audience: SharedAudience, readers: ReadonlyArray<{ id: string; displayName: string }>) => {
