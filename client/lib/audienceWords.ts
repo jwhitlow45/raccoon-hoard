@@ -96,9 +96,12 @@ export function audienceInWords(audience: PageAudience): string {
  * Who sees the page, under **Who sees this** in the panel (Appendix C),
  * which stands there for a DM and for whoever writes the page. A DM's
  * answer carries the chosen Players by name. A campaign of one DM says
- * "you" where one of more says "the DMs".
+ * "you" where one of more says "the DMs". A page in the trash is read by
+ * the DMs alone, and says who else sees it once it is restored.
  */
-export function whoSeesWords(audience: PageAudience, dmCount: number): string {
+export function whoSeesWords(audience: PageAudience, dmCount: number, trashed = false): string {
+  const restored = trashed ? onceRestored(audience) : null;
+  if (restored !== null) return `${capital(onlyDms(dmCount))} see this page. ${restored}`;
   switch (audience.kind) {
     case "author":
       return "Only you see this page. Not even the DM sees it.";
@@ -112,6 +115,16 @@ export function whoSeesWords(audience: PageAudience, dmCount: number): string {
 }
 
 const namesOf = (audience: PageAudience) => (audience.readers ?? []).map((r) => r.displayName);
+
+/** Who sees a page in the trash, or an item of one, once the page is restored, or null where nobody but the DMs would. */
+export function onceRestored(reads: PageAudience, item: RevealItem["kind"] = "page"): string | null {
+  if (reads.kind !== "party" && reads.kind !== "chosen") return null;
+  const names = namesOf(reads);
+  const who = reads.kind === "party" ? "The party" : names.length === 0 ? "Chosen players" : playersWords(names);
+  return `${who} ${reads.kind === "party" || names.length === 1 ? "sees" : "see"} it ${restoring(item)}.`;
+}
+
+const restoring = (item: RevealItem["kind"]) => `once you restore ${item === "page" ? "it" : "the page"}`;
 
 /** The box as a button's name, which a screen reader reads in place of the words it shows, so it names the other DMs too. */
 export function audienceBoxName(audience: PageAudience, dmCount: number): string {
@@ -148,7 +161,8 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
  * an item its page may cut (`readsNow()`). While the page is still being
  * read `reads` is null, and the line says how the item is shared and
  * nothing of now. `past` says who its page keeps from it, as the warning at
- * a wider choice does, and the item's own change then tells no since when.
+ * a wider choice does, and who the trash does (`onceRestored()`), and the
+ * change of its own audience then tells no since when.
  * `last` is the newest change the history keeps of it, and `none` says what
  * a history without one can't.
  */
@@ -220,18 +234,20 @@ export function changeKind(from: AudienceIds, to: AudienceIds): "share" | "hide"
  * widening says when its readers see it, since nothing reaches a device
  * before its next read until milestone 5, and that anyone who read it will
  * remember, and a narrowing asks first. A change that does both names
- * those who get it and those who lose it. Null when nothing changes.
+ * those who get it and those who lose it. Null when nothing changes. In the
+ * trash (`trashed`, the kind of what it is) nobody sees it before the page
+ * is restored.
  */
-export function changeLine(from: AudienceIds, to: AudienceIds, names: Names, title: string): string | null {
+export function changeLine(from: AudienceIds, to: AudienceIds, names: Names, title: string, trashed: RevealItem["kind"] | null = null): string | null {
   const gain = gainers(from, to, names);
   const lose = losersWords(from, to, names);
   const one = from.readers.filter((id) => !to.readers.includes(id)).length === 1;
   const remember = lose === null ? "You can hide it again, but anyone who read it will remember." : `${capital(lose)} no longer ${one ? "sees" : "see"} it. Anyone who read it will remember.`;
   if (gain !== null) {
-    if ("party" in gain) return `The party sees it the next time each player opens a page or comes back to the app. ${remember}`;
+    if ("party" in gain) return `The party sees it ${trashed === null ? "the next time each player opens a page or comes back to the app" : restoring(trashed)}. ${remember}`;
     const [first] = gain.players;
-    if (gain.players.length === 1 && first !== undefined) return `${first} sees it the next time ${first} opens a page or comes back to the app. ${remember}`;
-    return `${playersWords(gain.players)} see it the next time they open a page or come back to the app. ${remember}`;
+    if (gain.players.length === 1 && first !== undefined) return `${first} sees it ${trashed === null ? `the next time ${first} opens a page or comes back to the app` : restoring(trashed)}. ${remember}`;
+    return `${playersWords(gain.players)} see it ${trashed === null ? "the next time they open a page or come back to the app" : restoring(trashed)}. ${remember}`;
   }
   return lose === null ? null : `Hide ${title} from ${lose}? Anyone who already read it may remember it.`;
 }

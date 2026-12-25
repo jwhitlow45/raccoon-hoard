@@ -147,6 +147,7 @@ export function RevealPicker({ reveals, page, secret, dmCount, wide, onClose }: 
       named={current.item.kind === "page" ? page.title : itemNamed(current.item, page, secret)}
       subject={itemName(current.item, page)}
       page={page.audience}
+      trashed={page.trashed}
       item={current.item}
       sharing={current.sharing}
       state={current.state}

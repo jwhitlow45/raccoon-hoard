@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onlyYouLine, pickerHeading, readsNow, whoSeesWords } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onceRestored, onlyYouLine, pickerHeading, readsNow, whoSeesWords } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
@@ -136,7 +136,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
         {audienceInWords(page.audience)}
       </AudienceBox>
       {open && sharing !== null && state !== null && (
-        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} sharing={sharing} state={state} dmCount={dmCount} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
+        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} trashed={page.trashed} sharing={sharing} state={state} dmCount={dmCount} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
       )}
     </>
   );
@@ -207,7 +207,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * them. It is the picker of every item too (section 5.12, D-261206-33):
  * `shown` is the item's audience, `subject` names it in the lines, `page`
  * is the page's audience, for the line that says who cannot read the page
- * yet, and `item` picks its history. **Share again** opens it with its
+ * yet, `trashed` says that the page is in the trash, where only the DMs
+ * read it, and `item` picks its history. **Share again** opens it with its
  * choice made (`start`, D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
@@ -224,6 +225,7 @@ export function AudiencePicker({
   named,
   subject,
   page,
+  trashed = false,
   item = { kind: "page" },
   start,
   sharing,
@@ -238,6 +240,7 @@ export function AudiencePicker({
   named: string | null;
   subject: string;
   page: PageAudience | null;
+  trashed?: boolean;
   item?: RevealItem;
   /** The choice it opens with, the audience shown unless another. */
   start?: AudienceIds;
@@ -318,9 +321,10 @@ export function AudiencePicker({
   const [past, setPast] = useState(false);
   const players = state.players ?? [];
   const names = namesFrom(shown, state.players);
-  // Who can read it now, null while an item's page is still being read, and what its page keeps from whom.
-  const reads = item.kind === "page" ? shown : page === null ? null : readsNow(shown, page);
-  const kept = page === null ? null : notYetWords(page, from, names);
+  // Who can read it now but for the trash, null while an item's page is still being read, and what its page or the trash keeps from whom.
+  const outside = item.kind === "page" ? shown : page === null ? null : readsNow(shown, page);
+  const reads = trashed ? DMS_ALONE : outside;
+  const kept = [trashed && outside !== null ? onceRestored(outside, item.kind) : null, page === null ? null : notYetWords(page, from, names)].filter((words) => words !== null).join(" ") || null;
   const earlier = kept === null && ledTo(shown, changes[0] ?? null) ? changes.slice(1) : changes;
   const noPlayers = state.players !== null && players.length === 0;
   // A chosen reader the members list no longer names stays listed, ticked, so the DM sees who the page names until they pick again.
@@ -338,7 +342,7 @@ export function AudiencePicker({
   // The lines hold the room of the widest names.
   const widths = new Map(listed.map((p) => [p.accountId, drawnWidth(p.displayName)]));
   const widestFirst = [...ids].sort((a, b) => (widths.get(b) ?? 0) - (widths.get(a) ?? 0));
-  const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject);
+  const lineFor = (choice: AudienceIds) => changeLine(from, choice, names, subject, trashed ? item.kind : null);
   const line = what === null ? null : lineFor(to);
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
@@ -549,6 +553,7 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
 }
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
+const DMS_ALONE: PageAudience = { kind: "dms", readers: [] };
 
 /** Who sees this, in the properties panel: the audience, its line, and for a DM the page's history. */
 export function WhoSeesThis({ page, dmCount, state }: { page: Page; dmCount: number; state: SharingState | null }): ReactNode {
@@ -557,7 +562,7 @@ export function WhoSeesThis({ page, dmCount, state }: { page: Page; dmCount: num
       <AudienceWord kind={audienceLook(page.audience.kind)} body>
         {audienceInWords(page.audience)}
       </AudienceWord>
-      <p style={{ ...muted, overflowWrap: "anywhere" }}>{whoSeesWords(page.audience, dmCount)}</p>
+      <p style={{ ...muted, overflowWrap: "anywhere" }}>{whoSeesWords(page.audience, dmCount, page.trashed)}</p>
       {state !== null && <HistoryList state={state} audience={page.audience.kind} />}
     </>
   );

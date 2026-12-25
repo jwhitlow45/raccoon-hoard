@@ -173,7 +173,7 @@ async function openPicker(page: Page, size: Size, words: string, title: string):
   await dialog.getByText(title, { exact: true }).waitFor();
   // Its choices and its history, since it opens without them where they take more than 300 ms.
   await dialog.getByRole("radio").first().waitFor();
-  await dialog.getByText(/^Now: .*(, since | Not shared)/).waitFor();
+  await dialog.getByText(/^Now: .*(, since | Not shared| once you restore)/).waitFor();
   return dialog;
 }
 
@@ -656,6 +656,23 @@ describe("what comes in while the audience picker is open", () => {
       await page.getByRole("complementary", { name: "Properties" }).getByText("Only you and the other DMs see this page.", { exact: true }).waitFor();
       await page.goto(`${server.origin}/c/${w.id}/people`);
       await page.getByRole("link", { name: /Mira Vell/ }).getByText(", only you and the other DMs see it").waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("in the trash the picker and the panel say that only the DMs read the page now, and who sees it once it is restored", async () => {
+    const w = await smallTable();
+    const at = `/api/campaigns/${w.id}/pages/${w.made.id}`;
+    assert.equal((await api(w.dm, "POST", `${at}/audience`, { audience: "chosen", readers: [w.players.Bree] })).status, 200);
+    assert.equal((await api(w.dm, "DELETE", at)).status, 204);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
+    try {
+      await page.getByRole("complementary", { name: "Properties" }).getByText("Only you see this page. Bree sees it once you restore it.", { exact: true }).waitFor();
+      const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
+      await picker.getByText("Now: only you. Bree sees it once you restore it.", { exact: true }).waitFor();
+      await press(LAPTOP, picker.getByRole("radio", { name: /^The party/ }));
+      await picker.getByText(/^The party sees it once you restore it\. /).waitFor();
     } finally {
       await done(context);
     }

@@ -15,6 +15,7 @@ import {
   historyLine,
   historyWhen,
   nowWords,
+  onceRestored,
   onlyDms,
   onlyYouLine,
   pickedGoneWords,
@@ -204,6 +205,24 @@ test("an item whose page keeps it from somebody says so after who reads it now, 
   assert.equal(nowWords({ set, reads: null, dmCount: 1 }, last, null, now), "Shared with Bree, since Dec 23, 2:15 am · Ash");
   assert.equal(nowWords({ set: { kind: "party", readers: [] }, reads: null, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Shared with the party. Shared before the history kept.");
   assert.equal(nowWords({ set: { kind: "dms", readers: [] }, reads: null, dmCount: 2 }, null, null, now), "Now: only you and the other DMs", "which no page can change");
+});
+
+test("a page in the trash is read by the DMs alone, and says who sees it once it is restored", () => {
+  const party = { kind: "party" as const, readers: [] };
+  const only = { kind: "dms" as const, readers: [] };
+  const to = (...readers: Array<typeof bree>) => ({ kind: "chosen" as const, readers });
+  assert.equal(whoSeesWords(party, 1, true), "Only you see this page. The party sees it once you restore it.");
+  assert.equal(whoSeesWords(to(bree), 2, true), "Only you and the other DMs see this page. Bree sees it once you restore it.");
+  assert.equal(whoSeesWords(to(bree, corin), 1, true), "Only you see this page. Bree and Corin see it once you restore it.");
+  assert.equal(whoSeesWords(only, 1, true), "Only you see this page.");
+  assert.equal(onceRestored(to(ash, bree, corin)), "3 players see it once you restore it.");
+  assert.equal(onceRestored(party, "secret"), "The party sees it once you restore the page.");
+  assert.equal(onceRestored(only), null);
+  const last: HistoryChange = { id: "h", item: "page", at: new Date(2026, 11, 23, 2, 15).toISOString(), by: "Ash", from: only, to: party };
+  assert.equal(nowWords({ set: party, reads: only, dmCount: 1, past: onceRestored(party) }, last, null), "Now: only you. The party sees it once you restore it.", "no since when, which would be the share's");
+  // A change made there reaches nobody before the page is restored.
+  assert.equal(changeLine({ kind: "dms", readers: [] }, { kind: "party", readers: [] }, new Map(), "Mira Vell", "page"), "The party sees it once you restore it. You can hide it again, but anyone who read it will remember.");
+  assert.equal(changeLine({ kind: "dms", readers: [] }, { kind: "chosen", readers: ["b"] }, new Map([["b", "Bree"]]), "this secret", "secret"), "Bree sees it once you restore the page. You can hide it again, but anyone who read it will remember.");
 });
 
 test("the label Only you is short, and every sentence that says who can read it names the other DMs (D-261224-3)", () => {
