@@ -22,13 +22,15 @@ import { ProcessingQueue } from "./queue.ts";
  * bad_image` and logs `image decoder ended`, and one that cannot start, or
  * ends before it is ready, answers `503 busy`, since the image is not to
  * blame, one that cannot start logging `image decoder not started` with
- * the system's error code, so a cause that lasts shows. However a job ends, it is answered once, and its outputs are
- * deleted unless it succeeded, so no temporary file outlives its job.
+ * the system's error code, so a cause that lasts shows. However a job
+ * ends, it is answered once, and its outputs are deleted unless it
+ * succeeded, so no temporary file outlives its job.
  *
  * A child told to end stays counted until its exit, as the container's
- * cgroup counts it: its job waits for that exit, at most CHILD_EXIT_MS,
- * and until it comes every later job answers `503 busy` and no child
- * starts, so two children never live at once.
+ * cgroup counts it: its job waits for that exit, at most CHILD_EXIT_MS
+ * from when it was told, a warning names it when it is not gone by then,
+ * and until it is every later job answers `503 busy` and no child starts,
+ * so two children never live at once.
  */
 
 /** The child's module. */
@@ -135,7 +137,7 @@ export class Decoder {
   #live: Live | null = null;
   /**
    * Children told to end whose exit has not come, each still counted by the cgroup, so no child starts beside one, with
-   * what settles at that exit.
+   * what settles at that exit or `#exitMs` after the child was told, whichever comes first.
    */
   readonly #ending = new Map<DecoderChild, Promise<void>>();
   #nextId = 1;
@@ -231,7 +233,7 @@ export class Decoder {
   async close(): Promise<void> {
     this.#closed = true;
     this.#onClose?.();
-    void this.#stop("SIGKILL");
+    this.#stop("SIGKILL");
   }
 
   async #job(input: string, tmpDir: string, started?: () => void, replied?: () => void): Promise<Decoded> {
@@ -336,22 +338,17 @@ export class Decoder {
     }
   }
 
-  /** Ends the live child and resolves at its exit, or after `#exitMs`. */
+  /** Ends the live child and resolves at its exit, or `#exitMs` after. */
   async #endChild(): Promise<void> {
     const child = this.#live?.child;
     if (child === undefined) return;
-    void this.#stop("SIGKILL");
+    this.#stop("SIGKILL");
     await this.#waitGone(child);
   }
 
-  /** Resolves at the exit of a child told to end, or after `#exitMs` with a warning naming it when none comes. */
+  /** Resolves at the exit of a child told to end, or `#exitMs` after it was told. */
   async #waitGone(child: DecoderChild): Promise<void> {
-    const gone = this.#ending.get(child);
-    if (gone === undefined) return;
-    let timer: unknown = null;
-    const exited = await Promise.race([gone.then(() => true), new Promise<boolean>((resolve) => (timer = this.#timers.set(() => resolve(false), this.#exitMs)))]);
-    this.#timers.clear(timer);
-    if (!exited) this.#log.warn({ pid: child.pid ?? null, waitedMs: this.#exitMs }, "image decoder not gone");
+    await this.#ending.get(child);
   }
 
   /** The live child, started and ready, or a new one, never after a close or beside a child whose exit has not come. */
@@ -408,7 +405,7 @@ export class Decoder {
       }
       if (this.#live !== live) return;
       const ready = live.isReady;
-      void this.#stop("SIGKILL");
+      this.#stop("SIGKILL");
       this.#onEnd?.(null, null, ready, false);
     });
     return live.ready.then(() => live);
@@ -422,33 +419,37 @@ export class Decoder {
     const live = this.#live;
     if (!live || live.ended) return;
     live.idle = this.#timers.set(() => {
-      if (this.#live === live && this.#onEnd === null) void this.#stop("SIGTERM");
+      if (this.#live === live && this.#onEnd === null) this.#stop("SIGTERM");
     }, this.#idleMs);
   }
 
   /**
    * Ends the live child now and counts it among those ending until its
-   * exit, which the answer resolves at, or null when no child lives. A
-   * job or probe waiting for the child to be ready goes on, and finds it
-   * ended.
+   * exit. A job or probe waiting for the child to be ready goes on, and
+   * finds it ended.
    */
-  #stop(signal: NodeJS.Signals): Promise<void> | null {
+  #stop(signal: NodeJS.Signals): void {
     const live = this.#live;
-    if (!live) return null;
+    if (!live) return;
     this.#live = null;
     live.ended = true;
     this.#timers.clear(live.idle);
     const { child } = live;
     child.removeAllListeners();
-    let left = (): void => undefined;
-    const gone = new Promise<void>((resolve) => {
-      left = () => {
-        this.#ending.delete(child);
-        resolve();
-      };
-    });
-    this.#ending.set(child, gone);
-    child.on("exit", () => left());
+    let waited = (): void => undefined;
+    const bounded = new Promise<void>((resolve) => (waited = resolve));
+    // Set as the child is told to end, an idle one's too, so one that is not gone is named whether anyone waits or not.
+    const timer = this.#timers.set(() => {
+      this.#log.warn({ pid: child.pid ?? null, waitedMs: this.#exitMs }, "image decoder not gone");
+      waited();
+    }, this.#exitMs);
+    const left = () => {
+      this.#timers.clear(timer);
+      this.#ending.delete(child);
+      waited();
+    };
+    this.#ending.set(child, bounded);
+    child.on("exit", left);
     // An `error` must not reach the process as an unhandled event, and one from a refused signal starts no other, while
     // the exit is still heard. A child that never started, with no process ID, has no exit to come: its `error` is its
     // end, so no child stays counted for good.
@@ -457,7 +458,6 @@ export class Decoder {
     });
     live.readied();
     child.kill(signal);
-    return gone;
   }
 }
 

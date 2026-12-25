@@ -418,6 +418,32 @@ describe("a child told to end, and one that cannot start", () => {
     assert.equal(started, 0, "a close as the job leaves the queue");
   });
 
+  test("an idle child told to end that is not gone in time is named though no job waits for it, and its timer stops at its exit (DEC-10)", async () => {
+    const children: HeldChild[] = [];
+    const warned: Array<[string, Record<string, unknown>]> = [];
+    const timers = new CountedTimers();
+    const decoder = new Decoder({
+      start: () => children[children.push(new HeldChild({ pid: 4242 })) - 1]!,
+      gate: async () => undefined,
+      keepChild: true,
+      idleMs: 20,
+      exitMs: 50,
+      timers,
+      log: { warn: (fields, msg) => void warned.push([msg, fields]) },
+    });
+    try {
+      assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "ok");
+      await until(() => warned.length > 0, new Promise(() => undefined));
+      assert.equal(children[0]!.killed, "SIGTERM", "ended idle");
+      assert.deepEqual(warned, [["image decoder not gone", { pid: 4242, waitedMs: 50 }]]);
+      assert.equal(decoder.childAlive, true);
+      children[0]!.exit();
+      assert.deepEqual([decoder.childAlive, timers.live.size], [false, 0]);
+    } finally {
+      await decoder.close();
+    }
+  });
+
   test("no child starts after a close, for a probe either, and a probe waiting on its child's start ends with the close", async () => {
     let started = 0;
     const decoder = new Decoder({
