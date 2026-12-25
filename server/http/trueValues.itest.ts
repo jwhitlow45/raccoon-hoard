@@ -7,7 +7,7 @@ import pg from "pg";
 import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
-import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
+import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, PROPERTIES_REQUEST_MAX_BYTES, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
@@ -728,6 +728,20 @@ describe("an alias", () => {
     assert.equal(await write({ trueValues: { status: "missing" }, saw: { status: { kind: "party", readers: [] } }, base: { status: ["dead"] } }), 200);
     const now = await read(t.dm, t.campaign, mira.id);
     assert.deepEqual([now.title, now.fields.status, now.fields.class], ["Mira Theirs", "missing", "Rogue 4"]);
+  });
+
+  test("a copy's write of a real name and three values typed for 499 chosen Players is taken, and one past the route's limit is not (SOL-11)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell", "character");
+    await written(t.dm, t.campaign, mira.id, { alias: ALIAS, trueValues: { status: "dead", class: "Rogue 3", played_by: "Odo" } });
+    const typedFor = { kind: "chosen", readers: Array.from({ length: 499 }, () => randomUUID()) };
+    const body = { title: "Mira Vayne", sawAlias: true, trueValues: { status: "missing", class: "Rogue 4", played_by: "Ida" }, saw: { title: typedFor, status: typedFor, class: typedFor, played_by: typedFor }, base: { title: ["Mira Vell"], status: ["dead"], class: ["Rogue 3"], played_by: ["Odo"] } };
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) > 64 * 1024);
+    const taken = await properties(t.dm, t.campaign, mira.id, body);
+    assert.equal(taken.statusCode, 200, taken.body);
+    const now = await read(t.dm, t.campaign, mira.id);
+    assert.deepEqual([now.title, now.fields.status, now.fields.class, now.fields.played_by], ["Mira Vayne", "missing", "Rogue 4", "Ida"]);
+    assert.equal((await properties(t.dm, t.campaign, mira.id, { ...body, pad: " ".repeat(PROPERTIES_REQUEST_MAX_BYTES) })).statusCode, 413);
   });
 
   test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {

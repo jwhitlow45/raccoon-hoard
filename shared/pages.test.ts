@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { alongInput, alongItems, AUDIENCE_REQUEST_MAX_BYTES, AudienceBody, cleanDescription, cleanTitle, CoverBody, FIELDS_MAX, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, READERS_MAX, textFieldProblem, widens, type AlongItem, type AudienceIds } from "./pages.ts";
-import { fieldOf } from "./pageTypes.ts";
+import { alongInput, alongItems, AUDIENCE_REQUEST_MAX_BYTES, AudienceBody, BASE_MAX, cleanDescription, cleanTitle, CoverBody, FIELDS_MAX, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PROPERTIES_REQUEST_MAX_BYTES, PropertiesBody, READERS_MAX, TEXT_FIELD_MAX, textFieldProblem, widens, type AlongItem, type AudienceIds } from "./pages.ts";
+import { fieldOf, OTHER_NAMES } from "./pageTypes.ts";
 
 /** Titles, names, keys and field values (docs/design/m3-pages.md, section 1, Appendix A and Appendix B, and section 12's Titles and keys and Types and fields rows). */
 
@@ -219,6 +219,31 @@ describe("audiences (docs/design/m4-audiences.md, section 5.2)", () => {
     assert.ok(Buffer.byteLength(JSON.stringify(body)) <= AUDIENCE_REQUEST_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(body))} bytes`);
     assert.equal(AudienceBody.safeParse(body).success, true);
   });
+});
+
+test("a write of every field and the real name at every cap, each typed for every Player of the largest campaign and over the most texts, fits its request", () => {
+  const everyone = Array.from({ length: READERS_MAX }, (_, i) => `0f8fad5b-d9cb-469f-a165-${String(i).padStart(12, "0")}`);
+  // Four bytes each, the most a letter takes.
+  const text = "🗝".repeat(TEXT_FIELD_MAX);
+  const names = Array.from({ length: 10 }, (_, i) => `${i}${"🗝".repeat(79)}`);
+  const keys = Array.from({ length: FIELDS_MAX }, (_, i) => `${"k".repeat(31)}${String.fromCharCode(97 + i)}`);
+  const by = <T>(of: readonly string[], value: T) => Object.fromEntries(of.map((key) => [key, value]));
+  const [parts, fields] = [["title", OTHER_NAMES, ...keys.slice(1)], [OTHER_NAMES, ...keys.slice(1)]];
+  const body = {
+    title: "🗝".repeat(80),
+    sawAlias: true,
+    otherNames: names,
+    otherNamesBase: names,
+    fields: by(keys, text),
+    trueValues: { ...by(fields, text), [OTHER_NAMES]: names },
+    trueNamesBase: names,
+    saw: by(parts, { kind: "chosen", readers: everyone }),
+    base: by(parts, Array.from({ length: BASE_MAX }, () => text)),
+  };
+  const bytes = Buffer.byteLength(JSON.stringify(body));
+  assert.ok(bytes <= PROPERTIES_REQUEST_MAX_BYTES, `${bytes} bytes`);
+  const parsed = PropertiesBody.safeParse(body);
+  assert.equal(parsed.success, true, parsed.error?.message);
 });
 
 describe("the cover route's body (docs/design/m4b-covers.md, sections 1 and 5.1)", () => {

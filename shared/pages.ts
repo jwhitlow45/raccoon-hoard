@@ -726,6 +726,9 @@ export const PropertiesBody = z
   .refine((body) => (body.trueValues?.[OTHER_NAMES] === undefined) === (body.trueNamesBase === undefined), { message: "Other names come with their base", path: ["trueNamesBase"] });
 export type PropertiesInput = z.input<typeof PropertiesBody>;
 
+/** The most bytes a properties write takes: room for one of every field and the real name, as a device's copy sends them, each typed while every Player of the largest campaign (`READERS_MAX`) was chosen for it by name and over as many texts as its `base` names. */
+export const PROPERTIES_REQUEST_MAX_BYTES = 640 * 1024;
+
 /** `POST .../pages/:pageId/type`. */
 export const ChangeTypeBody = z.object({ type: z.enum(PAGE_TYPE_KEYS) });
 

@@ -8,6 +8,7 @@ import {
   NewPageBody,
   PAGE_SESSION_HEADER,
   PageListQuery,
+  PROPERTIES_REQUEST_MAX_BYTES,
   PropertiesBody,
   type CoverAnswer,
   type LinkedFromAnswer,
@@ -200,7 +201,7 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
       }
     });
 
-    r.post("/api/campaigns/:id/pages/:pageId/properties", async (req): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string> }> => {
+    r.post("/api/campaigns/:id/pages/:pageId/properties", { bodyLimit: PROPERTIES_REQUEST_MAX_BYTES }, async (req): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string> }> => {
       const input = parseBody(PropertiesBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
