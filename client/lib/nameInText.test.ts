@@ -38,6 +38,8 @@ test("a letter with a mark counts whether it is written as one sign or as two", 
   const [one, two] = ["Éowyn".normalize("NFC"), "Éowyn".normalize("NFD")];
   assert.notEqual(one, two);
   for (const name of [one, two]) assert.deepEqual(said(name, `${one} rides. ${two} rests. ${two.toUpperCase()}`), [one, two, two.toUpperCase()]);
+  const mixed = [`${"É".normalize("NFD")}lodié`, `${"É".normalize("NFC")}lodi${"é".normalize("NFD")}`];
+  for (const name of ["Élodié", ...mixed]) assert.deepEqual(said(name, `${mixed.join(" and ")} ride.`), mixed, "a name whose letters are written each its own way (WORDS-08)");
   assert.deepEqual(said("Eowyn", `${two} rides.`), [], "another letter");
   assert.deepEqual(said("Marine", `${"Mariné".normalize("NFD")} rides.`), [], "a mark on the last letter makes it another");
 });
@@ -53,4 +55,6 @@ test("a name in a script that puts no spaces between words counts with letters r
 test("a match is told by the way of saying the name it is, in the name's own letters", () => {
   const { says } = namePattern("Éowyn Vosk".normalize("NFC"), "")!;
   assert.deepEqual(["Éowyn".normalize("NFD"), "VOSK", "Éowyn Vosk".toUpperCase().normalize("NFD")].map(says), ["Éowyn".normalize("NFC"), "Vosk", "Éowyn Vosk".normalize("NFC")]);
+  const two = namePattern("Éowyn".normalize("NFD"), "")!;
+  assert.equal(two.says("Éowyn".normalize("NFC")), "Éowyn".normalize("NFD"));
 });

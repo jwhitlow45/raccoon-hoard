@@ -22,12 +22,11 @@ export function namePattern(name: string, alias: string): { found: RegExp; says:
   const words = name.split(/[^\p{L}\p{M}\p{N}]+/u).filter((word) => /^\p{Lu}/u.test(word) && (word.match(/\p{L}/gu) ?? []).length >= 3 && !COMMON.has(word));
   const ways = new Map<string, string>();
   for (const way of [name, ...words]) {
-    // A letter with a mark is written as one sign or as two, and looks the same.
-    const written = [way, way.toUpperCase()].flatMap((one) => [one.normalize("NFC"), one.normalize("NFD")]);
+    const written = [way, way.toUpperCase()].map((one) => one.normalize("NFC"));
     if (!wholeWords(written).test(alias)) for (const one of written) if (!ways.has(one)) ways.set(one, way);
   }
   if (ways.size === 0) return null;
-  return { found: wholeWords([...ways.keys()].sort((a, b) => b.length - a.length)), says: (match) => ways.get(match) ?? match };
+  return { found: wholeWords([...ways.keys()].sort((a, b) => b.length - a.length)), says: (match) => ways.get(match.normalize("NFC")) ?? match };
 }
 
 /** A letter of a script that writes its words without a space between them, so one may stand right before or after a name. */
@@ -36,9 +35,18 @@ const STARTS_RUNNING = new RegExp(`^${RUNS_ON}`, "u");
 const ENDS_RUNNING = new RegExp(`${RUNS_ON}$`, "u");
 const LETTER = "[\\p{L}\\p{M}\\p{N}]";
 
+/** A name as a pattern. A letter with a mark is written as one sign or as two and looks the same, so each is looked for in both, in a name that mixes them too (WORDS-08). */
+const asWritten = (way: string) =>
+  [...way]
+    .map((sign) => {
+      const two = sign.normalize("NFD");
+      return two === sign ? sign.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&") : `(?:${sign}|${two})`;
+    })
+    .join("");
+
 /** Any of these, the first that fits, where no letter or number runs on before or after it. */
 const wholeWords = (ways: readonly string[]) =>
-  new RegExp(ways.map((way) => `${STARTS_RUNNING.test(way) ? "" : `(?<!${LETTER})`}${way.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}${ENDS_RUNNING.test(way) ? "" : `(?!${LETTER})`}`).join("|"), "gu");
+  new RegExp(ways.map((way) => `${STARTS_RUNNING.test(way) ? "" : `(?<!${LETTER})`}${asWritten(way)}${ENDS_RUNNING.test(way) ? "" : `(?!${LETTER})`}`).join("|"), "gu");
 
 /** The real name that is looked for, and the alias that stands in for it, or "" while the page has none. */
 export type LookedFor = { name: string; alias: string };
