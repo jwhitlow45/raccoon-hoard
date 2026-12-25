@@ -125,14 +125,6 @@ export class Executor {
     return this.#counts.get(account) ?? { tasks: 0, bytes: 0 };
   }
 
-  /** The bound `bytes` more of the account's input would pass, or null. The system's own turn has none. */
-  refuses(account: string, bytes: number): Refusal | null {
-    if (account === SYSTEM) return null;
-    if (this.#over(account, bytes)) return "account";
-    if (this.#input.past(account, bytes)) return "server";
-    return null;
-  }
-
   /** Whether one more task of `bytes` passes the account's own bounds here. */
   #over(account: string, bytes: number): boolean {
     if (account === SYSTEM) return false;
@@ -187,15 +179,15 @@ export class Executor {
         Promise.resolve()
           .then(fn)
           .then(
-          (v) => {
-            release();
-            resolve(v);
-          },
-          (err: unknown) => {
-            release();
-            reject(err);
-          },
-        );
+            (v) => {
+              release();
+              resolve(v);
+            },
+            (err: unknown) => {
+              release();
+              reject(err);
+            },
+          );
       });
       if ("refused" in queued) {
         refused = queued.refused;
@@ -294,10 +286,6 @@ export class Executors {
   /** The campaign's executor when it has one. */
   find(campaign: string): Executor | undefined {
     return this.#byCampaign.get(campaign);
-  }
-
-  campaigns(): string[] {
-    return [...this.#byCampaign.keys()];
   }
 
   /** Keeps the campaign's executor while something, such as a socket, needs it, until the matching `unkeep()`. */

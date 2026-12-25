@@ -205,7 +205,6 @@ describe("the waiting bounds", () => {
     board.add(SYSTEM, "blocker");
     await turn();
     for (let i = 0; i < 200; i++) board.add("a", `a${i}`);
-    assert.equal(ex.refuses("a", 0), "account");
     assert.deepEqual(
       ex.queue("a", 0, () => undefined),
       { refused: "account" },
@@ -230,7 +229,6 @@ describe("the waiting bounds", () => {
     assert.deepEqual(other.started, ["a-elsewhere", "b-elsewhere"], "each executor counts its own 200 tasks and 2 MiB");
 
     for (let i = 0; i < 300; i++) board.add(SYSTEM, `s${i}`, 3 * MIB);
-    assert.equal(ex.refuses(SYSTEM, 64 * MIB), null);
     assert.equal(input.held(SYSTEM), 0, "the system's bytes are not the server's waiting input");
     await board.drain();
     assert.equal(board.started.length, 1 + 200 + 1 + 300);
@@ -271,7 +269,6 @@ describe("the waiting bounds", () => {
     c1.add("a", "a-floor", 100);
     c2.add("a", "a-above", 300);
     assert.equal(input.total, 400, "the server's waiting input spans executors");
-    assert.equal(executors.of("c1").refuses("a", 1), "server");
     assert.deepEqual(
       executors.queue("c1", "a", 1, () => undefined),
       { refused: "server" },
@@ -341,7 +338,6 @@ describe("the waiting bounds", () => {
     release?.();
     await turn();
     assert.equal(executors.find("f"), undefined, "dropped once idle");
-    assert.deepEqual(executors.campaigns(), []);
   });
 });
 

@@ -489,7 +489,7 @@ describe("a route's hold", () => {
       assert.equal(ran, false, key);
     }
     assert.deepEqual(holds.capacity.used("common"), { count: 0, bytes: 0 });
-    assert.deepEqual(executors.campaigns(), []);
+    assert.deepEqual([executors.find("c1"), executors.find("c2")], [undefined, undefined]);
 
     // A hold narrower than its route declares passes.
     assert.equal(await holds.run(request(CAMPAIGN_NARROWS), "a", need(["c1"], null, "p1"), async () => "narrower"), "narrower");

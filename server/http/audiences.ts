@@ -9,8 +9,8 @@ import { withScope } from "../campaigns/scope.ts";
 import { SHORT_READ } from "../live/holds.ts";
 import type { PageDeps } from "../pages/pages.ts";
 import { projectHistory, projectItemAudience, projectKnowsMembers, projectWhoKnows } from "../pages/project.ts";
-import type { PageWrites } from "../pages/writes.ts";
 import { writerRole } from "../pages/writer.ts";
+import type { PageWrites } from "../pages/writes.ts";
 import type { AuthDeps } from "./deps.ts";
 import { actorOf, pageIdOf } from "./pagePaths.ts";
 
@@ -42,20 +42,22 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
       // Only a writer shares, and any change may take another's access, so its page's hold narrows (section 5.9).
       await withScope(pool, actor, (tx) => writerRole(tx, actor), SHORT_READ);
       const hold = { campaigns: [actor.campaign], page: pageId, narrows: "others" as const, record: input };
-      return deps.holds.run(req, actor.account, hold, () => retryIfLockedOut(() =>
-        withScope(pool, actor, async (tx) => {
-          const item = input.item ?? { kind: "page" };
-          const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item });
-          if (changed) {
-            // IDs, audiences and a count alone (Appendix E): a secret by its ID and a field by its key, never a value.
-            const of = item.kind === "secret" ? { secretId: item.id } : item.kind === "field" ? { key: item.key } : {};
-            afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, item: item.kind, ...of, from: changed.from, to: changed.to, readers: changed.readers }, "audience changed"));
-          }
-          const audience = await projectItemAudience(tx, actor.campaign, pageId, item);
-          if (audience === null) throw new Error("an item whose audience this transaction changed was not readable to its writer");
-          return { audience };
-        }),
-      ));
+      return deps.holds.run(req, actor.account, hold, () =>
+        retryIfLockedOut(() =>
+          withScope(pool, actor, async (tx) => {
+            const item = input.item ?? { kind: "page" };
+            const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item });
+            if (changed) {
+              // IDs, audiences and a count alone (Appendix E): a secret by its ID and a field by its key, never a value.
+              const of = item.kind === "secret" ? { secretId: item.id } : item.kind === "field" ? { key: item.key } : {};
+              afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, pageId, accountId: actor.account, item: item.kind, ...of, from: changed.from, to: changed.to, readers: changed.readers }, "audience changed"));
+            }
+            const audience = await projectItemAudience(tx, actor.campaign, pageId, item);
+            if (audience === null) throw new Error("an item whose audience this transaction changed was not readable to its writer");
+            return { audience };
+          }),
+        ),
+      );
     });
 
     r.get("/api/campaigns/:id/pages/:pageId/history", async (req): Promise<HistoryAnswer> => {
