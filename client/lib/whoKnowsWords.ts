@@ -20,6 +20,8 @@ export const KNOWS_WORDS = {
   readsNow: "Reads now",
   hiddenAgain: "Hidden again",
   shareAgain: "Share again",
+  /** On the button, where the dots say that it asks who first. */
+  shareAgainLine: "Share again…",
   showMore: "Show more",
   beforeHistory: "Shared before the history kept",
   mayRemember: "may remember",
@@ -128,7 +130,7 @@ export function notPlayerWords(who: KnowsWho): string {
   return who.kind === "party" ? "This list isn't available any more." : `${who.displayName} isn't a player here any more.`;
 }
 
-/** **Share again**'s accessible name, which starts with its words and names the entry, since a list holds one button for each. */
+/** **Share again**'s accessible name, which starts with its words, without their dots, and names the entry, since a list holds one button for each. */
 export function shareAgainName(title: string, item: string | null = null): string {
   return `${KNOWS_WORDS.shareAgain}: ${withItem(title, item)}`;
 }

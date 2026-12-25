@@ -6,7 +6,7 @@ import { Button } from "../components/Button.tsx";
 import { Fold, FoldCard } from "../components/Folds.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
-import { OpenButton, ShowMore } from "../components/OpenButton.tsx";
+import { ShowMore } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { MARK, PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
@@ -571,9 +571,9 @@ function EntryRow({ entry, given, first, who, campaignId, covers, archived, shar
               <ChangeUndo sharing={sharing} state={state} of={entryName(entry)} from={{ get current() { return place.current?.querySelector("button") ?? null; } }} />
             ) : (
               shareAgainTo(now, who) !== null && (
-                <OpenButton open={opened} sign="eye" aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={state?.busy || undefined} onClick={() => share(entry, place.current)}>
-                  {KNOWS_WORDS.shareAgain}
-                </OpenButton>
+                <Button sign="eye" aria-label={shareAgainName(entry.title, item)} aria-haspopup="dialog" aria-busy={state?.busy || undefined} onClick={() => share(entry, place.current)}>
+                  {KNOWS_WORDS.shareAgainLine}
+                </Button>
               )
             )}
           </div>

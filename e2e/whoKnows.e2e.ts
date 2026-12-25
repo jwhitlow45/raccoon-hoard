@@ -306,6 +306,8 @@ describe("Who knows what, end to end", () => {
 
         // Share again shares nothing itself. Its picker has Bree picked, and Cancel leaves the list as it was, with the focus back on the button.
         const again = bree.getByRole("button", { name: "Share again: Ledger", exact: true });
+        assert.equal((await again.innerText()).trim(), "Share again…");
+        assert.equal(await again.locator("[data-arrow]").count(), 0, "a verb that asks for something first has dots, and an arrow opens the choice of a state (MEMBERS-FIRST-FABLE-3)");
         let picker = await openAgain(page, size, bree, "Ledger");
         assert.deepEqual(await ticked(picker), ["Bree"]);
         await layoutOk(page, size, "who-knows-what-picker", { dialog: true });

@@ -271,8 +271,11 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   device leave, the broken chain unlinks, the mask is the name players see in place of the real one,
   the person is the app as one person sees it, the open book is the
   campaigns, and the card is the account.
-- **Three dots after the words** say that the tap asks for something first,
-  as **Reveal…** does. A Remove has none, since its red already says that a
+- **Three dots after the words** stand on a verb whose tap asks for something
+  first, as **Share again…** asks who with and **Change…** what to name
+  instead. An arrow down stands on a label or a box that says how things
+  stand and opens the choice of it, or that shows and hides more right here.
+  Nothing has both. A Remove has no dots, since its red already says that a
   question or an Undo follows.
 - **An icon alone** is a shape a kind can take, not a kind. It has a name for
   a screen reader and a target of 44 px.

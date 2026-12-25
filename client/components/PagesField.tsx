@@ -24,7 +24,6 @@ import { linkTargetPull } from "./Form.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
-import { OpenButton } from "./OpenButton.tsx";
 import { PageMenuList, useMenuCombobox } from "./PageMenuList.tsx";
 import { alwaysCounts, useGuardBehind, usePressGuard } from "./rowsInPlace.ts";
 
@@ -258,9 +257,9 @@ export function PagesField({
               <li key={n.link} style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch }}>
                 <PageName entry={n} campaignId={calls.campaignId} whole={!canEdit} />
                 {canEdit && single && (
-                  <OpenButton ref={opener} open={false} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
-                    Change
-                  </OpenButton>
+                  <Button ref={opener} onClick={() => setAdding(true)} aria-label={`Change ${field.label}`}>
+                    Change…
+                  </Button>
                 )}
                 {canEdit &&
                   !single &&

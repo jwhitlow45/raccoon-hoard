@@ -562,6 +562,8 @@ describe("links, mentions and stubs", () => {
         const panel = await detailsOf(page);
         const link = panel.getByRole("link", { name: "Saltmere", exact: true });
         const change = panel.getByRole("button", { name: "Change Location", exact: true });
+        assert.equal((await change.innerText()).trim(), "Change…");
+        assert.equal(await change.locator("[data-arrow]").count(), 0, "it asks for a page first, so it has dots and no arrow");
         const label = panel.getByText("Location", { exact: true });
         const below = panel.getByText("Factions", { exact: true });
         await change.scrollIntoViewIfNeeded();
