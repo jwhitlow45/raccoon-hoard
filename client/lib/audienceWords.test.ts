@@ -202,9 +202,21 @@ test("an item whose page keeps it from somebody says so after who reads it now, 
   const set = { kind: "chosen" as const, readers: [bree] };
   const past = "Bree can't read this page yet, so Bree sees this once you share the page.";
   assert.equal(nowWords({ set, reads: readsNow(set, { kind: "dms", readers: [] }), dmCount: 1, past }, last, null, now), `Now: only you. ${past}`, "no since when, which would be the item's");
-  assert.equal(nowWords({ set, reads: null, dmCount: 1 }, last, null, now), "Shared with Bree, since Dec 23, 2:15 am · Ash");
+  assert.equal(nowWords({ item: "secret", set, reads: null, dmCount: 1 }, last, null, now), "Shared with Bree");
   assert.equal(nowWords({ set: { kind: "party", readers: [] }, reads: null, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Shared with the party. Shared before the history kept.");
   assert.equal(nowWords({ set: { kind: "dms", readers: [] }, reads: null, dmCount: 2 }, null, null, now), "Now: only you and the other DMs", "which no page can change");
+});
+
+test("an item tells when its own sharing changed, and never since when somebody reads it, which its page may have let them only later", () => {
+  const now = new Date(2026, 11, 24, 12, 0);
+  const only = { kind: "dms" as const, readers: [] };
+  const set = { kind: "chosen" as const, readers: [bree] };
+  // Shared on Dec 22, while only the DMs read its page, and the page two days later.
+  const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 22, 21, 41).toISOString(), by: "Ash", from: only, to: set };
+  assert.equal(nowWords({ item: "secret", set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · Ash");
+  assert.equal(nowWords({ item: "field", set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm · Ash · Bree may remember");
+  assert.equal(nowWords({ item: "title", set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · Ash · Corin may remember");
+  assert.equal(nowWords({ item: "secret", set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
 });
 
 test("a page in the trash is read by the DMs alone, and says who sees it once it is restored", () => {

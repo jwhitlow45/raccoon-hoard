@@ -513,7 +513,7 @@ describe("Who knows what, refused and gated", () => {
         await route.continue();
       });
       const picker = await openAgain(page, PHONE, "Mira Vell, secret: The ledgers are forged.");
-      await picker.getByText(/^Shared with Corin, since /).waitFor();
+      await picker.getByText("Shared with Corin", { exact: true }).waitFor();
       assert.equal(await picker.getByText(/^Now:/).count(), 0);
       answer();
       await picker.getByText("Now: only you. Corin can't read this page yet, so Corin sees this once you share the page.", { exact: true }).waitFor();

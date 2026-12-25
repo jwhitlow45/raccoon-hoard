@@ -156,7 +156,10 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
 /**
  * The picker's line as it opens: who can read it at this moment, and since
  * when, "Now: Bree, Corin and you, since Dec 6, 9:41 pm · Ash", and who may
- * remember it when that change hid it from somebody. `set` is the audience
+ * remember it when that change hid it from somebody. An item (`item`, its
+ * kind) tells no since when, as its page may have been shared after it. It
+ * dates its own change apart: "Now: Bree and you. Shared Dec 6, 9:41 pm ·
+ * Ash". `set` is the audience
  * the page or the item has, and `reads` who can read it by that, which for
  * an item its page may cut (`readsNow()`). While the page is still being
  * read `reads` is null, and the line says how the item is shared and
@@ -166,9 +169,11 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
  * `last` is the newest change the history keeps of it, and `none` says what
  * a history without one can't.
  */
-export function nowWords({ set, reads, dmCount, past = null }: { set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
-  const since = past === null && ledTo(set, last) ? `, since ${[historyWhen(last.at, now), ...changedBy(last)].join(" · ")}` : "";
-  const more = [none, past].filter((words) => words !== null);
+export function nowWords({ item = "page", set, reads, dmCount, past = null }: { item?: RevealItem["kind"]; set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
+  const dated = past === null && ledTo(set, last) ? [historyWhen(last.at, now), ...changedBy(last)].join(" · ") : null;
+  const since = dated !== null && item === "page" ? `, since ${dated}` : "";
+  const own = dated !== null && last !== null && item !== "page" && reads !== null ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${dated}` : null;
+  const more = [none, own, past].filter((words) => words !== null);
   return `${whoNow(set, reads, dmCount)}${since}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
 }
 
