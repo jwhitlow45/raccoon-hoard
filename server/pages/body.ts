@@ -27,8 +27,10 @@ import { lockWriterRole, writerRole } from "./writer.ts";
  * (docs/design/m4-audiences.md, section 5.9, D-261206-20), so one
  * compare-and-set covers the body and every secret, and `body_rev` counts
  * both. The route has split it, and the save stores the public body, each
- * secret by server/pages/secrets.ts, the body's Yjs state with each
- * secret's anchor, and the links and uses of each source.
+ * secret by server/pages/secrets.ts with its anchor, and the links and uses
+ * of each source. It stores no Yjs state: each document whose stored JSON
+ * it changes loses its state, history and counts, and each it leaves equal
+ * keeps them (docs/design/m5-coediting.md, section 1, D-261225-6).
  */
 
 type Actor = { account: string; campaign: string };
@@ -127,9 +129,9 @@ function applied(page: SavedPage, save: BodySave): boolean {
  * handle a kept secret shares with another secret renewed (M4C4-ASTRA-10),
  * and checked against the page's bounds (M4D-ASTRA-05), its generated labels
  * are set by the server, a mention handle it cannot label answering
- * `400 link_refused`, and its bounds are checked again, the body's Yjs state
- * and every anchor are built from it, and the links and uses are planned
- * per source. After the update, the secrets are written, then the links,
+ * `400 link_refused`, and its bounds are checked again, every anchor is
+ * made from it, in the body's kept state or a build (`saveAnchors()`), and
+ * the links and uses are planned per source. After the update, the secrets are written, then the links,
  * which may move into a new secret or out of a deleted one, then every
  * image a use changes for is locked, the deleted secrets go, the uses are
  * written, and the order changes are kept.
