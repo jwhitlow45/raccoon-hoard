@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
-import { CLOSE } from "#shared/live/limits.ts";
+import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
@@ -600,7 +600,7 @@ describe("a COMMIT whose answer was lost", () => {
     player.ws.close();
   });
 
-  test("a page hold whose outcome stays unknown closes that page gone on every socket, the DM's too, and nothing else", async () => {
+  test("a page hold whose outcome stays unknown closes that page busy, with its retry, on every socket, the DM's too, and nothing else", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const other = await insertPage(owner, { campaign: w.campaign, audience: "party" });
@@ -618,7 +618,7 @@ describe("a COMMIT whose answer was lost", () => {
     const res = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
     settleBlind = false;
     assert.equal(res.statusCode, 500);
-    for (const s of [dm, player]) assert.deepEqual(await s.next("closed"), { t: "closed", page, o: 1, why: "gone" });
+    for (const s of [dm, player]) assert.deepEqual(await s.next("closed"), { t: "closed", page, o: 1, why: "busy", retry: BUSY_RETRY_S });
     const lines = log.entries().slice(before);
     assert.equal(lines.find((e) => e.msg === "commit settled")?.outcome, "unknown");
     assert.ok(lines.some((e) => e.msg === "pages closed for a commit whose outcome is unknown" && e.pageId === page && e.pages === 2));

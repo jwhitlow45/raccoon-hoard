@@ -150,6 +150,24 @@ describe("pages a socket holds", () => {
   });
 });
 
+describe("a page hold whose outcome stays unknown", () => {
+  test("closes the page busy with its retry on each socket that holds or opens it, with no read, the number of the open the tab waits on, and nothing else (D-261225-2)", () => {
+    const t = table();
+    const [holds, opens, other] = [socket("a"), socket("b"), socket("c")];
+    held(holds, "p1");
+    held(holds, "p2");
+    held(opens, "p1");
+    t.pages.open(opens, "p1", "party", 3, 10);
+    held(other, "p2");
+    assert.equal(t.pages.drop([holds, opens, other], "p1"), 2);
+    assert.deepEqual(holds.ws.sent, [{ t: "closed", page: "p1", o: 0, why: "busy", retry: BUSY_RETRY_S }]);
+    assert.deepEqual(opens.ws.sent, [{ t: "closed", page: "p1", o: 3, why: "busy", retry: BUSY_RETRY_S }]);
+    assert.deepEqual(other.ws.sent, []);
+    assert.deepEqual([...holds.pages.keys()], ["p2"]);
+    assert.equal(opens.pages.size + opens.opening.size, 0);
+  });
+});
+
 describe("past the account's waiting bounds", () => {
   test(`an open answers busy with ${BUSY_RETRY_S} seconds, and another account still queues`, () => {
     const t = table();

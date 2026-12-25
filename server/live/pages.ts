@@ -177,7 +177,11 @@ export class LivePages {
     for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs);
   }
 
-  /** Closes `page` `gone` on every socket that has it open or opening, with no read, as a hold whose outcome stayed unknown must (D-261223-134). */
+  /**
+   * Closes `page` on every socket that has it open or opening, with no read, as a hold whose outcome stayed unknown must
+   * (D-261223-134). It answers `busy` with its retry, not `gone`: the tab opens the page again and reads what the database
+   * then holds, and none deletes its device copy for a write that may never have landed (D-261225-2).
+   */
   drop(sockets: readonly PageSocket[], page: string): number {
     let dropped = 0;
     for (const s of sockets) {
@@ -187,7 +191,7 @@ export class LivePages {
       if (!opening?.leave() && !held) continue;
       dropped++;
       // An open still queued replaced the subscription, so the tab waits for that open's answer.
-      this.#lost(s, page, opening?.o ?? held!.o, "gone");
+      this.#lost(s, page, opening?.o ?? held!.o, "busy", BUSY_RETRY_S);
     }
     return dropped;
   }

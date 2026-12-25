@@ -1004,9 +1004,9 @@ can't be read after 20 seconds, the line says `unknown`, and for a write
 to a whole campaign, such as a removal or an archive, every socket of the
 campaign closes, with a warn line, `sockets closed for a commit whose
 outcome is unknown`. For a write to one page, only that page closes on
-every tab that has it open, with a warn line, `pages closed for a commit
-whose outcome is unknown`. The tabs connect again and read what the
-database holds. The server goes on asking how that write ended, and once
+every tab that has it open, as busy for a moment, with a warn line, `pages
+closed for a commit whose outcome is unknown`. The tabs connect again, or
+open the page again, and read what the database holds. The server goes on asking how that write ended, and once
 it knows writes a second `commit settled` line with `late` true and reads
 again what the write could have changed. Several such lines mean the
 database is unreachable or overloaded.

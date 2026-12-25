@@ -38,8 +38,9 @@ import { end, type Seat } from "./registry.ts";
  * the same recheck, after the sessions and memberships: a page hold's
  * pages alone, and a campaign hold's or the check's every page. Only an
  * open socket has pages, so this part reads the sockets, not the seats.
- * A page hold whose outcome stayed unknown closes its page `gone` on
- * every socket that has it, without reading.
+ * A page hold whose outcome stayed unknown closes its page on every
+ * socket that has it, without reading, `busy` with its retry, so the tab
+ * opens it again and reads fresh (D-261225-2).
  */
 
 /** A socket as its campaign's rechecks see it, which keeps its campaign's executor and its checks while it is open, with the pages it holds. */
