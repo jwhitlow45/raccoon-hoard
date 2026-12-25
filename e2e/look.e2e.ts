@@ -1053,6 +1053,19 @@ describe("the controls at every interface size", () => {
           });
         if (scale === 130) {
           assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
+          /** The buttons that stand in the fade, 56 px of the layout, once the keyboard has come to them from the row's start. */
+          const faded = await bar.getByRole("button", { name: "Undo", exact: true }).evaluate((button, by) => {
+            type El = { focus(): void; textContent: string; ariaLabel: string | null; querySelectorAll(s: string): ArrayLike<El>; getBoundingClientRect(): { right: number }; scrollLeft: number; scrollWidth: number; clientWidth: number };
+            const row = (button as unknown as { closest(s: string): El }).closest("[data-scrolls-sideways]");
+            const reached = Array.from(row.querySelectorAll("button:enabled")).map((one) => {
+              one.focus();
+              const more = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
+              return { name: one.ariaLabel ?? one.textContent, in: more && one.getBoundingClientRect().right > row.getBoundingClientRect().right - by + 1 };
+            });
+            return { reached: reached.length, scrolled: row.scrollLeft > 0, in: reached.filter((one) => one.in).map((one) => one.name) };
+          }, 56 * 1.3);
+          assert.ok(faded.reached >= 6 && faded.scrolled, JSON.stringify(faded));
+          assert.deepEqual(faded.in, []);
           await toEnd("Undo");
           await waitFor("the fade gone at the row's end", async () => (await rowOf("Undo"))?.more === false);
         } else {

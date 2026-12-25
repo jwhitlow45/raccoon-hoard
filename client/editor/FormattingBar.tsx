@@ -366,6 +366,10 @@ function OneRow({ style, children }: { style?: CSSProperties; children: ReactNod
       ref={row}
       data-scrolls-sideways=""
       onScroll={look}
+      // The browser leaves a button that is in view where it stands, in the fade too, when the keyboard comes to it.
+      onFocus={(e) => {
+        if (e.target.matches(":focus-visible")) e.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }}
       style={{ ...buttonRow, ...style, flex: "0 0 auto", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${FADE}px`, maskImage: more ? `linear-gradient(to left, transparent, #000 ${FADE}px)` : undefined }}
     >
       {children}
