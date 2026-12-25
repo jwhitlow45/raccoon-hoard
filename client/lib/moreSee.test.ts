@@ -36,6 +36,8 @@ const itemOf = (part: Part) => (part === "title" ? { kind: "title" as const } : 
 class Server {
   readonly stored: Record<Part, string> = { title: "Mira Vell", status: "dead" };
   readonly set: Record<Part, PageAudience> = { title: dms, status: dms };
+  /** The page-wide values, of which the last stored stands. */
+  readonly plain: Record<string, unknown> = {};
   /** Hears each text stored, before it is. */
   stores: (part: Part, text: string, base: readonly string[] | undefined) => void = () => undefined;
   #at = 1;
@@ -43,7 +45,7 @@ class Server {
 
   page(): Page {
     const parts = PARTS.map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
-    return { id: "p1", type: "character", title: this.stored.title, audience: party, fields: { status: this.stored.status }, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } } as unknown as Page;
+    return { id: "p1", type: "character", title: this.stored.title, audience: party, fields: { ...this.plain, status: this.stored.status }, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } } as unknown as Page;
   }
 
   /** Another DM writes `text` on a screen of their own. */
@@ -60,6 +62,7 @@ class Server {
       const other = body.base?.[part] !== undefined && !body.base[part].includes(this.stored[part]);
       if (other || widens(body.saw?.[part] ?? DMS_ALONE, idsOf(this.set[part]))) throw new ApiError(409, "audience_changed", null, { part, audience: this.set[part], value: this.stored[part] });
     }
+    Object.assign(this.plain, body.fields);
     for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
       this.stores(part, text, body.base?.[part]);
@@ -230,7 +233,7 @@ test("a text typed while another DM shared its value is refused with nothing sto
   }
 });
 
-test("a text the screen knows more people see since its typing began asks without a request, and Discard shows the stored one", async () => {
+test("a text the screen knows more people see since its typing began, or whose value another DM wrote anew, asks without a request, and Discard shows the stored one", async () => {
   for (const part of PARTS) {
     const s = await opened();
     const before = s.server.stored[part];
@@ -248,6 +251,18 @@ test("a text the screen knows more people see since its typing began asks withou
     assert.deepEqual(s.more(part), chosen("Corin", "Dana"));
     s.drop(part);
     assert.deepEqual([s.text(part), s.asks(part), s.store.unsaved()], [before, null, false]);
+    // Nor does one that would go over another DM's newer value.
+    s.type(part, "alive");
+    s.server.wrote(part, "retired");
+    s.read();
+    await settled();
+    assert.equal(s.asks(part), null);
+    s.save(part);
+    assert.deepEqual([s.asks(part)?.stored, s.writes.length], ["retired", 0]);
+    s.drop(part);
+    s.server.wrote(part, before);
+    s.read();
+    await settled();
     // The value as stored shows nobody anything new.
     s.type(part, "missing");
     s.server.set[part] = party;
@@ -474,7 +489,7 @@ test("a text whose save fails after its page was left is not lost: its copy keep
   }
 });
 
-test("a page opened again while its last screen's save meets no answer reads itself after 10 seconds, holds that text, and writes nothing before that save ends (SOL-03)", async () => {
+test("a page opened again while its last screen's save meets no answer reads itself and saves after 10 seconds, and neither that save nor its own goes over a newer text (SOL-03, SOL-08)", async () => {
   for (const part of PARTS) {
     const server = new Server();
     const key = pageKey("c1", `stuck-${part}`);
@@ -482,22 +497,80 @@ test("a page opened again while its last screen's save meets no answer reads its
     const timers: NonNullable<Opts["timers"]> = [];
     const s = await opened(server, { key, held });
     s.type(part, "alive");
+    s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
     closeStore(key, s.store);
     await settled();
     const next = await opened(server, { key, timers });
     assert.equal(next.store.snapshot().view, "loading");
     timers.find((t) => t.ms === CLOSE_BOUND_MS)!.run();
     await settled();
-    assert.deepEqual([next.store.snapshot().view, next.text(part), typedUnsaved(), next.writes.length], ["ready", "alive", true, 0]);
-    // The text goes on from there, and that save's answer is no other DM's value to it.
+    assert.deepEqual([next.store.snapshot().view, next.text(part), next.asks(part), server.stored[part], typedUnsaved()], ["ready", "alive", null, "alive", false]);
     next.type(part, "missing");
     next.save(part);
+    next.store.dispatch({ type: "choose", key: "class", value: "Rogue 4" });
     await settled();
-    assert.equal(next.writes.length, 0);
+    // That save comes through at last, and what stood behind it is older than what was typed since.
     held.shift()!();
     await settled();
-    assert.deepEqual([server.stored[part], next.asks(part), typedUnsaved()], ["missing", null, false]);
+    assert.deepEqual([server.stored[part], next.asks(part), typedUnsaved(), s.writes.length, held.length], ["missing", null, false, 1, 0]);
+    // Another DM writes, and this screen has not read it.
+    server.wrote(part, "retired");
+    next.type(part, "gone");
+    next.save(part);
+    await settled();
+    assert.deepEqual([server.stored[part], next.asks(part)?.stored, next.text(part)], ["retired", "retired", "gone"]);
+    next.drop(part);
     next.store.close();
+  }
+});
+
+test("a save that comes through once the page's next screen reads and writes takes nothing from it, and what it stored shows there", async () => {
+  for (const [part, stays] of PARTS.flatMap((part) => [[part, true], [part, false]] as const)) {
+    const server = new Server();
+    const key = pageKey("c1", `late-end-${part}-${stays}`);
+    const held: Array<() => void> = [];
+    const timers: NonNullable<Opts["timers"]> = [];
+    const s = await opened(server, { key, held });
+    s.store.dispatch({ type: "choose", key: "class", value: "Rogue 3" });
+    s.type(part, "alive");
+    server.set[part] = party;
+    closeStore(key, s.store);
+    const next = await opened(server, { key, timers });
+    timers.find((t) => t.ms === CLOSE_BOUND_MS)!.run();
+    await settled();
+    assert.deepEqual([next.more(part), textOf(next.store.snapshot(), "class")], [{ kind: "party" }, ""]);
+    next.type(part, "missing");
+    if (!stays) {
+      next.drop(part);
+      next.store.close();
+    }
+    while (held.length > 0) {
+      held.shift()!();
+      await settled();
+    }
+    assert.deepEqual([typedLeft(key)?.fields, textOf(next.store.snapshot(), "class")], stays ? [{ [keyOf(part)]: "missing" }, "Rogue 3"] : [undefined, ""]);
+    next.drop(part);
+    next.store.close();
+    assert.equal(typedUnsaved(), false);
+  }
+});
+
+test("a text saved behind a slow save never goes over what another DM wrote between the two, and asks (SAY-OPUS-6)", async () => {
+  for (const part of PARTS) {
+    const held: Array<() => void> = [];
+    const s = await opened(new Server(), { held });
+    s.type(part, "alive");
+    s.save(part);
+    await settled();
+    s.type(part, "missing");
+    s.save(part);
+    held.shift()!();
+    await settled();
+    assert.equal(s.server.stored[part], "alive");
+    s.server.wrote(part, "retired");
+    held.shift()!();
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part)?.stored, s.text(part)], ["retired", "retired", "missing"]);
   }
 });
 
@@ -513,8 +586,11 @@ test("two DMs are both asked before either's text goes over a newer value, each 
     ben.save(part);
     await settled();
     assert.deepEqual([textWaits(ana.store.snapshot()), textWaits(ben.store.snapshot())], [true, true]);
-    // A third DM writes another while both are away.
+    // A third DM writes another while both are away. Nothing asks about a text that is still on its way.
     server.wrote(part, "missing");
+    ana.read();
+    await settled();
+    assert.equal(ana.asks(part), null);
     for (const [i, dm] of [ana, ben].entries()) {
       nets[i]!.online = true;
       dm.store.resend();

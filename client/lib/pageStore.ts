@@ -24,7 +24,7 @@ export const TITLE_PAUSE_MS = 1_000;
 /** How long **Duplicate** and a widening wait for the page's last writes, the bound a closing editor waits for its last save. */
 export const SETTLE_MS = 10_000;
 
-/** How long a delete, and the page's next screen's first read, wait for its last writes, as a closing editor waits for its last save. */
+/** How long a delete, and the page's next screen, wait for its last writes, as a closing editor waits for its last save. */
 export const CLOSE_BOUND_MS = 10_000;
 
 /** The page's four routes, as the store calls them. The model test gives its own. */
@@ -116,9 +116,11 @@ export type PageStoreDeps = {
    * ended, so the page's writes stay one at a time across a close and a
    * reopen and its first read sees them (M3B-ASTRA-16, OPUS-19). A closed
    * store with only a read out is not waited for, since its answer changes
-   * nothing (OPUS-23). Where its request takes longer than
-   * `CLOSE_BOUND_MS`, this store reads the page all the same, and only its
-   * writes wait on.
+   * nothing (OPUS-23). It waits `CLOSE_BOUND_MS` at most, or a request that
+   * never ends would keep the page from its reader for good. What is typed
+   * here then goes over what that store has not sent yet (`supersede`), and
+   * a write it has out names what it goes over, but for the page's own
+   * title and its page-wide values, of which the last stored stands.
    */
   after?: PageStore | null;
   /**
@@ -159,11 +161,8 @@ export class PageStore {
   readonly #named = new Map<string, string>();
   /** **Change type** callers, by op ID, told whether the type changed. */
   readonly #typeWaiters = new Map<number, (changed: boolean) => void>();
-  /** Whether the store before this one still has writes to send. */
+  /** Whether this store sends nothing yet, as the one before still has writes to send. */
   #waiting = false;
-  #before: PageStore | null = null;
-  /** Whether this store reads the page while its writes still wait for the one before. */
-  #readsAhead = false;
   /** The page's stored secrets as the newest read made for a DM with no preview gave them, and who hears each. */
   #dmRead: StoredRead | null = null;
   readonly #dmReadListeners = new Set<(read: StoredRead) => void>();
@@ -197,20 +196,18 @@ export class PageStore {
     const before = deps.after;
     if (before && !before.snapshot().ended) {
       this.#waiting = true;
-      this.#before = before;
-      const cancel = deps.schedule(() => {
-        this.#readsAhead = true;
+      const goes = () => {
+        this.#waiting = false;
         this.#pump();
-      }, CLOSE_BOUND_MS);
+      };
+      const cancel = deps.schedule(goes, CLOSE_BOUND_MS);
       const stop = before.subscribe(() => {
         if (!before.snapshot().ended) return;
         stop();
         cancel();
-        this.#waiting = false;
-        this.#before = null;
-        // What this screen read ahead may be from before that store's last write.
-        if (this.#readsAhead) this.dispatch({ type: "read" });
-        else this.#pump();
+        // What this screen read once it waited no longer may be from before that store's last write.
+        if (this.#waiting) goes();
+        else this.dispatch({ type: "read" });
       });
     }
     this.#pump();
@@ -336,6 +333,7 @@ export class PageStore {
     const superseded = supersededBy(event, before, this.#state);
     if (Object.keys(superseded).length === 0) return;
     for (const listener of [...this.#superseded]) listener(superseded);
+    this.#deps.after?.dispatch({ type: "supersede", by: superseded });
     // A copy another of this device's hold of the page keeps, as a background send's, loses them too (M3D-R4-OPUS-2).
     if (!this.#state.keeps) this.#deps.superseded?.(superseded);
   }
@@ -788,7 +786,7 @@ export class PageStore {
     if (this.#tookTyped || this.#state.closing || !editable(this.#state)) return;
     this.#tookTyped = true;
     // That store may still send them, whose answer changes only what these then meet.
-    if (this.#before !== null) this.#before.#tookTyped = false;
+    if (this.#deps.after) this.#deps.after.#tookTyped = false;
     const left = this.#deps.typed?.left() ?? null;
     for (const [key, value] of Object.entries(left?.fields ?? {})) {
       // What the person typed here since goes over it.
@@ -941,7 +939,7 @@ export class PageStore {
     for (;;) {
       if (!this.#live()) return;
       const op = nextToSend(this.#state);
-      if (op === null || (this.#waiting && !(this.#readsAhead && op.kind === "read"))) break;
+      if (op === null || this.#waiting) break;
       // While the tab previews, a write waits in its turn, and the reads behind it with it, until the preview ends: a
       // closed screen's last writes, held ones and a copy's included (OPUS-13). A previewing screen's store sends reads alone.
       if (op.kind !== "read" && this.#deps.held?.() === true) break;
