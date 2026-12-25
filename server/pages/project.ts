@@ -37,6 +37,7 @@ import {
 import { bodyHandles } from "#shared/editor/handles.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import type { PageImage } from "#shared/images.ts";
+import type { LiveFacts, LiveSecret } from "#shared/live/messages.ts";
 import { PAGE_TYPE_KEYS, type PageType } from "#shared/pageTypes.ts";
 import { KNOWS_PAGE_SIZE, type KnowsEntriesAnswer, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import type { Queryable } from "../auth/tx.ts";
@@ -375,6 +376,49 @@ export async function projectPage(q: Queryable, campaignId: string, pageId: stri
     ...(values === undefined ? {} : { values }),
     ...(row.can_edit ? { labels: await projectLabels(q, campaignId, pageId) } : {}),
   };
+}
+
+/**
+ * What the live socket holds of each open page for its viewer
+ * (docs/design/m5-coediting.md, sections 2, 5.3 and 5.9), read in one
+ * statement for every page the viewer has open, so an open and each
+ * recheck and 60-second check ask once a viewer: whether the policies let
+ * the viewer read the page, whether it opens in edit mode, which is W, no
+ * preview and the page outside the trash (D-261222-150), what took a
+ * writer's edit mode when it has none, the page's revision for a writer,
+ * as `bodyRev` goes (M5D-OPUS-43), and the secrets the viewer reads, by
+ * `at` and then their place, with their anchors. A page missing from the
+ * answer is one the viewer may not read, for whatever reason, which the
+ * socket answers `gone` (D-261222-119). It reads no document's state yet:
+ * milestone 5a's third commit adds them.
+ */
+export type LiveAccess = { edit: boolean; why: "trashed" | "archived" | "role" | null; rev: number | null; secrets: LiveSecret[] };
+
+export async function projectLive(q: Queryable, campaignId: string, pageIds: readonly string[]): Promise<Map<string, LiveAccess>> {
+  const { rows } = await q.query<{ id: string; can_edit: boolean; writes_by_role: boolean; trashed: boolean; archived: boolean; rev: number | null; secret_ids: string[]; anchors: Buffer[] }>(
+    `select p.id, ${CAN_EDIT} as can_edit, ${WRITES_BY_ROLE} as writes_by_role, p.trashed_at is not null as trashed,
+            exists (select 1 from campaigns c where c.id = p.campaign_id and c.archived_at is not null) as archived,
+            case when ${CAN_EDIT} then p.body_rev end as rev,
+            array(select s.id::text from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.at, s.place, s.id) as secret_ids,
+            array(select s.anchor from page_secrets s where s.campaign_id = p.campaign_id and s.page_id = p.id order by s.at, s.place, s.id) as anchors
+       from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])`,
+    [campaignId, [...pageIds]],
+  );
+  const answer = new Map<string, LiveAccess>();
+  for (const r of rows) {
+    const edit = r.can_edit && !r.trashed;
+    // A writer by role who cannot edit lost it to the trash, the archive or, in a campaign still open, a change of role.
+    const why = edit ? null : r.trashed && r.can_edit ? "trashed" : r.archived && r.writes_by_role ? "archived" : "role";
+    answer.set(r.id, { edit, why, rev: r.rev, secrets: r.secret_ids.map((id, i) => ({ id, anchor: Buffer.from(r.anchors[i]!).toString("base64") })) });
+  }
+  return answer;
+}
+
+/** A page's facts for its viewer, as a page's answer gives them: its links and images, and for a writer the stored labels. */
+export async function projectLiveFacts(q: Queryable, campaignId: string, pageId: string, writer: boolean): Promise<LiveFacts> {
+  const links = await projectLinks(q, campaignId, pageId);
+  const images = await projectImages(q, campaignId, pageId);
+  return writer ? { links, images, labels: await projectLabels(q, campaignId, pageId) } : { links, images };
 }
 
 /**

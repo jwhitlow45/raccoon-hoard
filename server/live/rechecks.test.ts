@@ -29,6 +29,8 @@ function rechecks(seats: Seat[], opts: { failures?: number; checkMs?: number; re
   const r = new Rechecks({
     executors: new Executors(),
     seatsOf: (campaign) => seats.filter((s) => s.campaign === campaign),
+    // No page is open in these tests, whose sockets only keep their campaigns checked.
+    pages: { recheck: async () => undefined, drop: () => 0 },
     readMember: async (_session, _account, campaign): Promise<MemberRead> => {
       reads.push({ campaign, at: Date.now() - started });
       await sleep(opts.readMs?.(campaign) ?? 0);

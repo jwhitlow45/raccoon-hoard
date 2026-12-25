@@ -49,7 +49,15 @@ describe("the socket's one way out", () => {
 
   test("every server message has its class", () => {
     for (const [type, cls] of Object.entries(MESSAGE_CLASSES)) assert.ok(["socket", "subscription", "member"].includes(cls), type);
-    assert.deepEqual(Object.keys(MESSAGE_CLASSES).sort(), ["pong", "welcome"]);
+    assert.deepEqual(Object.keys(MESSAGE_CLASSES).sort(), ["closed", "mode", "opened", "pong", "update", "welcome"]);
+    assert.deepEqual(
+      Object.entries(MESSAGE_CLASSES)
+        .filter(([, cls]) => cls === "socket")
+        .map(([type]) => type)
+        .sort(),
+      ["pong", "welcome"],
+      "every message about a page goes through the access table",
+    );
   });
 
   test("the socket compresses nothing, so no frame's size tells what a reader's own text sits beside", () => {

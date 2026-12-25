@@ -33,10 +33,17 @@ import { end, type Seat } from "./registry.ts";
  * hold whose COMMIT's outcome stays unknown ends every seat of the
  * campaign the same way, without reading, since the write may still land
  * after any read (D-261223-134).
+ *
+ * The pages a socket holds open (server/live/pages.ts) are read again in
+ * the same recheck, after the sessions and memberships: a page hold's
+ * pages alone, and a campaign hold's or the check's every page. Only an
+ * open socket has pages, so this part reads the sockets, not the seats.
+ * A page hold whose outcome stayed unknown closes its page `gone` on
+ * every socket that has it, without reading.
  */
 
-/** A socket, which keeps its campaign's executor and its checks while it is open. */
-export type CheckedSocket = { readonly seat: Seat };
+/** A socket as its campaign's rechecks see it, which keeps its campaign's executor and its checks while it is open. */
+export type CheckedSocket = { readonly seat: Seat; readonly closing: boolean };
 
 /** A session's state and its account's membership, with the turn of the read, so an older read never replaces a newer role. */
 export type MemberRead = { turn: number; live: boolean; member: { role: Role; name: string } | null };
@@ -44,10 +51,17 @@ export type MemberRead = { turn: number; live: boolean; member: { role: Role; na
 /** Whether the hold's write is known to have committed or aborted, or its COMMIT's outcome stayed unknown. */
 export type Outcome = "known" | "unknown";
 
-export type RechecksDeps = {
+/** The open pages' part of a recheck: read again, or for an unknown outcome closed, with no read. */
+export type PageRechecks<S> = {
+  recheck(campaign: string, sockets: readonly S[], page: string | null): Promise<void>;
+  drop(sockets: readonly S[], page: string): number;
+};
+
+export type RechecksDeps<S extends CheckedSocket> = {
   executors: Executors;
   /** Every seat of the campaign, those whose upgrade is still running included. */
   seatsOf: (campaign: string) => readonly Seat[];
+  pages: PageRechecks<S>;
   readMember: (session: string, account: string, campaign: string) => Promise<MemberRead>;
   setRole: (seat: Seat, turn: number, role: Role) => void;
   log: { error(fields: Record<string, unknown>, msg: string): void; warn(fields: Record<string, unknown>, msg: string): void };
@@ -56,9 +70,9 @@ export type RechecksDeps = {
   retryMs?: number;
 };
 
-export class Rechecks {
-  readonly #d: RechecksDeps;
-  readonly #byCampaign = new Map<string, Set<CheckedSocket>>();
+export class Rechecks<S extends CheckedSocket> {
+  readonly #d: RechecksDeps<S>;
+  readonly #byCampaign = new Map<string, Set<S>>();
   /** Campaigns with a timed check under way, waiting for its turn, reading or waiting to read once more, so at most one waits a campaign. */
   readonly #checking = new Set<string>();
   /** Campaigns whose next check came due while the last one still ran, so it follows right after it. */
@@ -70,7 +84,7 @@ export class Rechecks {
   readonly #later = new Set<NodeJS.Timeout>();
   #stopped = false;
 
-  constructor(deps: RechecksDeps) {
+  constructor(deps: RechecksDeps<S>) {
     this.#d = deps;
     this.#checkMs = deps.checkMs ?? CHECK_MS;
   }
@@ -83,7 +97,7 @@ export class Rechecks {
   }
 
   /** A socket opened: its campaign keeps its executor and its timed checks while it has sockets. */
-  attach(s: CheckedSocket): void {
+  attach(s: S): void {
     const campaign = s.seat.campaign;
     let set = this.#byCampaign.get(campaign);
     if (!set) {
@@ -96,7 +110,7 @@ export class Rechecks {
   }
 
   /** A socket closed. The campaign's last one takes its timer with it. */
-  detach(s: CheckedSocket): void {
+  detach(s: S): void {
     const campaign = s.seat.campaign;
     const set = this.#byCampaign.get(campaign);
     if (!set?.delete(s)) return;
@@ -112,22 +126,37 @@ export class Rechecks {
   /**
    * A hold's recheck, run on the executor once its write is done: for a
    * campaign hold every seat of the campaign, its sessions and memberships
-   * read again. A page hold changes no membership, and no page is open on
-   * a socket yet, so it reads nothing.
+   * read again, then every page open on its sockets. A page hold changes
+   * no membership, and reads only that page's subscriptions.
    */
   async recheck(campaign: string, page: string | null, outcome: Outcome = "known"): Promise<void> {
-    if (page !== null) return;
-    const seats = this.#d.seatsOf(liveKey(campaign)).filter((seat) => !seat.ended);
+    const key = liveKey(campaign);
+    if (page !== null) {
+      const sockets = this.#open(key);
+      if (outcome === "unknown") {
+        const closed = this.#d.pages.drop(sockets, page);
+        if (closed > 0) this.#d.log.warn({ campaignId: key, pageId: page, pages: closed }, "pages closed for a commit whose outcome is unknown");
+        return;
+      }
+      try {
+        await this.#d.pages.recheck(key, sockets, page);
+      } catch (err) {
+        this.#d.log.error({ err, campaignId: key }, "membership recheck failed");
+        for (const s of sockets) end(s.seat);
+      }
+      return;
+    }
+    const seats = this.#d.seatsOf(key).filter((seat) => !seat.ended);
     if (outcome === "unknown") {
       if (seats.length === 0) return;
-      this.#d.log.warn({ campaignId: campaign, sockets: seats.length }, "sockets closed for a commit whose outcome is unknown");
+      this.#d.log.warn({ campaignId: key, sockets: seats.length }, "sockets closed for a commit whose outcome is unknown");
       for (const seat of seats) end(seat);
       return;
     }
     try {
-      await this.#read(campaign, seats);
+      await this.#read(key, seats);
     } catch (err) {
-      this.#d.log.error({ err, campaignId: campaign }, "membership recheck failed");
+      this.#d.log.error({ err, campaignId: key }, "membership recheck failed");
       for (const seat of seats) end(seat);
     }
   }
@@ -137,7 +166,16 @@ export class Rechecks {
     await this.#d.executors.run(campaign, SYSTEM, 0, () => this.#timed(liveKey(campaign), false));
   }
 
-  /** Reads each seat's session and membership, once a session, and ends or sets the role of each. Throws when a read fails. */
+  /** The campaign's sockets still open and not closing, those whose pages a recheck reads. */
+  #open(campaign: string): S[] {
+    return [...(this.#byCampaign.get(campaign) ?? [])].filter((s) => !s.closing && !s.seat.ended);
+  }
+
+  /**
+   * Reads each seat's session and membership, once a session, and ends or
+   * sets the role of each, then every page open on the sockets left.
+   * Throws when a read fails.
+   */
   async #read(campaign: string, seats: readonly Seat[]): Promise<void> {
     const read = new Map<string, MemberRead>();
     for (const seat of seats) {
@@ -147,6 +185,7 @@ export class Rechecks {
       if (!r.live || r.member === null) end(seat);
       else this.#d.setRole(seat, r.turn, r.member.role);
     }
+    await this.#d.pages.recheck(campaign, this.#open(campaign), null);
   }
 
   /** A timed check: a read that fails is tried once more after `retryMs`, and only a second failure ends the seats it was reading. */

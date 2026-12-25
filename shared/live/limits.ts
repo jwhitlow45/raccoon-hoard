@@ -112,6 +112,12 @@ export const WAITING = { tasks: 200, bytes: 2 * 1024 * KIB, server: 64 * 1024 * 
 /** The seconds a `429 busy` or a `closed` with `busy` asks the caller to wait before it tries again. */
 export const BUSY_RETRY_S = 2;
 
+/** How long a socket may go on sending past its account's waiting bounds before it closes `4011`. */
+export const BUSY_CLOSE_MS = 10_000;
+
+/** Pages a socket may hold open, one subscription each (section 7). One more answers `closed` with `too_many_pages`. */
+export const PAGES_A_SOCKET = 4;
+
 /**
  * The routes' holds waiting on executors (section 7, D-261222-180,
  * D-261222-40, M5D-OPUS-66): 1,024 holds and 16 MiB across the server,
@@ -199,7 +205,7 @@ export const CLOSE = {
   version: 4005,
   /** A rate passed three times for 10 seconds. */
   abuse: 4008,
-  /** Sending went on past the account's waiting tasks for 10 seconds (commit 2's executor). */
+  /** Sending went on past the account's waiting tasks or input for 10 seconds. */
   waiting: 4011,
 } as const;
 

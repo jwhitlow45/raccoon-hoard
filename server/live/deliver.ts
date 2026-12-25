@@ -13,9 +13,10 @@ import type { ServerMessage } from "#shared/live/messages.ts";
  * - **member** messages are built from a projection under the member's
  *   scope after commit.
  *
- * Milestone 5a's first commit sends socket messages alone: the access
- * table and the subscription class come with pages opened over the socket,
- * and the member class with the reveal notice. Only this file writes to a
+ * Milestone 5a's second commit adds the subscription class with pages
+ * opened over the socket, and the reveal notice will add the member class.
+ * `closed` is a subscription message, sent once its subscription has gone,
+ * and the socket's own for an open that never made one. Only this file writes to a
  * socket and sends its pings, which server/live/source.test.ts holds. It
  * closes every socket too, but for the ends socket.ts makes of a socket
  * ws is already closing for a frame it refused, and of an upgrade the
@@ -40,10 +41,17 @@ import type { ServerMessage } from "#shared/live/messages.ts";
 export type MessageClass = "socket" | "subscription" | "member";
 
 /** Each type's class. The message catalog test grows with each type a commit adds. */
-export const MESSAGE_CLASSES = { welcome: "socket", pong: "socket" } as const satisfies Record<ServerMessage["t"], MessageClass>;
+export const MESSAGE_CLASSES = { welcome: "socket", pong: "socket", opened: "subscription", update: "subscription", mode: "subscription", closed: "subscription" } as const satisfies Record<
+  ServerMessage["t"],
+  MessageClass
+>;
 
 type ClassOf<T extends ServerMessage["t"]> = (typeof MESSAGE_CLASSES)[T];
 export type SocketMessage = { [T in ServerMessage["t"]]: ClassOf<T> extends "socket" ? Extract<ServerMessage, { t: T }> : never }[ServerMessage["t"]];
+export type SubscriptionMessage = { [T in ServerMessage["t"]]: ClassOf<T> extends "subscription" ? Extract<ServerMessage, { t: T }> : never }[ServerMessage["t"]];
+
+/** What a subscription message needs of its socket: the access table, each open page with the secrets its viewer reads. */
+export type Subscriber = Outlet & { readonly pages: ReadonlyMap<string, { readonly secrets: readonly string[] }> };
 
 /** What delivery needs of a live socket. */
 export type Outlet = {
@@ -211,6 +219,26 @@ export function deliver(o: Outlet, msg: SocketMessage, buffers: SendBuffers, log
   if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;
   const bytes = Buffer.from(JSON.stringify(msg), "utf8");
   return queue(o, bytes, buffers, log, written);
+}
+
+/**
+ * Sends a subscription message, which must concern a page the socket's
+ * access table holds and name only secrets its viewer reads there, so a
+ * message built for the wrong socket or before a recheck applied fails
+ * here and never leaves (section 5.15). A `closed` goes once its
+ * subscription has gone, and carries nothing of the page, and an
+ * `update`'s removals name secrets the viewer read until then.
+ */
+export function deliverPage(o: Subscriber, msg: SubscriptionMessage, buffers: SendBuffers, log: OverloadLog): boolean {
+  if (msg.t !== "closed") {
+    const sub = o.pages.get(msg.page);
+    if (!sub) throw new Error(`${msg.t} for a page the socket does not hold`);
+    const reads = new Set(sub.secrets);
+    const named = msg.t === "opened" ? msg.secrets.map((x) => x.id) : msg.t === "update" ? [...(msg.secrets.add ?? []).map((x) => x.id), ...msg.secrets.order] : [];
+    for (const id of named) if (!reads.has(id)) throw new Error(`${msg.t} names a secret the subscription does not read`);
+  }
+  if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;
+  return queue(o, Buffer.from(JSON.stringify(msg), "utf8"), buffers, log);
 }
 
 /** Queues one encoded message, after the shares and the server's cap. Exported for the tests of the counts alone. */

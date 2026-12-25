@@ -102,7 +102,28 @@ describe("violations close 4003", () => {
     ["a binary frame", (s, dm) => s.ws.send(Buffer.from(JSON.stringify({ t: "hello", v: 1, session: dm.id, tab: randomUUID() })))],
     ["bad JSON", (s) => s.send("{not json")],
     ["JSON that is no object", (s) => s.send("[1,2]")],
-    ["an unknown type", (s) => s.send({ t: "open", page: randomUUID() })],
+    [
+      "an unknown type",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "subscribe", page: randomUUID() });
+      },
+    ],
+    [
+      "an open with a field it does not have",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "open", page: randomUUID(), as: "dm" });
+      },
+    ],
+    [
+      "a preview that is not the party or a Player's ID",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "open", page: randomUUID(), preview: "dms" });
+      },
+    ],
+    ["an open before hello", (s) => s.send({ t: "open", page: randomUUID() })],
     ["a message before hello", (s) => s.send({ t: "ping" })],
     [
       "a second hello",
@@ -122,7 +143,7 @@ describe("violations close 4003", () => {
       assert.ok(Date.now() - started < HELLO_MS, "closed at the violation");
       assert.deepEqual(
         s.messages.map((m) => m.t),
-        name === "a second hello" ? ["welcome"] : [],
+        s.messages.length > 0 ? ["welcome"] : [],
       );
     });
   }

@@ -1,12 +1,16 @@
 import { z } from "zod";
+import type { PageImage } from "../images.ts";
+import type { LinkMap } from "../pages.ts";
 
 /**
  * The live socket's messages (docs/design/m5-coediting.md, section 4 and
  * Appendix A): JSON text frames, each checked against a closed union of
  * strict objects with explicit bounds. Milestone 5a's first commit holds
  * the socket's own messages, `hello` and `ping` from the client and
- * `welcome` and `pong` from the server, and each later commit adds the
- * types it builds. A type outside the union closes the socket `4003`.
+ * `welcome` and `pong` from the server. Its second adds `open` and `close`
+ * of a page, and `opened`, `update`, `mode` and `closed`, which carry a
+ * page's access and no document's state yet, and each later commit adds
+ * the types it builds. A type outside the union closes the socket `4003`.
  */
 
 /** A lowercase version 4 UUID, as every ID on the socket is written. */
@@ -17,14 +21,56 @@ export const HelloMessage = z.strictObject({ t: z.literal("hello"), v: z.number(
 
 export const PingMessage = z.strictObject({ t: z.literal("ping") });
 
-export const ClientMessage = z.discriminatedUnion("t", [HelloMessage, PingMessage]);
+/** Who a DM's preview reads as: the party, or one Player by account ID (docs/design/m4-audiences.md, section 5.4). */
+export const LivePreview = z.union([z.literal("party"), LiveId]);
+
+/** Opens a page, as the socket's own viewer or, from a DM's socket only, as a preview. */
+export const OpenMessage = z.strictObject({ t: z.literal("open"), page: LiveId, preview: LivePreview.optional() });
+
+export const CloseMessage = z.strictObject({ t: z.literal("close"), page: LiveId });
+
+export const ClientMessage = z.discriminatedUnion("t", [HelloMessage, PingMessage, OpenMessage, CloseMessage]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
 
 /** The socket's answer to `hello`: the version, the member's account ID, display name and color, one of 8 by account ID. */
 export type WelcomeMessage = { t: "welcome"; v: number; member: string; name: string; color: number };
 export type PongMessage = { t: "pong" };
 
-export type ServerMessage = WelcomeMessage | PongMessage;
+/** Read, or edit: W, no preview and the page outside the trash (D-261222-150). */
+export type LiveMode = "read" | "edit";
+
+/** A secret the subscription's viewer reads, in the viewer's order: its ID and its anchor into the body's state, base64. */
+export type LiveSecret = { id: string; anchor: string };
+
+/** What a viewer reads of a page's links and images, as `projectLinks()` and `projectImages()` answer it, and for a writer the stored labels. */
+export type LiveFacts = { links: LinkMap; images: PageImage[]; labels?: Record<string, string> };
+
+/**
+ * A page opened: its mode and the mode's number, which each `mode` raises,
+ * the page's revision for a writer, the secrets the viewer reads and the
+ * page's facts. Milestone 5a's third commit adds the documents' histories
+ * and states.
+ */
+export type OpenedMessage = { t: "opened"; page: string; mode: LiveMode; m: number; rev?: number; secrets: LiveSecret[]; facts: LiveFacts };
+
+/** The secrets a subscription gained or lost, its new list in the viewer's order, and the page's whole facts as the viewer now reads them (D-261223-138). */
+export type UpdateMessage = { t: "update"; page: string; secrets: { add?: LiveSecret[]; remove?: string[]; order: string[] }; facts: LiveFacts };
+
+/** Why a writer reads a page it wrote: the page went to the trash, the campaign was archived, or the role changed. */
+export type ModeWhy = "trashed" | "archived" | "role";
+
+export type ModeMessage = { t: "mode"; page: string; mode: LiveMode; m: number; why?: ModeWhy };
+
+/**
+ * A page's subscription ended, or an open refused: `gone` for any page its
+ * viewer may not read, for whatever reason, `busy` with the seconds to
+ * wait, and `too_many_pages` (Appendix B).
+ */
+export type ClosedWhy = "gone" | "busy" | "too_many_pages";
+
+export type ClosedMessage = { t: "closed"; page: string; why: ClosedWhy; retry?: number };
+
+export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ClosedMessage;
 
 /**
  * How the client reads a server message: the types it knows, loosely,

@@ -15,9 +15,10 @@ import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import { RateGate, type Clock } from "./budgets.ts";
 import type { HttpConnections } from "./connections.ts";
-import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type Outlet, type SendLimits } from "./deliver.ts";
+import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
+import { LivePages, type PageSocket, type Subscription } from "./pages.ts";
 import { Rechecks } from "./rechecks.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
@@ -87,7 +88,7 @@ export type LiveOptions = {
 export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; options?: LiveOptions };
 
 /** One open socket. */
-export class LiveSocket implements Outlet {
+export class LiveSocket implements PageSocket {
   readonly id = randomUUID();
   readonly ws: WebSocket;
   readonly seat: Seat;
@@ -106,6 +107,14 @@ export class LiveSocket implements Outlet {
   /** The code the server chose to close or end the socket with, null when it chose none. */
   closedWith: number | null = null;
   readonly timers = new Set<NodeJS.Timeout>();
+  readonly pages = new Map<string, Subscription>();
+  readonly asked = new Set<string>();
+  readonly opening = new Map<string, () => boolean>();
+  readonly waiting = new Set<() => boolean>();
+  modes = 0;
+  busySince: number | null = null;
+  /** The most pages open at once, for the close's line. */
+  mostPages = 0;
 
   constructor(ws: WebSocket, seat: Seat, name: string, now: number) {
     this.ws = ws;
@@ -149,7 +158,8 @@ export type Live = {
   readonly sockets: ReadonlySet<LiveSocket>;
   readonly connections: HttpConnections;
   readonly executors: Executors;
-  readonly rechecks: Rechecks;
+  readonly pages: LivePages;
+  readonly rechecks: Rechecks<LiveSocket>;
   readonly holds: Holds;
   readonly settler: Settler;
 };
@@ -234,9 +244,11 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const executors = new Executors({ input: new WaitingInput(opts.waiting ?? {}), limits: opts.waiting ?? {} });
   // The pool's own settings, so the settler reaches the same database as the same role, outside the pool.
   const settler = new Settler(pool.options, app.log, opts.settle);
-  const checks = new Rechecks({
+  const pages = new LivePages({ pool, executors, buffers, log: app.log, close: (s, code, reason) => shut(s, code, reason, graceMs), now });
+  const checks = new Rechecks<LiveSocket>({
     executors,
     seatsOf: (campaign) => registry.seatsOf(campaign),
+    pages,
     log: app.log,
     readMember: async (session, account, campaign) => {
       const turn = ++readTurns;
@@ -246,7 +258,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     ...(opts.checkMs === undefined ? {} : { checkMs: opts.checkMs }),
   });
   const holds = new Holds({ executors, settler, log: app.log, recheck: (campaign, page, outcome) => checks.recheck(campaign, page, outcome), capacity: new HoldCapacity(opts.holds ?? {}) });
-  const live: Live = { registry, buffers, sockets, connections, executors, rechecks: checks, holds, settler };
+  const live: Live = { registry, buffers, sockets, connections, executors, pages, rechecks: checks, holds, settler };
   lives.set(app, live);
 
   // A session's end closes its sockets right after its commit (D-261222-14).
@@ -484,9 +496,10 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         if (verdict === "abuse") return abuse("frames");
         if (verdict === "drop" || s.closing) return;
         if (isBinary) return violation("binary frame");
+        const text = textOf(data);
         let json: unknown;
         try {
-          json = JSON.parse(textOf(data));
+          json = JSON.parse(text);
         } catch {
           return violation("not json");
         }
@@ -506,8 +519,19 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         const other = s.other.accept(now());
         if (other === "abuse") return abuse("other");
         if (other === "drop") return;
-        // One `pong` on its way at a time, and the latest `ping` answered, as for a protocol ping.
-        pongMessages.answer(null);
+        if (msg.t === "ping") {
+          // One `pong` on its way at a time, and the latest `ping` answered, as for a protocol ping.
+          pongMessages.answer(null);
+          return;
+        }
+        // An open or a close waits on the campaign's executor as its frame's bytes.
+        const bytes = Buffer.byteLength(text);
+        if (msg.t === "open") {
+          // A preview is a DM's alone: anyone else's reads as a page they may not read.
+          pages.open(s, msg.page, msg.preview ?? null, bytes);
+          return;
+        }
+        pages.close(s, msg.page, bytes);
       } catch (err) {
         log.error({ err, ...ids() }, "live message failed");
         close(CLOSE.internal, "internal error");
@@ -533,11 +557,12 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     ws.on("close", (code: number) => {
       sockets.delete(s);
       checks.detach(s);
+      pages.detach(s);
       s.clearTimers();
       buffers.settle(s);
       registry.release(seat);
       seat.onEnded = null;
-      log.info({ ...ids(), code, closedWith: s.closedWith, pages: 0, edits: 0 }, "socket closed");
+      log.info({ ...ids(), code, closedWith: s.closedWith, pages: s.mostPages, edits: 0 }, "socket closed");
     });
 
     const later = (ms: number, fn: () => void) => {
