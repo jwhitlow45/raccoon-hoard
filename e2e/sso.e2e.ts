@@ -956,6 +956,7 @@ served("with passwords on", {}, () => {
       await email.getByLabel("New email").fill(newAddress("late"));
       await button(email, "Change email").tap();
       await said(email, "That confirmation ran out. Confirm again.");
+      await waitFor("the focus on why", async () => (await focused(page)) === "That confirmation ran out. Confirm again." || null);
 
       // The same answer once the line was shut moves nobody away from the line they went on to.
       await confirm(email);
@@ -975,9 +976,8 @@ served("with passwords on", {}, () => {
       await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 100_000));
       await waitFor("the page's end", async () => (await top()) > 100 || null);
       const before = await top();
-      const refused = page.waitForResponse("**/api/account/email");
       answer();
-      await refused;
+      await email.getByText("That confirmation ran out. Confirm again.", { exact: true }).waitFor({ state: "attached" });
       await page.waitForTimeout(300);
       assert.equal(await top(), before);
       await page.unroute("**/api/account/email");

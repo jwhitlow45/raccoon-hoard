@@ -219,18 +219,19 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
   const ways = { password: account.hasPassword, forgot: canForgot(config) };
   const trip = useTrip({ kind: "confirm", change }, name, ways, open);
   const said = lapsed ? SSO_WORDS.confirmAgain : notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "confirm", change }, name, ways) : null;
+  // Once the change can be made again, why it could not is old news.
+  const drawn = proof === "confirmed" ? null : said;
   const saidRef = useRef<HTMLParagraphElement>(null);
   const words = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     // In a line shut meanwhile the words can't take the focus, and the page stays where its person is.
-    if (said !== null && open) focusInCard(saidRef.current);
-  }, [said]);
+    if (drawn !== null && open) focusInCard(saidRef.current);
+  }, [drawn]);
   const arrived = notice?.outcome === "confirmed" && proof === "confirmed";
   useEffect(() => {
     if (arrived) focusInCard(words.current);
   }, [arrived]);
-  // Once the change can be made again, why it could not is old news.
-  const why = said !== null && proof !== "confirmed" && <StatusLine message={said} drawn statusRef={saidRef} />;
+  const why = drawn !== null && <StatusLine message={drawn} drawn statusRef={saidRef} />;
   if (proof === "password") return why;
   const confirmed = proof === "confirmed";
   const atProvider = proof === "either" || proof === "provider";
