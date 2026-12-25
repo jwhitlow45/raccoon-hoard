@@ -199,15 +199,16 @@ function largePicture(file: string): Promise<void> {
 
 /**
  * Two of those decoded in a row by one decoder, as a busy server meets
- * them. After the first, its child idles for 5 minutes holding what that
- * peak left, and the gate counts it until the process exits, so the second
- * must not be refused for it: the decoder ends the idle child and reads
- * the gate again. Each read of the gate is kept with the container's
- * memory read just before it.
+ * them. The first one's child ends once it answers, and its job waits for
+ * that exit, so what its peak left is gone before the second reads the
+ * gate and the container is back near rest (D-261225-4). Each read of the
+ * gate is kept with the container's memory read just before it.
  */
-async function twoLargeDecodes(tmp: string): Promise<{ decoded: string[]; afterFirst: number | null; reads: Array<{ unreclaimable: number | null; refused: boolean }> }> {
+async function twoLargeDecodes(tmp: string): Promise<{ decoded: string[]; beforeFirst: number | null; afterFirst: number | null; reads: Array<{ unreclaimable: number | null; refused: boolean }> }> {
   const input = path.join(tmp, "large.png");
   await largePicture(input);
+  /** The container's memory the kernel cannot reclaim before the first decode, the process that wrote the picture gone. */
+  const beforeFirst = await unreclaimable();
   const gate = residentGate();
   const reads: Array<{ unreclaimable: number | null; refused: boolean }> = [];
   const decoder = new Decoder({
@@ -219,7 +220,7 @@ async function twoLargeDecodes(tmp: string): Promise<{ decoded: string[]; afterF
     },
   });
   const decoded: string[] = [];
-  /** The container's memory the kernel cannot reclaim once the first decode is done and its child idles. */
+  /** The container's memory the kernel cannot reclaim once the first decode is answered and its child gone. */
   let afterFirst: number | null = null;
   try {
     for (let i = 0; i < 2; i++) {
@@ -234,7 +235,7 @@ async function twoLargeDecodes(tmp: string): Promise<{ decoded: string[]; afterF
   } finally {
     await decoder.close();
   }
-  return { decoded, afterFirst, reads };
+  return { decoded, beforeFirst, afterFirst, reads };
 }
 
 // ------------------------------------------------------------ accounts

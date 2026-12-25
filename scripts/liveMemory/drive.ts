@@ -228,7 +228,7 @@ try {
   const files = await control<{
     decoded: string;
     afterReads: { unreclaimable: number | null; current: number | null };
-    large: { decoded: string[]; afterFirst: number | null; reads: Array<{ unreclaimable: number | null; refused: boolean }> };
+    large: { decoded: string[]; beforeFirst: number | null; afterFirst: number | null; reads: Array<{ unreclaimable: number | null; refused: boolean }> };
   }>("/files");
   report.files = {
     decoded: files.decoded,
@@ -236,16 +236,21 @@ try {
     afterReadsCurrentMiB: mib(files.afterReads.current),
     large: {
       decoded: files.large.decoded,
-      firstChildIdleUnreclaimableMiB: mib(files.large.afterFirst),
+      beforeFirstUnreclaimableMiB: mib(files.large.beforeFirst),
+      afterFirstUnreclaimableMiB: mib(files.large.afterFirst),
       gateReads: files.large.reads.map((r) => ({ unreclaimableMiB: mib(r.unreclaimable), refused: r.refused })),
     },
   };
   gate(!files.decoded.startsWith("refused"), `the decode after 600 MiB of file reads was ${files.decoded}`);
   if (LINUX) gate(files.afterReads.unreclaimable !== null, "the container's cgroup could not be read");
-  // The second meets the first's idle child, whose memory the gate counts until that child exits.
+  // The first's child is gone by its answer, so the container is near rest again and the second is never refused for it
+  // (D-261225-4). Near is within 64 MiB, the server's own heap and the decode's buffers its parent may keep.
   const [firstLarge, secondLarge] = files.large.decoded;
   gate(firstLarge !== undefined && !firstLarge.startsWith("refused"), `the first of two large decodes in a row was ${firstLarge ?? "missing"}`);
   gate(secondLarge !== undefined && !secondLarge.startsWith("refused"), `the second of two large decodes in a row was ${secondLarge ?? "missing"}`);
+  const { beforeFirst, afterFirst } = files.large;
+  if (beforeFirst !== null && afterFirst !== null) gate(afterFirst - beforeFirst <= 64 * MIB, `after the first large decode the container held ${mib(afterFirst - beforeFirst)} MiB more than before it`);
+  else if (LINUX) gate(false, "the container's memory around the first large decode could not be read");
 
   report.prepare = { dense: await control("/prepare", { variant: "dense" }), text: await control("/prepare", { variant: "text" }) };
 

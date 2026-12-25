@@ -1,6 +1,7 @@
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +25,12 @@ import * as t from "./testing.ts";
  *   node server/images/probe.ts --data-limit 640   every input under 640 MiB of RLIMIT_DATA
  *   node server/images/probe.ts --search           the least RLIMIT_DATA, in MiB, each passing input needs
  *   node server/images/probe.ts --only 'png'       the inputs whose names match
- *   node server/images/probe.ts --growth 200       200 ordinary uploads, a child each, with the container's memory after each
- *   node server/images/probe.ts --growth 200 --kept   the same through one kept child, its size at rest and peak after each
+ *   node server/images/probe.ts --make-growth-inputs /in       the growth run's inputs, made into /in
+ *   node server/images/probe.ts --growth 200 --inputs /in     200 ordinary uploads of them, a child each, with each child's peak
+ *   node server/images/probe.ts --growth 200 --inputs /in --kept   the same through one kept child, its size at rest and peak
+ *
+ * The growth run's inputs are made beforehand, in a container of their
+ * own, so the container's peak in the run is the decodes' alone.
  *
  * Each line it prints is one input as JSON. Inputs are made by script, flat
  * colors where a decoder's memory follows the header rather than the
@@ -271,7 +276,7 @@ async function gifToCap(gifBytes: Buffer): Promise<Buffer> {
 }
 
 /**
- * Ordinary uploads up to 4b's limits for the growth run (DECODER-CHILD-GROWTH): phone photos, screenshots, scans and
+ * Ordinary uploads up to 4b's limits for the growth run (D-261225-4): phone photos, screenshots, scans and
  * maps, each format at sizes people send and at its pixel limit, made from blurred noise where a photo's content sets
  * the decoder's work and flat where the header does. Each stays under the upload's 10 MiB.
  */
@@ -296,10 +301,13 @@ const GROWTH_INPUTS: Input[] = [
   { name: "WebP of 40 frames on a 2000x2000 canvas", make: async () => t.animatedWebp(40, 2_000, 2_000) },
 ];
 
-/** The kept child's resident size now and at its peak, in MiB, from Linux's own record of the process. */
-async function residentOf(pid: number): Promise<{ restMiB: number; peakMiB: number } | null> {
+/**
+ * A child's resident size now and at its peak, in MiB, from Linux's own record of the process. Read without a wait,
+ * so a read at a child's reply comes before the decoder ends it.
+ */
+function residentOf(pid: number): { restMiB: number; peakMiB: number } | null {
   try {
-    const status = await readFile(`/proc/${pid}/status`, "utf8");
+    const status = readFileSync(`/proc/${pid}/status`, "utf8");
     const kib = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, "m").exec(status)?.[1] ?? Number.NaN);
     return { restMiB: Math.round(kib("VmRSS") / 1_024), peakMiB: Math.round(kib("VmHWM") / 1_024) };
   } catch {
@@ -319,34 +327,42 @@ async function containerMemory(): Promise<{ currentMiB: number; peakMiB: number 
   }
 }
 
+/** Makes the growth run's inputs into `into`, each in a process of its own, for a run in another container. */
+async function makeGrowthInputs(into: string): Promise<void> {
+  await mkdir(into, { recursive: true });
+  for (const [i, input] of GROWTH_INPUTS.entries()) {
+    const path = join(into, `input-${i}`);
+    const made = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--make-growth", String(i), path], { stdio: "inherit" });
+    if (made.status !== 0) throw new Error(`${input.name} not made: exit ${made.status} ${made.signal ?? ""}`);
+    const bytes = (await readFile(path)).length;
+    if (bytes > 10 * MIB) throw new Error(`${input.name} is ${bytes} bytes, past the upload's 10 MiB`);
+  }
+}
+
 /**
- * The growth run: `jobs` uploads of GROWTH_INPUTS in a seeded order through one decoder as the server runs it, a child
- * a job, or with `kept` through one child kept between jobs, as milestone 4b kept it for 5 minutes, with the kept
- * child's size at rest and at its peak after each. Each line has the container's memory and how many children ran.
- * Each input is made once, in a process of its own.
+ * The growth run: `jobs` uploads of GROWTH_INPUTS, made beforehand into `from`, in a seeded order through one decoder
+ * as the server runs it, a child a job, or with `kept` through one child kept between jobs, as milestone 4b kept it
+ * for 5 minutes. Each line has the child's own peak, read at its reply before it is ended, the kept child's size at
+ * rest after its job, the container's memory and how many children ran.
  */
-async function growth(jobs: number, seed: number, kept: boolean): Promise<void> {
+async function growth(jobs: number, seed: number, kept: boolean, from: string): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "hoard-growth-"));
+  let pid = 0;
+  const start: StartChild = () => {
+    const child = startDecoder();
+    pid = (child as ChildProcess).pid ?? 0;
+    return child;
+  };
+  const decoder = new Decoder({ start, keepChild: kept });
   try {
     const inputs: Array<{ name: string; path: string; bytes: number }> = [];
     for (const [i, input] of GROWTH_INPUTS.entries()) {
-      const path = join(dir, `input-${i}`);
-      const made = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--make-growth", String(i), path], { stdio: "inherit" });
-      if (made.status !== 0) throw new Error(`${input.name} not made: exit ${made.status} ${made.signal ?? ""}`);
-      const bytes = (await readFile(path)).length;
-      if (bytes > 10 * MIB) throw new Error(`${input.name} is ${bytes} bytes, past the upload's 10 MiB`);
-      inputs.push({ name: input.name, path, bytes });
+      const path = join(from, `input-${i}`);
+      inputs.push({ name: input.name, path, bytes: (await readFile(path)).length });
     }
-    let pid = 0;
-    const start: StartChild = () => {
-      const child = startDecoder();
-      pid = (child as ChildProcess).pid ?? 0;
-      return child;
-    };
-    const decoder = new Decoder({ start, keepChild: kept });
     await decoder.probe();
     const first = pid;
-    process.stdout.write(`${JSON.stringify({ job: 0, name: "the child at rest, started", ...(await residentOf(pid)), container: await containerMemory() })}\n`);
+    process.stdout.write(`${JSON.stringify({ job: 0, name: "the child at rest, started", ...residentOf(pid), container: await containerMemory() })}\n`);
     let state = seed >>> 0 || 1;
     const next = () => {
       // xorshift32, so a run's order is the same on every machine.
@@ -362,8 +378,9 @@ async function growth(jobs: number, seed: number, kept: boolean): Promise<void> 
       const input = inputs[next() % inputs.length]!;
       const started = performance.now();
       let result: string;
+      let atReply: { restMiB: number; peakMiB: number } | null = null;
       try {
-        const d = await decoder.decode(input.path, dir);
+        const d = await decoder.decode(input.path, dir, undefined, undefined, () => (atReply = residentOf(pid)));
         result = `${d.format} ${d.width}x${d.height}`;
         for (const f of [d.full, d.phone, d.small]) if (f) await rm(f.path, { force: true });
       } catch (err) {
@@ -371,10 +388,11 @@ async function growth(jobs: number, seed: number, kept: boolean): Promise<void> 
       }
       const ms = Math.round(performance.now() - started);
       children.add(pid);
-      process.stdout.write(`${JSON.stringify({ job, name: input.name, bytes: input.bytes, result, ms, child: children.size, ...(await residentOf(pid)), container: await containerMemory() })}\n`);
+      const child = { childPeakMiB: (atReply as { peakMiB: number } | null)?.peakMiB ?? null, ...(kept ? { restMiB: residentOf(pid)?.restMiB ?? null } : {}) };
+      process.stdout.write(`${JSON.stringify({ job, name: input.name, bytes: input.bytes, result, ms, children: children.size, ...child, container: await containerMemory() })}\n`);
     }
-    await decoder.close();
   } finally {
+    await decoder.close();
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -444,9 +462,16 @@ async function main(): Promise<void> {
     await writeFile(args[args.indexOf("--make-growth") + 2]!, await GROWTH_INPUTS[Number(makeGrowth)]!.make());
     return;
   }
+  const growthInputs = option("--make-growth-inputs");
+  if (growthInputs !== undefined) {
+    await makeGrowthInputs(growthInputs);
+    return;
+  }
   const growthJobs = option("--growth");
   if (growthJobs !== undefined) {
-    await growth(Number(growthJobs), Number(option("--seed") ?? "20261225"), args.includes("--kept"));
+    const from = option("--inputs");
+    if (from === undefined) throw new Error("--growth reads its inputs from --inputs, made by --make-growth-inputs in a container of its own");
+    await growth(Number(growthJobs), Number(option("--seed") ?? "20261225"), args.includes("--kept"), from);
     return;
   }
   const make = option("--make");
