@@ -82,7 +82,7 @@ import { projectAudience, projectCounts, projectImage, projectItemAudience, proj
  * row: random covers, uses of part `cover` with a point and a
  * description, each of its page's own budget and at most one a page, some
  * of an image the body also uses, and the cover each answer carries, the
- * page's, every list's, the matches', the link maps', the previews',
+ * page's, its properties' for a DM while an alias stands, every list's, the matches', the link maps', the previews',
  * Linked from's and the trash's, must be the model's, a page's `images`
  * its body's alone, and a cover set, moved, described or removed on a page
  * the account cannot read changes none of its answers. Grown to secrets by
@@ -896,6 +896,16 @@ function pageCoverOf(w: World, page: PageModel): PageCover | null {
   return { id: image.id, width: image.width!, height: image.height!, phone: image.phone!, x: cover.x / COVER_POINT_STEPS, y: cover.y / COVER_POINT_STEPS, description: cover.description };
 }
 
+/**
+ * The page's cover beside its properties: a DM's answer has it while an alias stands, since the step that takes the alias
+ * away shows it with the real name (D-261225-16). No Player's and no Viewer's has it, whoever of them reads the real
+ * name, and no preview's, which answers as one of them.
+ */
+function aliasedCoverOf(w: World, account: number, campaign: number, id: string): { cover?: PageCover | null } {
+  const p = w.pages.find((page, i) => page.id === id && page.owner === null && w.truths.some((v) => v.page === i && v.part === "title"));
+  return p !== undefined && roleOf(w, account, campaign) === "dm" ? { cover: pageCoverOf(w, p) } : {};
+}
+
 function writable(w: World, account: number, campaign: number, p: PageModel): boolean {
   const role = roleOf(w, account, campaign);
   if (p.campaign !== campaign || w.campaigns[campaign]!.archived || (role !== "dm" && role !== "player")) return false;
@@ -1266,7 +1276,8 @@ async function answers(w: World, account: number, campaign: number, cursors: str
   const want = {
     pages: ids.map((id) => {
       const page = pageOf(w, account, campaign, id);
-      const properties = page && { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt, ...(page.values === undefined ? {} : { values: page.values }) };
+      const cover = aliasedCoverOf(w, account, campaign, id);
+      const properties = page && { id: page.id, type: page.type, title: page.title, fields: page.fields, updatedAt: page.updatedAt, ...(page.values === undefined ? {} : { values: page.values }), ...cover };
       // A writer's properties answer carries the labels with its map, as a read does (M4C3-OPUS-13).
       return [page, page && { properties, links: page.links, ...(page.labels === undefined ? {} : { labels: page.labels }) }, page && page.audience];
     }),
@@ -1889,7 +1900,11 @@ const COVER_EXAMPLE: Example = [
     secrets: [],
     orders: [],
     stamps: [],
-    truths: [],
+    truths: [
+      // Two covered pages under an alias, one whose real name Player 1 reads.
+      { page: 0, part: "title", name: "c", names: ["c"], status: "alive", audience: "dms", readers: NONE, updatedAt: 8 },
+      { page: 1, part: "title", name: "cb", names: ["c"], status: "alive", audience: "chosen", readers: [false, true, false, false, false], updatedAt: 9 },
+    ],
     mentions: [],
     words: [],
   },
