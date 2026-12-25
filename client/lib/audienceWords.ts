@@ -10,11 +10,14 @@ import type { Audience as Look } from "./theme.ts";
  * its color and its icon (ux-pass.md, rule 1).
  */
 
+/** Whom the party's audience lets read, by who they are, since **The party** alone leaves out the Viewers. */
+const EVERYONE = "every player and Viewer";
+
 export const AUDIENCE_WORDS = {
   onlyYou: "Only you",
   theParty: "The party",
   chosenPlayers: "Chosen players",
-  partySees: "Every player and Viewer sees it.",
+  partySees: `${capital(EVERYONE)} sees it.`,
   noPlayers: "No players yet. Invite them from Members.",
   loadingPlayers: "Loading players…",
   /** In the room of the picker's line while the choice is the audience it opened with. */
@@ -108,7 +111,7 @@ export function whoSeesWords(audience: PageAudience, dmCount: number, trashed = 
     case "dms":
       return `${capital(onlyDms(dmCount))} see this page.`;
     case "party":
-      return "Every player and Viewer sees this page.";
+      return `${capital(EVERYONE)} sees this page.`;
     case "chosen":
       return `${withDms(namesOf(audience), dmCount)} see this page.`;
   }
@@ -183,7 +186,7 @@ function whoNow(set: PageAudience, reads: PageAudience | null, dmCount: number):
   const players = names.length === 0 ? ["chosen players"] : names.length > NAMED_NOW ? [playersWords(names)] : names;
   switch (see.kind) {
     case "party":
-      return reads === null ? "Shared with the party" : "Now: the party";
+      return reads === null ? "Shared with the party" : `Now: ${EVERYONE}`;
     case "chosen":
       return reads === null ? `Shared with ${allNames(players)}` : `Now: ${withDms(players, dmCount)}`;
     default:
