@@ -41,9 +41,15 @@ import { closeClient } from "../db.ts";
  * Each connection it ends is ended with `closeClient()`, so a peer that
  * stops answering never holds the server's shutdown.
  *
- * The backend is ended only while it still runs that transaction, as
- * `pg_stat_activity` names it, so a process ID the system gave another
- * backend since is never touched.
+ * Ending a backend is a guarded request at a later read, not at the
+ * moment the database answers again: one statement asks
+ * `pg_terminate_backend()` to signal the process ID only where
+ * `pg_stat_activity` still shows it running that transaction. The check
+ * and the signal are two steps inside Postgres, so a backend that ends
+ * between them, its process ID perhaps given to another backend in that
+ * moment, can still be signalled, and an answer of true says only that
+ * the signal was sent. The next read of the transaction's status tells
+ * how it ended (LIVE-ANSWERS-SOL-07).
  */
 
 export type SettleLog = { warn(fields: Record<string, unknown>, msg: string): void };

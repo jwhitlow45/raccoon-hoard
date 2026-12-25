@@ -1013,9 +1013,13 @@ closes, with a warn line, `sockets closed for a commit whose outcome is
 unknown`. For a write to one page, only that page closes on every tab that
 has it open, as busy, with a warn line, `pages closed for a commit whose
 outcome is unknown`. The server goes on asking how that write ended, and
-ends the write's connection to the database as soon as it can reach the
-database, if it could not before. Until it knows, the page answers busy to
-anyone who can read it. Once it knows it writes a second `commit settled`
+once a read finds it still running past those 10 seconds, it asks the
+database to end the write's connection, if it could not ask before. The
+database checks the connection still runs that write and then signals it,
+two steps, and the server's next read tells how the write ended. It
+follows a campaign's writes one at a time, so a second write whose outcome
+is unknown waits for the first, and its page can stay busy longer. Until
+it knows, the page answers busy to anyone who can read it. Once it knows it writes a second `commit settled`
 line with `late` true and reads again what the write could have changed,
 and the tabs connect again, or open the page again, and read what the
 database holds. Several such lines mean the database is unreachable or
