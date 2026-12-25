@@ -66,14 +66,14 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
   return (
     <NodeViewWrapper className="hoard-secret" data-hoard-secret={id} role="group" aria-label={`${SECRET_WORDS.secret}: ${label.words}`} style={secretBox(label)}>
       <SecretHead label={label}>
-        {editable && (
+        {editable ? (
           <>
             <div data-secret-control="" onMouseDown={keepFocus} style={{ minWidth: 0 }}>
               <ItemAudience item={{ kind: "secret", id }} label={label} text={() => node.textBetween(0, node.content.size, " ", (leaf) => String(leaf.attrs.text ?? ""))} />
             </div>
             <IconButton ref={opener} kind="remove" icon="trash-2" label={SECRET_WORDS.deleteSecret} aria-expanded={asking} data-secret-control="" onMouseDown={keepFocus} onClick={() => setAsking(!asking)} style={{ marginInlineStart: "auto" }} />
           </>
-        )}
+        ) : undefined}
       </SecretHead>
       {past !== null && <SecretLine>{past}</SecretLine>}
       {editable && refused !== null && <SecretLine refused>{refused}</SecretLine>}

@@ -200,6 +200,12 @@ function secretNamed(page: Page, label: string): Locator {
   return page.getByRole("group", { name: `Secret: ${label}`, exact: true });
 }
 
+/** The label each frame shows, once the editor has drawn it and not only the body that stands there before, which draws its own. */
+async function labelsShown(page: Page): Promise<string[]> {
+  await page.locator(".ProseMirror .hoard-secret").first().waitFor();
+  return page.locator(".ProseMirror .hoard-secret:not(.hoard-secret-plain) > div:first-child").evaluateAll((els) => els.map((e) => (e as unknown as { innerText: string }).innerText.trim()));
+}
+
 /** What this device keeps of its copies, each record's text by key. */
 async function records(page: Page): Promise<Record<string, string>> {
   return page.evaluate(() => {
@@ -416,6 +422,7 @@ describe("a reader's secrets", () => {
         await bree.page.getByText("The party learned the bells ring at dusk.").waitFor();
         const shared = secretNamed(bree.page, "Shared with you");
         await shared.getByText("Bree alone saw the bell keeper's mark.").waitFor();
+        assert.deepEqual(await labelsShown(bree.page), ["Shared with you"]);
         const frame = await shared.boundingBox();
         const next = await bree.page.getByText("And this.", { exact: true }).boundingBox();
         assert.ok(frame && next && next.y - (frame.y + frame.height) >= 8, "the paragraph after the frame stands apart from its border");
@@ -435,9 +442,41 @@ describe("a reader's secrets", () => {
         await corin.page.getByText("The party learned the bells ring at dusk.").waitFor();
         const html = await corin.page.content();
         for (const gone of ["Bree alone saw", "The DM's own plan", mark, plan]) assert.ok(!html.includes(gone), `${gone} reaches Corin`);
+        assert.deepEqual(await labelsShown(corin.page), []);
         assert.equal(await corin.page.getByRole("group", { name: /^Secret: / }).count(), 0);
       } finally {
         await done(corin.context);
+      }
+    });
+  }
+
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a DM who can't edit the page, in a second tab or an archived campaign, reads who sees each secret, at ${size.width} px (MEMBERS-FIRST-OPUS-1)`, async () => {
+      const w = await world();
+      const made = await newPage(w.dm, w.id, "lore", "The Drowned Bells");
+      const [heard, mark, plan] = [randomUUID(), randomUUID(), randomUUID()];
+      await saveDocument(w.dm, w.id, made.id, [para("Opening line."), secretNode(heard, "The bells ring at dusk."), secretNode(mark, "Bree saw the keeper's mark."), secretNode(plan, "The plan for the flood.")]);
+      await reveal(made.id, heard, "party");
+      await reveal(made.id, mark, "chosen", [await accountId(w.bree)]);
+      const labels = ["The party sees this", "Shared with Bree", "Only you"];
+      const path = `/c/${w.id}/pages/${made.id}`;
+      const { context, page: first } = await open(size, path, w.dm);
+      try {
+        await editorReady(first);
+        assert.deepEqual(await labelsShown(first), labels, "in the tab that edits");
+        const second = await openPage(context, path);
+        await second.getByText("This page is open for editing in another tab.").waitFor();
+        assert.deepEqual(await labelsShown(second), labels, "in a second tab");
+        assert.equal(await second.locator(".hoard-secret button").count(), 0, "as words, not as a control");
+        await layoutOk(second, size, "second-tab-secrets");
+        await second.close();
+        await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
+        await first.reload();
+        await first.getByText("This campaign is archived", { exact: false }).first().waitFor();
+        assert.deepEqual(await labelsShown(first), labels, "in an archived campaign");
+        await layoutOk(first, size, "archived-secrets");
+      } finally {
+        await done(context);
       }
     });
   }

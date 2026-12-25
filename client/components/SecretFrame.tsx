@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { SecretLabel } from "../lib/secretWords.ts";
 import { color, font, leading, space, touch } from "../lib/theme.ts";
 import { AudienceWord } from "./Audience.tsx";
@@ -22,9 +22,10 @@ import { AudienceWord } from "./Audience.tsx";
  * stands as tall as the editor's buttons whether or not they are there, so
  * a DM's page drawn before the editor arrives does not move when the editor
  * adds them. They keep their place beside a label too long for the row,
- * which ends in an ellipsis.
+ * which ends in an ellipsis. Whoever can't edit reads the label, so the
+ * type takes no `false`, which would stand for it and draw nothing.
  */
-export function SecretHead({ label, children }: { label: SecretLabel; children?: ReactNode }) {
+export function SecretHead({ label, children }: { label: SecretLabel; children?: ReactElement | undefined }) {
   return (
     <div contentEditable={false} suppressContentEditableWarning style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch, userSelect: "none" }}>
       {children ?? (

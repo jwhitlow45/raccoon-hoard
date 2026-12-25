@@ -1971,7 +1971,7 @@ type Drawn = { tag?: string; text?: string; attrs?: Record<string, unknown>; sty
  * wrappers TipTap puts around a React node view, an image's or a secret's,
  * and around a secret's blocks, whose children stand in their place, and a
  * secret's first line, whose label opens the audience picker in a DM's
- * editor alone (`labelsDrawn()`).
+ * editor alone, and is compared by itself (`labelsDrawn()`).
  */
 async function drawnBody(page: Page, selector: string): Promise<{ width: number; height: number; tree: Drawn[] }> {
   return page.evaluate((sel) => {
@@ -2126,6 +2126,13 @@ describe("the body without the editor", () => {
       assertRhythm(editor);
       await clean(page);
 
+      // A second tab only reads the page, so there the label is no control either.
+      const reading = await openPage(context, path);
+      await reading.getByText("This page is open for editing in another tab.").waitFor();
+      await reading.locator(".hoard-editor").getByText("quoted item").waitFor();
+      assert.deepEqual(await labelsDrawn(reading, ".hoard-editor"), labels, "a secret's label where the editor only reads");
+      await reading.close();
+
       const failing = await newContext(LAPTOP, dm);
       try {
         await failing.route("**/assets/PageEditor-*", (route) => route.fulfill({ status: 404, body: "" }));
@@ -2139,6 +2146,7 @@ describe("the body without the editor", () => {
         // Nobody can tick a box there, so it draws as the editor does for somebody who only reads.
         await page.getByRole("region", { name: "Page text" }).evaluate((el) => (el as unknown as { setAttribute(name: string, value: string): void }).setAttribute("data-reads", ""));
         sameDrawing(await drawnBody(failed, '[role="region"][aria-label="Page text"]'), await drawnBody(page, ".hoard-editor"), "the body when the editor fails to load");
+        assert.deepEqual(await labelsDrawn(failed, '[role="region"][aria-label="Page text"]'), labels, "a secret's label when the editor fails to load");
         assert.deepEqual(await violations(failed), []);
       } finally {
         await done(failing);
