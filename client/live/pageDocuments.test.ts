@@ -288,12 +288,23 @@ test("close sends close and gives up the page's documents, and an open while the
 });
 
 /** A page as `GET` answers it, holding `words` in its body, with only what this test reads. */
-const textOf = (words: string) => ({ id: PAGE, body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] }, secrets: [], links: {}, images: [] }) as unknown as Page;
+const textOf = (words: string) => ({ body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] }, secrets: [], links: {}, images: [] }) as unknown as Page;
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 const EMPTY_SV = b64(Y.encodeStateVector(new Y.Doc()));
 /** An `opened` whose body comes with no state, as before any writer's open built it. */
 const unbuilt = (o: number, secrets: unknown[] = []) => ({ t: "opened", page: PAGE, o, mode: "read", body: { history: HISTORY, sv: EMPTY_SV, state: null }, secrets, facts: FACTS });
 const NAME = "Vex Marlow";
+
+test("the page read over HTTP keeps its body, secrets, links and images alone, never its title, fields or cover, which a hide since the read would not change (TAB-OPUS-6)", async () => {
+  const h = harness();
+  h.store.open(PAGE);
+  h.store.receive(unbuilt(0));
+  const read = { ...textOf("The ferry runs late tonight"), id: PAGE, title: `The traitor ${NAME}`, fields: { other_names: [NAME] }, cover: { asset: OTHER } };
+  h.reads[0]!.answer(read as unknown as Page);
+  await settled();
+  assert.deepEqual(Object.keys(h.store.page(PAGE)?.text ?? {}).sort(), ["body", "images", "links", "secrets"]);
+  assert.ok(h.shown.every((t) => !t.includes(NAME)));
+});
 
 test("a document with no state is shown from the page read over HTTP after the opened that sent it, never before, and an opened with every state reads nothing (ROOMS-OPUS-18)", async () => {
   const h = harness();
