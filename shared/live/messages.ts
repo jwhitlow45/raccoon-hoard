@@ -100,6 +100,108 @@ function utf8Bytes(text: string): number {
 
 export const CloseMessage = z.strictObject({ t: z.literal("close"), page: LiveId });
 
+/** The most an edit carries of each list (Appendix A): its secrets added, deleted and moved, and the new links' targets. */
+export const EDIT_BOUNDS = { links: 500, add: SECRETS_MAX, delete: 200, move: SECRETS_MAX } as const;
+
+/** The most bytes of an anchor, a relative position into the body: far past what one names. */
+export const ANCHOR_MAX_BYTES = 64;
+
+/** The most bytes of one slice of an edit in pieces, and of the whole edit joined (section 5.6). */
+export const EDIT_SLICE_MAX = 768 * 1024;
+export const EDIT_JOINED_MAX = 8 * 1024 * 1024;
+
+/** A number the tab or the server counts: an edit's, a mode's, a relay's or a revision. */
+const Count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+/** Yjs bytes, base64: an update, a state, a snapshot or a relative position. Each is decoded and encoded again before use. */
+const YBytes = z.string().base64();
+
+/** The bytes padded base64 holds. */
+function base64Bytes(text: string): number {
+  return (text.length / 4) * 3 - (text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0);
+}
+
+/** An anchor, base64 of at most `ANCHOR_MAX_BYTES`. */
+const Anchor = z
+  .string()
+  .max(Math.ceil(ANCHOR_MAX_BYTES / 3) * 4)
+  .base64()
+  .refine((text) => base64Bytes(text) <= ANCHOR_MAX_BYTES);
+
+/** A document's update under the history the tab holds it as, with none for a secret the same edit adds. */
+export const EditPart = z.strictObject({ doc: LiveDoc, history: LiveId.optional(), update: YBytes });
+
+/** The IDs of the secrets the sender holds, in its order, after the change. */
+const SecretOrder = z.array(LiveId).max(SECRETS_MAX);
+
+/**
+ * The row changes an edit makes with its updates (section 5.5): each new
+ * secret with its anchor, the order after it and its first state, each
+ * secret deleted by **Delete secret**, and each moved anchor.
+ */
+export const EditSecrets = z.strictObject({
+  add: z.array(z.strictObject({ id: LiveId, anchor: Anchor, order: SecretOrder, state: YBytes })).max(EDIT_BOUNDS.add).optional(),
+  delete: z.array(LiveId).max(EDIT_BOUNDS.delete).optional(),
+  move: z.array(z.strictObject({ id: LiveId, anchor: Anchor, order: SecretOrder })).max(EDIT_BOUNDS.move).optional(),
+});
+
+/**
+ * An edit (sections 5.5 and 5.6, Appendix A): the tab's number for it, the
+ * subscription's mode number, each document's update and the row changes
+ * made with them. A live edit names `seen`, the lowest stamp of its
+ * changes, and a copy's edit, made under a subscription that is gone,
+ * names in its place the `rev` its oldest waiting change was made under,
+ * `base`, each document's state vector and delete set just before its
+ * oldest change the room does not hold, and `own`, the delete set of the
+ * IDs its changes since then deleted, each an encoded Yjs snapshot, the
+ * second with no state vector. The socket takes it with part C's last
+ * piece: until then `edit` is outside the union and closes `4003`.
+ */
+export const EditMessage = z
+  .strictObject({
+    t: z.literal("edit"),
+    page: LiveId,
+    n: Count,
+    m: Count,
+    seen: Count.optional(),
+    rev: Count.optional(),
+    base: z.record(LiveDoc, YBytes).optional(),
+    own: z.record(LiveDoc, YBytes).optional(),
+    parts: z.array(EditPart).max(DOCS_A_PAGE),
+    links: z.record(LiveId, LiveId).optional(),
+    secrets: EditSecrets.optional(),
+  })
+  .refine((e) => (e.seen === undefined ? e.rev !== undefined && e.base !== undefined && e.own !== undefined : e.rev === undefined && e.base === undefined && e.own === undefined), "seen, or rev with base and own")
+  .refine((e) => new Set(e.parts.map((p) => p.doc)).size === e.parts.length, "one part a document")
+  .refine((e) => e.links === undefined || Object.keys(e.links).length <= EDIT_BOUNDS.links, "at most 500 links")
+  .refine((e) => Object.keys(e.base ?? {}).length <= DOCS_A_PAGE && Object.keys(e.own ?? {}).length <= DOCS_A_PAGE, "one base and own a document");
+
+export type EditMessage = z.infer<typeof EditMessage>;
+
+/**
+ * A piece of an edit past one frame (section 5.6): its index and count, the
+ * histories of the documents it touches on the first piece alone, so the
+ * subscription meets step 1 before anything is kept, and a slice of the
+ * whole edit's JSON, which the server joins and parses as one `edit`.
+ */
+export const EditPieceMessage = z
+  .strictObject({
+    t: z.literal("edit"),
+    page: LiveId,
+    n: Count,
+    m: Count,
+    piece: z.strictObject({ i: z.number().int().min(0), of: z.number().int().min(2).max(Math.ceil(EDIT_JOINED_MAX / EDIT_SLICE_MAX)) }),
+    histories: z
+      .record(LiveDoc, LiveId)
+      .refine((h) => Object.keys(h).length <= DOCS_A_PAGE)
+      .optional(),
+    slice: z.string().max(EDIT_SLICE_MAX),
+  })
+  .refine((e) => e.piece.i < e.piece.of, "a piece within its count")
+  .refine((e) => (e.piece.i === 0) === (e.histories !== undefined), "histories on the first piece alone");
+
+export type EditPieceMessage = z.infer<typeof EditPieceMessage>;
+
 export const ClientMessage = z.discriminatedUnion("t", [HelloMessage, PingMessage, OpenMessage, CloseMessage]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
 

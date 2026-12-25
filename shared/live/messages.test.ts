@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { SECRETS_MAX } from "../editor/check.ts";
 import { MAX_FRAME_BYTES } from "./limits.ts";
-import { ClientMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc } from "./messages.ts";
+import { ClientMessage, EDIT_BOUNDS, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc } from "./messages.ts";
 
 /**
  * The `open` a tab sends fits one frame whatever the page holds (docs/design/m5-coediting.md, section 5.3,
@@ -50,5 +50,50 @@ describe("an open's have", () => {
     assert.deepEqual(Object.keys(msg.have ?? {}), [held[0]![0], held[2]![0]]);
     assert.ok(ClientMessage.safeParse(msg).success);
     assert.deepEqual(openMessage({ page: msg.page, o: 0 }, []), { t: "open", page: msg.page, o: 0 }, "no have at all for a tab that holds nothing");
+  });
+});
+
+describe("an edit", () => {
+  const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+  const update = b64(Y.encodeStateAsUpdate(new Y.Doc()));
+  const live = { t: "edit", page: randomUUID(), n: 3, m: 1, seen: 12, parts: [{ doc: "body", history: randomUUID(), update }] };
+
+  test("a live edit names seen, a copy's names rev, base and own, and never both", () => {
+    assert.ok(EditMessage.safeParse(live).success);
+    const snapshot = b64(Y.encodeSnapshot(Y.emptySnapshot));
+    const { seen: _seen, ...rest } = live;
+    const copy = { ...rest, rev: 40, base: { body: snapshot }, own: { body: snapshot } };
+    assert.ok(EditMessage.safeParse(copy).success);
+    assert.ok(!EditMessage.safeParse({ ...copy, seen: 1 }).success, "both");
+    assert.ok(!EditMessage.safeParse(rest).success, "neither");
+    assert.ok(!EditMessage.safeParse({ ...rest, rev: 40, base: { body: snapshot } }).success, "a copy's without own");
+  });
+
+  test("its bounds: one part a document, the lists' caps, an anchor's 64 bytes, and nothing it does not name", () => {
+    const secret = randomUUID();
+    assert.ok(!EditMessage.safeParse({ ...live, parts: [live.parts[0], live.parts[0]] }).success, "two parts of one document");
+    assert.ok(EditMessage.safeParse({ ...live, parts: [...live.parts, { doc: secret, update }], secrets: { add: [{ id: secret, anchor: b64(new Uint8Array(64)), order: [secret], state: update }] } }).success, "a secret added with no history");
+    assert.ok(!EditMessage.safeParse({ ...live, secrets: { move: [{ id: secret, anchor: b64(new Uint8Array(65)), order: [secret] }] } }).success, "an anchor past 64 bytes");
+    assert.ok(!EditMessage.safeParse({ ...live, secrets: { delete: Array.from({ length: EDIT_BOUNDS.delete + 1 }, () => randomUUID()) } }).success, "201 deletes");
+    const links = Object.fromEntries(Array.from({ length: EDIT_BOUNDS.links + 1 }, () => [randomUUID(), randomUUID()]));
+    assert.ok(!EditMessage.safeParse({ ...live, links }).success, "501 links");
+    assert.ok(!EditMessage.safeParse({ ...live, links: { "Mira": randomUUID() } }).success, "a handle that is no ID");
+    assert.ok(!EditMessage.safeParse({ ...live, extra: 1 }).success, "a field it does not name");
+    assert.ok(!EditMessage.safeParse({ ...live, parts: [{ doc: "body", history: randomUUID(), update: "not base64!" }] }).success);
+  });
+
+  test("its pieces: an index within the count, histories on the first alone, and a slice of at most 768 KiB", () => {
+    const piece = { t: "edit", page: randomUUID(), n: 4, m: 1, piece: { i: 0, of: 3 }, histories: { body: randomUUID() }, slice: "{" };
+    assert.ok(EditPieceMessage.safeParse(piece).success);
+    assert.ok(EditPieceMessage.safeParse({ ...piece, piece: { i: 1, of: 3 }, histories: undefined }).success);
+    assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 1, of: 3 } }).success, "histories past the first");
+    assert.ok(!EditPieceMessage.safeParse({ ...piece, histories: undefined }).success, "a first piece without them");
+    assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 3, of: 3 } }).success);
+    assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 0, of: 12 } }).success, "past 8 MiB in pieces");
+    assert.ok(!EditPieceMessage.safeParse({ ...piece, slice: "x".repeat(EDIT_SLICE_MAX + 1) }).success);
+  });
+
+  test("goes outside the socket's union until part C's last piece, so the socket closes it 4003", () => {
+    assert.ok(!ClientMessage.safeParse(live).success);
   });
 });
