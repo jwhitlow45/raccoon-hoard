@@ -264,7 +264,8 @@ export class Holds {
     let outcome: Outcome = "known";
     const mark = { ended: false };
     try {
-      return await holding.run(mark, () => watchCommits((record) => records.push(record), fn));
+      // The mark ends with the write, before any settle, as the watch's does.
+      return await holding.run(mark, () => watchCommits((record) => records.push(record), fn).finally(() => (mark.ended = true)));
     } catch (err) {
       const lost = err instanceof CommitOutcomeUnknown ? err.record : null;
       if (lost !== null) {
@@ -277,7 +278,6 @@ export class Holds {
       }
       throw err;
     } finally {
-      mark.ended = true;
       if (records.length > 0) {
         for (const campaign of need.campaigns) await this.#recheck(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, outcome);
       }

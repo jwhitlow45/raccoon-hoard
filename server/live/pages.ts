@@ -327,7 +327,8 @@ export function readAccess(pool: pg.Pool): AccessRead {
       for (const page of factsFor(access)) facts.set(page, await projectLiveFacts(tx, campaign, page, access.get(page)!.rev !== null));
       return { access, facts };
     };
-    if (viewer.preview === null) return withScope(pool, actor, body);
+    // A socket's task runs in the async context of whatever request started the executor's turn, so its read must mark no work done there.
+    if (viewer.preview === null) return withScope(pool, actor, body, { readsOnly: true });
     const preview = viewer.preview;
     return withReadOnlyScope(pool, actor, async (tx) => {
       const { rows } = await tx.query<{ dm: boolean; player: boolean }>(

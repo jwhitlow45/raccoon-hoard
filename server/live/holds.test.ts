@@ -595,6 +595,36 @@ describe("holds and transactions", () => {
     assert.equal(await later, "held");
   });
 
+  test("work a hold started may take a hold of its own while that hold's lost COMMIT settles, as its mark ends with the write", async () => {
+    const executors = new Executors();
+    let settling!: () => void;
+    const atSettle = new Promise<void>((resolve) => (settling = resolve));
+    let settled!: () => void;
+    const settleDone = new Promise<void>((resolve) => (settled = resolve));
+    const settler = {
+      settle: async () => {
+        settling();
+        await settleDone;
+        return { outcome: "committed", terminated: false, tookMs: 0 };
+      },
+      follow: async () => null,
+    } as unknown as Settler;
+    const holds = new Holds({ executors, settler, recheck: async () => undefined, log: { info: () => undefined, error: () => undefined } });
+    const lost = fakePool({ xid: "41", commitFails: true });
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let later!: Promise<string>;
+    const writing = holds.system("c1", async () => {
+      later = gate.then(() => holds.system("c2", async () => "held"));
+      return withTx(lost.pool, async () => "x");
+    });
+    await atSettle;
+    go();
+    assert.equal(await later, "held");
+    settled();
+    await assert.rejects(writing, CommitOutcomeUnknown);
+  });
+
   test("a hold inside a transaction is refused, and nothing is queued or charged", async () => {
     const { executors, holds } = setup();
     const { pool } = fakePool({ xid: null });

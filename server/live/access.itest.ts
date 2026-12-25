@@ -6,10 +6,12 @@ import type pg from "pg";
 import { CLOSE } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
+import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { insertSession, liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
+import { readAccess } from "./pages.ts";
 import { liveOf } from "./socket.ts";
 
 /** The access read every open, recheck and 60-second check makes, by a name only its statement holds. */
@@ -259,6 +261,21 @@ describe("opening pages", () => {
     );
     dm.ws.close();
   });
+});
+
+test("the access read marks no work done in the request whose context runs it, its own view or a preview", async () => {
+  // A socket's task runs in the async context of whatever request started the executor's turn, so a read there that marked work done would turn that request's later `429 busy` into a 500.
+  const w = await world();
+  const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+  const read = readAccess(pool);
+  for (const preview of [null, "party"]) {
+    const done = await asOneRequest(async () => {
+      const found = await read(w.campaign, { account: w.dm.account, preview }, [page], (access) => [...access.keys()]);
+      assert.ok(found?.access.has(page), String(preview));
+      return workDoneInRequest();
+    });
+    assert.equal(done, false, String(preview));
+  }
 });
 
 describe("a DM's preview", () => {
