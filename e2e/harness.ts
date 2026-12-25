@@ -368,6 +368,26 @@ export async function pastDoubleTap(page: Page): Promise<void> {
   await page.clock.runFor(PRESS_AGAIN_MS);
 }
 
+/** The middle of a control, once it is in view and takes a tap, for one that lands there whatever stands there by then. */
+export async function spotOf(target: Locator): Promise<{ x: number; y: number }> {
+  await target.click({ trial: true });
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+/**
+ * Stands `target`, which a press has just brought in, where that press
+ * landed. What comes up right there depends on the window's size and on
+ * the page's length, and any of it can.
+ */
+export async function standsAt(target: Locator, spot: { x: number; y: number }): Promise<void> {
+  await target.waitFor();
+  await target.evaluate((el, { x, y }) => {
+    const { style } = el as unknown as { style: { setProperty(name: string, value: string): void } };
+    for (const [name, value] of Object.entries({ position: "fixed", left: `${x - 12}px`, top: `${y - 12}px`, "z-index": "1000" })) style.setProperty(name, value);
+  }, spot);
+}
+
 /** Numbered screenshots that never overwrite an earlier run's. `dir` null takes none. */
 export class Shots {
   private next: number | null = null;

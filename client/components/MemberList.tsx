@@ -39,7 +39,8 @@ import { visuallyHidden } from "./Index.tsx";
 import { Menu, MenuChoice, MenuDivider, MenuLine } from "./Menu.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { TryAgain } from "./TryAgain.tsx";
-import { guardPage, usePressGuard } from "./rowsInPlace.ts";
+import { usePressGuard } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 import { Words } from "./Words.tsx";
 
 /** The invite list as Members holds it, which a DM's Remove counts the shared invites from. */
@@ -369,7 +370,7 @@ function RoleMenu({ member, onRole, onRemove }: { member: CampaignMember; onRole
   const label = roleLabel(member.displayName);
   const pick = (then: (from: HTMLElement) => void) => {
     // The list goes from under the finger, and what lay behind it is somebody else's row or an invite's buttons.
-    guardPage();
+    guardDoubleTap();
     setOpen(false);
     button.current?.focus();
     if (button.current !== null) then(button.current);

@@ -231,19 +231,27 @@ something that can't be taken back. So:
 - A menu in the text, and a row of the formatting bar, go as one of their
   lines is pressed, and the text comes up right there. The second tap would
   put the cursor in another paragraph, or on a phone choose a word that the
-  next letter writes over. So the page takes no press for half a second
-  after that either (`guardPage()`).
+  next letter writes over. So for half a second after that a second tap
+  there does nothing either.
 - What a press brings in stands where the finger is: the page that an answer
   opens, the field behind an **Add**, the list that **Try again** reads.
   **Forgot password?** comes up under **Save password**, and a second tap
   would leave Sign in and its "Password saved." for it. A second tap beside
-  a field that has just opened would shut it again while it is empty. So the
-  page takes no press there either: `openAfterPress()`, `Add`, `TryAgain`,
-  **Sign out** on a page for somebody signed out, and each answer to the
-  sign-in provider's questions on `/sso` call the same guard. The buttons of the page's menu and of the account's
-  take one press for a double tap, so the menu it opened stays open. A line
-  that opens and closes in place, such as **Details**, takes both, since
-  nothing is lost with it.
+  a field that has just opened would shut it again while it is empty. So
+  that second tap does nothing either: `openAfterPress()`, `Add`,
+  `TryAgain`, **Sign out** on a page for somebody signed out, and each
+  answer to the sign-in provider's questions on `/sso` call the same guard.
+  The buttons of the page's menu and of the account's take one press for a
+  double tap, so the menu it opened stays open. A line that opens and closes
+  in place, such as **Details**, takes both, since nothing is lost with it.
+- After a press that brought something in or took it away, only a press
+  within 48 px of that one is held back (`guardDoubleTap()` in
+  `client/components/doubleTap.ts`). The second tap of a double tap lands
+  there, and a quick tap elsewhere is meant for what stands there. A press
+  by a key, a switch or a screen reader has no place, so it always counts.
+  The guards of a list whose rows move by themselves, of a sheet and of what
+  stood behind it hold back every press in them, since the finger may have
+  been on its way to any of it.
 - A press leaves the field that had the focus as it goes down, and what the
   field does then can move the rows under it, as a new name does that goes on
   its list. The press would come up beside the button it went down on, and do

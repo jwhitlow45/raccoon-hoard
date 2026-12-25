@@ -29,7 +29,8 @@ import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { ItemAudience, ItemLines } from "./Reveals.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
-import { guardPage, useNews, usePressGuard } from "./rowsInPlace.ts";
+import { useNews, usePressGuard } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 
 /*
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
@@ -212,7 +213,7 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
     void values.removeAlias(name).then((done) => {
       setGoing(false);
       // The box and its card go, and the page comes up.
-      if (done) guardPage();
+      if (done) guardDoubleTap();
     });
   };
   // The page can come without its alias before the write that removed it answers here, and another DM's comes with no

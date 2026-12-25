@@ -2,14 +2,15 @@ import { useEffect, useRef } from "react";
 import { ApiError } from "../lib/api.ts";
 import { onConnection } from "../lib/connection.ts";
 import { Button } from "./Button.tsx";
-import { guardPage } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 
 /**
  * **Try again**, under why something couldn't be read. Where that was the
  * connection, it tries by itself too, once the browser is back online and
  * once the tab is shown again, so what was lost with the signal comes back
  * with it. What it brings takes its place, so for a moment after its press
- * no other does anything: a list's row may stand there, or a page's title.
+ * a second one there does nothing: a list's row may stand there, or a
+ * page's title.
  */
 export function TryAgain({ error = null, again, kind }: { error?: unknown; again: () => void; kind?: "main" }) {
   const latest = useRef(again);
@@ -33,7 +34,7 @@ export function TryAgain({ error = null, again, kind }: { error?: unknown; again
     <Button
       {...(kind === undefined ? { style: { alignSelf: "flex-start" } } : { kind })}
       onClick={() => {
-        guardPage();
+        guardDoubleTap();
         again();
       }}
     >

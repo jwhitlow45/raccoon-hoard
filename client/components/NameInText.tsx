@@ -8,7 +8,7 @@ import { valueWords } from "../lib/valueWords.ts";
 import { Button } from "./Button.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
-import { guardPage } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 
 /** The page's text, which its editor hands itself in to, or null outside a page. */
 export const PageTextContext = createContext<PageText | null>(null);
@@ -54,7 +54,7 @@ export function NameInText({ page }: { page: Page }) {
           const before = at();
           setShown(text?.next({ name: page.title, alias }) ?? null);
           // The text comes up under the finger as the page moves to the place.
-          if (at() !== before) guardPage();
+          if (at() !== before) guardDoubleTap();
         }}
       >
         {valueWords.show}

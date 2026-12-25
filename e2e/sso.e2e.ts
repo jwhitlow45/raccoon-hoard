@@ -9,7 +9,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
 import { admin, clearLoopbackLimits, emailedAccount, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, spotOf, standsAt, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -402,10 +402,11 @@ served("with passwords on", {}, () => {
       await provided.tap();
       await atProvider(page);
       const cancel = button(page, "Cancel");
-      await cancel.scrollIntoViewIfNeeded();
+      const first = await spotOf(cancel);
       await holdClock(page);
-      await cancel.tap();
-      await provided.tap();
+      await page.touchscreen.tap(first.x, first.y);
+      await standsAt(provided, first);
+      await page.touchscreen.tap(first.x, first.y);
       await sleep(300);
       assert.equal(page.url(), `${server.origin}/signin`);
       assert.equal(await provided.getAttribute("aria-busy"), null);
@@ -423,10 +424,12 @@ served("with passwords on", {}, () => {
       const again = button(sso, "Try again");
       await again.waitFor();
       await context.unroute("**/api/account/sso");
+      const first = await spotOf(again);
       await holdClock(page);
-      await again.tap();
+      await page.touchscreen.tap(first.x, first.y);
       const field = sso.getByLabel("Current password");
-      await field.tap();
+      await standsAt(field, first);
+      await page.touchscreen.tap(first.x, first.y);
       assert.equal(await field.evaluate((el) => el === el.ownerDocument.activeElement), false);
       await pastDoubleTap(page);
       await field.tap();

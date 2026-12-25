@@ -25,7 +25,8 @@ import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { OpenButton, ShowMore } from "./OpenButton.tsx";
-import { guardPage, useNews, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
+import { useNews, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 import { focusInSheet, showSheet } from "./showSheet.ts";
 
 /*
@@ -262,7 +263,7 @@ function UndoButton({ sharing, busy, words, from, of, kind = "act", style }: { s
       aria-busy={busy || undefined}
       onClick={() =>
         void sharing.undo().then(() => {
-          guardPage();
+          guardDoubleTap();
           if (document.activeElement === null || document.activeElement === document.body) from.current?.focus({ preventScroll: true });
         })
       }

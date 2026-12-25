@@ -9,7 +9,7 @@ import { DOING } from "../lib/working.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine } from "./Form.tsx";
 import { Link } from "./Link.tsx";
-import { guardPage } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 import { SignOutStep, useAsks } from "./SignOutStep.tsx";
 
 /**
@@ -66,7 +66,7 @@ export function SignedInAlready({ title, account, text, afterSignOut }: { title:
     try {
       await signOutDevice(() => {
         // The page this notice stood in for shows itself now, and it comes up under the finger.
-        guardPage();
+        guardDoubleTap();
         outcomeReplacesControl();
       });
       afterSignOut?.();

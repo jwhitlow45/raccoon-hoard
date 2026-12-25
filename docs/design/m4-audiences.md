@@ -1031,7 +1031,7 @@ Round 3 of commit 4's review, with the owner's decision on its question. Each fi
 - **One heading however the sheet opened.** "Who sees this page", "this secret", "this name" or "this value", with the thing itself on the next line (`client/lib/itemNamed.ts`). A secret gives its first 80 letters as the editor holds them. In **Who knows what**, where the page isn't on the screen, the line names the page too.
 - **Who sees it now, and when it was set so.** `nowWords()` reads it from the newest change the history keeps, when that change led to the audience the thing has. Otherwise it leaves the date out. A change that hid it adds who may remember. What came before opens under **Earlier changes**, which stands only when there is any.
 - **The button says what the tap does.** `changeLabel()` names one player, the party, or how many players change, never how many will have it. The eye stands for a share and for one that does both, the lock for one that only hides.
-- **A second tap reaches nothing that came up.** **Undo**, **Reopen** and **Restore** go as they are answered, and what stood under them moves. For half a second after, no press on the page counts (`guardPage()`).
+- **A second tap reaches nothing that came up.** **Undo**, **Reopen** and **Restore** go as they are answered, and what stood under them moves. For half a second after, no press near that one counts (`guardDoubleTap()`).
 
 ## Appendix A. Measured numbers
 

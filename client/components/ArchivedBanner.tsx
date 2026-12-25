@@ -10,7 +10,7 @@ import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
-import { guardPage } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 
 /** The banner's words, which describe what is off because the campaign is archived. */
 export const ARCHIVED_ID = "campaign-archived";
@@ -43,7 +43,7 @@ export function ArchivedBanner({ campaign, role, narrow, change }: { campaign: P
     try {
       await change(() => session.run((id) => reopenCampaign(id, campaign.id)));
       outcomeReplacesControl();
-      guardPage();
+      guardDoubleTap();
       setReopened(true);
     } catch (err) {
       // The page shows what changed: a sign-out, a campaign that is gone, or a role without Reopen.

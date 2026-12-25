@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, CSSProperties, ReactNode, Ref } from "react"
 import { drawn, HANG, kinds, SIGN_INSET } from "../lib/kinds.ts";
 import { space } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
-import { guardPage } from "./rowsInPlace.ts";
+import { guardDoubleTap } from "./doubleTap.ts";
 import { Words } from "./Words.tsx";
 
 /** How far an Add stands past the edge its plus is painted on. */
@@ -17,8 +17,8 @@ const TO_WORDS = PLUS + space(1.5);
  * the same left edge, inside `AddLine`. What creates and saves at once is a
  * Button with no plus. `leads` is the first one in a line that `indents`.
  * `sign` says what kind of thing it adds, between the plus and the words.
- * What it puts in stands right there, so for a moment after its press no
- * other does anything: the second tap of a double tap would take the focus
+ * What it puts in stands right there, so for a moment after its press a
+ * second one there does nothing: that of a double tap would take the focus
  * out of the field again, which shuts an empty one.
  */
 export function Add({ leads = false, sign, onClick, children, style, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { leads?: boolean; sign?: IconName; ref?: Ref<HTMLButtonElement> }) {
@@ -28,7 +28,7 @@ export function Add({ leads = false, sign, onClick, children, style, ...rest }: 
       data-hangs=""
       {...rest}
       onClick={(e) => {
-        guardPage();
+        guardDoubleTap();
         onClick?.(e);
       }}
       {...drawn(kinds.add, "rest", { gap: space(1.5), marginLeft: leads ? -PULL - TO_WORDS : -PULL, ...style })}

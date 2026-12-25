@@ -26,6 +26,7 @@ import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../comp
 import { ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
 import { MoreSeeStep } from "../components/MoreSee.tsx";
+import { guardDoubleTap } from "../components/doubleTap.ts";
 import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { TryAgain } from "../components/TryAgain.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
@@ -364,7 +365,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       if (!stands(fence)) return;
       // The page reads again, out of the trash, so it opens for editing, and the index counts it again.
       await store.readNow();
-      guardPage();
+      guardDoubleTap();
       retry();
     } catch (err) {
       if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: page.id }, fence);

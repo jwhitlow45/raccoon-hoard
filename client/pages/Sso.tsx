@@ -5,7 +5,7 @@ import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, formFields, linkAlone, muted, pageHeading, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
 import { Link } from "../components/Link.tsx";
 import { Notice, NoticeActions, SignedInAlready } from "../components/Notice.tsx";
-import { guardPage } from "../components/rowsInPlace.ts";
+import { guardDoubleTap } from "../components/doubleTap.ts";
 import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
 import { useTurnstile } from "../components/Turnstile.tsx";
 import { commonWords, fullAtSignUpWords, signUpSlowedWords, signUpToJoinWords, WORDS } from "../lib/accountWords.ts";
@@ -40,7 +40,7 @@ export function Sso({ config, account }: { config: ServerConfig; account: Accoun
   }, [view.status]);
   useEffect(() => pageLeft, []);
   // Each answer brings the next of these screens, or the page it goes on to, under the finger that gave it.
-  useLayoutEffect(() => guardPage, [view.status]);
+  useLayoutEffect(() => guardDoubleTap, [view.status]);
   const name = config.sso?.name ?? "the sign-in provider";
   // Somebody who opens this page on a server with no provider has none to name.
   const title = config.sso === null ? "Sign in" : signInWith(name);

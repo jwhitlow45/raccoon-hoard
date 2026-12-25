@@ -13,7 +13,8 @@ import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
-import { guardPage, usePressGuard, type Guard } from "../components/rowsInPlace.ts";
+import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
+import { guardDoubleTap } from "../components/doubleTap.ts";
 import { Words } from "../components/Words.tsx";
 import { cutInside } from "../lib/cutInside.ts";
 import { linkProblemWords } from "../lib/editorWords.ts";
@@ -221,7 +222,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     const now = [linkRow, imageRow, tableRow];
     const went = rowsWere.current.some((row, i) => row !== "" && row !== now[i]);
     rowsWere.current = now;
-    if (went && pressed.current === "rows") guardPage();
+    if (went && pressed.current === "rows") guardDoubleTap();
   }, [linkRow, imageRow, tableRow]);
   const addImage = image?.open && <AddImage close={() => image.setOpen(false)} choose={image.choose} address={image.address} />;
 

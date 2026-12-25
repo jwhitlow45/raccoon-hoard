@@ -14,7 +14,8 @@ import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { PAGE_END_ROOM } from "../components/PageColumn.tsx";
-import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
+import { usePressGuard } from "../components/rowsInPlace.ts";
+import { guardDoubleTap } from "../components/doubleTap.ts";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
@@ -1422,7 +1423,7 @@ function EditorSurface({
         }
         e.view.dispatch(back.tr);
         setRemoved(null);
-        guardPage();
+        guardDoubleTap();
         // Its button goes with the line, so the writing goes on from where it stood.
         e.view.focus();
       },

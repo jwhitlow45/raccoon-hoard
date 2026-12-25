@@ -8,8 +8,9 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown } from "../server/fixtures/asShown.ts";
 import { admin, clearLoopbackLimits, makeInvite, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
+import { DOUBLE_TAP_PX } from "../client/lib/doubleTap.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, spotOf, standsAt, startServer, waitFor, type Server } from "./harness.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
@@ -64,13 +65,6 @@ async function open(size: Size, path: string, account: TestAccount): Promise<{ c
 async function press(size: Size, target: Locator): Promise<void> {
   if (size.phone) await target.tap();
   else await target.click();
-}
-
-/** The middle of a control, once it is in view and takes a tap, for one that lands there whatever stands there by then. */
-async function spotOf(target: Locator): Promise<{ x: number; y: number }> {
-  await target.click({ trial: true });
-  const box = (await target.boundingBox())!;
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
 async function pressSpot(page: Page, size: Size, spot: { x: number; y: number }): Promise<void> {
@@ -1756,13 +1750,14 @@ describe("a sheet", () => {
 
 describe("what a press brings", () => {
   for (const size of [PHONE, LAPTOP]) {
-    /** Two taps on one spot, with `up` between them, which waits for what the first one brings. The second goes to `next` where one is given, as what comes up on the spot depends on the window. */
+    /** Two taps on one spot, with `up` between them, which waits for what the first one brings. Where `next` is given, that is what stands there by then. */
     const twice = async (page: Page, target: Locator, up: () => Promise<unknown>, next?: Locator) => {
       const spot = await spotOf(target);
       await holdClock(page);
       await pressSpot(page, size, spot);
       await up();
-      await pressSpot(page, size, next === undefined ? spot : await spotOf(next));
+      if (next !== undefined) await standsAt(next, spot);
+      await pressSpot(page, size, spot);
       await sleep(200);
       return spot;
     };
@@ -1776,22 +1771,20 @@ describe("what a press brings", () => {
         await page.goto(link);
         await page.getByLabel("New password", { exact: true }).fill("harbor-kettle-otter-lantern-maple");
         const save = page.getByRole("button", { name: "Save password", exact: true });
-        await spotOf(save);
-        await holdClock(page);
-        await pressSpot(page, size, await spotOf(save));
         const forgot = page.getByRole("link", { name: "Forgot password?", exact: true });
-        await forgot.waitFor();
-        await pressSpot(page, size, await spotOf(forgot));
+        await twice(page, save, () => forgot.waitFor(), forgot);
         await sleep(200);
         assert.equal(new URL(page.url()).pathname, "/signin");
         await pastDoubleTap(page);
 
         await page.getByLabel("Password", { exact: true }).fill("harbor-kettle-otter-lantern-maple");
-        await pressSpot(page, size, await spotOf(page.getByRole("button", { name: "Sign in", exact: true })));
+        const signIn = await spotOf(page.getByRole("button", { name: "Sign in", exact: true }));
+        await pressSpot(page, size, signIn);
         const first = page.getByRole("link", { name: /^Lanterns of Vel/ }).first();
         await first.waitFor();
         const at = page.url();
-        await pressSpot(page, size, await spotOf(first));
+        await standsAt(first, signIn);
+        await pressSpot(page, size, signIn);
         await sleep(200);
         assert.equal(page.url(), at);
         await pastDoubleTap(page);
@@ -1886,6 +1879,24 @@ describe("what a press brings", () => {
       }
     });
 
+    test(`a quick tap elsewhere, right after one that brought a field in, counts, at ${size.width} px`, async () => {
+      const w = await table();
+      const { context, page } = await open(size, `/c/${w.id}/pages/${(await newPage(w.dm, w.id, "person", "Mira Vell")).id}`, w.dm);
+      try {
+        const panel = await detailsOf(page);
+        const add = await spotOf(panel.getByRole("button", { name: "Add a name", exact: true }));
+        const status = await spotOf(panel.getByRole("button", { name: "Add Status only you see", exact: true }));
+        assert.ok(Math.hypot(add.x - status.x, add.y - status.y) > DOUBLE_TAP_PX, "out of a second tap's reach");
+        await holdClock(page);
+        await pressSpot(page, size, add);
+        await panel.getByLabel("Other name", { exact: true }).waitFor();
+        await pressSpot(page, size, status);
+        await panel.getByLabel("Status, only you", { exact: true }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`a press on what stands under a new name's field counts as the field is left, whether a name was typed or not, at ${size.width} px`, async () => {
       const w = await table();
       const { context, page } = await open(size, `/c/${w.id}/pages/${(await newPage(w.dm, w.id, "person", "Mira Vell")).id}`, w.dm);
@@ -1917,13 +1928,8 @@ describe("what a press brings", () => {
         await again.waitFor();
         await page.unroute(reads, refuse);
         const at = page.url();
-        await spotOf(again);
-        await holdClock(page);
-        await pressSpot(page, size, await spotOf(again));
         const first = page.locator("main").getByRole("link", { name: /Heron Tower/ });
-        await first.waitFor();
-        await pressSpot(page, size, await spotOf(first));
-        await sleep(200);
+        await twice(page, again, () => first.waitFor(), first);
         assert.equal(page.url(), at);
         await pastDoubleTap(page);
         await pressSpot(page, size, await spotOf(first));

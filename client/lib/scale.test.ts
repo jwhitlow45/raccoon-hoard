@@ -98,6 +98,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
     { why: "in the root, and in the body only where there is none", uses: ["document.getElementById(\"root\") ?? document.body,"] },
   ],
   "components/AskStep.tsx": [{ why: "divided there", uses: ["const seen = window.visualViewport;", "inLayout(seen?.height ?? window.innerHeight)", "inLayout(document.documentElement.scrollHeight - window.innerHeight - window.scrollY)"] }],
+  "components/doubleTap.ts": [{ why: "how far apart a finger's two taps land, which is no farther where the page is drawn larger", uses: ["{ x: e.clientX, y: e.clientY }"] }],
   "components/CoverSheet.tsx": [
     {
       why: "whether a press landed on the backdrop, all of it on the screen",

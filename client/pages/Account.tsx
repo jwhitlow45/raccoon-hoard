@@ -12,7 +12,8 @@ import { LookSettings } from "../components/LookSettings.tsx";
 import { LostLine } from "../components/LostLine.tsx";
 import { openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
-import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
+import { usePressGuard } from "../components/rowsInPlace.ts";
+import { guardDoubleTap } from "../components/doubleTap.ts";
 import { TryAgain } from "../components/TryAgain.tsx";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
@@ -77,7 +78,7 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
     open: isOpen(id),
     toggle: () => {
       // What stands under it comes up to where the second tap of the same finger lands.
-      if (isOpen(id)) guardPage();
+      if (isOpen(id)) guardDoubleTap();
       toggle(id);
     },
   });
@@ -459,7 +460,7 @@ function emailChangeError(err: unknown, forgot: boolean): FormError {
 
 /** The change went out with the fresh sign-in, which is spent, so the form gives way to what asks for another. */
 function confirmSpent({ proof, reload }: Proving): void {
-  if (proof === "confirmed") guardPage();
+  if (proof === "confirmed") guardDoubleTap();
   reload();
 }
 
@@ -723,7 +724,7 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
     try {
       await session.run((id) => unlinkSso(id, password));
       if (sessionGeneration() !== since) return;
-      guardPage();
+      guardDoubleTap();
       setDone("unlinked");
       reread();
       onUnlinked();
@@ -945,7 +946,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
 
   function close() {
     // The page can grow shorter than where it was scrolled to, so what stands over the step comes down under the finger.
-    guardPage();
+    guardDoubleTap();
     setConfirming(null);
     setPassword("");
     setError(null);
