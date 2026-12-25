@@ -11,7 +11,6 @@ import { ClientMessage } from "#shared/live/messages.ts";
 import { clientIp } from "../auth/clientIp.ts";
 import { ipKey } from "../auth/ipKey.ts";
 import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
-import { onMembershipChanged } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import { RateGate, type Clock } from "./budgets.ts";
@@ -20,7 +19,7 @@ import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type Outlet,
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
 import { Rechecks } from "./rechecks.ts";
-import { SeatRegistry, end, type Caps, type Seat } from "./registry.ts";
+import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
 
 /**
@@ -237,6 +236,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const settler = new Settler(pool.options, app.log, opts.settle);
   const checks = new Rechecks({
     executors,
+    seatsOf: (campaign) => registry.seatsOf(campaign),
     log: app.log,
     readMember: async (session, account, campaign) => {
       const turn = ++readTurns;
@@ -249,54 +249,18 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const live: Live = { registry, buffers, sockets, connections, executors, rechecks: checks, holds, settler };
   lives.set(app, live);
 
-  // A session's end closes its sockets right after its commit (D-261222-14),
-  // and a change of membership reads each named member's role again. The
-  // admin command runs in a process of its own, which no listener here
-  // hears: each campaign's 60-second check (server/live/rechecks.ts) closes those.
+  // A session's end closes its sockets right after its commit (D-261222-14).
+  // A change of membership runs under its campaign's hold, whose recheck
+  // reads every seat of the campaign before the route answers, those still
+  // upgrading included (server/live/rechecks.ts). The admin command runs
+  // in a process of its own, which no listener here hears: each
+  // campaign's 60-second check closes those.
   const stopSessions = onSessionsEnded((ids) => void registry.endSessions(ids));
-  const rechecks = new Map<string, Promise<void>>();
-  const stopMembership = onMembershipChanged((campaign, accounts) => {
-    // One campaign's rechecks run in order, each reading after the commit
-    // that called it, so the last one applied reads the latest membership.
-    // `recheck` ends its seats on any failure it meets, so it never rejects
-    // today. Should it ever, the failure is logged and the chain goes on to
-    // the next one, which reads the latest membership (M5A1-FABLE-21).
-    const before = rechecks.get(campaign) ?? Promise.resolve();
-    const next = before.then(() => recheck(campaign, new Set(accounts))).catch((err: unknown) => app.log.error({ err, campaignId: campaign }, "membership recheck failed"));
-    rechecks.set(campaign, next);
-    void next.then(() => {
-      if (rechecks.get(campaign) === next) rechecks.delete(campaign);
-    });
-  });
   app.addHook("onClose", async () => {
     stopSessions();
-    stopMembership();
     checks.stop();
     await settler.close();
   });
-
-  // A recheck that fails ends the seats it was reading, since a removed
-  // member's socket must not outlive a database error, and a member who is
-  // still one connects again (D-261223-111).
-  const recheck = async (campaign: string, accounts: ReadonlySet<string>): Promise<void> => {
-    const seats = registry.seatsOf(campaign, accounts);
-    const read = new Map<string, { turn: number; member: Member | null }>();
-    try {
-      for (const seat of seats) {
-        if (seat.ended) continue;
-        if (!read.has(seat.account)) {
-          const turn = ++readTurns;
-          read.set(seat.account, { turn, member: (await readActor(pool, seat.session, seat.account, campaign)).member });
-        }
-        const { turn, member } = read.get(seat.account)!;
-        if (member === null) end(seat);
-        else setRole(seat, turn, member.role);
-      }
-    } catch (err) {
-      app.log.error({ err, campaignId: campaign }, "membership recheck failed");
-      for (const seat of seats) end(seat);
-    }
-  };
 
   const refuse = (req: FastifyRequest, reply: FastifyReply, status: number, reason: ApiErrorCode, campaignId?: string, cap?: SocketCap) => {
     req.log.info({ reason, ...(campaignId ? { campaignId } : {}), ...(cap ? { cap } : {}) }, "socket refused");

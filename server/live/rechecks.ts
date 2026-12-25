@@ -5,26 +5,29 @@ import { liveKey } from "./keys.ts";
 import { end, type Seat } from "./registry.ts";
 
 /**
- * What each campaign's executor reads again about its sockets
+ * What each campaign's executor reads again about its seats
  * (docs/design/m5-coediting.md, sections 5.2 and 5.9): after a hold's
- * write, and every 60 seconds on the system's own turn, each socket's
+ * write, and every 60 seconds on the system's own turn, each seat's
  * session and membership, read once a session. An ended session or a
  * departed member closes `4001`, and a member's role is kept on the seat.
  * The admin command ends sessions in a process of its own, which no
  * listener here hears, so the 60-second check is what closes those.
  *
- * A recheck that fails ends every socket it was reading, since none may
- * keep access it may have lost, and those sockets connect again
- * (D-261223-111). A hold whose COMMIT's outcome stays unknown ends every
- * socket its hold covers the same way, without reading, since the write
- * may still land after any read (D-261223-134).
+ * A recheck reads every seat of the campaign in the registry, a socket's
+ * and one whose upgrade is still running alike. An upgrade takes its seat
+ * before its last read, so a seat the recheck does not see reads after
+ * the write, and one it ends refuses its upgrade `401` or closes its
+ * socket `4001` as it opens.
  *
- * The pages a socket holds open come with `open` and `close`, which read
- * their access again in the same recheck.
+ * A recheck that fails ends every seat it was reading, since none may
+ * keep access it may have lost, and those sockets connect again
+ * (D-261223-111). A campaign hold whose COMMIT's outcome stays unknown
+ * ends every seat of the campaign the same way, without reading, since
+ * the write may still land after any read (D-261223-134).
  */
 
-/** A socket as its campaign's rechecks see it. */
-export type CheckedSocket = { readonly seat: Seat; readonly closing: boolean };
+/** A socket, which keeps its campaign's executor and its checks while it is open. */
+export type CheckedSocket = { readonly seat: Seat };
 
 /** A session's state and its account's membership, with the turn of the read, so an older read never replaces a newer role. */
 export type MemberRead = { turn: number; live: boolean; member: { role: Role; name: string } | null };
@@ -34,6 +37,8 @@ export type Outcome = "known" | "unknown";
 
 export type RechecksDeps = {
   executors: Executors;
+  /** Every seat of the campaign, those whose upgrade is still running included. */
+  seatsOf: (campaign: string) => readonly Seat[];
   readMember: (session: string, account: string, campaign: string) => Promise<MemberRead>;
   setRole: (seat: Seat, turn: number, role: Role) => void;
   log: { error(fields: Record<string, unknown>, msg: string): void; warn(fields: Record<string, unknown>, msg: string): void };
@@ -76,37 +81,33 @@ export class Rechecks {
     this.#d.executors.unkeep(campaign);
   }
 
-  socketsOf(campaign: string): CheckedSocket[] {
-    return [...(this.#byCampaign.get(campaign) ?? [])];
-  }
-
   /**
-   * A hold's recheck, run on the executor once its write is done: every
-   * socket of the campaign for a campaign hold, its sessions and
-   * memberships read again. A page hold changes no membership, and reads
-   * only that page's subscriptions, which come with `open`.
+   * A hold's recheck, run on the executor once its write is done: for a
+   * campaign hold every seat of the campaign, its sessions and memberships
+   * read again. A page hold changes no membership, and no page is open on
+   * a socket yet, so it reads nothing.
    */
   async recheck(campaign: string, page: string | null, outcome: Outcome = "known"): Promise<void> {
-    const sockets = this.socketsOf(liveKey(campaign)).filter((s) => !s.closing && !s.seat.ended);
+    if (page !== null) return;
+    const seats = this.#d.seatsOf(liveKey(campaign)).filter((seat) => !seat.ended);
     if (outcome === "unknown") {
-      if (page !== null || sockets.length === 0) return;
-      this.#d.log.warn({ campaignId: campaign, sockets: sockets.length }, "sockets closed for a commit whose outcome is unknown");
-      for (const s of sockets) end(s.seat);
+      if (seats.length === 0) return;
+      this.#d.log.warn({ campaignId: campaign, sockets: seats.length }, "sockets closed for a commit whose outcome is unknown");
+      for (const seat of seats) end(seat);
       return;
     }
-    if (page !== null) return;
     try {
       const read = new Map<string, MemberRead>();
-      for (const s of sockets) {
-        if (s.seat.ended) continue;
-        let r = read.get(s.seat.session);
-        if (!r) read.set(s.seat.session, (r = await this.#d.readMember(s.seat.session, s.seat.account, campaign)));
-        if (!r.live || r.member === null) end(s.seat);
-        else this.#d.setRole(s.seat, r.turn, r.member.role);
+      for (const seat of seats) {
+        if (seat.ended) continue;
+        let r = read.get(seat.session);
+        if (!r) read.set(seat.session, (r = await this.#d.readMember(seat.session, seat.account, campaign)));
+        if (!r.live || r.member === null) end(seat);
+        else this.#d.setRole(seat, r.turn, r.member.role);
       }
     } catch (err) {
       this.#d.log.error({ err, campaignId: campaign }, "membership recheck failed");
-      for (const s of sockets) end(s.seat);
+      for (const seat of seats) end(seat);
     }
   }
 

@@ -384,12 +384,12 @@ const listeners = new Set<MembershipListener>();
  * whose access it changed: a role change's member, a removed member, a
  * leaver and the member a leave handed the campaign to, and every member
  * of a deleted campaign. A removed or narrowed member's next request reads
- * the membership again (D-261201-20), and the live socket listens here: it
- * reads each named member's role again and closes the sockets of one who
- * is no member any more (docs/design/m5-coediting.md, section 5.9). The
- * admin command's `delete-campaign` calls it in a process of its own,
- * where nothing listens, so an owner's deletion reaches open sockets
- * through the 60-second recheck instead.
+ * the membership again (D-261201-20). The live socket does not listen
+ * here: each such change runs under its campaign's hold, whose recheck
+ * reads every seat of the campaign before the route answers
+ * (docs/design/m5-coediting.md, section 5.9). The admin command's
+ * `delete-campaign` calls it in a process of its own, so an owner's
+ * deletion reaches open sockets through the 60-second recheck.
  */
 export function membershipChanged(campaignId: string, accountIds: readonly string[]): void {
   for (const listener of listeners) listener(campaignId, accountIds);

@@ -130,9 +130,9 @@ export class SeatRegistry {
     return ended;
   }
 
-  /** The seats of these accounts in the campaign, whose membership must be read again. */
-  seatsOf(campaign: string, accounts: ReadonlySet<string>): Seat[] {
-    return [...(this.#byCampaign.get(campaign) ?? [])].filter((seat) => accounts.has(seat.account));
+  /** Every seat of the campaign, those whose upgrade is still running included, as a recheck reads them. */
+  seatsOf(campaign: string): Seat[] {
+    return [...(this.#byCampaign.get(liveKey(campaign)) ?? [])];
   }
 }
 

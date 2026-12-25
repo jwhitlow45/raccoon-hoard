@@ -120,12 +120,14 @@ describe("the seats", () => {
     assert.ok(a.ended && b.ended && !other.ended);
   });
 
-  test("a campaign's seats of the named accounts, and no others", () => {
+  test("a campaign's seats, every account's, and no other campaign's", () => {
     const r = new SeatRegistry();
     const mine = seat(r.take(fields("s1", "a1", "acc1", "c1")));
-    r.take(fields("s2", "a1", "acc2", "c1"));
+    const theirs = seat(r.take(fields("s2", "a1", "acc2", "c1")));
     r.take(fields("s3", "a1", "acc1", "c2"));
-    assert.deepEqual(r.seatsOf("c1", new Set(["acc1"])), [mine]);
+    assert.deepEqual(r.seatsOf("c1"), [mine, theirs]);
+    r.release(mine);
+    assert.deepEqual(r.seatsOf("c1"), [theirs]);
   });
 
   test("taking and releasing seats at random keeps every count equal to the seats held, and names a cap only when it is full", () => {

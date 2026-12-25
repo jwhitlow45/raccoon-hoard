@@ -25,8 +25,9 @@ import { liveOf } from "./socket.ts";
  * Sessions and members (docs/design/m5-coediting.md, section 5.9, section
  * 12's Sessions and members row, D-261222-14): each way a session ends
  * closes its sockets `4001` right after its commit, and each change of
- * membership reads the named members again, closing the sockets of one
- * who is no member any more and keeping a changed role's open. A sign-out
+ * membership reads every seat of its campaign again in its hold's
+ * recheck, those still upgrading included, closing the sockets of one who
+ * is no member any more and keeping a changed role's open. A sign-out
  * committed while an upgrade reads the session still keeps the socket
  * from serving. A change no hook here reaches, as the admin command's in
  * its own process or a session's end by time, closes its sockets at the
@@ -513,22 +514,23 @@ describe("a change of membership reads the named members again", () => {
     for (const s of [dmSocket, playerSocket]) s.ws.close();
   });
 
-  test("one campaign's rechecks apply in the order of their commits, so the last applied holds the latest role", async () => {
+  test("one campaign's rechecks run one at a time on its executor, so the last applied holds the latest role", async () => {
     const { dm, player, campaign, dmSocket, playerSocket } = await party();
     let reached!: () => void;
     const atRead = new Promise<void>((resolve) => (reached = resolve));
     let resume!: () => void;
-    // The first change's recheck reads its role, then holds that answer while the second change commits.
+    // The first change's recheck reads its role, then holds that answer, and its route with it, while the second change is sent.
     pauseRead = { session: player.session.id, at: 1, afterQuery: true, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
     const role = (to: string) => call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm.session, { role: to });
-    assert.equal(await role("viewer"), 200);
+    const first = role("viewer");
     await within(atRead, "the paused read");
-    assert.equal(await role("player"), 200);
-    // Out of order, the second recheck would read and apply now: give it the time to.
+    const second = role("player");
+    // The second change waits for the first's hold, its recheck included, so its own read comes after.
     await until("a second recheck's read", () => (readsEnded.get(player.session.id) ?? 0) >= 1, 300).catch(() => undefined);
+    assert.equal(readsEnded.get(player.session.id) ?? 0, 0, "nothing read before the first recheck applied");
     resume();
-    await until("both rechecks' reads", () => readsEnded.get(player.session.id) === 2);
-    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([await first, await second], [200, 200]);
+    assert.equal(readsEnded.get(player.session.id), 2);
     pauseRead = null;
     assert.deepEqual(
       [...liveOf(app).sockets].filter((s) => s.account === player.account).map((s) => s.role),
@@ -567,21 +569,47 @@ describe("a change of membership reads the named members again", () => {
     await s.closed;
   });
 
-  test("a recheck whose read fails ends the seats it was reading, logs the failure, and leaves others' open", async () => {
+  test("a removal ends the seat of an upgrade past its last read and not yet open, which is then refused 401", async () => {
+    const dm = await person();
+    const player = await person();
+    const campaign = await seedCampaign(owner, [
+      [dm.account, "dm"],
+      [player.account, "player"],
+    ]);
+    let reached!: () => void;
+    const atRead = new Promise<void>((resolve) => (reached = resolve));
+    let resume!: () => void;
+    // The upgrade's last read runs, reading a member, and its answer is held while the removal commits and answers.
+    pauseRead = { session: player.session.id, afterQuery: true, reached, resume: new Promise<void>((resolve) => (resume = resolve)) };
+    const upgrade = refusedUpgrade({ port, campaign, cookie: player.session.cookie, headers: { "cf-connecting-ip": freshIp() } });
+    await within(atRead, "the paused read");
+    const [seat] = liveOf(app).registry.seatsOf(campaign);
+    assert.equal(await call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm.session, { endSharedInvites: false }), 204);
+    assert.equal(seat?.ended, true, "the hold's recheck ended the waiting seat before the route answered");
+    resume();
+    assert.deepEqual(await upgrade, { status: 401, error: "no_session" });
+    pauseRead = null;
+    await until("the seat is free", () => liveOf(app).registry.sessionCount(player.session.id) === 0);
+  });
+
+  test("a recheck whose read fails ends every seat it was reading, the campaign's, logs the failure, and each member connects again", async () => {
     const { dm, player, campaign, dmSocket, playerSocket } = await party();
+    const other = await party();
     let reached!: () => void;
     const failed = new Promise<void>((resolve) => (reached = resolve));
     pauseRead = { session: player.session.id, at: 1, fail: true, reached, resume: Promise.resolve() };
     assert.equal(await call("POST", `/api/campaigns/${campaign}/members/${player.account}/role`, dm.session, { role: "viewer" }), 200);
     await failed;
+    // The hold's recheck reads every seat of the campaign, so its failure ends the DM's too, as none may keep access the write may have taken.
     await endedNow(playerSocket);
+    await endedNow(dmSocket);
     pauseRead = null;
     assert.ok(log.entries().some((e) => e.msg === "membership recheck failed" && e.campaignId === campaign));
-    await stillOpen(dmSocket);
+    await stillOpen(other.dmSocket);
     // A member who still is one connects again.
-    const again = await socket(player.session, campaign);
-    await stillOpen(again);
-    for (const s of [dmSocket, again]) s.ws.close();
+    const again = [await socket(player.session, campaign), await socket(dm.session, campaign)];
+    for (const s of again) await stillOpen(s);
+    for (const s of [...again, other.dmSocket, other.playerSocket]) s.ws.close();
   });
 
   test("an archive keeps every socket open", async () => {
