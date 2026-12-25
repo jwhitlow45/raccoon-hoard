@@ -63,12 +63,21 @@ export type HeldPage = {
   order: string[];
   facts: LiveFacts;
   /**
-   * The page as read over HTTP after the last message that sent a document
-   * with no state, for each document held here with none, or null before
-   * that read answers and while every document came with one.
+   * The documents of the page as read over HTTP, for each document held
+   * here with no state. It holds a document only from a read begun after
+   * the message that sent that document with no state (TAB-OPUS-7), and is
+   * null before such a read answers and once every document has a state.
    */
-  text: Page | null;
+  text: PageText | null;
 };
+
+/**
+ * What the tab keeps of a page read over HTTP: its body, its secrets, its
+ * links and its images, and nothing else. An alias set or a field changed
+ * after the read sends the tab nothing, so a title or a field kept from
+ * it could still name what a hide has taken (TAB-OPUS-6).
+ */
+export type PageText = Pick<Page, "body" | "secrets" | "links" | "images">;
 
 /** A read over HTTP on its way: the page it is for, whether a message about the page came meanwhile, and its end. */
 type Reading = { held: HeldPage; again: boolean; abort: AbortController; late: ReturnType<typeof setTimeout> };
@@ -318,7 +327,7 @@ export class PageDocuments {
           return;
         }
         wanted.readFailures = 0;
-        held.text = text;
+        held.text = { body: text.body, secrets: text.secrets, links: text.links, images: text.images };
         this.#onChange(page);
       });
   }
