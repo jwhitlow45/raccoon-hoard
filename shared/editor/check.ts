@@ -433,6 +433,17 @@ export function byteLength(text: string): number {
   return encoder.encode(text).length;
 }
 
+/** The inline nodes whose marks the canonical form leaves out: the shared document keeps marks on text alone (D-261225-27). */
+const MARKLESS_NODES: ReadonlySet<string> = new Set(["pageMention", "hardBreak"]);
+
+/** A canonical body with no mark on a mention or a line break, which an older tab or a stored body may still hold. */
+function withoutMarklessMarks(node: unknown): unknown {
+  if (!isPlain(node)) return node;
+  const out: Plain = MARKLESS_NODES.has(node.type as string) && "marks" in node ? Object.fromEntries(Object.entries(node).filter(([key]) => key !== "marks")) : { ...node };
+  if (Array.isArray(node.content)) out.content = node.content.map(withoutMarklessMarks);
+  return out;
+}
+
 /** Steps 4 and 5: ProseMirror's own rules, then steps 1 to 3 again on the canonical form. */
 function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { secrets?: unknown[] } {
   const sent = shallowChecks(doc, max, secrets);
@@ -441,7 +452,7 @@ function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { 
   try {
     const node = ProseMirrorNode.fromJSON(editorSchema, firstPageLinks(doc));
     node.check();
-    canonical = node.toJSON();
+    canonical = withoutMarklessMarks(node.toJSON());
   } catch {
     // ProseMirror's words can quote the body, so none of them are kept.
     return { ok: false, problem: "invalid", why: "the schema's content rules refused it" };
@@ -451,7 +462,8 @@ function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { 
 
 /**
  * Whether a body may be stored, and its canonical form when it may, the
- * form the server stores and the editor compares with what it holds. A
+ * form the server stores and the editor compares with what it holds, with
+ * no mark on a mention or a line break (D-261225-27). A
  * body over 256 KiB, or `maxBytes` for a secret's own body, answers
  * `too_big` with its size, so the page can say it, and anything else
  * outside the schema `invalid`, a secret among them, since only a DM's
