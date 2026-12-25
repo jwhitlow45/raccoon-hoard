@@ -277,7 +277,7 @@ export class Holds {
     }
   }
 
-  /** Follows a write whose outcome stayed unknown, and rechecks what it covered on the campaign's executor once its outcome reads final. */
+  /** Follows a write whose outcome stayed unknown, and rechecks what it covered on the campaign's executor each time an outcome reads final. */
   #follow(campaign: string, page: string | null, record: CommitRecord): void {
     const waiting = this.#late.get(campaign);
     if (waiting) {
@@ -289,17 +289,26 @@ export class Holds {
     this.#late.set(campaign, watch);
     const started = Date.now();
     // The follow outlives the hold that started it, so it runs outside that hold's mark.
+    // A recheck queued and not yet started reads after every outcome that is final by then, so one waits at a time.
+    let queued = false;
+    const recheck = () => {
+      queued = true;
+      this.#executors
+        .run(campaign, SYSTEM, 0, () => {
+          queued = false;
+          return this.#recheck(campaign, watch.page, "known");
+        })
+        .catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
+    };
     void holding.exit(async () => {
-      let outcome: Awaited<ReturnType<Settler["follow"]>> = null;
       while (watch.records.length > 0) {
-        outcome = await this.#settler.follow(watch.records[0]!);
+        const outcome = await this.#settler.follow(watch.records[0]!);
         if (outcome === null) break;
         watch.records.shift();
+        this.#log.info({ campaignId: campaign, task: "hold", outcome, late: true, tookMs: Date.now() - started }, "commit settled");
+        if (!queued) recheck();
       }
       this.#late.delete(campaign);
-      if (outcome === null) return;
-      this.#log.info({ campaignId: campaign, task: "hold", outcome, late: true, tookMs: Date.now() - started }, "commit settled");
-      await this.#executors.run(campaign, SYSTEM, 0, () => this.#recheck(campaign, watch.page, "known"));
     }).catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
   }
 

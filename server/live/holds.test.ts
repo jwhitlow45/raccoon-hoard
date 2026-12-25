@@ -87,7 +87,7 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partial<ExecutorLimits>; recheck?: Recheck; settles?: "committed" | "aborted" | "unknown"; follows?: Promise<"committed" | "aborted" | "unknown" | null> } = {}) {
+function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partial<ExecutorLimits>; recheck?: Recheck; settles?: "committed" | "aborted" | "unknown"; follows?: (record: CommitRecord) => Promise<"committed" | "aborted" | "unknown" | null> } = {}) {
   const executors = new Executors({ limits: opts.limits ?? {} });
   const order: string[] = [];
   const rechecks: Array<[string, string | null, string]> = [];
@@ -103,7 +103,7 @@ function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partia
     // A settler that closes before the outcome reads final, unless the test says when it does.
     follow: async (record: CommitRecord) => {
       followed.push(record);
-      return (await opts.follows) ?? null;
+      return (await opts.follows?.(record)) ?? null;
     },
   } as unknown as Settler;
   const recheck: Recheck =
@@ -668,31 +668,54 @@ describe("a hold's recheck", () => {
     assert.deepEqual(rechecks, [["c1", null, "unknown"]]);
   });
 
-  test("a write left unknown is followed, and rechecked once on its executor when its outcome reads final, a second one widening it to the campaign", async () => {
-    let land!: (outcome: "committed") => void;
-    const follows = new Promise<"committed">((resolve) => (land = resolve));
-    const { executors, holds, rechecks, followed, logged } = setup({ settles: "unknown", follows });
+  /** Two page holds of c1 whose COMMITs were lost and stay unknown, with each record's outcome landing when the test says. */
+  async function twoLost() {
+    const lands = new Map<string, (outcome: "committed") => void>();
+    const s = setup({ settles: "unknown", follows: (record) => new Promise((resolve) => lands.set(record.xid, resolve)) });
     for (const xid of ["98", "99"]) {
       const { pool } = fakePool({ xid, commitFails: true });
-      await assert.rejects(holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", "p1"), () => withTx(pool, async () => "x")), CommitOutcomeUnknown);
+      await assert.rejects(s.holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", "p1"), () => withTx(pool, async () => "x")), CommitOutcomeUnknown);
     }
-    assert.deepEqual(rechecks, [
+    assert.deepEqual(s.rechecks, [
       ["c1", "p1", "unknown"],
       ["c1", "p1", "unknown"],
     ]);
-    const release = await block(executors, "c1");
-    land("committed");
     await turn();
-    await turn();
+    return { ...s, land: (xid: string) => lands.get(xid)!("committed") };
+  }
+
+  test("a write left unknown is followed, a second one widening it to the campaign, and rechecked on its executor as each outcome reads final", async () => {
+    const { rechecks, followed, logged, land } = await twoLost();
     assert.deepEqual(
       followed.map((r) => r.xid),
-      ["98", "99"],
+      ["98"],
+      "one record is followed at a time",
     );
+    land("98");
+    await until(() => rechecks.length === 3);
+    assert.deepEqual(rechecks[2], ["c1", null, "known"], "the first outcome rechecks with the second still unknown");
+    await until(() => followed.length === 2);
+    land("99");
+    await until(() => rechecks.length === 4);
+    assert.deepEqual(rechecks[3], ["c1", null, "known"]);
+    assert.equal(logged.filter((m) => m === "commit settled").length, 4);
+  });
+
+  test("outcomes that read final while a late recheck waits for its turn queue no second one", async () => {
+    const { executors, rechecks, followed, land } = await twoLost();
+    const release = await block(executors, "c1");
+    land("98");
+    await until(() => followed.length === 2);
+    land("99");
+    await turn();
+    await turn();
     assert.equal(rechecks.length, 2, "the late recheck waits its turn on the executor");
+    assert.deepEqual(executors.find("c1")?.waiting(SYSTEM), { tasks: 1, bytes: 0 }, "one recheck waits for both outcomes");
     release();
     await until(() => rechecks.length === 3);
-    assert.deepEqual(rechecks[2], ["c1", null, "known"]);
-    assert.equal(logged.filter((m) => m === "commit settled").length, 3);
+    await turn();
+    await turn();
+    assert.equal(rechecks.length, 3);
   });
 
   test("a lost COMMIT that settles as committed or aborted rechecks as known", async () => {
