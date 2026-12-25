@@ -19,23 +19,22 @@ import { SYSTEM, type Executors } from "./executor.ts";
  *
  * The load takes each document by Appendix J's rule, in one transaction
  * that takes the campaign's lock in shared mode and holds the page's row,
- * as a save does: a state with a history as
- * stored, a state with none under a new history written at once with its
- * build count, the state's own count, and a document with no state, or
+ * as a save does: a state with a history as stored, and a document with no
+ * state, a state with no history, as 4c's saves and Duplicate left one, or
  * one the counting step marked unreadable, built from its JSON under a new
  * history and a client drawn at random for that build, stored at once with
- * its count as its build count. A stored state that decodes and holds
- * other text than its JSON, read back through the editor's schema, is
- * built again the same way, since the JSON is the record, with the line
- * `document state differs from its JSON` at warn naming the page, and the
- * secret, by ID, with the code `differs`. A body built again gets each
- * secret's anchor built again from its `at`. The unreadable bytes go only in the
- * statement that stores the build, and a JSON that cannot be built
- * overwrites nothing: the page stays readable as it is over HTTP, the open
- * answers `busy`, and the line `document unbuildable` names the page, and
- * the secret, by ID, with its code (D-261225-7). A build's bytes are
- * counted in the page's `text_bytes` and never refused, since a build
- * changes no JSON.
+ * its count as its build count (ROOMS-FABLE-11). A stored state that
+ * decodes and holds other text than its JSON, read back through the
+ * editor's schema, is built again the same way, since the JSON is the
+ * record, with the line `document state differs from its JSON` at warn
+ * naming the page, and the secret, by ID, with the code `differs`. A body
+ * built again gets each secret's anchor built again from its `at`. The
+ * unreadable bytes go only in the statement that stores the build, and a
+ * JSON that cannot be built overwrites nothing: the page stays readable as
+ * it is over HTTP, the open answers `busy`, and the line
+ * `document unbuildable` names the page, and the secret, by ID, with its
+ * code (D-261225-7). A build's bytes are counted in the page's
+ * `text_bytes` and never refused, since a build changes no JSON.
  *
  * Only a DM writes a page that holds secrets, and a DM reads every
  * secret, so a writer's load holds every document of its page.
@@ -339,8 +338,9 @@ function countOf(state: Uint8Array): number | null {
  * The room's load from the database (Appendix J): under the writer's
  * scope, one transaction takes the campaign's lock in shared mode, reads
  * every document with its JSON while holding the page's row, takes or
- * builds each, and stores what it built before it commits, so a reader never takes a history that is not stored. The
- * campaign's lock comes first, as a save's does (section 6, rule 1): the
+ * builds each, and stores what it built before it commits, so a reader
+ * never takes a history that is not stored. The campaign's lock comes
+ * first, as a save's does (section 6, rule 1): the
  * reader cleanup takes it alone and then secrets' rows before their
  * page's, the order opposite a load's, so without it the two deadlock
  * (ROOMS-OPUS-4). Each build's client comes from `draw`, which a test

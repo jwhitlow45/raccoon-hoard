@@ -209,8 +209,10 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
             // An open that started after the ask may have taken the page or loaded its room before the commit, so the
             // page is rechecked once anything holds it, and holds the old text for a moment, not until the next timed
             // check, whatever the save changed (ROOMS-FABLE-1, D-261225-11). A write that throws asks too, since a
-            // COMMIT whose answer was lost landed all the same, and after one that rolled back the recheck only reads
-            // (ROOMS-OPUS-20, ROOMS-FABLE-13).
+            // COMMIT whose answer was lost may have landed, and after one that rolled back the recheck only reads
+            // (ROOMS-OPUS-20, ROOMS-FABLE-13). Such a COMMIT that still runs when the recheck reads is not covered: the
+            // old text then stands until the page's next open or the timed check, 60 seconds at most, since following
+            // the transaction would give every such save a record of its own (ROOMS-ASTRA-07).
             if (deps.holds.live(actor.campaign, pageId)) deps.holds.recheckSoon(actor.campaign, pageId);
           }
         }
