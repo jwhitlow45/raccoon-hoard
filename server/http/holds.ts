@@ -22,7 +22,7 @@ const SIGN_IN = "signing in or up, before any campaign is read. A sign-in that r
 const EMAIL = "an email link's own state, and the sessions a password reset or a confirmed email change ends, which close their sockets after commit with no hold";
 const INVITES = "an invite, which changes no member's access until it is redeemed";
 const NEW_PAGE = "a new page, which no socket has open";
-const NOT_LIVE = "a page's properties, cover or images, which an open page shows from its next read (section 5.15's facts come in milestone 5a's third commit)";
+const NOT_LIVE = "a page's properties, cover or images, which an open page shows from its next read (the `facts` message of Appendix A comes with the documents, section 13's item 3)";
 
 export const ROUTE_HOLDS: ReadonlyMap<string, HoldDeclaration> = new Map<string, HoldDeclaration>([
   ["POST /api/account/name", { hold: "none", why: ACCOUNT }],

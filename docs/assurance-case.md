@@ -1869,13 +1869,17 @@ first-release requirement.
   it covers, and every upgrade still running there, before anything else
   of the campaign runs. A lost COMMIT
   answer is settled first, and one whose outcome stays unknown closes
-  those sockets
+  those sockets for a campaign hold, and for a page hold closes that page
+  on every socket that has it open, the sockets staying
   ([holds.ts](../server/live/holds.ts),
   [catalog](../server/http/holds.ts),
   [tests](../server/live/holds.itest.ts),
-  [route catalog](../server/http/routes.itest.ts)). Ending subscriptions
-  must arrive with the messages that open pages, and the devices dropping
-  their copies with the editor's live pages.
+  [route catalog](../server/http/routes.itest.ts)). The recheck closes
+  each page its viewer lost and changes each mode and list of secrets
+  before the route answers
+  ([pages.ts](../server/live/pages.ts),
+  [tests](../server/live/access.itest.ts)). The devices dropping their
+  copies must arrive with the editor's live pages.
 
 ### WebSocket
 
@@ -1897,9 +1901,15 @@ first-release requirement.
   type or an extra field closes the socket `4003`, and a frame past
   4 KiB `1009`, before any of it is used
   ([messages.ts](../shared/live/messages.ts),
-  [tests](../server/live/messages.itest.ts)). Authorizing each message
-  against the document's audience must arrive with the messages that
-  open pages.
+  [tests](../server/live/messages.itest.ts)). An open is read under its
+  viewer's scope, or a preview's under the previewed viewer's, and every
+  message about a page leaves through `deliverPage()`, which refuses a
+  page or a secret the socket's access table does not hold
+  ([pages.ts](../server/live/pages.ts),
+  [deliver.ts](../server/live/deliver.ts),
+  [tests](../server/live/access.itest.ts),
+  [tests](../server/live/deliverPage.test.ts)). Authorizing each edit
+  against the document's audience must arrive with the documents.
 - A removal, a leave, a campaign's deletion and an account's deletion
   close the departed account's sockets in the campaign at once, and a
   role change takes effect on the open socket at once, no older read
@@ -1913,9 +1923,11 @@ first-release requirement.
   ([rechecks.ts](../server/live/rechecks.ts),
   [tests](../server/live/rechecks.test.ts),
   [tests](../server/live/sessions.itest.ts),
-  [tests](../server/live/holds.itest.ts)). The check of each socket's
-  open pages, and at once on an audience change, must arrive with the
-  messages that open pages.
+  [tests](../server/live/holds.itest.ts)). The same check, and at once
+  each hold's recheck, reads each socket's open pages again and closes
+  those its viewer lost
+  ([pages.ts](../server/live/pages.ts),
+  [tests](../server/live/access.itest.ts)).
 - At most 8 sockets per session, 32 per account, 16 per address and 400
   on the server, with bounds on message size, bytes received, message rate
   and the send buffer: each socket, session and address has a share of

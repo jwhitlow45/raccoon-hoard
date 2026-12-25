@@ -76,7 +76,7 @@ export type HoldRequest = {
   record: unknown;
 };
 
-/** What a hold rechecks once its write is done: for a campaign hold every seat of the campaign with its membership, ended without reading when the outcome stayed unknown. A page hold reads nothing until pages open on a socket. */
+/** What a hold rechecks once its write is done: for a campaign hold every seat of the campaign with its membership, ended without reading when the outcome stayed unknown. A page hold reads that page's subscriptions alone, and closes them without reading when the outcome stayed unknown. */
 export type Recheck = (campaign: string, page: string | null, outcome: Outcome) => Promise<void>;
 
 type HoldsLog = { info(fields: Record<string, unknown>, msg: string): void; error(fields: Record<string, unknown>, msg: string): void };
