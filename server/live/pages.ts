@@ -213,6 +213,8 @@ export class LivePages {
     const facts = read?.facts.get(page);
     if (s.closing || s.seat.ended || !latest()) return;
     if (!access || !facts) {
+      // This open answers for itself, so its place in the 4 goes with it.
+      s.opening.delete(page);
       this.#lost(s, page, "gone");
       return;
     }

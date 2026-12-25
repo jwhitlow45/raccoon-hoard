@@ -213,6 +213,27 @@ describe("opening pages", () => {
     player.ws.close();
   });
 
+  test("an open answered gone gives back its place, the page it replaced too, so the 4 stay free for pages the viewer reads", async () => {
+    const w = await world();
+    const hidden = await Promise.all([0, 1, 2, 3].map(() => insertPage(owner, { campaign: w.campaign, audience: "dms" })));
+    const readable = await Promise.all([0, 1, 2, 3, 4].map(() => insertPage(owner, { campaign: w.campaign, audience: "party" })));
+    const player = await connect(w, w.player);
+    for (const id of hidden) {
+      player.send({ t: "open", page: id });
+      assert.deepEqual(await player.next("closed"), { t: "closed", page: id, why: "gone" });
+    }
+    player.send({ t: "open", page: readable[0] });
+    assert.equal((await player.next("opened")).page, readable[0]);
+    // A Player's preview is refused, and the page it would have replaced goes with it.
+    player.send({ t: "open", page: readable[0], preview: "party" });
+    assert.deepEqual(await player.next("closed"), { t: "closed", page: readable[0], why: "gone" });
+    for (const id of readable.slice(1)) {
+      player.send({ t: "open", page: id });
+      assert.equal((await player.next("opened")).page, id);
+    }
+    player.ws.close();
+  });
+
   test("a DM's preview opens read-only with what the previewed viewer reads", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
