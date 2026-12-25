@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
@@ -13,7 +14,7 @@ import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { LinkPreviewCard } from "../components/LinkPreview.tsx";
 import { PAGE_END_ROOM } from "../components/PageColumn.tsx";
-import { usePressGuard } from "../components/rowsInPlace.ts";
+import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
 import { EDIT_FIXES, loadsShownBody, type Halt, type SaveOutcome, type SaveRequest } from "../lib/autosave.ts";
 import { onConnection, useOnline } from "../lib/connection.ts";
 import { copyForgotten, device } from "../lib/device.ts";
@@ -41,10 +42,11 @@ import { TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, gap, leading, radius } from "../lib/theme.ts";
+import { color, font, gap, leading, radius, touch } from "../lib/theme.ts";
 import { addUnsaved, useUnsaved } from "../live/reload.ts";
 import "../editor.css";
 import { addTextAtEnd, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
+import { DeletedSecret, deletedIndex, forgetDeleted, markDeleted } from "./deletedSecret.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
@@ -181,8 +183,6 @@ export type PageEditorProps = {
    * (docs/design/m4-audiences.md, section 5.7, D-261206-42).
    */
   formerDm?: () => void;
-  /** **Reveal…** on a secret, which opens the page screen's picker for it, or null where the reader changes no audience (section 5.12). */
-  revealSecret?: ((id: string, text: string) => void) | null;
 };
 
 /** Why text kept as an editor closed was not saved: the refusal of its last save, or the line it already showed, or words that say to reload. */
@@ -208,7 +208,7 @@ function linksKept(view: LinkView, links: Readonly<Record<string, string>> = {})
   for (const [handle, pageId] of Object.entries(links)) view.made(handle, pageId, null);
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm, revealSecret = null }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -974,7 +974,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       links={barLinks}
       previews={previews}
       images={{ facts, calls: images, campaignId, budget: latest.audience.kind === "author" ? (accountId() ?? "") : "dms" }}
-      secrets={{ facts: secretFacts, deletes, writes: dmPage, reveal: revealSecret }}
+      secrets={{ facts: secretFacts, deletes, writes: dmPage }}
       type={latest.type}
       dropField={readOnlyCopy === null ? (key) => {
         copyRef.current?.dropKept(key);
@@ -1172,15 +1172,15 @@ const keepFocus = (event: { preventDefault: () => void }) => event.preventDefaul
 /** A link of a deleted secret: its target page, and what showed for it, so **Undo** links it again. */
 type LinkBack = { pageId: string; target: ShownTarget | null };
 
-/** What **Delete secret** took away, for its **Undo**: the secret, and its links' targets when it went. */
-type Deleted = { id: string; secret: RemovedSecret; targets: Map<string, LinkBack> };
+/** What **Delete secret** took away, for its **Undo**: the secret, its links' targets when it went, and the element of the text that says so in its place. */
+type Deleted = { id: string; secret: RemovedSecret; targets: Map<string, LinkBack>; line: HTMLElement };
 
 /**
  * What an editor needs of a page's secrets (docs/design/m4-audiences.md,
  * section 5.9): their facts, the deletions every save names, and whether
  * the page holds secrets at all, a DM page, one with no owner.
  */
-type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean; reveal: ((id: string, text: string) => void) | null };
+type SurfaceSecrets = { facts: SecretFacts; deletes: SecretDeletes; writes: boolean };
 
 /** The editor itself, made again with a new history whenever the page's body is loaded again. */
 function EditorSurface({
@@ -1291,7 +1291,7 @@ function EditorSurface({
   imagesRef.current = images;
   // A secret Delete secret took away, for its Undo, until that or another deletion (Appendix C: "Secret deleted.").
   const [removed, setRemoved] = useState<Deleted | null>(null);
-  // **Undo** comes up over the text as **Delete secret** goes from it.
+  // **Undo** comes up in the text as **Delete secret** goes from it.
   const undoGuard = usePressGuard([removed === null ? "" : removed.id]);
   const removedRef = useRef(removed);
   removedRef.current = removed;
@@ -1365,6 +1365,9 @@ function EditorSurface({
       remove: (id: string) => {
         const e = live();
         if (e === null) return;
+        const line = document.createElement("div");
+        line.className = "hoard-secret-deleted";
+        let index = 0;
         runDeleteSecret(
           e.state,
           id,
@@ -1378,16 +1381,17 @@ function EditorSurface({
             }
             secretsRef.current.deletes.add(id);
             deletedLinks.took(id, targets);
-            setRemoved({ id, secret, targets });
+            index = secret.index;
+            setRemoved({ id, secret, targets, line });
           },
-          (tr) => e.view.dispatch(tr),
+          (tr) => e.view.dispatch(markDeleted(tr, index, line)),
         );
       },
       undo: ({ secret, targets }: Deleted) => {
         const e = live();
         if (e === null) return;
         if (!roomForSecret(e.state.doc)) return say(SECRET_WORDS.tooMany);
-        const back = restoreSecret(e.state, secret, crypto.randomUUID(), undefined, (old) => targets.has(old), (old, text) => linksRef.current.view.storedText(old, text));
+        const back = restoreSecret(e.state, { ...secret, index: deletedIndex(e.state) ?? secret.index }, crypto.randomUUID(), undefined, (old) => targets.has(old), (old, text) => linksRef.current.view.storedText(old, text));
         if (back === null) return;
         // Each link comes back as a new link, its target sent in the next save's newLinks as a paste's is (OPUS-19). A
         // link whose target this editor could not name comes back as the dead link it was.
@@ -1398,6 +1402,9 @@ function EditorSurface({
         }
         e.view.dispatch(back.tr);
         setRemoved(null);
+        guardPage();
+        // Its button goes with the line, so the writing goes on from where it stood.
+        e.view.focus();
       },
       // Ctrl+Z or redo brought back secrets Delete secret took, as new ones (B2-FABLE-10). Their links are new links,
       // named as Undo names them, from the page's map or from each deletion's own record, kept past a save that
@@ -1417,18 +1424,19 @@ function EditorSurface({
       },
     };
   }, []);
-  const secretView = useMemo(() => secretExtension({ facts: secrets.facts, remove: (id) => secretSteps.remove(id), reveal: () => secretsRef.current.reveal }), []);
+  const secretView = useMemo(() => secretExtension({ facts: secrets.facts, remove: (id) => secretSteps.remove(id) }), []);
 
   const editor = useEditor(
     {
       // The shared mention and page link give way to the client's, which hold the same schema with their views and menus.
       // The shared image gives way to the client's, which holds the same schema with its view, its paste rule and its copy.
-      // So does the shared secret, to the client's with its frame and its menu (docs/design/m4-audiences.md, section 5.9).
+      // So does the shared secret, to the client's with its frame and its bin (docs/design/m4-audiences.md, section 5.9).
       extensions: [
         ...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink" && e.name !== "image" && e.name !== "secret"),
         ...linkKit,
         imageExtension(kit.deps),
         secretView,
+        DeletedSecret,
         SecretRules.configure({
           refused: () => setSaid(EDITOR_WORDS.secretStays),
           returned: (back) => secretSteps.returned(back),
@@ -1502,6 +1510,12 @@ function EditorSurface({
   useEffect(() => {
     if (editor.isEditable !== editable) editor.setEditable(editable);
   }, [editor, editable]);
+
+  // The secret is back, by its **Undo** or by Ctrl+Z, so nothing stands in its place.
+  useLayoutEffect(() => {
+    const tr = removed === null ? forgetDeleted(editor.state) : null;
+    if (tr !== null) editor.view.dispatch(tr);
+  }, [editor, removed]);
 
   useEffect(() => {
     onEditor(editor);
@@ -1636,11 +1650,18 @@ function EditorSurface({
           {busy ? IMAGE_WORDS.busyRetrying : said}
         </p>
       )}
-      {removed !== null && editable && (
-        <Line tone="quiet" actions={<Button {...undoGuard} onClick={() => secretSteps.undo(removed)}>{SECRET_WORDS.undo}</Button>}>
-          {SECRET_WORDS.deleted}
-        </Line>
-      )}
+      {removed !== null &&
+        createPortal(
+          <div role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: gap.between, minHeight: touch, color: color.textMuted, fontSize: font.body14 }}>
+            {SECRET_WORDS.deleted}
+            {editable && (
+              <Button {...undoGuard} onMouseDown={keepFocus} onClick={() => secretSteps.undo(removed)}>
+                {SECRET_WORDS.undo}
+              </Button>
+            )}
+          </div>,
+          removed.line,
+        )}
       {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>

@@ -205,7 +205,7 @@ describe("an alias and a value only you see", () => {
         // The Status only the DMs see, under the party's.
         await press(size, addOnlyYou(panel, "Status"));
         await panel.getByLabel("Status, only you").selectOption("dead");
-        await panel.getByRole("button", { name: "Remove Status, only you", exact: true }).waitFor();
+        await panel.getByRole("button", { name: "Who sees Status: Only you", exact: true }).waitFor();
         await waitFor("the Status stored", async () => (await storedParts(w.mira.id)).includes("status") || null);
         await layoutOk(dm.page, size, "only-you-status");
 
@@ -611,7 +611,6 @@ describe("names in text a DM's editor turns into words", () => {
     try {
       await editorReady(dm.page);
       const frame = dm.page.getByRole("group", { name: "Secret: Only you" }).filter({ hasText: "knows." });
-      await frame.getByRole("button", { name: "Secret's menu", exact: true }).click();
       await frame.getByRole("button", { name: "Delete secret", exact: true }).click();
       await frame.getByRole("group", { name: "Delete this secret? Its reveal history goes with it." }).getByRole("button", { name: "Delete secret", exact: true }).click();
       const deleted = dm.page.getByRole("status").filter({ hasText: "Secret deleted." });

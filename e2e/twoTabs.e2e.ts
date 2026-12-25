@@ -159,14 +159,14 @@ describe("a request that waited while another account signed in in a second tab 
     const tab = await deafTab(wren, `/c/${id}/pages/${marrow.id}`);
     try {
       const panel = tab.page.getByRole("complementary", { name: "Properties" });
-      const remove = panel.getByRole("button", { name: "Remove Status, only you", exact: true });
-      await remove.waitFor();
+      const hidden = panel.getByLabel("Status, only you", { exact: true });
+      await hidden.waitFor();
       const out = await holdFirstAnswer(tab.page, (request) => request.method() === "POST" && request.url().endsWith("/properties"));
       await panel.getByRole("button", { name: "Add Status", exact: true }).click();
       await panel.getByLabel("Status", { exact: true }).selectOption("alive");
       await waitFor("the first write stored", out.answered);
-      await tapTwice(remove);
-      await waitFor("the removal's wait", async () => (await remove.getAttribute("aria-busy")) === "true");
+      await hidden.selectOption("");
+      await waitFor("the removal's wait", async () => (await hidden.isDisabled()) && (await hidden.inputValue()) === "");
       await refusedAfterItsWait(tab, { session, from: wren, to: odo }, out);
       const { rows } = await db.query<{ part: string }>("select part from page_true_values where page_id = $1", [marrow.id]);
       assert.deepEqual(rows, [{ part: "status" }]);

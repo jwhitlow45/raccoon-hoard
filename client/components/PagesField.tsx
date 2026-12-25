@@ -318,6 +318,8 @@ export function PagesField({
               <input
                 id={id}
                 type="text"
+                // A value only the DMs see has who sees it over it, and no label of its own.
+                aria-label={field.label}
                 autoComplete="off"
                 autoFocus
                 value={text}

@@ -17,28 +17,29 @@ import { AudienceWord } from "./Audience.tsx";
  */
 
 /**
- * The frame's top row, which the editor never edits: the label, then what
- * the reader may do with the secret. It stands as tall as the editor's menu
- * button whether or not the button is there, so a DM's page drawn before
- * the editor arrives does not move when the editor adds it. The button
- * keeps its place beside a label too long for the row, which ends in an
- * ellipsis.
+ * The frame's top row, which the editor never edits: the label, and in the
+ * editor what a DM may do with the secret in its place (`children`). It
+ * stands as tall as the editor's buttons whether or not they are there, so
+ * a DM's page drawn before the editor arrives does not move when the editor
+ * adds them. They keep their place beside a label too long for the row,
+ * which ends in an ellipsis.
  */
 export function SecretHead({ label, children }: { label: SecretLabel; children?: ReactNode }) {
   return (
     <div contentEditable={false} suppressContentEditableWarning style={{ display: "flex", alignItems: "center", gap: space(2), minWidth: 0, minHeight: touch, userSelect: "none" }}>
-      <AudienceWord kind={label.look} cuts>
-        {label.words}
-      </AudienceWord>
-      {children}
+      {children ?? (
+        <AudienceWord kind={label.look} cuts>
+          {label.words}
+        </AudienceWord>
+      )}
     </div>
   );
 }
 
-/** A line under the label that the editor never edits, as the words for a secret that reaches past its page. */
-export function SecretLine({ children }: { children: ReactNode }) {
+/** A line under the label that the editor never edits, as the words for a secret that reaches past its page, or with `refused` why a change was. */
+export function SecretLine({ refused = false, children }: { refused?: boolean; children: ReactNode }) {
   return (
-    <p contentEditable={false} suppressContentEditableWarning style={{ margin: `${space(1.5)}px 0 0`, color: color.textMuted, fontSize: font.small, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+    <p contentEditable={false} suppressContentEditableWarning role={refused ? "status" : undefined} style={{ margin: `${space(1.5)}px 0 0`, color: refused ? color.dangerText : color.textMuted, fontSize: font.small, lineHeight: leading.body, overflowWrap: "anywhere" }}>
       {children}
     </p>
   );

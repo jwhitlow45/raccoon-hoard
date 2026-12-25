@@ -16,7 +16,7 @@ import { html, loadTsx, tags } from "./componentTesting.ts";
 
 const here = (file: string) => new URL(file, import.meta.url);
 const { Add, AddLine } = await loadTsx<typeof import("./Add.tsx")>(here("./Add.tsx"));
-const { AskTwiceButton, AskTwiceIcon } = await loadTsx<typeof import("./AskTwice.tsx")>(here("./AskTwice.tsx"));
+const { AskTwiceIcon } = await loadTsx<typeof import("./AskTwice.tsx")>(here("./AskTwice.tsx"));
 const { Button, ButtonLink, Spinner } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
 const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
@@ -130,15 +130,6 @@ describe("IconButton", () => {
 });
 
 describe("AskTwice", () => {
-  test("a Remove at rest wears a bin, says nothing yet, and has the room its question needs", () => {
-    const markup = html(AskTwiceButton, { word: "Revoke", onAct: () => {} });
-    const [button] = tags(markup, "button");
-    assert.ok(markup.includes(BIN));
-    assert.ok(markup.indexOf("Revoke?") < markup.lastIndexOf("Revoke") && markup.includes("visibility:hidden"), "a hidden copy of the longer words holds the width");
-    assert.equal(button?.attributes["aria-label"], undefined);
-    assert.equal(tags(markup, "span").find((s) => s.attributes.role === "status")?.words, "", "the live region is there before it speaks");
-  });
-
   test("a bin alone names what it removes and from where", () => {
     const markup = html(AskTwiceIcon, { label: "Remove Ash from Other names", of: "Ash", onAct: () => {} });
     const [button] = tags(markup, "button");
@@ -146,6 +137,7 @@ describe("AskTwice", () => {
     assert.equal(button.words, "");
     assert.equal(button.style.color, color.dangerText);
     assert.ok(markup.includes(BIN));
+    assert.match(markup, /<span role="status"[^>]*><\/span>/, "the live region is there before it speaks");
   });
 });
 

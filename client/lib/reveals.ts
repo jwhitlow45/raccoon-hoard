@@ -7,9 +7,9 @@ import type { TrueValues } from "./trueValues.ts";
  * Revealing a page's items and hiding them again, as one page screen does
  * it (docs/design/m4-audiences.md, sections 5.12 and 8): one `Sharing`
  * controller for the item the DM last opened, a secret, the real name or a
- * field's value, which the audience picker and the line with **Undo** use
- * as the page's own do. Opening another item ends the one before, so one
- * line with **Undo** shows at a time. Each change sends the audience the
+ * field's value, which the audience picker and the **Undo** beside the item's
+ * label use as the page's own do. Opening another item ends the one before,
+ * so one **Undo** of an item shows at a time. Each change sends the audience the
  * screen showed as `from`, so a stale screen is refused rather than widen
  * an item further than the DM saw, and reads the page again after.
  */
@@ -67,9 +67,12 @@ export function itemKey(item: RevealItem): string {
   return item.kind === "secret" ? `secret/${item.id}` : item.kind === "field" ? `field/${item.key}` : item.kind;
 }
 
+/** The item last opened, its controller, and whether its picker shows. */
+export type OpenItem = { item: RevealItem; sharing: Sharing; picking: boolean };
+
 export class ItemReveals {
   readonly #deps: RevealsDeps;
-  #current: { item: RevealItem; sharing: Sharing } | null = null;
+  #current: OpenItem | null = null;
   readonly #listeners = new Set<() => void>();
   #ended = false;
 
@@ -82,8 +85,18 @@ export class ItemReveals {
     return () => this.#listeners.delete(listener);
   };
 
-  /** The item last opened and its controller, or null. */
-  readonly snapshot = (): { item: RevealItem; sharing: Sharing } | null => this.#current;
+  /** The item last opened, or null. */
+  readonly snapshot = (): OpenItem | null => this.#current;
+
+  #show(current: OpenItem): void {
+    this.#current = current;
+    if (!this.#ended) for (const listener of [...this.#listeners]) listener();
+  }
+
+  /** The picker shut. The item stays the one last opened, whose change can be undone. */
+  close(): void {
+    if (this.#current?.picking === true) this.#show({ ...this.#current, picking: false });
+  }
 
   /**
    * The controller for an item, made when another item, or none, was open,
@@ -92,9 +105,11 @@ export class ItemReveals {
    */
   open(item: RevealItem): Sharing {
     if (this.#current !== null && itemKey(this.#current.item) === itemKey(item)) {
-      this.#current.sharing.dismiss();
-      void this.#current.sharing.readPlayers();
-      return this.#current.sharing;
+      const { sharing } = this.#current;
+      sharing.dismiss();
+      void sharing.readPlayers();
+      this.#show({ item, sharing, picking: true });
+      return sharing;
     }
     this.#current?.sharing.end();
     const deps = this.#deps;
@@ -113,8 +128,7 @@ export class ItemReveals {
       stale: { words: () => deps.stale, then: deps.read },
       ...(deps.settle === undefined ? {} : { settle: deps.settle }),
     });
-    this.#current = { item, sharing };
-    if (!this.#ended) for (const listener of [...this.#listeners]) listener();
+    this.#show({ item, sharing, picking: true });
     void sharing.readHistory();
     void sharing.readPlayers();
     return sharing;

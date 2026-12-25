@@ -1241,7 +1241,6 @@ describe("a copy another tab took before the closing editor's last write", () =>
       stand.latest()!.close({ code: CLOSE.version });
       await banner(page).getByText(LIVE_WORDS.updated, { exact: true }).waitFor();
       const frame = page.getByRole("group", { name: "Secret: Only you" });
-      await frame.getByRole("button", { name: "Secret's menu", exact: true }).click();
       await frame.getByRole("button", { name: "Delete secret", exact: true }).click();
       await frame.getByRole("group", { name: SECRET_WORDS.deleteStep }).getByRole("button", { name: "Delete secret", exact: true }).click();
       await waitFor("the deletion's save held", () => saves.held() >= 1);

@@ -15,8 +15,8 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * and 8, Appendix C, and section 12's Flows end to end, Device copies and
  * Narrow screens rows for milestone 4c's commit 2). A DM adds secrets with
  * **Add a secret**, `/secret` and **Make secret**, which moves a whole
- * list, deletes one through its menu's step and brings it back with
- * **Undo** under a new ID with its link, and finds them after a reload. A
+ * list, deletes one through its bin's step and brings it back with
+ * **Undo** where it stood, under a new ID with its link, and finds them after a reload. A
  * Player reads a party page whose secrets the owner seeded: the party's
  * as ordinary text, one shared with her by name in its blue frame with
  * "Shared with you", and nothing of one only the DMs read. A DM sees each
@@ -149,9 +149,8 @@ async function saveDocument(account: TestAccount, campaignId: string, pageId: st
 }
 
 /**
- * A stored secret's audience, written as the owner: **Reveal…** comes with
- * a later commit, and until then a DM's saves make only secrets only they
- * read.
+ * A stored secret's audience, written as the owner, since a DM's saves make
+ * only secrets only they read.
  */
 async function reveal(pageId: string, id: string, audience: "party" | "chosen", readers: string[] = []): Promise<void> {
   const { rowCount } = await db.query("update page_secrets set audience = $3, readers = $4 where page_id = $1 and id = $2", [pageId, id, audience, readers]);
@@ -305,10 +304,10 @@ describe("secrets in a DM's page", () => {
         const { rows: links } = await db.query<{ source_secret: string | null; target_page_id: string | null }>("select source_secret, target_page_id from page_links where source_page_id = $1", [made.id]);
         assert.deepEqual(links, [{ source_secret: spy.id, target_page_id: salt.id }], "the mention's row is the secret's");
 
-        // Delete secret, through the secret's menu and its step, then Undo.
+        // Delete secret, by the bin on its line and the step that opens, then Undo where the secret stood.
         const spyFrame = secretNamed(page, "Only you").filter({ hasText: "The harbormaster is a spy." });
         await spyFrame.scrollIntoViewIfNeeded();
-        await press(size, spyFrame.getByRole("button", { name: "Secret's menu", exact: true }));
+        const above = await spyFrame.boundingBox();
         await press(size, spyFrame.getByRole("button", { name: "Delete secret", exact: true }));
         await spyFrame.getByText("Delete this secret? Its reveal history goes with it.", { exact: true }).waitFor();
         await layoutOk(page, size, "delete-secret-step");
@@ -323,6 +322,8 @@ describe("secrets in a DM's page", () => {
         await page.clock.resume();
         assert.equal(await page.getByText("The harbormaster is a spy.").count(), 0);
         await layoutOk(page, size, "secret-deleted");
+        const instead = await deleted.boundingBox();
+        assert.ok(above && instead && Math.abs(above.y - instead.y) <= 1, `the line stands where the secret did: ${JSON.stringify([above, instead])}`);
         await saved(page);
         await waitFor("the secret deleted", async () => !(await storedSecrets(made.id)).some((s) => s.id === spy.id) || null);
         assert.equal((await storedSecrets(made.id)).length, 2);
@@ -421,7 +422,7 @@ describe("a reader's secrets", () => {
         const frames = await bree.page.getByRole("group", { name: /^Secret: / }).evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
         assert.deepEqual(frames, ["Secret: Shared with you"], "the party's secret has no frame, and the DMs' none at all");
         const html = await bree.page.content();
-        for (const gone of ["The DM's own plan for the flood.", plan, "Secret's menu", "Add a secret"]) assert.ok(!html.includes(gone), `${gone} reaches Bree`);
+        for (const gone of ["The DM's own plan for the flood.", plan, "Delete secret", "Add a secret"]) assert.ok(!html.includes(gone), `${gone} reaches Bree`);
         const text = (await bree.page.locator("main").first().innerText()).replace(/\s+/g, " ");
         const at = ["Everyone reads this.", "The party learned the bells ring at dusk.", "Shared with you", "Bree alone saw the bell keeper's mark.", "And this."].map((t) => text.indexOf(t));
         assert.ok(at.every((n, i) => n >= 0 && (i === 0 || n > at[i - 1]!)), `in the document's order: ${at.join(", ")}`);

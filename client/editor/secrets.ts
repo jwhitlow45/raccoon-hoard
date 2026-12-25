@@ -94,7 +94,7 @@ export function mayStep(tr: Transaction): boolean {
 }
 
 /** `pos` when it is a top-level boundary, else the boundary after the top-level block it is inside, where a secret may stand. */
-function topLevelAt(doc: ProseMirrorNode, pos: number): number {
+export function topLevelAt(doc: ProseMirrorNode, pos: number): number {
   const $pos = doc.resolve(pos);
   return $pos.depth === 0 ? pos : $pos.after(1);
 }
@@ -303,7 +303,7 @@ export function roomForSecret(doc: ProseMirrorNode): boolean {
 }
 
 /** The position before the top-level node at `index`, or the document's end past the last. */
-function before(doc: ProseMirrorNode, index: number): number {
+export function blockStart(doc: ProseMirrorNode, index: number): number {
   let pos = 0;
   for (let i = 0; i < Math.min(index, doc.childCount); i++) pos += doc.child(i).nodeSize;
   return pos;
@@ -366,7 +366,7 @@ export function showKept(state: EditorState, kept: ReadonlyArray<{ id: string; a
  */
 export function addSecret(state: EditorState, index: number, id: string): Transaction | null {
   if (!roomForSecret(state.doc)) return null;
-  const pos = before(state.doc, index);
+  const pos = blockStart(state.doc, index);
   const node = secretType(state.schema).create({ id }, state.schema.nodes.paragraph!.create());
   const tr = state.tr.insert(pos, node);
   // Inside the secret's paragraph: past the secret's start and the paragraph's.
@@ -404,8 +404,8 @@ export function makeSecret(state: EditorState, id: string): Transaction | null {
   if (!roomForSecret(state.doc)) return null;
   const { first, last } = touchedBlocks(state);
   for (let i = first; i <= last; i++) if (state.doc.child(i).type.name === "secret") return null;
-  const start = before(state.doc, first);
-  const end = before(state.doc, last + 1);
+  const start = blockStart(state.doc, first);
+  const end = blockStart(state.doc, last + 1);
   const wrapper = Fragment.from(secretType(state.schema).create({ id }));
   const tr = state.tr.step(new ReplaceAroundStep(start, end, start, end, new Slice(wrapper, 0, 0), 1, true));
   return outsideHistory(tr.scrollIntoView());
@@ -473,8 +473,8 @@ export function restoreSecret(state: EditorState, removed: RemovedSecret, id: st
   const renewed = new Map<string, string>();
   const content = deadMentionsAsText(renewLinks(removed.content, renewed, fresh), renewed, known, stored) as unknown[];
   const node = secretType(state.schema).create({ id }, Fragment.fromJSON(state.schema, content));
-  const pos = before(state.doc, removed.index);
-  const tr = state.tr.insert(pos, node).scrollIntoView();
+  const pos = blockStart(state.doc, removed.index);
+  const tr = state.tr.insert(pos, node);
   return { tr: outsideHistory(tr), renewed };
 }
 

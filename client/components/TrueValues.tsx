@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { pageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
@@ -8,18 +8,19 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
 import { color, font, gap, leading } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
+import { audienceLook } from "../lib/audienceWords.ts";
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
 import { titleProblemWords } from "../lib/pageWords.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { Add, AddLine } from "./Add.tsx";
 import { AskStep } from "./AskStep.tsx";
-import { AskTwiceButton } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
+import { ItemAudience, ItemRefused } from "./Reveals.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
 import { usePressGuard } from "./rowsInPlace.ts";
 
@@ -27,8 +28,8 @@ import { usePressGuard } from "./rowsInPlace.ts";
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
  * sections 5.10 and 8, Appendix C): **Use an alias** and **Remove alias**
  * in **Who sees this**, each after its step, and under each field the
- * value only the DMs read, "Only you: Dead", or the Add that opens it,
- * "Location only you see". client/lib/trueValues.ts holds what they do and
+ * value only the DMs read, with who sees it as its label, or the Add that
+ * opens it, "Location only you see". client/lib/trueValues.ts holds what they do and
  * client/lib/valueWords.ts what they say.
  */
 
@@ -74,15 +75,14 @@ const noState = (): TrueValuesState | null => null;
 /**
  * **Use an alias** and **Remove alias** (section 5.10), in **Who sees
  * this**: the form for the title players see with the step that says who
- * reads which name from now on, or the alias that stands with its removal
- * and its step. `reveal` draws the real name's **Reveal…** on the line under
- * the alias, with what it is given at that line's other end.
+ * reads which name from now on, or the alias that stands with the real name
+ * and who sees that, and its removal with its step.
  */
-export function AliasControl({ page, values, state, reveal }: { page: Page; values: TrueValues; state: TrueValuesState; reveal: ((far: ReactNode) => ReactNode) | null }) {
+export function AliasControl({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
   const alias = page.values?.alias ?? null;
   const [open, setOpen] = useState<"set" | "remove" | null>(null);
   const error = state.error?.part === TITLE_PART ? state.error.words : null;
-  // Remove's step puts its own **Remove alias**, which shows players the real name, where **Reveal…** stood below.
+  // Remove's step puts its own **Remove alias**, which shows players the real name, under the one that opened it.
   const guard = usePressGuard([open ?? "", error ?? ""]);
   const [typed, setTyped] = useState("");
   const problem = pageTitleProblem(typed.trim());
@@ -192,7 +192,10 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
           {valueWords.change}
         </OpenButton>
       </div>
-      {reveal === null ? <Foot far={removes} /> : reveal(removes)}
+      <div style={{ ...row, flexWrap: "nowrap" }}>
+        <RealName page={page} />
+        {removes}
+      </div>
       {open === "remove" && (
         <AskStep
           question={valueWords.removeStep(page.title)}
@@ -222,6 +225,16 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
   );
 }
 
+/** The real name an alias stands in for, and who sees it. */
+export function RealName({ page }: { page: Page }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.between, flex: 1, minWidth: 0 }}>
+      <span style={{ minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{page.title}</span>
+      <ItemAudience item={{ kind: "title" }} />
+    </div>
+  );
+}
+
 /** The kinds of field whose value only the DMs see the panel writes here: one value, chosen or typed, or the pages a pages field names. */
 export function takesOnlyYou(field: TypeField): boolean {
   return field.kind === "text" || field.kind === "number" || field.kind === "choice" || field.kind === "date" || field.kind === "pages";
@@ -229,8 +242,7 @@ export function takesOnlyYou(field: TypeField): boolean {
 
 /**
  * Under a pages field, for a DM (section 5.10, M4C3-OPUS-9): the pages
- * only the DMs read it names, "Location, only you", each a link while it
- * reads, with the field's own controls while they write the page, or
+ * only the DMs read it names, each a link while it reads, with the field's own controls while they write the page, or
  * nothing until its Add opens it (`adding`). Its entries are link rows of
  * the value's own, which no reader of the page-wide value reads.
  */
@@ -270,44 +282,44 @@ export function OnlyYouPages({
   // Its own name in each control's label, "Change Location, only you", apart from the page-wide value's beside it.
   const named = { ...field, label: `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}` };
   return (
-    <div style={{ ...column, width: "100%" }}>
-      <label htmlFor={writes && adding ? id : undefined} style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
-        {named.label}
-      </label>
-      <PagesField
-        field={named}
-        value={stored}
-        links={page.links}
-        labels={page.labels}
-        canEdit={writes}
-        store={store}
-        calls={links.calls}
-        canCreate={links.canCreate}
-        audience={links.audience}
-        id={id}
-        adding={adding}
-        setAdding={setAdding}
-        write={write}
-        // The last page's removal removes the value, which asks first while it has a reveal history (B4-FABLE-4).
-        lastStep={part !== undefined && everShared(part, history) ? valueWords.removeValueStep : null}
-      />
-      {error !== null && (
-        <p role="status" style={{ ...line, color: color.dangerText }}>
-          {error}
-        </p>
-      )}
+    <div style={{ ...column, gap: 0, width: "100%" }}>
+      <ItemAudience item={{ kind: "field", key: field.key }} label={part === undefined ? undefined : { look: audienceLook(part.audience), words: partLead(part) }} over />
+      <div style={{ ...column, width: "100%" }}>
+        <PagesField
+          field={named}
+          value={stored}
+          links={page.links}
+          labels={page.labels}
+          canEdit={writes}
+          store={store}
+          calls={links.calls}
+          canCreate={links.canCreate}
+          audience={links.audience}
+          id={id}
+          adding={adding}
+          setAdding={setAdding}
+          write={write}
+          // The last page's removal removes the value, which asks first while it has a reveal history (B4-FABLE-4).
+          lastStep={part !== undefined && everShared(part, history) ? valueWords.removeValueStep : null}
+        />
+        {error !== null && (
+          <p role="status" style={{ ...line, color: color.dangerText }}>
+            {error}
+          </p>
+        )}
+        <ItemRefused item={{ kind: "field", key: field.key }} />
+      </div>
     </div>
   );
 }
 
 /**
  * Under a field, for a DM (section 5.10): the value only the DMs read,
- * "Only you: Dead", with its control and **Remove** while they write the
- * page, or nothing until its Add opens it (`adding`).
+ * "Only you: Dead", or while they write the page its control under who sees
+ * it, or nothing until its Add opens it (`adding`).
  *
- * `reveal` draws the value's **Reveal…** with **Remove** at the other end
- * of its line. **Remove** asks on its own spot for a value nobody else was
- * ever shown, and opens a step for one whose reveal history goes with it.
+ * An emptied control takes the value away. That asks first for one whose
+ * reveal history goes with it.
  */
 export function OnlyYouValue({
   field,
@@ -317,7 +329,6 @@ export function OnlyYouValue({
   adding,
   setAdding,
   history = null,
-  reveal = null,
 }: {
   field: TypeField;
   page: Page;
@@ -327,17 +338,14 @@ export function OnlyYouValue({
   setAdding: (on: boolean) => void;
   /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
-  reveal?: ((remove: ReactNode) => ReactNode) | null;
 }) {
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
-  // A value with a reveal history asks before it is removed, by **Remove** or by emptying its field (B4-FABLE-4).
-  // What opened the step: **Remove** or Enter in the emptied field, whose question then takes the focus, or the field left empty.
+  // A value with a reveal history asks before an emptied field takes it away (B4-FABLE-4).
+  // What opened the step: Enter in the emptied field, whose question then takes the focus, or the field left empty.
   const [removing, setRemoving] = useState<"asked" | "left" | null>(null);
-  const remover = useRef<HTMLButtonElement>(null);
-  // Its own removal is out, or waits in the page's store for the write before it.
-  const [going, setGoing] = useState(false);
+  const control = useRef<HTMLInputElement & HTMLSelectElement>(null);
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
   const [draft] = useState(() => new FieldDraft(asText(stored)));
   const [text, setShown] = useState(draft.text);
@@ -365,11 +373,7 @@ export function OnlyYouValue({
   const write = (value: string | number | null) => {
     if (value === null) outcomeReplacesControl();
     const settle = draft.sent();
-    setGoing(value === null);
-    void values
-      .setValue(field.key, value)
-      .then(settle)
-      .finally(() => value === null && setGoing(false));
+    void values.setValue(field.key, value).then(settle);
   };
   const asks = part !== undefined && everShared(part, history);
   // Backing out keeps the value, and the field shows it again, emptied as it may have been.
@@ -395,8 +399,8 @@ export function OnlyYouValue({
     // The text as stored goes too while an older write waits, since that write may store something else first.
     if (held && asText(stored) === raw && !draft.waiting()) {
       draft.kept();
-      // The field is no longer empty, which is what asked. **Remove**'s own question still stands.
-      setRemoving((now) => (now === "left" ? null : now));
+      // The field is no longer empty, which is what asked.
+      setRemoving(null);
       return;
     }
     // The question was about the value this one replaces.
@@ -405,25 +409,17 @@ export function OnlyYouValue({
   };
   const id = `only-${field.key}`;
   const question = `${id}-question`;
-  // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12).
-  const whom = part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part);
-  const label = `${valueWords.remove} ${field.label}, ${whom}`;
-  const removes = asks ? (
-    <Button ref={remover} kind="remove" sign="trash-2" aria-expanded={removing !== null} aria-label={label} aria-busy={going || undefined} onClick={() => (removing === "asked" ? keep() : setRemoving("asked"))}>
-      {valueWords.remove}
-    </Button>
-  ) : (
-    <AskTwiceButton word={valueWords.remove} of={`${field.label}, ${whom}`} lost={valueWords.lost} aria-label={label} aria-busy={going || undefined} onAct={() => write(null)} />
-  );
+  // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12), since the label over it says only who sees it.
+  const name = `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}`;
   return (
-    <div style={{ ...column, width: "100%" }}>
-      <label htmlFor={id} style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
-        {`${field.label}, ${whom}`}
-      </label>
-      <div style={row}>
+    <div style={{ ...column, gap: 0, width: "100%" }}>
+      <ItemAudience item={{ kind: "field", key: field.key }} over />
+      <div style={{ ...column, width: "100%" }}>
         {field.kind === "choice" ? (
           <select
+            ref={control}
             id={id}
+            aria-label={name}
             aria-describedby={removing === null ? undefined : question}
             {...SAVES_ITSELF}
             value={text}
@@ -433,7 +429,7 @@ export function OnlyYouValue({
               setText(e.target.value);
               send(e.target.value);
             }}
-            style={{ ...selectStyle, flex: 1 }}
+            style={selectStyle}
           >
             <option value="">None</option>
             {field.choices.map((c) => (
@@ -444,7 +440,9 @@ export function OnlyYouValue({
           </select>
         ) : (
           <input
+            ref={control}
             id={id}
+            aria-label={name}
             aria-describedby={removing === null ? undefined : question}
             {...SAVES_ITSELF}
             type={field.kind === "date" ? "date" : "text"}
@@ -460,42 +458,41 @@ export function OnlyYouValue({
                 send(text, "asked");
               }
             }}
-            style={{ ...fieldStyle, flex: 1 }}
+            style={fieldStyle}
           />
         )}
+        {removing !== null && (
+          <AskStep
+            key={removing}
+            question={valueWords.removeValueStep}
+            questionId={question}
+            opener={control}
+            // A field left empty gave the focus to wherever the person went on to, and a list keeps it for the next arrow key.
+            takesFocus={removing === "asked"}
+            leave={valueWords.cancel}
+            onLeave={keep}
+            act={
+              <Button
+                kind="remove"
+                armed
+                sign="trash-2"
+                onClick={() => {
+                  setRemoving(null);
+                  write(null);
+                }}
+              >
+                {valueWords.remove}
+              </Button>
+            }
+          />
+        )}
+        {error !== null && (
+          <p role="status" style={{ ...line, color: color.dangerText }}>
+            {error}
+          </p>
+        )}
+        <ItemRefused item={{ kind: "field", key: field.key }} />
       </div>
-      {held && (reveal === null ? <Foot far={removes} /> : reveal(removes))}
-      {removing !== null && (
-        <AskStep
-          key={removing}
-          question={valueWords.removeValueStep}
-          questionId={question}
-          opener={remover}
-          // A field left empty gave the focus to wherever the person went on to, and a list keeps it for the next arrow key.
-          takesFocus={removing === "asked"}
-          leave={valueWords.cancel}
-          onLeave={keep}
-          act={
-            <Button
-              kind="remove"
-              armed
-              sign="trash-2"
-              onClick={() => {
-                setRemoving(null);
-                remover.current?.focus();
-                write(null);
-              }}
-            >
-              {valueWords.remove}
-            </Button>
-          }
-        />
-      )}
-      {error !== null && (
-        <p role="status" style={{ ...line, color: color.dangerText }}>
-          {error}
-        </p>
-      )}
     </div>
   );
 }

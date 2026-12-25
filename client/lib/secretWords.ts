@@ -20,7 +20,6 @@ export const SECRET_WORDS = {
   makeSecret: "Make secret",
   /** What **Make secret** is missing while it is off, after its name in its tooltip. */
   makeSecretOff: { unselected: "Select some text first.", inside: "This text is in a secret already.", full: tooMany },
-  menu: "Secret's menu",
   deleteSecret: "Delete secret",
   deleteStep: "Delete this secret? Its reveal history goes with it.",
   deleted: "Secret deleted.",
@@ -31,7 +30,6 @@ export const SECRET_WORDS = {
   sharedWithYou: "Shared with you",
   tooMany,
   formerDm: "You're not a DM here any more, so your unsaved changes to this page were deleted from this device.",
-  reveal: "Reveal…",
   /** A save kept stored secrets the editor did not show, which it shows again (M4C2-SEC-06). */
   keptBack: (count: number) =>
     count === 1 ? "A secret this page holds wasn't on your screen, so it's back in place. Check it before you share anything." : `${count} secrets this page holds weren't on your screen, so they're back in place. Check them before you share anything.`,

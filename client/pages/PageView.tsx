@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
-import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret, type RevealItem } from "#shared/pages.ts";
+import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn, TakenOver } from "../components/CampaignHome.tsx";
@@ -19,8 +19,8 @@ import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from ".
 import { PreviewAsMenu } from "../components/Preview.tsx";
 import { PageFacts } from "../components/PageFacts.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
-import { AudienceControl, SharingNotice, useSharing } from "../components/Sharing.tsx";
-import { ItemCounts, ItemNotice, RevealPicker, useItemReveals } from "../components/Reveals.tsx";
+import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../components/Sharing.tsx";
+import { ItemCounts, ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage } from "../components/rowsInPlace.ts";
 import { useTrueValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
@@ -166,27 +166,33 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // page's own picker (docs/design/m4-audiences.md, section 5.12).
   // Each item's change is a row of the page's history too, which says whether a value removed takes a reveal history with it (B4-FABLE-4).
   const reveals = useItemReveals({ campaignId, page, store, session, moved: retry, settle, changed: () => void sharing?.readHistory(true) });
-  const [picking, setPicking] = useState(false);
-  const revealing = reveals !== null && !archived && !preview ? reveals : null;
-  // The control that opened the picker, which takes the focus back once it closes, so a keyboard's place is never lost
-  // to the page's top. A secret's **Reveal…** went with its menu as the picker opened, so the secret's menu button
-  // stands in for it (B4-FABLE-12).
-  const pickedFrom = useRef<{ item: RevealItem; from: HTMLElement | null } | null>(null);
+  const changing = reveals !== null && !archived && !preview ? reveals : null;
+  const picking = usePicking(changing);
+  // The label that opened the picker, which takes the focus back once it closes, so a keyboard's place is never lost
+  // to the page's top (B4-FABLE-12).
+  const pickedFrom = useRef<HTMLElement | null>(null);
   // A secret's text as the editor holds it, whose first words name it in the picker.
   const [secretText, setSecretText] = useState<string | null>(null);
-  const openReveal = (item: RevealItem, text: string | null = null) => {
-    if (revealing === null) return;
-    setSecretText(text);
-    pickedFrom.current = { item, from: document.activeElement instanceof HTMLElement ? document.activeElement : null };
-    revealing.open(item);
-    setPicking(true);
-  };
+  const revealing = useMemo<Revealing | null>(
+    () =>
+      changing === null || page === null
+        ? null
+        : {
+            page,
+            dmCount,
+            reveals: changing,
+            open: (item, from, text) => {
+              setSecretText(text ?? null);
+              pickedFrom.current = from;
+              changing.open(item);
+            },
+          },
+    [changing, page, dmCount],
+  );
   useEffect(() => {
-    const picked = pickedFrom.current;
-    if (picking || picked === null) return;
+    if (picking) return;
+    pickedFrom.current?.focus();
     pickedFrom.current = null;
-    const back = picked.from?.isConnected ? picked.from : picked.item.kind === "secret" ? secretMenuButton(picked.item.id) : null;
-    back?.focus();
   }, [picking]);
   // A writer of the page sets, moves, describes and removes its cover from its header, and a tab that previews changes
   // nothing (docs/design/m4b-covers.md, sections 5.1 and 8).
@@ -348,7 +354,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   };
   const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
   const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} below={!wide} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} reveals={revealing} openReveal={openReveal} />;
+  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} below={!wide} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
   const shares = sharesPage(page) && !archived;
   // While the party reads the real name too, the alias is no one's name, so nothing says that players see it.
@@ -391,168 +397,165 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   // The budget a copied image's paste names, as the editor's does: the DMs' for a DM page, the writer's own for an only-me one.
   const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
-    <PageColumn narrow={narrow} width="text" as="article" aside={wide ? panel : undefined}>
-      {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
-      <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
-        {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
-        <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
-        {(canEdit || dmMenu) && (
-          <div style={{ position: "relative", flex: "0 0 auto" }}>
-            <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
-            {menuOpen && (
-              <Menu id="page-actions" label="Page actions" button={actionsButton} itself={menuCameItself} close={() => setMenuOpen(false)}>
-                {canEdit && session !== null ? (
-                  <PageActions
-                    page={page}
-                    store={store}
-                    state={state}
-                    session={session}
-                    campaignId={campaignId}
-                    moved={retry}
-                    changed={() => {
-                      setMenuOpen(false);
-                      actionsButton.current?.focus();
-                    }}
-                    previewAs={previewAs}
-                    copy={() => void copy()}
-                    copying={copying}
-                    copyError={copyError}
-                    history={removalHistory(page, shared)}
-                    addCover={
-                      covers !== null && page.cover === null
-                        ? {
-                            online,
-                            busy: coverState?.busy ?? false,
-                            open: () => {
-                              setMenuOpen(false);
-                              covers.dismiss();
-                              setSheet({ step: "choose", mode: "add" });
-                            },
-                          }
-                        : null
-                    }
-                  />
-                ) : (
-                  previewAs
-                )}
-              </Menu>
-            )}
-          </div>
-        )}
-      </div>
-      {page.cover !== null && coverFrame === "whole" && headerCover}
-      {/* What the page is and how it stands, in words alone. The box that changes who sees it has the next line, and what
-          it can't say, who sees the name and the parts of the page, stands beside it, or under it where that is too narrow. */}
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
-        {/* A word, since the path above already goes to the type's list. */}
-        <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
-          <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
-          <Words>{PAGE_TYPES[page.type].label}</Words>
-        </span>
-        {status !== null && (
-          // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
-          <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
-            <Words>{status}</Words>
-            {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
-          </span>
-        )}
-        {!shares && (
-          <AudienceWord kind={audienceLook(page.audience.kind)} quiet>
-            {audienceInWords(page.audience)}
-          </AudienceWord>
-        )}
-        {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
-        <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
-          {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
-              move under the row's other words first, so short words keep to one line. */}
-          {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
-          {saveStatus?.detail && <span>{saveStatus.detail}</span>}
-        </span>
-      </div>
-      {(shares || alias !== null || itemCounts(page).length > 0) && (
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.within}px ${gap.between}px`, marginTop: gap.within - gap.between }}>
-          {shares && <AudienceControl page={page} sharing={sharing} state={shared} dmCount={dmCount} wide={wide} />}
-          {(alias !== null || itemCounts(page).length > 0) && (
-            // Beside the box where they all fit in its row, else the whole row under it.
-            <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
-              {alias !== null && (
-                <AudienceWord kind="party" quiet>
-                  {valueWords.forPlayers(alias)}
-                </AudienceWord>
+    <RevealingContext value={revealing}>
+      <PageColumn narrow={narrow} width="text" as="article" aside={wide ? panel : undefined}>
+        {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
+        <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
+          {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
+          <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
+          {(canEdit || dmMenu) && (
+            <div style={{ position: "relative", flex: "0 0 auto" }}>
+              <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
+              {menuOpen && (
+                <Menu id="page-actions" label="Page actions" button={actionsButton} itself={menuCameItself} close={() => setMenuOpen(false)}>
+                  {canEdit && session !== null ? (
+                    <PageActions
+                      page={page}
+                      store={store}
+                      state={state}
+                      session={session}
+                      campaignId={campaignId}
+                      moved={retry}
+                      changed={() => {
+                        setMenuOpen(false);
+                        actionsButton.current?.focus();
+                      }}
+                      previewAs={previewAs}
+                      copy={() => void copy()}
+                      copying={copying}
+                      copyError={copyError}
+                      history={removalHistory(page, shared)}
+                      addCover={
+                        covers !== null && page.cover === null
+                          ? {
+                              online,
+                              busy: coverState?.busy ?? false,
+                              open: () => {
+                                setMenuOpen(false);
+                                covers.dismiss();
+                                setSheet({ step: "choose", mode: "add" });
+                              },
+                            }
+                          : null
+                      }
+                    />
+                  ) : (
+                    previewAs
+                  )}
+                </Menu>
               )}
-              <ItemCounts page={page} />
             </div>
           )}
         </div>
-      )}
-      {/* An archived campaign's DM still reads the history, but no line with **Undo** shows there, as a share answered after the archive would leave one. */}
-      <SharingNotice sharing={archived ? null : sharing} state={shared} />
-      <ItemNotice reveals={revealing} />
-      {picking && revealing !== null && <RevealPicker reveals={revealing} page={page} secret={secretText} dmCount={dmCount} wide={wide} onClose={() => setPicking(false)} />}
-      {formerDm && (
-        <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-          {SECRET_WORDS.formerDm}
-        </p>
-      )}
-      <CoverLine covers={covers} state={coverState} sheetOpen={sheetShown} refocus={focusCover} />
-      {sheetShown && sheet !== null && covers !== null && coverState !== null && <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />}
-      {added !== null && (
-        <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-          {added}
-        </p>
-      )}
-      {page.trashed && page.trash !== null && !editorTrashLine && (
-        <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
-      )}
-      {restoreError !== null && (
-        <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-          {restoreError}
-        </p>
-      )}
-      {!wide && readsAlone(state) && <PageFacts page={page} calls={calls} />}
-      <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
-        <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} reads={!canEdit} />}>
-          <PageEditor
-            key={page.id}
-            page={page}
-            campaignId={campaignId}
-            canEdit={canEdit}
-            readOnly={page.trashed ? "trashed" : archived ? "archived" : !page.canEdit ? "read_only" : null}
-            narrow={narrow}
-            store={store}
-            read={() => store.readNow()}
-            saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
-            beforeClose={(run) => store.beforeClose(run)}
-            onStatus={setSaveStatus}
-            campaignMoved={retry}
-            keepKey={keepKey}
-            copies={!preview}
-            calls={calls}
-            canCreate={!preview && makesPages(role, archived)}
-            audience={role === "dm" ? "dms" : "author"}
-            restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
-            trashLine={setEditorTrashLine}
-            images={uploads}
-            formerDm={() => setFormerDm(true)}
-            revealSecret={revealing === null ? null : (id, text) => openReveal({ kind: "secret", id }, text)}
-            keep={(entry, signIn) => {
-              if (preview) return;
-              // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
-              const now = store.snapshot();
-              if (entry === null || now.sessionChanged || now.view === "gone") dropKept(keepKey, signIn);
-              else keepText(keepKey, entry, signIn);
-            }}
-          />
-        </Suspense>
-      </EditorBoundary>
-      {!wide && <div style={{ marginTop: gap.section - gap.between }}>{panel}</div>}
-    </PageColumn>
+        {page.cover !== null && coverFrame === "whole" && headerCover}
+        {/* What the page is and how it stands, in words alone. The box that changes who sees it has the next line, and what
+            it can't say, who sees the name and the parts of the page, stands beside it, or under it where that is too narrow. */}
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
+          {/* A word, since the path above already goes to the type's list. */}
+          <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
+            <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
+            <Words>{PAGE_TYPES[page.type].label}</Words>
+          </span>
+          {status !== null && (
+            // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
+            <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
+              <Words>{status}</Words>
+              {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
+            </span>
+          )}
+          {!shares && (
+            <AudienceWord kind={audienceLook(page.audience.kind)} quiet>
+              {audienceInWords(page.audience)}
+            </AudienceWord>
+          )}
+          {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
+          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
+            {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
+                move under the row's other words first, so short words keep to one line. */}
+            {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
+            {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+          </span>
+        </div>
+        {(shares || alias !== null || itemCounts(page).length > 0) && (
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.within}px ${gap.between}px`, marginTop: gap.within - gap.between }}>
+            {shares && <AudienceControl page={page} sharing={sharing} state={shared} dmCount={dmCount} wide={wide} />}
+            {(alias !== null || itemCounts(page).length > 0) && (
+              // Beside the box where they all fit in its row, else the whole row under it.
+              <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
+                {alias !== null && (
+                  <AudienceWord kind="party" quiet>
+                    {valueWords.forPlayers(alias)}
+                  </AudienceWord>
+                )}
+                <ItemCounts page={page} />
+              </div>
+            )}
+          </div>
+        )}
+        {/* An archived campaign's DM still reads the history, but hears of no change there, as a share answered after the archive would tell. */}
+        <ChangeHeard state={archived ? null : shared} />
+        {!archived && shared?.error != null && <ChangeRefused>{shared.error}</ChangeRefused>}
+        <ItemHeard reveals={changing} />
+        {changing !== null && <RevealPicker reveals={changing} page={page} secret={secretText} dmCount={dmCount} wide={wide} />}
+        {formerDm && (
+          <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {SECRET_WORDS.formerDm}
+          </p>
+        )}
+        <CoverLine covers={covers} state={coverState} sheetOpen={sheetShown} refocus={focusCover} />
+        {sheetShown && sheet !== null && covers !== null && coverState !== null && <CoverSheet campaignId={campaignId} page={page} budget={budget} covers={covers} state={coverState} open={sheet} wide={coverWide} close={() => setSheet(null)} />}
+        {added !== null && (
+          <p role="status" style={{ margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {added}
+          </p>
+        )}
+        {page.trashed && page.trash !== null && !editorTrashLine && (
+          <TrashedLine words={trashedPageWords(page.trash.purgeAt)} restore={mayRestore ? () => void restore() : null} busy={restoring} />
+        )}
+        {restoreError !== null && (
+          <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+            {restoreError}
+          </p>
+        )}
+        {!wide && readsAlone(state) && <PageFacts page={page} calls={calls} />}
+        <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
+          <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} reads={!canEdit} />}>
+            <PageEditor
+              key={page.id}
+              page={page}
+              campaignId={campaignId}
+              canEdit={canEdit}
+              readOnly={page.trashed ? "trashed" : archived ? "archived" : !page.canEdit ? "read_only" : null}
+              narrow={narrow}
+              store={store}
+              read={() => store.readNow()}
+              saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
+              beforeClose={(run) => store.beforeClose(run)}
+              onStatus={setSaveStatus}
+              campaignMoved={retry}
+              keepKey={keepKey}
+              copies={!preview}
+              calls={calls}
+              canCreate={!preview && makesPages(role, archived)}
+              audience={role === "dm" ? "dms" : "author"}
+              restore={mayRestore ? { run: () => void restore(), busy: restoring } : null}
+              trashLine={setEditorTrashLine}
+              images={uploads}
+              formerDm={() => setFormerDm(true)}
+              keep={(entry, signIn) => {
+                if (preview) return;
+                // Asked as the editor closes, once its last saves are answered: the store says then whether the page is still there.
+                const now = store.snapshot();
+                if (entry === null || now.sessionChanged || now.view === "gone") dropKept(keepKey, signIn);
+                else keepText(keepKey, entry, signIn);
+              }}
+            />
+          </Suspense>
+        </EditorBoundary>
+        {!wide && <div style={{ marginTop: gap.section - gap.between }}>{panel}</div>}
+      </PageColumn>
+    </RevealingContext>
   );
-}
-
-/** A secret's menu button in the editor, which stands in for its **Reveal…**, gone with the menu as the picker opened. */
-function secretMenuButton(id: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`[data-hoard-secret="${CSS.escape(id)}"] button[aria-label="${SECRET_WORDS.menu}"]`);
 }
 
 /**

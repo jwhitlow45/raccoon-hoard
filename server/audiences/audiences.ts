@@ -96,7 +96,7 @@ function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof IT
  *    When the request says which audience its asker read, an item whose
  *    audience is no longer that one answers `409 audience_changed`, so a
  *    change built on a stale read, such as **Share again** from a list
- *    another DM has changed since or **Reveal…** on a secret's frame drawn
+ *    another DM has changed since or a secret's label drawn
  *    before another DM hid it, never shares an item again with someone
  *    just hidden from it (D-261207-7). It is decided under the page's
  *    lock, and only for a writer of the page, so no one learns an

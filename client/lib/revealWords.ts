@@ -13,9 +13,6 @@ import type { Audience as Look } from "./theme.ts";
  */
 
 export const REVEAL_WORDS = {
-  reveal: "Reveal…",
-  hideAgain: "Hide again",
-  cancel: "Cancel",
   /** A change refused because the item changed since the screen read it (`409 audience_changed`). */
   stale: "Who sees this changed since this page was read. Check it, then try again.",
   /** A reveal while the page's last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */

@@ -65,6 +65,6 @@ export class SecondTap {
 }
 
 /** What a screen reader hears as the question comes up: "Revoke? Tap again to revoke." */
-export function askWords(word: string, of?: string, lost?: string): string {
-  return `${word}? Tap again to ${word.charAt(0).toLowerCase()}${word.slice(1)}${of === undefined ? "" : ` ${of}`}.${lost === undefined ? "" : ` ${lost}`}`;
+export function askWords(word: string, of?: string): string {
+  return `${word}? Tap again to ${word.charAt(0).toLowerCase()}${word.slice(1)}${of === undefined ? "" : ` ${of}`}.`;
 }

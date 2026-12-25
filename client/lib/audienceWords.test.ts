@@ -14,6 +14,7 @@ import {
   doneWords,
   historyLine,
   historyWhen,
+  itemInWords,
   nowWords,
   onceRestored,
   onlyDms,
@@ -244,6 +245,14 @@ test("the label Only you is short, and every sentence that says who can read it 
   assert.equal(audienceBoxName(only, 2), "Who sees this page: Only you and the other DMs");
   assert.equal(audienceBoxName({ kind: "author" }, 2), "Who sees this page: Only me");
   assert.deepEqual([onlyDms(1), onlyDms(2)], ["only you", "only you and the other DMs"]);
+});
+
+test("the label of a part of a page says the party sees this, as no part is a page, and is named with its part (D-261224-4)", () => {
+  const only = { kind: "dms" as const, readers: [] };
+  assert.deepEqual([itemInWords(only), itemInWords({ kind: "party" }), itemInWords({ kind: "chosen", readers: [bree] })], ["Only you", "The party sees this", "Shared with Bree"]);
+  assert.equal(audienceBoxName({ kind: "party" }, 1, "the real name"), "Who sees the real name: The party sees this");
+  assert.equal(audienceBoxName({ kind: "party" }, 1), "Who sees this page: The party sees this page");
+  assert.equal(audienceBoxName(only, 2, "this secret"), "Who sees this secret: Only you and the other DMs");
 });
 
 test("the line a change leaves, and Undo's", () => {

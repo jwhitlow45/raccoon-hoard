@@ -28,8 +28,6 @@ export const valueWords = {
   remove: "Remove",
   /** The step before a value that was ever shared is removed, as a secret's deletion says it (B4-FABLE-4). */
   removeValueStep: "Remove this value? Its reveal history goes with it.",
-  /** What **Remove** of a value nobody else was shown says with its question (D-261223-27). */
-  lost: "This can't be undone.",
   aliasTooLong: "This name is too long for a page that mentions it. Try a shorter name.",
   noRoomForLinks: (title: string) => `There isn't room to change the links to ${title}. Free some space, then try again.`,
   /**

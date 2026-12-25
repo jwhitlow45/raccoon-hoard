@@ -1970,7 +1970,8 @@ type Drawn = { tag?: string; text?: string; attrs?: Record<string, unknown>; sty
  * image, the hidden span TipTap gives a checklist's box its name with, the
  * wrappers TipTap puts around a React node view, an image's or a secret's,
  * and around a secret's blocks, whose children stand in their place, and a
- * secret's menu, which only a DM's editor holds.
+ * secret's first line, whose label opens the audience picker in a DM's
+ * editor alone (`labelsDrawn()`).
  */
 async function drawnBody(page: Page, selector: string): Promise<{ width: number; height: number; tree: Drawn[] }> {
   return page.evaluate((sel) => {
@@ -1999,7 +2000,7 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
       if (node.nodeType !== 1) return null;
       const tag = node.tagName.toLowerCase();
       if (node.classList.contains("react-renderer") || node.classList.contains("hoard-secret-content") || node.hasAttribute("data-node-view-content-react")) return Array.from(node.childNodes).flatMap((child) => visit(child) ?? []);
-      if (node.hasAttribute("data-secret-control")) return null;
+      if (tag === "div" && node.getAttribute("contenteditable") === "false" && node.parentElement?.classList.contains("hoard-secret")) return null;
       if (tag === "img" && node.classList.contains("ProseMirror-separator")) return null;
       if (tag === "span" && node.parentElement?.tagName === "LABEL") return null;
       const attrs: Record<string, unknown> = {};
@@ -2020,6 +2021,22 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
       return { tag, attrs, style, box, children: Array.from(node.childNodes).flatMap((child) => visit(child) ?? []) };
     };
     return { width: Math.round(origin.width), height: Math.round(origin.height), tree: Array.from(root.childNodes).flatMap((child) => visit(child) ?? []) };
+  }, selector);
+}
+
+/** Each secret's label, its sign and its words, as drawn: a control for a DM who edits, and words alone before the editor arrives. */
+async function labelsDrawn(page: Page, selector: string): Promise<{ box: number[]; color: string; size: string }[]> {
+  return page.evaluate((sel) => {
+    type El = { getBoundingClientRect(): { x: number; y: number; width: number; height: number }; querySelector(s: string): El; querySelectorAll(s: string): Iterable<El> };
+    const { document: doc, getComputedStyle: styleOf } = globalThis as unknown as { document: El; getComputedStyle(e: El): { color: string; fontSize: string } };
+    const root = doc.querySelector(sel);
+    const origin = root.getBoundingClientRect();
+    return [...root.querySelectorAll(".hoard-secret > div:first-child")].flatMap((line) =>
+      [line.querySelector("svg"), line.querySelector("[data-words]")].map((el) => {
+        const b = el.getBoundingClientRect();
+        return { box: [b.x - origin.x, b.y - origin.y, b.width, b.height].map((n) => Math.round(n)), color: styleOf(el).color, size: styleOf(el).fontSize };
+      }),
+    );
   }, selector);
 }
 
@@ -2092,6 +2109,8 @@ describe("the body without the editor", () => {
       await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
       await shots.take(page, "m3c-body-before-editor-1280");
       const before = await drawnBody(page, '[role="region"][aria-label="Page text"]');
+      const labels = await labelsDrawn(page, '[role="region"][aria-label="Page text"]');
+      assert.ok(labels.length > 0, "the body holds a secret");
       release();
       await editorOf(page).getByText("quoted item").waitFor();
       await page.getByRole("button", { name: "Bold", exact: true }).waitFor();
@@ -2103,6 +2122,7 @@ describe("the body without the editor", () => {
       assert.ok(JSON.stringify(editor.tree).includes('"text":"then leave by the long road'), "the editor draws the line after the hard break");
       assert.equal(await editorOf(page).locator(".hoard-link-mark").count(), 1, "the page link's run, a mention inside it, draws its Status mark once");
       sameDrawing(before, editor, "the body before the editor arrives");
+      assert.deepEqual(await labelsDrawn(page, '[role="textbox"][aria-label="Page text"]'), labels, "a secret's label keeps its place as it turns into a control");
       assertRhythm(editor);
       await clean(page);
 

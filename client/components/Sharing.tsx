@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
@@ -18,12 +18,13 @@ import { Checkbox } from "./Form.tsx";
 import { drawnWidth } from "./drawnWidth.ts";
 import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
+import { visuallyHidden } from "./Index.tsx";
 import { OpenButton, ShowMore } from "./OpenButton.tsx";
 import { guardPage, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
 
 /*
  * The box under a page's title that says who sees it, the audience picker it
- * opens for a DM, the line a change leaves with **Undo**, and the page's history
+ * opens for a DM, the **Undo** a change leaves beside it, and the page's history
  * (docs/design/m4-audiences.md, sections 5.2, 5.5 and 8, Appendix C).
  * client/lib/sharing.ts holds what they do, and client/lib/audienceWords.ts
  * what they say.
@@ -147,7 +148,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
     void sharing.readHistory();
   }, [open, sharing]);
   return (
-    <>
+    <div style={{ display: "flex", alignItems: "center", gap: gap.within, minWidth: 0, maxWidth: "100%" }}>
       <AudienceBox
         ref={button}
         kind={audienceLook(page.audience.kind)}
@@ -157,23 +158,65 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
       >
         {audienceInWords(page.audience)}
       </AudienceBox>
+      <ChangeUndo sharing={sharing} state={state} from={button} />
       {open && sharing !== null && state !== null && (
         <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} trashed={page.trashed} sharing={sharing} state={state} dmCount={dms} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
       )}
-    </>
+    </div>
   );
 }
 
-/** The line a change left under the box, with **Undo** while it can still be undone, or why a change was refused. */
+/**
+ * **Undo** on the line of what a change changed, while it can still be
+ * undone. What it changed says its new audience in its own label, so the
+ * words of the change are for a screen reader (`ChangeHeard`). As this goes
+ * with the focus in it, that label, `from`, takes the focus.
+ */
+export function ChangeUndo({ sharing, state, from, kind = "act", style }: { sharing: Sharing | null; state: SharingState | null; from: RefObject<HTMLElement | null>; kind?: "act" | "actQuiet"; style?: CSSProperties | undefined }) {
+  if (sharing === null || state === null || state.notice === null || state.notice.undo === null) return null;
+  return (
+    <Button
+      kind={kind}
+      // Without a box it needs a sign of its own (docs/design/ux-pass.md, section 6).
+      sign={kind === "actQuiet" ? "undo-2" : undefined}
+      style={style}
+      // The bar over the text has an **Undo** of its own, and the words of the change don't show.
+      aria-label={`Undo: ${state.notice.words}`}
+      aria-busy={state.busy || undefined}
+      onClick={() =>
+        void sharing.undo().then(() => {
+          guardPage();
+          if (document.activeElement === null || document.activeElement === document.body) from.current?.focus({ preventScroll: true });
+        })
+      }
+    >
+      Undo
+    </Button>
+  );
+}
+
+/** What a change did, in the words that a screen reader hears. */
+export function ChangeHeard({ state }: { state: SharingState | null }) {
+  return (
+    <p role="status" style={visuallyHidden}>
+      {state?.error == null ? (state?.notice?.words ?? "") : ""}
+    </p>
+  );
+}
+
+/** Why a change was refused, under what it was of. */
+export function ChangeRefused({ children }: { children: string }) {
+  return (
+    <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+      {children}
+    </p>
+  );
+}
+
+/** The line a change left under a list, with **Undo** while it can still be undone, or why a change was refused. */
 export function SharingNotice({ sharing, state }: { sharing: Sharing | null; state: SharingState | null }) {
   if (sharing === null || state === null) return null;
-  if (state.error !== null) {
-    return (
-      <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-        {state.error}
-      </p>
-    );
-  }
+  if (state.error !== null) return <ChangeRefused>{state.error}</ChangeRefused>;
   if (state.notice === null) return null;
   return (
     <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, padding: gap.between, borderRadius: radius.md, border: `1px solid ${color.controlBorder}`, background: color.surfaceRaised }}>

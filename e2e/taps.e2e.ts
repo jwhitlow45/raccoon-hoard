@@ -7,7 +7,6 @@ import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, askedOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
-import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
@@ -806,33 +805,6 @@ describe("a page", () => {
     });
   }
 
-  test("a tap where Reveal… the real name stood, just after Remove alias opened its step there, shows no one the real name, on a phone", async () => {
-    const w = await table();
-    const made = await newPage(w.dm, w.id, "person", "Mira Vell");
-    await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { alias: "The Harbormaster" });
-    await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: "party" });
-    const { context, page, asked } = await open(PHONE, `/c/${w.id}/pages/${made.id}`, w.dm);
-    try {
-      const remove = page.getByRole("button", { name: "Remove alias", exact: true });
-      await remove.waitFor();
-      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
-      const first = await spotOf(remove);
-      const second = await spotOf(page.getByRole("button", { name: "Reveal… the real name", exact: true }));
-      assert.deepEqual(await spotOf(remove), first, "both are in view at once");
-      await holdClock(page);
-      await pressSpot(page, PHONE, first);
-      await page.getByRole("group", { name: valueWords.removeStep("Mira Vell") }).waitFor();
-      await pressSpot(page, PHONE, second);
-      await sleep(300);
-      assert.deepEqual(asked, []);
-      assert.equal(await page.getByRole("dialog").count(), 0);
-      const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_true_values where page_id = $1 and part = 'title'", [made.id]);
-      assert.equal(rows[0]!.n, 1, "the alias stands");
-    } finally {
-      await context.close();
-    }
-  });
-
   test("a double tap on a picture chooses it, moves no point and saves no cover, on a phone", async () => {
     const w = await table();
     const made = await newPage(w.dm, w.id, "person", "Mira Vell");
@@ -884,7 +856,7 @@ describe("a line whose button goes as it is answered", () => {
 
   for (const { what, prepare, opens, button, gone } of [
     {
-      what: "Undo under a page's title",
+      what: "Undo beside a page's box",
       prepare: async () => undefined,
       opens: async (page: Page) => {
         await press(phone, page.getByRole("button", { name: /^Who sees this page/ }));
@@ -893,18 +865,24 @@ describe("a line whose button goes as it is answered", () => {
         await press(phone, picker.getByRole("button", { name: "Share with the party", exact: true }));
         await picker.waitFor({ state: "hidden" });
       },
-      button: (page: Page) => page.getByRole("status").filter({ hasText: "Shared with the party." }).getByRole("button", { name: "Undo", exact: true }),
+      button: (page: Page) => page.getByRole("button", { name: /^Undo: / }),
       gone: (page: Page) => page.getByText("Mira Vell is back as it was.", { exact: true }),
     },
     {
-      what: "Hide from the party under a value",
+      what: "Undo beside a value's label",
       prepare: async (w: World) => {
         await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.page}/properties`, { trueValues: { status: "dead" } });
         await changes(w, { audience: "party", item: { kind: "field", key: "status" } });
       },
-      opens: (page: Page) => press(phone, page.getByRole("button", { name: "Hide again: Status", exact: true })),
-      button: (page: Page) => page.getByRole("button", { name: "Hide from the party", exact: true }),
-      gone: (page: Page) => page.getByText("Hidden from the party.", { exact: true }),
+      opens: async (page: Page) => {
+        await press(phone, page.getByRole("button", { name: /^Who sees Status/ }));
+        const picker = page.getByRole("dialog");
+        await press(phone, picker.getByText("Only you", { exact: true }));
+        await press(phone, picker.getByRole("button", { name: "Hide from the party", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+      },
+      button: (page: Page) => page.getByRole("button", { name: /^Undo: / }),
+      gone: (page: Page) => page.getByText("Status is back as it was.", { exact: true }),
     },
     {
       what: "Reopen in an archived campaign",
@@ -933,6 +911,8 @@ describe("a line whose button goes as it is answered", () => {
         const spot = await spotOf(button(page));
         await holdClock(page);
         await pressSpot(page, phone, spot);
+        // What shows more waits a turn of the page's clock for a field's text to be stored.
+        await page.clock.runFor(1);
         await gone(page).waitFor();
         await button(page).waitFor({ state: "detached" });
         await pressSpot(page, phone, spot);

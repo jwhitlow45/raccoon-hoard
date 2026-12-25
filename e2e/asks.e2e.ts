@@ -40,7 +40,6 @@ const ASKS_IN: Record<string, string> = {
   "client/components/Notice.tsx": "Sign up on a signed-in device",
   "client/components/PagesField.tsx": "a page",
   "client/components/PropertiesPanel.tsx": "a page",
-  "client/components/Reveals.tsx": "a page",
   "client/components/SignOutFailed.tsx": "a sign-out that failed",
   "client/components/TrueValues.tsx": "a page",
   "client/editor/PageEditor.tsx": "an unsaved change",
@@ -252,7 +251,7 @@ async function nothingDone(page: Page, size: Size, screen: string, least: (strin
   }
 }
 
-/** A DM's campaign with a page that holds one of everything that asks, and one that holds what asks on its own spot. */
+/** A DM's campaign with a page that holds one of everything that asks, and one with a value only the DM sees. */
 async function world() {
   await clearLoopbackLimits();
   const [dm, bree, corin] = [await signedUpAccount(server, { displayName: "Wren" }), await signedUpAccount(server, { email: newAddress("bree"), displayName: "Bree" }), await signedUpAccount(server, { email: newAddress("corin"), displayName: "Corin" })];
@@ -315,19 +314,13 @@ describe("a double tap on what asks", () => {
       }
     });
 
-    test(`does nothing on a page's alias, values, lists and secret, at ${size.width} px`, async () => {
+    test(`does nothing on a page's alias, lists and secret, at ${size.width} px`, async () => {
       const w = await world();
       const { context, page } = await open(size, w.dm, `/c/${w.id}/pages/${w.person}`);
       try {
         await editorReady(page);
-        const hides = page.getByRole("button", { name: /^Hide again: / });
-        await hides.first().waitFor();
-        await page.getByRole("button", { name: "Secret's menu", exact: true }).click();
         await page.getByRole("button", { name: "Delete secret", exact: true }).waitFor();
-        await nothingDone(page, size, "a page", ["Remove alias", /^Remove Status, shared with/, /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret", /^Hide again: /], await hides.all());
-        const plain = await goTo(context, `/c/${w.id}/pages/${w.plain}`);
-        await editorReady(plain);
-        await nothingDone(plain, size, "a page", ["Remove Status, only you"]);
+        await nothingDone(page, size, "a page", ["Remove alias", /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret"]);
       } finally {
         await context.close();
       }
@@ -742,20 +735,18 @@ describe("an answer given while another is on its way", () => {
     try {
       await editorReady(page);
       const panel = page.getByRole("complementary", { name: "Properties" });
-      const remove = panel.getByRole("button", { name: "Remove Status, only you", exact: true });
-      await remove.waitFor();
+      const hidden = panel.getByLabel("Status, only you", { exact: true });
+      await hidden.waitFor();
       const writes = await holds(page, "POST", /\/properties$/);
       await panel.getByRole("button", { name: "Add Status", exact: true }).click();
       await panel.getByLabel("Status", { exact: true }).selectOption("alive");
       await waitFor("the first write sent", () => writes.held.length === 1 || null);
-      assert.equal(await remove.getAttribute("aria-busy"), null, "another field's write is no wait of its own");
-      await remove.click();
-      await page.waitForTimeout(600);
-      await remove.click();
-      await waitFor("its own wait", async () => (await remove.getAttribute("aria-busy")) === "true" || null);
+      assert.equal(await hidden.isDisabled(), false, "another field's write is no wait of its own");
+      await hidden.selectOption("");
+      await waitFor("its own wait", async () => (await hidden.isDisabled()) || null);
       assert.equal(writes.held.length, 1, "it waits for the first");
       await writes.letGo();
-      await remove.waitFor({ state: "detached" });
+      await hidden.waitFor({ state: "detached" });
       const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_true_values where page_id = $1", [w.plain]);
       assert.equal(rows[0]!.n, 0);
     } finally {

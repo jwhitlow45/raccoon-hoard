@@ -129,9 +129,15 @@ export function onceRestored(reads: PageAudience, item: RevealItem["kind"] = "pa
 
 const restoring = (item: RevealItem["kind"]) => `once you restore ${item === "page" ? "it" : "the page"}`;
 
-/** The box as a button's name, which a screen reader reads in place of the words it shows, so it names the other DMs too. */
-export function audienceBoxName(audience: PageAudience, dmCount: number): string {
-  return `Who sees this page: ${audience.kind === "dms" ? capital(onlyDms(dmCount)) : audienceInWords(audience)}`;
+/** The same on a part of a page, a secret, its real name or a value, which is no page. */
+export function itemInWords(audience: PageAudience): string {
+  return audience.kind === "party" ? "The party sees this" : audienceInWords(audience);
+}
+
+/** The box, or the label of the part of a page called `item`, as a button's name, which a screen reader reads in place of the words it shows, so it names the other DMs too. */
+export function audienceBoxName(audience: PageAudience, dmCount: number, item?: string): string {
+  const words = audience.kind === "dms" ? capital(onlyDms(dmCount)) : item === undefined ? audienceInWords(audience) : itemInWords(audience);
+  return `Who sees ${item ?? "this page"}: ${words}`;
 }
 
 /** The picker's heading, the same however it was opened. The line under it names which (`named`). */

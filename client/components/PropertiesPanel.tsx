@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Role } from "#shared/campaigns.ts";
-import { pageWideFields, type Page, type RevealItem } from "#shared/pages.ts";
+import { pageWideFields, type Page } from "#shared/pages.ts";
 import { OTHER_NAMES, PAGE_TYPES, type Field as TypeField } from "#shared/pageTypes.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { editable, heldNameOf, namesLocked, namesOf, readsAlone, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
+import { audienceLook } from "../lib/audienceWords.ts";
 import { removalHistory, type SharingState } from "../lib/sharing.ts";
 import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { heldNameWords, PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
-import { itemName, partWords } from "../lib/revealWords.ts";
+import { itemName, partLead, partWords } from "../lib/revealWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
 import { valueWords } from "../lib/valueWords.ts";
@@ -22,10 +23,9 @@ import { fieldStyle, selectStyle } from "./Field.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
-import { ValueReveal } from "./Reveals.tsx";
+import { ItemAudience, ItemRefused } from "./Reveals.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
-import type { ItemReveals } from "../lib/reveals.ts";
 import { SAVES_ITSELF } from "../live/reload.ts";
 
 /**
@@ -59,8 +59,6 @@ export function PropertiesPanel({
   sharing,
   values = null,
   valuesState = null,
-  reveals = null,
-  openReveal = () => undefined,
 }: {
   store: PageStore;
   state: PageState;
@@ -71,9 +69,6 @@ export function PropertiesPanel({
   sharing: SharingState | null;
   values?: TrueValues | null;
   valuesState?: TrueValuesState | null;
-  /** The page's reveals, for a DM who writes it, else null (docs/design/m4-audiences.md, section 5.12). */
-  reveals?: ItemReveals | null;
-  openReveal?: (item: RevealItem) => void;
 }) {
   const [linkedTitle, setLinkedTitle] = useState(linkedFromHeading(null));
   const page = state.server;
@@ -87,8 +82,6 @@ export function PropertiesPanel({
   // A list of Other names only some read, which a DM reads in `fields` beside the page-wide one (section 5.10).
   const truePart = page.values?.parts.find((p) => p.part === OTHER_NAMES) ?? null;
   const listed = page.fields[OTHER_NAMES];
-  // The real name's **Reveal…**, once an alias stands in for it.
-  const aliasReveal = reveals === null || page.values?.alias == null ? null : (far: ReactNode) => <ValueReveal item={{ kind: "title" }} page={page} reveals={reveals} open={openReveal} far={far} />;
   const trueNames = truePart !== null && Array.isArray(listed) ? listed.filter((n): n is string => typeof n === "string") : [];
   return (
     <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: gap.section, minWidth: 0 }}>
@@ -118,8 +111,6 @@ export function PropertiesPanel({
                   links={links}
                   values={canEdit ? values : null}
                   valuesState={canEdit ? valuesState : null}
-                  reveals={canEdit ? reveals : null}
-                  openReveal={openReveal}
                   history={removalHistory(page, sharing)}
                 />
               ))}
@@ -133,17 +124,17 @@ export function PropertiesPanel({
           <OtherNames names={names} store={store} state={state} canEdit={canEdit && !namesLocked(state)} />
           {canEdit && namesLocked(state) && <NamesWaiting store={store} state={state} />}
           {truePart !== null && (
-            // The list only some read, with **Reveal…**, **Hide again** and its history as any value's row (section 5.12).
-            <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
-              <p id="other-names-only" style={{ margin: 0, fontSize: font.small, color: color.textMuted, overflowWrap: "anywhere" }}>{`${itemName({ kind: "field", key: OTHER_NAMES }, page)}, ${partWords(truePart)}`}</p>
-              <ul aria-labelledby="other-names-only" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
+            // The list only some read, under who does, as any value is (section 5.12).
+            <div style={{ width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
+              <ItemAudience item={{ kind: "field", key: OTHER_NAMES }} label={{ look: audienceLook(truePart.audience), words: partLead(truePart) }} over />
+              <ul aria-label={`${itemName({ kind: "field", key: OTHER_NAMES }, page)}, ${partWords(truePart)}`} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
                 {trueNames.map((name, i) => (
                   <li key={`${i}-${name}`} style={{ minWidth: 0, overflowWrap: "anywhere", lineHeight: leading.body }}>
                     {name}
                   </li>
                 ))}
               </ul>
-              {canEdit && reveals !== null && <ValueReveal item={{ kind: "field", key: OTHER_NAMES }} page={page} reveals={reveals} open={openReveal} />}
+              <ItemRefused item={{ kind: "field", key: OTHER_NAMES }} />
             </div>
           )}
         </Group>
@@ -151,9 +142,9 @@ export function PropertiesPanel({
       {!reader && (
         <Group title="Who sees this">
           <WhoSeesThis page={page} dmCount={dmCount} state={sharing} />
-          {canEdit && ((values !== null && valuesState !== null) || aliasReveal !== null) && (
+          {canEdit && values !== null && valuesState !== null && (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
-              {values !== null && valuesState !== null ? <AliasControl page={page} values={values} state={valuesState} reveal={aliasReveal} /> : aliasReveal?.(undefined)}
+              <AliasControl page={page} values={values} state={valuesState} />
             </div>
           )}
           {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.forPlayers(page.values.alias)}</p>}
@@ -191,8 +182,6 @@ function FieldBlock({
   links,
   values,
   valuesState,
-  reveals,
-  openReveal,
   history,
 }: {
   field: TypeField;
@@ -203,8 +192,6 @@ function FieldBlock({
   links: Links;
   values: TrueValues | null;
   valuesState: TrueValuesState | null;
-  reveals: ItemReveals | null;
-  openReveal: (item: RevealItem) => void;
   history: ReturnType<typeof removalHistory>;
 }) {
   const [adding, setAdding] = useState(false);
@@ -232,21 +219,19 @@ function FieldBlock({
       {left ? "Add" : valueWords.onlyYouSee}
     </Add>
   );
-  const reveal = (far?: ReactNode) => reveals !== null && <ValueReveal item={{ kind: "field", key: field.key }} page={page} reveals={reveals} open={openReveal} far={far} />;
   const own = { page, values, state: valuesState, adding, setAdding, history };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.between : gap.within, width: "100%", minWidth: 0 }}>
       <FieldRow field={field} store={store} state={state} canEdit={canEdit} links={links} also={offered && !left ? onlyYou : null} />
       {offered && left && (
-        <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
-          <p style={{ margin: 0, fontSize: font.small, color: color.textMuted }}>{`${field.label}, ${valueWords.onlyYou.toLowerCase()}`}</p>
+        <div style={{ width: "100%", minWidth: 0 }}>
+          <ItemAudience item={{ kind: "field", key: field.key }} over />
           <AddLine under="control" style={{ marginBottom: 0 }}>
             {onlyYou}
           </AddLine>
         </div>
       )}
-      {takes && (field.kind === "pages" ? <OnlyYouPages field={field} store={store} links={links} {...own} /> : <OnlyYouValue field={field} reveal={reveals === null ? null : reveal} {...own} />)}
-      {held && field.kind === "pages" && reveal()}
+      {takes && (field.kind === "pages" ? <OnlyYouPages field={field} store={store} links={links} {...own} /> : <OnlyYouValue field={field} {...own} />)}
     </div>
   );
 }

@@ -261,15 +261,15 @@ describe("sharing a page, end to end", () => {
         await picker.waitFor({ state: "hidden" });
         await focusOnBox(page, "Only you");
 
-        // The party: a widening, with its line, then the line under the box with Undo.
+        // The party: a widening, with its line, then Undo beside the box.
         picker = await openPicker(page, size, "Only you", title);
         await press(size, picker.getByRole("radio", { name: /^The party/ }));
         await picker.getByText(`The party sees it the next time each player opens a page or comes back to the app. ${remember}`).waitFor();
         await layoutOk(page, size, "picker-party", { dialog: true });
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
         await picker.waitFor({ state: "hidden" });
-        const notice = page.getByRole("status").filter({ hasText: "Shared with the party." });
-        await notice.getByRole("button", { name: "Undo" }).waitFor();
+        await page.getByRole("status").filter({ hasText: "Shared with the party." }).waitFor();
+        await page.getByRole("button", { name: "Undo: Shared with the party.", exact: true }).waitFor();
         await focusOnBox(page, "The party sees this page");
         assert.deepEqual(await stored(made.id), { audience: "party", readers: 0 });
         await layoutOk(page, size, "shared-party");
@@ -310,9 +310,10 @@ describe("sharing a page, end to end", () => {
         await picker.getByText(`Hide ${title} from Bree? ${mayRemember}`).waitFor();
         await press(size, picker.getByRole("button", { name: "Hide from Bree", exact: true }));
         await picker.waitFor({ state: "hidden" });
-        const hidden = page.getByRole("status").filter({ hasText: "Hidden from Bree." });
+        const undo = page.getByRole("button", { name: "Undo: Hidden from Bree.", exact: true });
+        await undo.waitFor();
         await layoutOk(page, size, "hidden-undo");
-        await press(size, hidden.getByRole("button", { name: "Undo" }));
+        await press(size, undo);
         await page.getByRole("status").filter({ hasText: `${title} is back as it was.` }).waitFor();
         await boxButton(page, "Shared with 5 players").waitFor();
         assert.deepEqual(await stored(made.id), { audience: "chosen", readers: 5 });

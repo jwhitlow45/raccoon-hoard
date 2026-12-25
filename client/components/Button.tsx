@@ -7,7 +7,7 @@ import { Link } from "./Link.tsx";
 import { Words } from "./Words.tsx";
 
 /** What a tap on a button does: the main step of its area, something else now, taking something away, going without changing anything, or typing into the field above. */
-export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
+export type ButtonKind = "main" | "act" | "actQuiet" | "remove" | "leave" | "fillIn";
 
 /**
  * A button, of the kind its tap is (docs/design/ux-pass.md, section 6).
@@ -18,7 +18,8 @@ export type ButtonKind = "main" | "act" | "remove" | "leave" | "fillIn";
  * nothing, such as **Cancel**: words without a box, which `Foot` puts in
  * their place. `fillIn` types a ready value into the field above it: a flat
  * patch without an edge, since nothing is sent or saved. Every other button
- * is an `act`. A label that does not fit gets a shorter word, never a second
+ * is an `act`, or `actQuiet` without a box where one has no room, as beside
+ * the label over a field. A label that does not fit gets a shorter word, never a second
  * line (rule 11), but for the few that globals.css lets break. `sign` is an
  * icon before the label that says what the tap does, one meaning to each
  * (Icon.tsx, `SignName`).

@@ -104,6 +104,21 @@ test("opening another item ends the one before, and opening the same one again k
   assert.equal(itemKey({ kind: "field", key: "status" }), "field/status");
 });
 
+test("the picker shuts and the item stays, so its change can still be undone, and only an open picker's shutting tells the page (D-261224-4)", async () => {
+  const { reveals } = harness();
+  let told = 0;
+  reveals.subscribe(() => told++);
+  reveals.close();
+  assert.equal(told, 0, "with no item open there is none to shut");
+  const sharing = reveals.open(secret);
+  assert.deepEqual([reveals.snapshot()?.picking, told], [true, 1]);
+  await sharing.share({ kind: "party", readers: [] });
+  reveals.close();
+  assert.deepEqual([reveals.snapshot()?.picking, reveals.snapshot()?.sharing === sharing, sharing.snapshot().notice?.words, told], [false, true, "Shared with the party.", 2]);
+  reveals.close();
+  assert.equal(told, 2);
+});
+
 /**
  * A DM's page whose Status only the DMs read at first, on a server that
  * stores each reveal as its request arrives and answers each request with
@@ -251,7 +266,7 @@ test("a reveal in the page's queue settles with its own refusal, the queue goes 
   assert.equal(trashed.out.length, 0);
 });
 
-test("a secret the DM just saved has its audience at once, only you, for Reveal… and the counts, one the save deleted goes, and one the document left out stays (B4-FABLE-1)", async () => {
+test("a secret the DM just saved has its audience at once, only you, for its label and the counts, one the save deleted goes, and one the document left out stays (B4-FABLE-1)", async () => {
   const [x, y] = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
   const block = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
   const secretNode = (id: string, text: string) => ({ type: "secret", attrs: { id }, content: [block(text)] });
@@ -311,7 +326,7 @@ test("a secret the DM just saved has its audience at once, only you, for Reveal�
   const before = server().secrets;
   await save([block("Docks at dawn."), secretNode(x, "Old."), secretNode(y, "New.")]);
   assert.equal(server().secrets, before);
-  // Delete secret: the save names it, and it goes from the counts and from Reveal….
+  // Delete secret: the save names it, and it goes from the counts and can't be revealed.
   await save([block("Docks at dawn."), secretNode(y, "New.")], [x]);
   assert.equal(itemAudience(server(), { kind: "secret", id: x }), null);
   assert.deepEqual(itemCounts(server()).map((c) => c.words), ["1 secret only you see"]);
@@ -449,7 +464,7 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
   await sharing.readPlayers();
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
   shown.set(itemKey(names), { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] });
-  assert.equal(await sharing.share({ kind: "dms", readers: [] }), true, "Hide again");
+  assert.equal(await sharing.share({ kind: "dms", readers: [] }), true, "hidden again");
   assert.equal(await sharing.undo(), true);
   assert.deepEqual(sent, [
     { audience: "chosen", readers: ["b"], item: names, from: { kind: "dms", readers: [] } },

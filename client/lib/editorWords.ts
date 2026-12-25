@@ -63,7 +63,7 @@ export const EDITOR_WORDS = {
   linkHeld: "A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.",
   removeLink: "Remove link",
   tooMuch: "That's too much to paste into one page.",
-  secretStays: "A secret stays until you choose Delete secret in its menu.",
+  secretStays: "A secret stays until you choose Delete secret, the bin on its first line.",
   shortOfSpace: "The server is short of space, so your changes wait on this device.",
   shortOfSpaceInTab: "The server is short of space, so your changes wait in this tab.",
   noBlock: "No block matches.",

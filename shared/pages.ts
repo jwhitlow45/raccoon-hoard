@@ -292,7 +292,7 @@ const RevealItemBody = z.discriminatedUnion("kind", [
  * says what changes, the page itself when absent. `from`, when sent, is
  * the audience the asker read, and the change is made only while the item
  * still has it, else `409 audience_changed` (D-261207-7). **Who knows
- * what** sends it, and so does every **Reveal…** of an item inside a page,
+ * what** sends it, and so does every change of an item inside a page,
  * since a screen may show an item older than the one stored. The page's
  * own picker, which reads the page as it is, does not.
  */

@@ -54,7 +54,7 @@
   margin: 24px 0 8px;
 }
 
-:where(.hoard-editor, .hoard-body) :where(blockquote, .tableWrapper, .hoard-image, .hoard-secret:not(.hoard-secret-plain)) {
+:where(.hoard-editor, .hoard-body) :where(blockquote, .tableWrapper, .hoard-image, .hoard-secret:not(.hoard-secret-plain), .hoard-secret-deleted) {
   margin: 16px 0;
 }
 

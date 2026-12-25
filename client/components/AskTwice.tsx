@@ -1,15 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { ICON_ALONE, kinds } from "../lib/kinds.ts";
 import { askWords, SecondTap, type TapClock } from "../lib/secondTap.ts";
 import { color, space, touch } from "../lib/theme.ts";
-import { Button } from "./Button.tsx";
 import { EMPTY, IconButton } from "./IconButton.tsx";
 import { visuallyHidden } from "./Index.tsx";
 
 const BROWSER_CLOCK: TapClock = { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
 
 /**
- * What both looks of it share. While it asks, a press anywhere else, Escape
+ * What makes it ask first. While it asks, a press anywhere else, Escape
  * and the focus leaving put it back to rest. A press elsewhere is heard on
  * the window, since a tap gives a button no focus to lose in Safari.
  */
@@ -64,29 +63,11 @@ function Said({ words }: { words: string }) {
 }
 
 /**
- * A Remove that asks on its own spot: "Revoke" becomes "Revoke?" in place
- * and as wide, and the next tap acts. For what takes little to make again.
- * What is lost for good opens a step that says so instead.
- */
-export function AskTwiceButton({ word, of, onAct, lost, sign = "trash-2", ...rest }: Omit<ComponentProps<typeof Button>, "children" | "kind" | "armed" | "onClick" | "ref"> & { word: string; /** What it takes away, said to a screen reader with the question. */ of?: string; /** What a screen reader says of the loss after it, where the line has no room to show it. */ lost?: string; onAct: () => void }) {
-  const { armed, button, on } = useSecondTap(onAct);
-  // The answer sets off what makes it busy, and keeps the red it was given in until that is done.
-  const answered = rest["aria-busy"] === true;
-  return (
-    <>
-      <Button {...rest} {...on} ref={button} kind="remove" armed={armed || answered} sign={sign} widest={`${word}?`}>
-        {armed ? `${word}?` : word}
-      </Button>
-      <Said words={armed ? askWords(word, of, lost) : ""} />
-    </>
-  );
-}
-
-/**
- * The same as a bin alone, at the end of a line in a list. Its question is
- * in words, "Remove?", which open over the line's end, so the line keeps
- * its height and the second tap finds the button under the same finger. A
- * line with something else to tap before the bin hears by `onAsk` which
+ * A bin at the end of a line in a list that asks on its own spot: it turns
+ * into "Remove?", and the next tap acts. For what takes little to make
+ * again. What is lost for good opens a step that says so instead. The words
+ * open over the line's end, so the line keeps its height and the second tap
+ * finds the button under the same finger. A line with something else to tap before the bin hears by `onAsk` which
  * button lies over it, or null once it is a bin again, and hides what would
  * show through. `busy` keeps the question while its answer is on its way.
  */

@@ -17,11 +17,11 @@ import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layou
  * again, in the browser (docs/design/m4-audiences.md, sections 5.9, 5.12
  * and 8, Appendix C, and section 12's Flows end to end and Narrow screens
  * rows for milestone 4c's commit 4). A DM reads the words that count the
- * page's items by audience, reveals a secret from its menu and the real
- * name and a Status only they see from their rows, each through the
- * page's picker with its own heading and words, and Bree reads exactly
- * those, while Corin reads none. **Hide again** on a row asks first and
- * **Undo** brings the reveal back. A reveal to a Player who cannot read the
+ * page's items by audience, reveals a secret, the real name and a Status
+ * only they see from their labels, each through the page's picker with its
+ * own heading and words, and Bree reads exactly those, while Corin reads
+ * none. **Only you** in the picker hides the real name again and **Undo**
+ * beside its label brings the reveal back. A reveal to a Player who cannot read the
  * page yet says so. **Who knows what** lists each item with its page. A
  * secret the party reads lays out as its blocks would with no secret,
  * in the editor and in the body drawn without it (M4C2-SEC-03), and a
@@ -189,6 +189,20 @@ async function countLines(page: Page): Promise<Array<{ top: number; bottom: numb
   return boxes.filter((box, i) => i === 0 || box.top !== boxes[i - 1]!.top);
 }
 
+/** The label of a page's part, a secret, the real name or a value, which opens its picker. */
+const labelOf = (within: Locator, item: string) => within.getByRole("button", { name: new RegExp(`^Who sees ${item}: `) });
+
+/** Hides an item from everyone in its picker, from the label that opens it. */
+async function hide(size: Size, label: Locator, from: string): Promise<void> {
+  // A picker opened before the page is read again would still say that only the DMs see it, and have nothing to hide.
+  await label.and(label.page().getByRole("button", { name: /^(?!.*: Only you)/ })).waitFor();
+  await press(size, label);
+  const picker = pickerOf(label.page());
+  await press(size, picker.getByText("Only you", { exact: true }));
+  await press(size, picker.getByRole("button", { name: `Hide from ${from}`, exact: true }));
+  await picker.waitFor({ state: "hidden" });
+}
+
 /** Picks Chosen players and Bree in the open picker. */
 async function pickBree(size: Size, picker: Locator): Promise<void> {
   await press(size, picker.getByText("Chosen players", { exact: true }));
@@ -210,10 +224,9 @@ describe("revealing and hiding again", () => {
         if (size.width <= 390) assert.ok(lines.length >= 3, `the counts wrap at ${size.width} px: ${JSON.stringify(lines)}`);
         for (const [i, line] of lines.entries()) if (i > 0) assert.equal(line.top - lines[i - 1]!.bottom, 4, `the counts stand in close lines: ${JSON.stringify(lines)}`);
 
-        // The secret, from its menu.
+        // The secret, from its label.
         const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
-        await press(size, frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
-        await press(size, frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        await press(size, labelOf(frame, "this secret"));
         const picker = pickerOf(dm.page);
         await picker.getByRole("heading", { name: "Who sees this secret" }).waitFor();
         await pickBree(size, picker);
@@ -221,25 +234,27 @@ describe("revealing and hiding again", () => {
         await layoutOk(dm.page, size, "reveal-secret-picker", { fullPage: false });
         await press(size, picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true }));
         await picker.waitFor({ state: "hidden" });
-        const notice = dm.page.getByRole("status").filter({ hasText: `Shared with ${LONG_NAME}.` });
-        await notice.getByRole("button", { name: "Undo", exact: true }).waitFor();
+        await dm.page.getByRole("status").filter({ hasText: `Shared with ${LONG_NAME}.` }).waitFor();
         const shared = dm.page.getByRole("group", { name: `Secret: Shared with ${LONG_NAME}` });
         await shared.waitFor();
-        // The menu stands beside a label too long for a phone's row, never under it.
-        const [label, menu] = await Promise.all([shared.getByText(`Shared with ${LONG_NAME}`, { exact: true }).boundingBox(), shared.getByRole("button", { name: SECRET_WORDS.menu, exact: true }).boundingBox()]);
-        assert.ok(label && menu && Math.abs(label.y + label.height / 2 - (menu.y + menu.height / 2)) <= 1 && label.x + label.width <= menu.x, `the menu is beside the label (${JSON.stringify([label, menu])})`);
+        // Undo and the bin stand beside a label too long for a phone's row, never under it.
+        const row = await Promise.all([labelOf(shared, "this secret"), shared.getByRole("button", { name: /^Undo: / }), shared.getByRole("button", { name: SECRET_WORDS.deleteSecret, exact: true })].map((button) => button.boundingBox()));
+        for (const [i, box] of row.entries()) {
+          const before = row[i - 1];
+          if (i > 0) assert.ok(before && box && Math.abs(before.y + before.height / 2 - (box.y + box.height / 2)) <= 1 && before.x + before.width <= box.x, `one line, in order: ${JSON.stringify(row)}`);
+        }
         await dm.page.getByText(`1 secret shared with ${LONG_NAME}`, { exact: true }).first().waitFor();
         await layoutOk(dm.page, size, "reveal-secret-done");
 
-        // The real name and the Status, from their rows.
+        // The real name and the Status, from their labels.
         const panel = panelOf(dm.page);
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} the real name`, exact: true }));
+        await press(size, labelOf(panel, "the real name"));
         await picker.getByRole("heading", { name: "Who sees this name" }).waitFor();
         await picker.getByText(w.real, { exact: true }).waitFor();
         await pickBree(size, picker);
         await press(size, picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true }));
         await picker.waitFor({ state: "hidden" });
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Status`, exact: true }));
+        await press(size, labelOf(panel, "Status"));
         await picker.getByRole("heading", { name: "Who sees this value" }).waitFor();
         await picker.getByText("Status: Dead", { exact: true }).waitFor();
         await pickBree(size, picker);
@@ -272,28 +287,29 @@ describe("revealing and hiding again", () => {
         await done(corin.context);
       }
 
-      // Hide again on the real name's row asks first, and Undo brings the reveal back.
+      // Only you in the real name's picker hides it again, and Undo beside its label brings the reveal back.
       const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         const panel = panelOf(again.page);
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: the real name`, exact: true }));
-        const step = panel.getByRole("group", { name: /^Hide the real name from / });
-        await step.getByText(`Hide the real name from ${LONG_NAME}? Anyone who already read it may remember it.`, { exact: true }).waitFor();
-        await press(size, step.getByRole("button", { name: REVEAL_WORDS.cancel, exact: true }));
-        assert.equal(await focusedName(again.page), `${REVEAL_WORDS.hideAgain}: the real name`, "Cancel gives the focus back to what asked");
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: the real name`, exact: true }));
-        await layoutOk(again.page, size, "hide-again-step");
-        await press(size, step.getByRole("button", { name: `Hide from ${LONG_NAME}`, exact: true }));
-        const hidden = again.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` });
-        await hidden.waitFor();
+        const label = labelOf(panel, "the real name");
+        await press(size, label);
+        const picker = pickerOf(again.page);
+        await press(size, picker.getByText("Only you", { exact: true }));
+        await picker.getByText(/remember/).waitFor();
+        await layoutOk(again.page, size, "hide-again-picker", { fullPage: false });
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+        await waitFor("the focus back on the label", async () => (await focusedName(again.page)) === `Who sees the real name: Shared with ${LONG_NAME}` || null);
+        await hide(size, label, LONG_NAME);
+        await again.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` }).waitFor();
         await waitFor("the real name only the DMs'", async () => (await audiences(w.mira.id)).some(([what, a]) => what === "title" && a === "dms") || null);
         await layoutOk(again.page, size, "hidden-again");
-        await press(size, hidden.getByRole("button", { name: "Undo", exact: true }));
+        await press(size, panel.getByRole("button", { name: /^Undo: / }));
         await again.page.getByRole("status").filter({ hasText: "The real name is back as it was." }).waitFor();
+        // The label says who sees it once the page is read again, a moment after the change is answered.
+        await waitFor("the focus on the label that Undo stood beside", async () => (await focusedName(again.page)) === `Who sees the real name: Shared with ${LONG_NAME}` || null);
         await waitFor("the real name Bree's again", async () => (await audiences(w.mira.id)).some(([what, a]) => what === "title" && a === "chosen") || null);
         // Who sees it since that Undo, and under it the reveal and the hide before.
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} the real name`, exact: true }));
-        const picker = pickerOf(again.page);
+        await press(size, labelOf(panel, "the real name"));
         await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
@@ -311,8 +327,7 @@ describe("revealing and hiding again", () => {
       try {
         await editorReady(dm.page);
         const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
-        await press(size, frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
-        await press(size, frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        await press(size, labelOf(frame, "this secret"));
         const picker = pickerOf(dm.page);
         await pickBree(size, picker);
         await picker.getByText(`${LONG_NAME} can't read this page yet, so ${LONG_NAME} sees this once you share the page.`, { exact: true }).waitFor();
@@ -334,8 +349,7 @@ describe("revealing and hiding again", () => {
           for (const change of [page, item && { ...item, item: secret }]) if (change !== null) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, change));
           if (page !== null) await dm.page.reload();
           const shown = dm.page.getByRole("group", { name: `Secret: ${label}`, exact: true });
-          await press(size, shown.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
-          await press(size, shown.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+          await press(size, labelOf(shown, "this secret"));
           await picker.getByText(now, { exact: true }).waitFor();
           await layoutOk(dm.page, size, `reveal-now-${label.replaceAll(/[^A-Za-z]+/g, "-").toLowerCase().slice(0, 24)}-${page === null ? "own" : page.audience}`, { fullPage: false });
           await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
@@ -362,7 +376,7 @@ describe("revealing and hiding again", () => {
 
 describe("a secret the DM just made", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`offers Reveal… once it is saved, with no read of the page between, and the words under the title count it (B4-FABLE-1), at ${size.width} px`, async () => {
+    test(`opens its picker once it is saved, with no read of the page between, and the words under the title count it (B4-FABLE-1), at ${size.width} px`, async () => {
       const w = await world(size);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
@@ -379,11 +393,10 @@ describe("a secret the DM just made", () => {
         await made.waitFor();
         await waitFor("Saved", async () => (await status(dm.page)).startsWith("Saved") || null, 20_000);
         await dm.page.getByText("2 secrets only you see", { exact: true }).first().waitFor();
-        await press(size, made.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
-        await press(size, made.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        await press(size, labelOf(made, "this secret"));
         const picker = pickerOf(dm.page);
         await picker.getByRole("heading", { name: "Who sees this secret" }).waitFor();
-        assert.equal(reads, 0, "no read of the page went before Reveal… showed");
+        assert.equal(reads, 0, "no read of the page went before its label opened");
         await pickBree(size, picker);
         await layoutOk(dm.page, size, "new-secret-picker", { fullPage: false });
         await press(size, picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true }));
@@ -401,7 +414,7 @@ describe("a secret the DM just made", () => {
 
 describe("a widening while the page's last save waits on a conflict", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`is refused with words and changes nothing, the page's own Share too, while Hide again goes at once (B4-FABLE-2), at ${size.width} px`, async () => {
+    test(`is refused with words and changes nothing, the page's own Share too, while a hide goes at once (B4-FABLE-2), at ${size.width} px`, async () => {
       const w = await world(size);
       // The page only the DMs read, and Status the party's, so there is a page to share and a value to hide.
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "dms" }));
@@ -418,10 +431,9 @@ describe("a widening while the page's last save waits on a conflict", () => {
         await dm.page.keyboard.type(" Or so she says.");
         await dm.page.getByText(/^This page changed somewhere else while you were writing\./).waitFor({ timeout: 20_000 });
 
-        // Reveal… on the secret the DM is editing: refused, so Bree never reads text the screen no longer shows.
+        // A reveal of the secret the DM is editing: refused, so Bree never reads text the screen no longer shows.
         const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
-        await press(size, frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
-        await press(size, frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+        await press(size, labelOf(frame, "this secret"));
         const picker = pickerOf(dm.page);
         await pickBree(size, picker);
         await press(size, picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true }));
@@ -438,11 +450,9 @@ describe("a widening while the page's last save waits on a conflict", () => {
         await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
         await picker.waitFor({ state: "hidden" });
 
-        // Hide again narrows, which publishes nothing, so it goes at once.
+        // A hide publishes nothing, so it goes at once.
         const panel = panelOf(dm.page);
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Status`, exact: true }));
-        const step = panel.getByRole("group", { name: /^Hide Status from / });
-        await press(size, step.getByRole("button", { name: "Hide from the party", exact: true }));
+        await hide(size, labelOf(panel, "Status"), "the party");
         await dm.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
         assert.deepEqual(await audiences(w.mira.id), [["secret", "dms"], ["status", "dms"], ["title", "dms"]]);
         const { rows: page } = await db.query<{ audience: string }>("select audience from pages where id = $1", [w.mira.id]);
@@ -466,10 +476,10 @@ test("a reveal waits for a value only the DM sees that was refused, until the DM
     const field = panel.getByLabel("Class and level, only you", { exact: true });
     const refused = panel.getByRole("status").filter({ hasText: "Use at most 200 characters." });
     await field.fill("x".repeat(201));
-    // Left with the field, which sends it once, so the click on Reveal… below moves nothing under it.
+    // Left with the field, which sends it once, so the click on its label below moves nothing under it.
     await field.blur();
     await refused.waitFor();
-    await panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Class and level`, exact: true }).click();
+    await labelOf(panel, "Class and level").click();
     const picker = pickerOf(dm.page);
     await picker.getByText("The party", { exact: true }).click();
     await picker.getByRole("button", { name: "Share with the party", exact: true }).click();
@@ -480,7 +490,7 @@ test("a reveal waits for a value only the DM sees that was refused, until the DM
     // Typed back to the stored value, the field shows what is stored, and the reveal goes.
     await field.fill("Rogue 3");
     await field.blur();
-    await panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Class and level`, exact: true }).click();
+    await labelOf(panel, "Class and level").click();
     await picker.getByText("The party", { exact: true }).click();
     await picker.getByRole("button", { name: "Share with the party", exact: true }).click();
     await picker.waitFor({ state: "hidden" });
@@ -492,7 +502,7 @@ test("a reveal waits for a value only the DM sees that was refused, until the DM
 
 describe("a list of Other names only the DM sees", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`reveals to Bree from its row, hides again and undoes, with its history, and Bree reads it only while it is hers (M4C4-ASTRA-08), at ${size.width} px`, async () => {
+    test(`reveals to Bree from its label, hides again and undoes, with its history, and Bree reads it only while it is hers (M4C4-ASTRA-08), at ${size.width} px`, async () => {
       const w = await world(size);
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { trueValues: { other_names: ["Mira the Quiet"] }, trueNamesBase: [] }));
       const namesAudience = async () => (await audiences(w.mira.id)).find(([what]) => what === "other_names")?.[1];
@@ -502,7 +512,7 @@ describe("a list of Other names only the DM sees", () => {
         const panel = panelOf(dm.page);
         await panel.getByRole("list", { name: "Other names, only you" }).getByText("Mira the Quiet", { exact: true }).waitFor();
         await layoutOk(dm.page, size, "other-names-only");
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Other names`, exact: true }));
+        await press(size, labelOf(panel, "Other names"));
         const picker = pickerOf(dm.page);
         await picker.getByText("Other names: Mira the Quiet", { exact: true }).waitFor();
         await pickBree(size, picker);
@@ -512,19 +522,14 @@ describe("a list of Other names only the DM sees", () => {
         await waitFor("the list Bree's", async () => (await namesAudience()) === "chosen" || null);
         await layoutOk(dm.page, size, "other-names-revealed");
 
-        // Hide again asks first, then Undo brings the reveal back.
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Other names`, exact: true }));
-        const step = panel.getByRole("group", { name: /^Hide Other names from / });
-        await step.getByText(`Hide Other names from ${LONG_NAME}? Anyone who already read it may remember it.`, { exact: true }).waitFor();
-        await press(size, step.getByRole("button", { name: `Hide from ${LONG_NAME}`, exact: true }));
-        const hidden = dm.page.getByRole("status").filter({ hasText: `Hidden from ${LONG_NAME}.` });
-        await hidden.waitFor();
+        // Hidden again, then Undo brings the reveal back.
+        await hide(size, labelOf(panel, "Other names"), LONG_NAME);
         await waitFor("the list the DMs' again", async () => (await namesAudience()) === "dms" || null);
-        await press(size, hidden.getByRole("button", { name: "Undo", exact: true }));
+        await press(size, panel.getByRole("button", { name: /^Undo: / }));
         await dm.page.getByRole("status").filter({ hasText: "Other names is back as it was." }).waitFor();
         await waitFor("the list Bree's again", async () => (await namesAudience()) === "chosen" || null);
         // Its history in the picker: the Undo, which says who sees it now, and the reveal and the hide before it.
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Other names`, exact: true }));
+        await press(size, labelOf(panel, "Other names"));
         // The page is read again after the Undo, and until then the picker has the audience before it.
         await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
@@ -555,7 +560,7 @@ describe("a list of Other names only the DM sees", () => {
 
 describe("removing a value that was shared", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`says its reveal history goes with it, in Remove's step and in Change type's, and a value never shared goes at once (B4-FABLE-4), at ${size.width} px`, async () => {
+    test(`says its reveal history goes with it, in the emptied field's step and in Change type's, and a value never shared goes at once (B4-FABLE-4), at ${size.width} px`, async () => {
       const w = await world(size);
       // Status and a Location only the DMs read, each shown to the party and hidden again: only the DMs read them now, and
       // each has a history.
@@ -587,14 +592,14 @@ describe("removing a value that was shared", () => {
         await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
         await waitFor("Dead shown again", async () => (await choice.inputValue()) === "dead" || null);
-        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true }));
+        await choice.selectOption("");
         await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await layoutOk(dm.page, size, "remove-value-step");
         await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
         await step.waitFor({ state: "hidden" });
-        assert.equal(await focusedName(dm.page), `${valueWords.remove} Status, only you`, "Cancel gives the focus back to what asked");
+        assert.equal(await focusedName(dm.page), "Status, only you", "Cancel gives the focus back to what asked");
         assert.deepEqual((await audiences(w.mira.id)).find(([what]) => what === "status"), ["status", "dms"], "Cancel keeps it");
-        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true }));
+        await choice.selectOption("");
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
         // None empties a field that holds one page, which removes its value and asks the same.
@@ -613,7 +618,7 @@ describe("removing a value that was shared", () => {
       } finally {
         await done(dm.context);
       }
-      // A value never shared has no history to lose, so Remove asks on its own spot. One shown and hidden again on this screen opens the step.
+      // A value never shared has no history to lose, so its emptied field takes it away. One shown and hidden again on this screen opens the step.
       const never = await open(size, `/c/${w.id}/pages/${kestrel.id}`, w.dm);
       try {
         await editorReady(never.page);
@@ -622,16 +627,16 @@ describe("removing a value that was shared", () => {
         // was never trimmed, so it was never shared (B4-FABLE-20).
         await panel.getByText("Not shared yet.", { exact: true }).waitFor();
         await layoutOk(never.page, size, "not-shared-yet");
-        const once = panel.getByRole("button", { name: `${valueWords.remove} Class and level, only you`, exact: true });
-        await press(size, once);
-        await panel.getByRole("status").filter({ hasText: "Remove? Tap again to remove Class and level, only you. This can't be undone." }).waitFor({ state: "attached" });
-        assert.ok((await audiences(kestrel.id)).some(([what]) => what === "class"), "one tap removes nothing");
-        await sleep(600);
-        await press(size, once);
+        const empty = async (name: string) => {
+          const field = panel.getByRole("textbox", { name, exact: true });
+          await field.fill("");
+          await field.press("Enter");
+        };
+        await empty("Class and level, only you");
         await waitFor("Class removed", async () => !(await audiences(kestrel.id)).some(([what]) => what === "class") || null);
         assert.equal(await panel.getByText(valueWords.removeValueStep, { exact: true }).count(), 0);
 
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Played by`, exact: true }));
+        await press(size, labelOf(panel, "Played by"));
         const picker = pickerOf(never.page);
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
@@ -641,11 +646,10 @@ describe("removing a value that was shared", () => {
         never.page.on("response", (response) => {
           if (new URL(response.url()).pathname.endsWith(`/pages/${kestrel.id}/history`)) histories += 1;
         });
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Played by`, exact: true }));
-        await press(size, panel.getByRole("group", { name: /^Hide Played by from / }).getByRole("button", { name: "Hide from the party", exact: true }));
+        await hide(size, labelOf(panel, "Played by"), "the party");
         await never.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
         await waitFor("the page's history read again", async () => histories >= 2 || null);
-        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Played by, only you`, exact: true }));
+        await empty("Played by, only you");
         const step = panel.getByRole("group", { name: valueWords.removeValueStep });
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Played by removed", async () => (await audiences(kestrel.id)).length === 0 || null);
@@ -666,7 +670,7 @@ describe("removing a value that was shared", () => {
 
 describe("removing a value while the page's history cannot tell", () => {
   for (const size of [PHONE, LAPTOP]) {
-    test(`asks first, in Remove's step and in Change type's, while the history's read is out and once it failed, and removes nothing meanwhile (M4C4-ASTRA-13), at ${size.width} px`, async () => {
+    test(`asks first, in the emptied field's step and in Change type's, while the history's read is out and once it failed, and removes nothing meanwhile (M4C4-ASTRA-13), at ${size.width} px`, async () => {
       const w = await world(size);
       // Status, only the DMs', was shown to the party and hidden again: it has a history, and only the DMs read it now.
       for (const audience of ["party", "dms"]) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience, item: { kind: "field", key: "status" } }));
@@ -683,9 +687,9 @@ describe("removing a value while the page's history cannot tell", () => {
       try {
         await editorReady(dm.page);
         const panel = panelOf(dm.page);
-        const remove = panel.getByRole("button", { name: `${valueWords.remove} Status, only you`, exact: true });
+        const choice = panel.getByLabel("Status, only you", { exact: true });
         const step = panel.getByRole("group", { name: valueWords.removeValueStep });
-        await remove.waitFor();
+        await choice.waitFor();
         await waitFor("the history's read held", () => held.length > 0 || null);
         for (const phase of ["out", "failed"] as const) {
           if (phase === "failed") {
@@ -700,7 +704,7 @@ describe("removing a value while the page's history cannot tell", () => {
           await layoutOk(dm.page, size, `change-type-history-${phase}`);
           await dm.page.getByLabel("Change type", { exact: true }).selectOption("person");
           await press(size, dm.page.getByRole("button", { name: "Page actions", exact: true }));
-          await press(size, remove);
+          await choice.selectOption("");
           await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
           await layoutOk(dm.page, size, `remove-value-history-${phase}`);
           await press(size, step.getByRole("button", { name: valueWords.cancel, exact: true }));
@@ -708,7 +712,7 @@ describe("removing a value while the page's history cannot tell", () => {
           assert.deepEqual((await audiences(w.mira.id)).find(([what]) => what === "status"), ["status", "dms"], "nothing removed");
         }
         // Remove in the step still removes it.
-        await press(size, remove);
+        await choice.selectOption("");
         await press(size, step.getByRole("button", { name: valueWords.remove, exact: true }));
         await waitFor("Status removed", async () => !(await audiences(w.mira.id)).some(([what]) => what === "status") || null);
         await dm.context.unrouteAll({ behavior: "ignoreErrors" });
@@ -717,7 +721,7 @@ describe("removing a value while the page's history cannot tell", () => {
       }
 
       // A value never shared when the page was read, shown and hidden again on this screen while the reads after each
-      // change are out: the history on screen holds neither change, so Remove asks.
+      // change are out: the history on screen holds neither change, so the emptied field asks.
       const kestrel = await newPage(w.dm, w.id, "character", "Kestrel");
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${kestrel.id}/properties`, { trueValues: { played_by: "Sam" } }));
       const later: Route[] = [];
@@ -733,16 +737,17 @@ describe("removing a value while the page's history cannot tell", () => {
         await editorReady(again.page);
         const panel = panelOf(again.page);
         await panel.getByText(/^Not shared/).waitFor();
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Played by`, exact: true }));
+        await press(size, labelOf(panel, "Played by"));
         const picker = pickerOf(again.page);
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
         await picker.waitFor({ state: "hidden" });
-        await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.hideAgain}: Played by`, exact: true }));
-        await press(size, panel.getByRole("group", { name: /^Hide Played by from / }).getByRole("button", { name: "Hide from the party", exact: true }));
+        await hide(size, labelOf(panel, "Played by"), "the party");
         await again.page.getByRole("status").filter({ hasText: "Hidden from the party." }).waitFor();
         await waitFor("the page's history read after the hide, held", () => later.length >= 2 || null);
-        await press(size, panel.getByRole("button", { name: `${valueWords.remove} Played by, only you`, exact: true }));
+        const field = panel.getByRole("textbox", { name: "Played by, only you", exact: true });
+        await field.fill("");
+        await field.press("Enter");
         const step = panel.getByRole("group", { name: valueWords.removeValueStep });
         await step.getByText(valueWords.removeValueStep, { exact: true }).waitFor();
         await layoutOk(again.page, size, "remove-value-history-behind");
@@ -756,7 +761,37 @@ describe("removing a value while the page's history cannot tell", () => {
   }
 });
 
-test("once a picker closes, the keyboard's focus is back on what opened it, a secret's menu button for a secret, never the page's top (B4-FABLE-12)", async () => {
+test("an Undo that is refused says why beside the label, a value's and a secret's, and the label says who sees it now", async () => {
+  const w = await world(LAPTOP);
+  const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+  try {
+    await editorReady(dm.page);
+    const picker = pickerOf(dm.page);
+    const status = dm.page.getByRole("complementary", { name: "Properties" });
+    const secret = dm.page.getByRole("group", { name: /^Secret: / });
+    const items = [
+      { place: status, name: "Status", item: { kind: "field", key: "status" } },
+      { place: secret, name: "this secret", item: { kind: "secret", id: w.secret } },
+    ];
+    for (const { place, name, item } of items) {
+      await press(LAPTOP, labelOf(place, name));
+      await pickBree(LAPTOP, picker);
+      await press(LAPTOP, picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true }));
+      const undo = place.getByRole("button", { name: /^Undo: / });
+      await undo.waitFor();
+      // Shared with everybody on another device, which this screen hasn't heard of.
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item }));
+      await press(LAPTOP, undo);
+      await place.getByText(REVEAL_WORDS.stale, { exact: true }).waitFor();
+      await place.getByRole("button", { name: `Who sees ${name}: The party sees this`, exact: true }).waitFor();
+    }
+    await layoutOk(dm.page, LAPTOP, "undo-refused");
+  } finally {
+    await done(dm.context);
+  }
+});
+
+test("once a picker closes, the keyboard's focus is back on the label that opened it, never the page's top (B4-FABLE-12)", async () => {
   const w = await world(LAPTOP);
   const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
   try {
@@ -770,30 +805,28 @@ test("once a picker closes, the keyboard's focus is back on what opened it, a se
     const frame = dm.page.getByRole("group", { name: "Secret: Only you" });
     const picker = pickerOf(dm.page);
     const openFromKeys = async () => {
-      await frame.getByRole("button", { name: SECRET_WORDS.menu, exact: true }).focus();
-      await dm.page.keyboard.press("Enter");
-      await frame.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }).focus();
+      await labelOf(frame, "this secret").focus();
       await dm.page.keyboard.press("Enter");
       await picker.getByRole("heading", { name: "Who sees this secret" }).waitFor();
     };
-    // Escape, with the menu that held Reveal… gone.
+    const back = (audience: string) => waitFor("the secret's label focused", async () => JSON.stringify(await focused()) === JSON.stringify({ label: `Who sees this secret: ${audience}`, inSecret: true }) || null);
     await openFromKeys();
     await dm.page.keyboard.press("Escape");
-    await picker.waitFor({ state: "hidden" });
-    await waitFor("the secret's menu button focused", async () => JSON.stringify(await focused()) === JSON.stringify({ label: SECRET_WORDS.menu, inSecret: true }) || null);
+    // Out of the page and not just closed, or the next key, sooner than anybody's, comes before the page has heard of it.
+    await picker.waitFor({ state: "detached" });
+    await back("Only you");
     // A change stored.
     await openFromKeys();
     await picker.getByText("The party", { exact: true }).click();
     await picker.getByRole("button", { name: "Share with the party", exact: true }).click();
     await picker.waitFor({ state: "hidden" });
-    await waitFor("the secret's menu button focused again", async () => JSON.stringify(await focused()) === JSON.stringify({ label: SECRET_WORDS.menu, inSecret: true }) || null);
-    // A value's row and the page's box, each closed with Cancel.
-    const reveal = panelOf(dm.page).getByRole("button", { name: `${REVEAL_WORDS.reveal} Status`, exact: true });
-    await reveal.focus();
+    await back("The party sees this");
+    // A value's label and the page's box, each closed with Cancel.
+    await labelOf(panelOf(dm.page), "Status").focus();
     await dm.page.keyboard.press("Enter");
     await picker.getByRole("button", { name: "Cancel", exact: true }).click();
     await picker.waitFor({ state: "hidden" });
-    await waitFor("Reveal… Status focused", async () => (await focused()).label === `${REVEAL_WORDS.reveal} Status` || null);
+    await waitFor("Status's label focused", async () => (await focused()).label === "Who sees Status: Only you" || null);
     await dm.page.getByRole("button", { name: "Who sees this page: The party sees this page", exact: true }).click();
     await picker.getByRole("button", { name: "Cancel", exact: true }).click();
     await picker.waitFor({ state: "hidden" });

@@ -91,7 +91,7 @@ second page.
 | Only you / only me | Private, GM only, admin |
 | The party | Everyone, public, all players |
 | Shared with Bree | Revealed to member 4 |
-| Reveal… / Share with Bree | Publish, unhide |
+| Share with Bree | Publish, unhide, reveal |
 | Save for Session 12 | Queue, schedule |
 | Opening scene | Strong start |
 | Linked from | Backlinks |
@@ -278,6 +278,12 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   (`actQuiet`). It is never what a card is for, never without its icon and
   never beside another one, so the three ways to hand on an invite's link
   stay boxes.
+- **The label of a part of a page changes who sees it.** Over a value, beside
+  a real name and on a secret's first line, the words **Only you** or
+  **Shared with Bree** are an Open without a box, in the audience's own color
+  between its sign and an arrow down (`AudienceOpen`). Who can't change it
+  reads the same words on the same spot, without the arrow. **Undo** of a
+  change stands beside them.
 - **In a bar, one icon in two forms** says whether a thing is on, before words
   that stay, with the yellow ring as well while it is on (`turnOnBar`). A
   switch never stands inside a box, where it reads as two controls. Where no

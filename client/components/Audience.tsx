@@ -1,5 +1,5 @@
-import type { ButtonHTMLAttributes, Ref } from "react";
-import { audienceKinds, drawn, stateOf } from "../lib/kinds.ts";
+import type { ButtonHTMLAttributes, CSSProperties, Ref } from "react";
+import { audienceKinds, drawn, HANG, kinds, stateOf } from "../lib/kinds.ts";
 import { audience, type Audience, color, font, space, weight } from "../lib/theme.ts";
 import { Icon } from "./Icon.tsx";
 import { OpenArrow } from "./OpenButton.tsx";
@@ -8,8 +8,9 @@ import { Words } from "./Words.tsx";
 /*
  * Who sees something, always in words with its color and its icon, the lock
  * for what only you see and the eye for the rest (docs/design/ux-pass.md,
- * rule 1). What only tells it is words, and what changes it is a box, so
- * nothing that merely tells looks as if it could be tapped.
+ * rule 1). What only tells it is words, and what changes it is a box, or on
+ * a part of a page the words with an arrow down, so nothing that merely
+ * tells looks as if it could be tapped.
  */
 
 /**
@@ -40,6 +41,23 @@ export function AudienceBox({ kind, open, children, ...rest }: Omit<ButtonHTMLAt
     <button type="button" {...rest} aria-haspopup="dialog" aria-expanded={open} {...drawn(audienceKinds[kind], stateOf({ chosen: open }), { maxWidth: "100%", minWidth: 0 })}>
       <Icon name={audience[kind].icon} size={16} />
       <Words style={{ textAlign: "start", overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
+      <OpenArrow open={open} own />
+    </button>
+  );
+}
+
+/**
+ * The same for a part of a page, a secret or a value, as the label over it:
+ * the words that would tell it, on the same spot, with the arrow of what
+ * opens. It has no box, since it stands inside the part's own frame or right
+ * over its field, and its sign stands on the column's edge.
+ */
+export function AudienceOpen({ kind, open, style, children, ...rest }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-expanded" | "aria-haspopup"> & { kind: Audience; open: boolean; style?: CSSProperties; children: string; ref?: Ref<HTMLButtonElement> }) {
+  const look = audience[kind];
+  return (
+    <button type="button" data-hangs="" {...rest} aria-haspopup="dialog" aria-expanded={open} {...drawn(kinds.leave, "rest", { flex: "0 1 auto", minWidth: 0, maxWidth: `calc(100% + ${HANG}px)`, marginLeft: -HANG, gap: space(1.5), color: look.text, fontSize: font.small, fontWeight: weight.strong, ...style })} data-kind="open">
+      <Icon name={look.icon} size={12} />
+      <Words style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
       <OpenArrow open={open} own />
     </button>
   );
