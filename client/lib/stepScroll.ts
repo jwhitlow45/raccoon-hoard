@@ -29,8 +29,9 @@ export function stepScroll({ finger, step, controls, view, room, back }: { finge
   const beside = controls.filter((c) => c.left < finger.right + APART && c.right > finger.left - APART);
   const free = (by: number) => by >= -back && by <= most && beside.every((c) => c.bottom - by <= finger.top - APART || c.top - by >= finger.bottom + APART);
   const stops = [whole, 0, ...beside.flatMap((c) => [c.bottom - finger.top + APART, c.top - finger.bottom - APART])].filter(free);
-  const hidden = (by: number) => controls.filter((c) => c.bottom - by > view.bottom || c.top - by < view.top).length;
-  const by = stops.sort((a, b) => hidden(a) - hidden(b) || Math.abs(a - whole) - Math.abs(b - whole))[0] ?? 0;
+  const hidden = (by: number, edge: number) => controls.filter((c) => c.bottom + edge - by > view.bottom || c.top - by < view.top).length;
+  // One in view with less room under it than the edge's looks cut off, so of the stops that show as many the roomier wins.
+  const by = stops.sort((a, b) => hidden(a, 0) - hidden(b, 0) || hidden(a, EDGE) - hidden(b, EDGE) || Math.abs(a - whole) - Math.abs(b - whole))[0] ?? 0;
   // What stands after the step comes no further up than under the finger, where the step reached that far.
   const past = finger.bottom <= step.bottom ? finger.bottom - (step.bottom - by) : 0;
   return { by, under: Math.max(0, past > 0 ? past + APART : 0, by - room) };

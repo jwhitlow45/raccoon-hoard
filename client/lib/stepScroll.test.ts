@@ -40,6 +40,18 @@ describe("how far the page scrolls for a step", () => {
     }
   });
 
+  test("a control never ends flush with the window's edge while the page can show the whole step (MEMBERS-FIRST-FABLE-6)", () => {
+    // A question with a field, whose label is as wide as the column and so beside the finger, over the red button at its right end.
+    for (let top = 460; top <= 756; top++) {
+      const step = box(16, top + 52, 640, 240);
+      const label = box(33, step.top + 90, 606, 20);
+      const act = box(480, step.bottom - 60, 160);
+      const { by } = stepScroll({ finger: box(520, top, 136), step, controls: [label, box(33, label.bottom + 4, 606), act], view, room: 1_000, back: 1_000 });
+      assert.ok(act.bottom + 16 - by <= view.bottom, `opened at ${top}, scrolled by ${by}: the button ends ${view.bottom - act.bottom + by} px over the edge`);
+      assert.ok(step.top - by >= view.top, `opened at ${top}: the question's first line`);
+    }
+  });
+
   test("it takes no room of its own where the page has more to scroll and the finger stays on the step", () => {
     for (let top = 300; top <= 640; top++) assert.equal(stepScroll(under(top)).under, 0, `opened at ${top}`);
   });
