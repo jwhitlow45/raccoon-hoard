@@ -290,6 +290,33 @@ describe("a writer's open", () => {
     assert.deepEqual([line.pageId, line.secretId, line.code], [withSecret, bad, "unbuildable"]);
   });
 
+  test("sends a reader holding the body's state, when a writer's load builds the body again, only the anchors whose bytes the build changed: one at the body's start has the same bytes in every build (ROOMS-OPUS-7)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Tide pools"))) });
+    const atStart = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 0, body: doc(paragraph(text("First"))) });
+    const later = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Second"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.ok((read.body as Doc).state !== null, "the reader holds the body's state, from the room");
+    const held = new Map((read.secrets as SecretDoc[]).map((x) => [x.id, x.anchor]));
+    dm.send({ t: "close", page });
+    await until("the room unloaded", () => liveOf(app).rooms.get(w.campaign, page) === null);
+    // The body's state goes, as a store that kept none would leave it, so the next load builds it again with another client.
+    await owner.query("update pages set body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [page]);
+    const before = player.messages.length;
+    const rebuilt = await answer(dm, dm.open(page));
+    assert.notDeepEqual(clients((rebuilt.body as Doc).sv), clients((built.body as Doc).sv));
+    await settled(player);
+    const anchorsNow = new Map((rebuilt.secrets as SecretDoc[]).map((x) => [x.id, x.anchor]));
+    assert.equal(anchorsNow.get(atStart), held.get(atStart), "the anchor at the start kept its bytes");
+    assert.notEqual(anchorsNow.get(later), held.get(later), "the later one did not");
+    const after = player.messages.slice(before).filter((m) => m.page === page);
+    assert.deepEqual(after.map((m) => [m.t, m.doc]), [["reset", "body"], ["update", undefined]]);
+    assert.deepEqual(after[1]!.secrets, { order: [atStart, later], anchors: { [later]: anchorsNow.get(later) } });
+  });
+
   test("sends a reader that held the page without the body's state the stored anchors when a writer's load gives the body a history", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Kept as stored"))) });

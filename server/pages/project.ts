@@ -446,7 +446,7 @@ export async function projectLive(q: Queryable, campaignId: string, pageIds: rea
 }
 
 /** A document's stored state with its history and struct counts, and for a room's load its JSON. */
-export type StoredDocument = { state: Buffer | null; history: string | null; structs: number | null; buildStructs: number | null; json: BodyJson | null };
+export type StoredDocument = { state: Buffer | null; history: string | null; structs: number | null; json: BodyJson | null };
 
 /** A page's stored documents: its revision, its body, and each secret read, by ID, with its `at`, in page order. */
 export type StoredDocuments = { rev: number; body: StoredDocument; secrets: Map<string, StoredDocument & { at: number }> };
@@ -461,23 +461,23 @@ export type StoredDocuments = { rev: number; body: StoredDocument; secrets: Map<
  * read.
  */
 export async function projectDocuments(q: Queryable, campaignId: string, pageId: string, opts: { json: boolean; secrets: readonly string[] | null; lock: boolean }): Promise<StoredDocuments | null> {
-  const page = await q.query<{ body_rev: number; body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; body: BodyJson | null }>(
-    `select p.body_rev, p.body_ydoc, p.ydoc_id::text as ydoc_id, p.ydoc_structs, p.ydoc_build_structs, ${opts.json ? "p.body" : "null::jsonb as body"}
+  const page = await q.query<{ body_rev: number; body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; body: BodyJson | null }>(
+    `select p.body_rev, p.body_ydoc, p.ydoc_id::text as ydoc_id, p.ydoc_structs, ${opts.json ? "p.body" : "null::jsonb as body"}
        from pages p where p.campaign_id = $1 and p.id = $2${opts.lock ? " for no key update" : ""}`,
     [campaignId, pageId],
   );
   const row = page.rows[0];
   if (!row) return null;
-  const secrets = await q.query<{ id: string; at: number; ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; body: BodyJson | null }>(
-    `select s.id::text as id, s.at, s.ydoc, s.ydoc_id::text as ydoc_id, s.ydoc_structs, s.ydoc_build_structs, ${opts.json ? "s.body" : "null::jsonb as body"}
+  const secrets = await q.query<{ id: string; at: number; ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; body: BodyJson | null }>(
+    `select s.id::text as id, s.at, s.ydoc, s.ydoc_id::text as ydoc_id, s.ydoc_structs, ${opts.json ? "s.body" : "null::jsonb as body"}
        from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and ($3::uuid[] is null or s.id = any($3::uuid[])) order by s.at, s.place, s.id`,
     [campaignId, pageId, opts.secrets === null ? null : [...opts.secrets]],
   );
-  const doc = (state: Buffer | null, history: string | null, structs: number | null, buildStructs: number | null, json: BodyJson | null): StoredDocument => ({ state, history, structs, buildStructs, json });
+  const doc = (state: Buffer | null, history: string | null, structs: number | null, json: BodyJson | null): StoredDocument => ({ state, history, structs, json });
   return {
     rev: row.body_rev,
-    body: doc(row.body_ydoc, row.ydoc_id, row.ydoc_structs, row.ydoc_build_structs, row.body),
-    secrets: new Map(secrets.rows.map((r) => [r.id, { ...doc(r.ydoc, r.ydoc_id, r.ydoc_structs, r.ydoc_build_structs, r.body), at: r.at }])),
+    body: doc(row.body_ydoc, row.ydoc_id, row.ydoc_structs, row.body),
+    secrets: new Map(secrets.rows.map((r) => [r.id, { ...doc(r.ydoc, r.ydoc_id, r.ydoc_structs, r.body), at: r.at }])),
   };
 }
 

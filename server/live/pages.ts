@@ -454,9 +454,10 @@ export class LivePages {
         if (doc === "body") sub.bodyState = true;
         this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
       }
-      // A body built again or given a history resets every subscription holding it, so each now holds a state its
-      // anchors point into.
-      const moved = sub.bodyState ? sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id)) : [];
+      // Anchors come only from a body built again or given a history, whose reset above went to every subscription,
+      // so each now holds a state its anchors point into. An anchor at the body's start has the same bytes in every
+      // build and goes to no one again (ROOMS-OPUS-7, ROOMS-OPUS-17).
+      const moved = sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id));
       for (const id of moved) sub.anchors.set(id, anchors.get(id)!);
       if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved.map((id) => [id, anchors.get(id)!])) } });
     }
@@ -700,7 +701,7 @@ function docState(room: Room | null, stored: StoredDocuments | null, doc: string
   const held = room === null ? undefined : doc === "body" ? room.body : room.secrets.get(doc);
   if (held) return roomState(held, have, writer);
   const read = stored === null ? undefined : doc === "body" ? stored.body : stored.secrets.get(doc);
-  return storedState(read ?? { state: null, history: null, structs: null, buildStructs: null, json: null }, have);
+  return storedState(read ?? { state: null, history: null, structs: null, json: null }, have);
 }
 
 

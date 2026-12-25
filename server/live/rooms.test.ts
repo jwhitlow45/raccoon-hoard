@@ -160,7 +160,7 @@ describe("a document as a subscription takes it", () => {
     const ydoc = buildDocument(BODY, 42);
     const state = Buffer.from(Y.encodeStateAsUpdate(ydoc));
     ydoc.destroy();
-    const stored: StoredDocument = { state, history: "h1", structs: 3, buildStructs: 3, json: null };
+    const stored: StoredDocument = { state, history: "h1", structs: 3, json: null };
     assert.ok(storedState(stored, undefined).state !== null);
     for (const unusable of [{ ...stored, state: null }, { ...stored, history: null }, { ...stored, structs: -1 }, { ...stored, structs: null }]) {
       const got = storedState(unusable, undefined);
