@@ -314,3 +314,13 @@ test("a table whose row spans fit takes its spans as ProseMirror's table map lay
   assert.equal(tableGridFits([[{ colspan: 20, rowspan: 2 }], [{ colspan: 20, rowspan: 1 }]]), false);
   assert.equal(tableGridFits([[{ colspan: 20, rowspan: 2 }], []]), true);
 });
+
+test("the canonical form holds no mark on a mention or a line break, which a body that has one may still send, and keeps every mark on text (D-261225-27)", () => {
+  const marked = doc(p(text("Ask ", [{ type: "bold" }]), { type: "pageMention", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f", text: "Mira Vell" }, marks: [{ type: "bold" }, { type: "italic" }] }, { type: "hardBreak", marks: [{ type: "bold" }] }, text("at dusk", [{ type: "bold" }])));
+  const r = checkBody(marked);
+  assert.ok(r.ok, "taken, not refused");
+  const line = (r.doc as { content: Array<{ content: Array<{ type: string; marks?: unknown[] }> }> }).content[0]!.content;
+  assert.deepEqual(line.map((n) => [n.type, n.marks?.length ?? 0]), [["text", 1], ["pageMention", 0], ["hardBreak", 0], ["text", 1]]);
+  const whole = checkDocument(marked);
+  assert.ok(whole.ok && !JSON.stringify(whole.doc).includes('"hardBreak","marks"') && JSON.stringify(whole.body) === JSON.stringify(r.doc));
+});

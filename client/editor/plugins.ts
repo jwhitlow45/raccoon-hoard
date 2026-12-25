@@ -91,13 +91,20 @@ function fixedMarks(marks: readonly Mark[], schema: Schema): readonly Mark[] | n
   return changed ? out : null;
 }
 
+/** The inline nodes that hold no mark: the shared document keeps marks on text alone (D-261225-27). */
+const MARKLESS = new Set(["pageMention", "hardBreak"]);
+
 /**
  * Text and links as the check takes them, after every change: half
  * characters made whole, control characters but tab gone, each link in
- * its stored form, and a link that may not open turned back into text.
- * Typing, IME input, a paste and TipTap's own autolink all pass through it.
+ * its stored form, a link that may not open turned back into text, and a
+ * mention or a line break left with no mark, so **Bold** over a line
+ * bolds its text and never the name in it, and a page link over a line
+ * break stays on the text either side (D-261225-27). Typing, IME input, a
+ * paste, a drop, a mark from the bar and TipTap's own autolink all pass
+ * through it, since a mark's step counts as a change of its range.
  */
-function tidyPlugin(): Plugin {
+export function tidyPlugin(): Plugin {
   return new Plugin({
     key: new PluginKey("hoardTidy"),
     appendTransaction(transactions, _old, state) {
@@ -106,7 +113,7 @@ function tidyPlugin(): Plugin {
       for (const { node: block, pos } of touchedTextblocks(transactions, state)) {
         block.forEach((child, offset) => {
           const at = pos + 1 + offset;
-          const marks = fixedMarks(child.marks, state.schema);
+          const marks = MARKLESS.has(child.type.name) ? (child.marks.length > 0 ? [] : null) : fixedMarks(child.marks, state.schema);
           const text = child.isText ? bodyText(child.text ?? "") : null;
           if (marks === null && (text === null || text === child.text)) return;
           const next = child.isText ? (text === "" ? null : state.schema.text(text ?? "", marks ?? child.marks)) : child.mark(marks ?? child.marks);

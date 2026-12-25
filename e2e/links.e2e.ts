@@ -278,6 +278,41 @@ describe("links, mentions and stubs", () => {
     }
   });
 
+  test("Bold over a line holding a name and a line break bolds its text alone, shows pressed, and a second press takes it off, so no stored mention or line break holds a mark (D-261225-27)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    await newPage(dm, campaign.id, "person", "Mira Vell");
+    const notes = await newPage(dm, campaign.id, "lore", "Session notes");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
+    try {
+      await editorReady(page);
+      await typeAtEnd(page, "Ask @mir");
+      await menu(page).getByRole("option", { name: /Mira Vell/ }).waitFor();
+      await page.keyboard.press("Enter");
+      await editorOf(page).locator("a.hoard-mention-link", { hasText: "Mira Vell" }).waitFor();
+      // The mention leaves a space after the name.
+      await page.keyboard.type("at dusk");
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("then home");
+      await page.keyboard.press("ControlOrMeta+a");
+      const bold = page.getByRole("button", { name: "Bold", exact: true });
+      await bold.click();
+      await editorOf(page).locator("strong", { hasText: "then home" }).waitFor();
+      assert.equal(await bold.getAttribute("aria-pressed"), "true", "the line reads as bold");
+      assert.equal(await editorOf(page).locator("strong a.hoard-mention-link, strong br").count(), 0, "neither the name nor the line break holds the bold");
+      await saved(page);
+      const inline = (JSON.parse(await storedBody(notes.id)) as { content: Array<{ content: Array<{ type: string; text?: string; marks?: unknown[] }> }> }).content[0]!.content;
+      assert.deepEqual(inline.map((n) => [n.text ?? n.type, (n.marks ?? []).length]), [["Ask ", 1], ["pageMention", 0], [" at dusk", 1], ["hardBreak", 0], ["then home", 1]], "the text holds the bold, the name and the line break none");
+      await bold.click();
+      await waitFor("the bold to go from the whole line", async () => (await editorOf(page).locator("strong").count()) === 0);
+      assert.equal(await bold.getAttribute("aria-pressed"), "false");
+      await saved(page);
+      assert.equal((await storedBody(notes.id)).includes('"type":"bold"'), false, "and from the stored body");
+    } finally {
+      await done(context);
+    }
+  });
+
   test("Linked from lists each readable page that links here with its sentence, and a pages field picks its page from the menu limited to its types", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
