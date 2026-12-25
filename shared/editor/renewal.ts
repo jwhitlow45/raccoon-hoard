@@ -75,14 +75,20 @@ export function renewedHandle(old: string, secret: string): string {
  * handles it must give up and what each becomes: a handle an earlier
  * secret holds, as a mention's or a page link's. A new handle an earlier
  * secret holds too is renewed again. Empty when no two secrets share one.
+ * A secret's `other` handles, those the public body holds as another kind
+ * than the secret does, a mention's where the secret's is a page link's or
+ * the reverse, are given up too, since one handle is one row and one row
+ * is one kind (docs/design/m5-coediting.md, section 5.7). The editor's
+ * step passes none: its save checks the whole document, and only a merge
+ * of edits meets one.
  */
-export function renewalPlan(secrets: ReadonlyArray<{ id: string; handles: ReadonlySet<string> }>): Map<string, Map<string, string>> {
+export function renewalPlan(secrets: ReadonlyArray<{ id: string; handles: ReadonlySet<string>; other?: ReadonlySet<string> }>): Map<string, Map<string, string>> {
   const held = new Set<string>();
   const out = new Map<string, Map<string, string>>();
-  for (const { id, handles } of secrets) {
+  for (const { id, handles, other } of secrets) {
     const renew = new Map<string, string>();
     for (const handle of handles) {
-      if (!held.has(handle)) continue;
+      if (!held.has(handle) && other?.has(handle) !== true) continue;
       let next = renewedHandle(handle, id);
       while (held.has(next)) next = renewedHandle(next, id);
       renew.set(handle, next);

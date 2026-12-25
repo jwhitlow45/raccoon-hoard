@@ -37,29 +37,19 @@ function facts(json: BodyJson, body = false, before: { bytes: number; reach: num
 describe("the conversion", () => {
   test("gives the JSON a build holds", () => {
     const scratch = scratchFrom((f) => prosemirrorJSONToYXmlFragment(editorSchema, RICH_BODY, f));
-    const [converted, sent] = [checkPart(convertPart(scratch, true), true), checkPart(RICH_BODY, true)];
+    const [converted, sent] = [checkPart(convertPart(scratch)?.json, true), checkPart(RICH_BODY, true)];
     assert.ok(converted.ok && sent.ok);
     assert.deepEqual(converted.json, sent.json);
   });
 
-  test("gives a body with no block the empty paragraph, written into the scratch as the room's own, and leaves a secret with none to its bounds", () => {
-    const empty = scratchFrom((f) => {
-      f.insert(0, [new Y.XmlElement("paragraph")]);
-      f.delete(0, 1);
-    });
-    const before = Y.encodeStateVector(empty.ydoc);
-    assert.deepEqual(convertPart(empty, true), { type: "doc", content: [{ type: "paragraph" }] });
-    assert.equal(empty.fragment.length, 1);
-    const difference = Y.decodeUpdate(Y.encodeStateAsUpdate(empty.ydoc, before));
-    assert.deepEqual(difference.structs.map((s) => s.id.client), [2 ** 30], "the room's client wrote it");
-    const secret = scratchFrom(() => {});
-    const json = convertPart(secret, false);
+  test("gives a part with no block no content, which a secret's bounds refuse", () => {
+    const json = convertPart(scratchFrom(() => {}))?.json;
     assert.deepEqual(json, { type: "doc" });
     assert.deepEqual(checkPart(json, false), { ok: false, why: "invalid" }, "a secret holds a block at least");
   });
 
   test("answers null for a scratch y-prosemirror cannot convert, a text at the top level", () => {
-    assert.equal(convertPart(scratchFrom((f) => f.insert(0, [new Y.XmlText("loose")])), true), null);
+    assert.equal(convertPart(scratchFrom((f) => f.insert(0, [new Y.XmlText("loose")]))), null);
   });
 });
 

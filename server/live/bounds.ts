@@ -1,9 +1,8 @@
-import * as Y from "yjs";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { initProseMirrorDoc } from "y-prosemirror";
 import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, checkBody, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
+import type { Scratch } from "./scratch.ts";
 
 /*
  * The conversion of an edit's scratches and milestone 4c's bounds on what
@@ -13,25 +12,22 @@ import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
  * held at a time.
  */
 
+/** A part converted: its ProseMirror JSON, and y-prosemirror's map of the scratch's types to the nodes it made, which a correction writes through. */
+export type Converted = { json: BodyJson; meta: ReturnType<typeof initProseMirrorDoc>["meta"] };
+
 /**
  * A part's ProseMirror JSON, or null when the conversion throws, which
  * answers `invalid`. y-prosemirror deletes, inside the scratch, a node the
- * schema refuses, and then a body left with no block gets the empty
- * paragraph 4c stores (D-261222-156), written as the room's own, so the
- * difference the room takes carries both to every device.
+ * schema refuses. The empty paragraph of a body with no block is a
+ * correction (`correctJson()`), written as the room's own.
  */
-export function convertPart(scratch: Scratch, body: boolean): BodyJson | null {
-  let json: BodyJson;
+export function convertPart(scratch: Scratch): Converted | null {
   try {
-    json = yXmlFragmentToProseMirrorRootNode(scratch.fragment, editorSchema).toJSON() as BodyJson;
+    const { doc, meta } = initProseMirrorDoc(scratch.fragment, editorSchema);
+    return { json: doc.toJSON() as BodyJson, meta };
   } catch {
     return null;
   }
-  if (body && (json.content?.length ?? 0) === 0) {
-    scratch.ydoc.transact(() => scratch.fragment.insert(0, [new Y.XmlElement("paragraph")]), ROOM_ORIGIN);
-    json = { type: "doc", content: [{ type: "paragraph" }] };
-  }
-  return json;
 }
 
 /**

@@ -45,7 +45,7 @@ test("the editor's documents and the changes between them pass the walk and conv
       assert.ok(walkPasses(made.scratch.ydoc), "before it is collected");
       collect(made.scratch);
       assert.ok(walkPasses(made.scratch.ydoc), "collected");
-      const [converted, held] = [checkPart(convertPart(made.scratch, true), true), checkPart(later.at(-1), true)];
+      const [converted, held] = [checkPart(convertPart(made.scratch)?.json, true), checkPart(later.at(-1), true)];
       assert.ok(converted.ok && held.ok);
       assert.deepEqual(converted.json, held.json);
     }),
