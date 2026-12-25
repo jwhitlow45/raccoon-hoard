@@ -13,7 +13,7 @@ import { CLOSE, livePath } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { endSessions } from "../auth/sessions.ts";
-import { withTx } from "../auth/tx.ts";
+import { asOneRequest, workDoneInRequest, withTx } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { FakeTransport } from "../fixtures/mailFakes.ts";
 import { insertSession, liveConfig, openSocket, ORIGIN, rawUpgrade, refusedUpgrade, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
@@ -480,6 +480,19 @@ describe("a change of membership reads every seat of the campaign again", () => 
     ]);
     return { dm, player, campaign, dmSocket: await socket(dm.session, campaign), playerSocket: await socket(player.session, campaign) };
   }
+
+  test("the 60-second check marks no work done in the request whose context runs it", async () => {
+    // A check runs in the async context of whatever request started the executor's turn, so a read there that marked work done would turn that request's later `429 busy` into a 500.
+    const { campaign, dmSocket, playerSocket } = await party();
+    const done = await asOneRequest(async () => {
+      await liveOf(app).rechecks.checkNow(campaign);
+      return workDoneInRequest();
+    });
+    assert.equal(done, false);
+    for (const s of [dmSocket, playerSocket]) await stillOpen(s);
+    dmSocket.ws.close();
+    playerSocket.ws.close();
+  });
 
   test("a removal closes the removed member's sockets 4001, and no one else's", async () => {
     const { dm, player, campaign, dmSocket, playerSocket } = await party();

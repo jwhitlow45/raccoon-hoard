@@ -191,7 +191,8 @@ type Member = { role: Role; name: string };
  * read, an unknown one and one it left alike.
  */
 async function readActor(pool: pg.Pool, session: string, account: string, campaign: string, token?: string): Promise<{ live: boolean; member: Member | null }> {
-  return withScope(pool, { account, campaign }, async (tx) => {
+  // A recheck runs in the async context of whatever request started the executor's turn, so its read must mark no work done there.
+  const read = async (tx: pg.PoolClient) => {
     const { rows } = await tx.query<{ live: boolean; role: Role | null; name: string | null }>(
       `select exists (select 1 from auth_sessions where id = $3 and user_id = $2 and expires_at > now() and ($4::bytea is null or token_hash = $4)) as live,
               m.role, u.display_name as name
@@ -202,7 +203,8 @@ async function readActor(pool: pg.Pool, session: string, account: string, campai
     );
     const row = rows[0];
     return { live: row?.live === true, member: row?.role && row.name !== null ? { role: row.role, name: row.name } : null };
-  });
+  };
+  return withScope(pool, { account, campaign }, read, { readsOnly: true });
 }
 
 type Admitted = { seat: Seat; name: string };
