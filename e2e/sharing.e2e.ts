@@ -4,6 +4,7 @@ import pg from "pg";
 import sharp from "sharp";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -702,6 +703,33 @@ describe("what comes in while the audience picker is open", () => {
       await page.unroute(history);
       const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
       await picker.getByText(/^Now: Bree and the DMs\. Shared .* · by Wren$/).waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a share made on a screen that shows an older audience is refused with nothing changed, and the picker shows who sees the page now and shares what is picked then (MFL-SOL-05)", async () => {
+    const w = await smallTable();
+    const other = await signedUpAccount(server, { displayName: "Wren" });
+    await addMember(w.id, other.email, "dm");
+    const by = async (account: TestAccount, body: Record<string, unknown>) => assert.equal((await api(account, "POST", `/api/campaigns/${w.id}/pages/${w.made.id}/audience`, body)).status, 200);
+    await by(w.dm, { audience: "party" });
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
+    try {
+      const picker = await openPicker(page, LAPTOP, "The party sees this page", "Ledger");
+      // Another DM hides the page, which this screen hasn't heard of. Its share would leave an Undo that gives the page to the party again.
+      await by(other, { audience: "dms" });
+      await press(LAPTOP, picker.getByRole("checkbox", { name: "Bree", exact: true }));
+      await press(LAPTOP, picker.getByRole("button", { name: "Hide from the others", exact: true }));
+      await picker.getByText(REVEAL_WORDS.stale, { exact: true }).waitFor();
+      assert.deepEqual(await stored(w.made.id), { audience: "dms", readers: 0 }, "the other DM's choice stands");
+      await picker.getByText(/^Now: only you and the other DMs\. /).waitFor();
+      assert.deepEqual(await names(picker, ":checked"), ["Bree"], "what was picked is still picked");
+      await press(LAPTOP, picker.getByRole("button", { name: "Share with Bree", exact: true }));
+      await boxButton(page, "Shared with Bree").waitFor();
+      await press(LAPTOP, page.getByRole("button", { name: "Undo: Shared with Bree.", exact: true }));
+      await boxButton(page, "Only you and the other DMs").waitFor();
+      assert.deepEqual(await stored(w.made.id), { audience: "dms", readers: 0 }, "and its Undo goes back to what that replaced");
     } finally {
       await done(context);
     }

@@ -12,7 +12,7 @@ import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeigh
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
-import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
+import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, sameAudience, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { watchSize } from "../lib/watchSize.ts";
 import { AudienceBox, AudienceWord } from "./Audience.tsx";
@@ -661,11 +661,6 @@ const PICKER_WIDTH = 400;
 
 /** The sheet's own room at its bottom, a phone's strip there included, which the picker's buttons bring with them, or the pull that takes it back, so they stand in one place with the list scrolled to its end or not. */
 const under = (sign: 1 | -1) => `calc(${sign} * (${space(5)}px + ${safeArea("bottom")}))`;
-
-/** Whether two audiences name the same readers, `idsOf()`'s own order of them. */
-function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
-  return a.kind === b.kind && a.readers.join() === b.readers.join();
-}
 
 /** The circle's size, and how far inside its square it is drawn. */
 const RADIO = 22;

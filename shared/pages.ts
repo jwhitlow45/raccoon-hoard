@@ -291,11 +291,10 @@ const RevealItemBody = z.discriminatedUnion("kind", [
  * `chosen` alone, at least one, and no other audience names any. `item`
  * says what changes, the page itself when absent. `from`, when sent, is
  * the audience the asker read, and the change is made only while the item
- * still has it, else `409 audience_changed` (D-261207-7). **Who knows
- * what** sends it, and so does every change of an item inside a page,
- * since a screen may show an item older than the one stored. The page's
- * own picker, which reads the page as it is, does not, but its **Undo**
- * does, or it would put back what was right before another DM's change.
+ * still has it, else `409 audience_changed` (D-261207-7). Every change the
+ * app makes sends it, since a screen may show an audience older than the
+ * one stored, and what **Undo** brings back must be what the change
+ * replaced, not what another DM had already taken away.
  */
 export const AudienceBody = z
   .object({

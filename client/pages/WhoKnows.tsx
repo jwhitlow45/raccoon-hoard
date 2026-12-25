@@ -19,7 +19,7 @@ import { screenSession } from "../lib/pageSession.ts";
 import { PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { itemName } from "../lib/revealWords.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
-import { idsOf, Sharing } from "../lib/sharing.ts";
+import { Sharing } from "../lib/sharing.ts";
 import { color, font, gap, leading, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { useWide } from "../lib/useWide.ts";
 import { itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
@@ -213,16 +213,11 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
     const before = sharingsRef.current.get(row);
     if (before !== undefined) return before;
     const fence = fenceNow();
-    const read = () => (lists.entry(key, entry.entry) ?? entry).audience;
     const made: Sharing = new Sharing({
       transport: {
-        change: async (body, shown) => {
-          // Each change sends the audience it was built on, so a change another DM made since is refused rather than undone
-          // (D-261207-7): a share the one its picker showed, and Undo the one the share answered.
-          const from = idsOf(shown ?? read());
+        change: async (body) => {
           try {
-            // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
-            return await session.run((id) => changeAudience(id, campaign.id, entry.pageId, { ...body, item, from: { kind: from.kind, readers: [...from.readers] } }));
+            return await session.run((id) => changeAudience(id, campaign.id, entry.pageId, body));
           } catch (err) {
             if (stopsOn(err) || !stands(fence) || !(err instanceof ApiError)) throw err;
             if (err.code === "readers_changed" && Array.isArray(err.detail.ids) && err.detail.ids.includes(key)) left(key);
@@ -255,7 +250,11 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
           return all;
         },
       },
-      audience: read,
+      // Each change is made on what the list shows of it, so one that another DM changed since is refused rather than
+      // undone (D-261207-7): a share on the audience its picker showed, and Undo on the one the share answered.
+      audience: () => (lists.entry(key, entry.entry) ?? entry).audience,
+      // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
+      item,
       title: () => entry.title,
       changed: (audience) => {
         lists.changed(entry.entry, audience, openRef.current);

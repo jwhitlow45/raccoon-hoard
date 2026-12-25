@@ -14,10 +14,10 @@ import { pageReadWords, pageRefusal } from "./pageWords.ts";
  * change its audience, and any DM to read its history. The server decides
  * every change again under its lock. Since milestone 4c the same
  * controller reveals a secret, a real name or a field's value and hides
- * it again (section 5.12, `item`), sending the audience its screen showed
- * as `from`, so a stale screen never widens an item further than the DM saw.
- * **Undo** sends it for the page too, since what it brings back was the
- * right audience before the change it undoes, and not after another DM's.
+ * it again (section 5.12, `item`). Every change sends the audience its
+ * screen showed as `from`, a page's as an item's, so a stale screen never
+ * widens anything further than the DM saw, and what **Undo** brings back is
+ * what the change really replaced, never what another DM had already changed.
  */
 
 /** What the screen shows of sharing. */
@@ -47,8 +47,7 @@ export type SharingState = {
 
 /** How sharing reaches the server, each call under the page screen's session (client/lib/api.ts). */
 export type SharingTransport = {
-  /** `shown` is the audience the change was made on, for a screen that sends it of a page too. */
-  change: (body: AudienceInput, shown: PageAudience | null) => Promise<PageAudience>;
+  change: (body: AudienceInput) => Promise<PageAudience>;
   history: () => Promise<HistoryAnswer>;
   /** `newest` says whether no later read was asked for since, for what the screen itself takes from the answer. */
   members: (newest: () => boolean) => Promise<readonly CampaignMember[]>;
@@ -75,14 +74,9 @@ export type SharingDeps = {
    * hold.
    */
   known?: () => Names;
-  /**
-   * The item a change is of, absent for the page itself (section 5.12). An
-   * item's change sends the audience the screen showed as `from`, and **Undo**
-   * the one its change answered, so a screen older than the item is refused
-   * with `409 audience_changed` rather than widen it further than the DM saw.
-   */
+  /** The item a change is of, absent for the page itself (section 5.12). */
   item?: RevealItem;
-  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. A page's own screen meets it at **Undo** alone. */
+  /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. */
   stale?: { words: () => string; then: () => void };
   /**
    * Sends the page's last writes and waits for them before a widening,
@@ -149,6 +143,11 @@ export function historyOf(history: readonly HistoryChange[], item: RevealItem, s
 /** An audience in the form a change compares and sends: its kind and its Players' IDs, sorted. */
 export function idsOf(audience: PageAudience): AudienceIds {
   return { kind: audience.kind, readers: (audience.readers ?? []).map((r) => r.id).sort() };
+}
+
+/** Whether two audiences name the same readers, `idsOf()`'s own order of them. */
+export function sameAudience(a: AudienceIds, b: AudienceIds): boolean {
+  return a.kind === b.kind && a.readers.join() === b.readers.join();
 }
 
 /**
@@ -270,19 +269,21 @@ export class Sharing {
   /**
    * Changes the page's audience to `to`. True when the change was stored
    * or the page already had it, so the picker closes. The line it leaves
-   * says what changed, with **Undo** back to the audience before. `before`
-   * is the audience the choice was made on, from the same drawing of the
-   * picker, since a read that lands after that may bring a newer one.
+   * says what changed, with **Undo** back to the audience before, and a
+   * share that changed nothing leaves none. `before` is the audience the
+   * choice was made on, from the same drawing of the picker, since a read
+   * that lands after that may bring a newer one. The server makes the change
+   * only on that audience, so it is what was really there before.
    */
   async share(to: AudienceIds, before: PageAudience | null = this.#deps.audience()): Promise<boolean> {
     // A page's own screen shows the page, so with none it sends nothing. An item's goes on to `#send()`, which refuses it.
     if (this.#state.busy || (before === null && !this.#ofItem())) return false;
     const from = before === null ? null : idsOf(before);
     const names = this.#names(before);
-    return this.#send(to, () => ({ words: from === null ? "" : doneWords(from, to, names), undo: from }), before);
+    return this.#send(to, before, () => (from === null || sameAudience(from, to) ? null : { words: doneWords(from, to, names), undo: from }));
   }
 
-  /** Whether the change is of one of the page's items, which says the audience its screen showed (`from`). */
+  /** Whether the change is of one of the page's items. */
   #ofItem(): boolean {
     const item = this.#deps.item;
     return item !== undefined && item.kind !== "page";
@@ -292,7 +293,7 @@ export class Sharing {
   async undo(): Promise<boolean> {
     const back = this.#state.notice?.undo;
     if (this.#state.busy || back === undefined || back === null) return false;
-    return this.#send(back, () => ({ words: undoneWords(this.#deps.title()), undo: null }), this.#state.answered ?? this.#deps.audience(), true);
+    return this.#send(back, this.#state.answered ?? this.#deps.audience(), () => ({ words: undoneWords(this.#deps.title()), undo: null }));
   }
 
   /** Each account's name the line may need: the screen's own, then the Players' and the page's readers'. */
@@ -300,7 +301,8 @@ export class Sharing {
     return new Map([...(this.#deps.known?.() ?? []), ...namesFrom(audience, this.#state.players)]);
   }
 
-  async #send(to: AudienceIds, notice: () => { words: string; undo: AudienceIds | null }, shown: PageAudience | null, undoes = false): Promise<boolean> {
+  /** Sends one change, made on `shown`, and leaves the line that `notice` says once it is stored. */
+  async #send(to: AudienceIds, shown: PageAudience | null, notice: () => SharingState["notice"]): Promise<boolean> {
     // An item's change with no audience on screen could not say what it was built on, so it is refused, never sent
     // without `from`, and the page reads again (M4C4-OPUS-7).
     if (shown === null && this.#ofItem()) {
@@ -317,15 +319,14 @@ export class Sharing {
         return false;
       }
       if (!this.#stands()) return false;
-      // An item's change and every **Undo** say which audience they were made on, so the server refuses one whose
-      // audience has changed since.
-      const from = shown === null || !(undoes || this.#ofItem()) ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
-      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() && shown !== null ? { item: this.#deps.item } : {}), ...from };
-      const audience = await this.#deps.transport.change(body, shown);
+      // Every change says which audience it was made on, so the server refuses one whose audience has changed since.
+      const from = shown === null ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
+      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() ? { item: this.#deps.item } : {}), ...from };
+      const audience = await this.#deps.transport.change(body);
       if (!this.#stands()) return false;
-      const words = notice();
+      const left = notice();
       this.#deps.changed(audience);
-      this.#set({ busy: false, notice: words, answered: audience });
+      this.#set({ busy: false, notice: left, answered: audience });
       void this.readHistory();
       return true;
     } catch (err) {
