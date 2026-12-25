@@ -10,8 +10,8 @@ import type { Audience as Look } from "./theme.ts";
  * its color and its icon (ux-pass.md, rule 1).
  */
 
-/** Whom the party's audience lets read, by who they are, since **The party** alone leaves out the Viewers. */
-const EVERYONE = "every player and Viewer";
+/** Whom the party's audience lets read, since **The party** alone leaves out the Viewers and the DMs, who read it as well. */
+const EVERYONE = "everyone in the campaign";
 
 export const AUDIENCE_WORDS = {
   onlyYou: "Only you",

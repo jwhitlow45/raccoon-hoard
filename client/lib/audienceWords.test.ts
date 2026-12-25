@@ -62,7 +62,7 @@ test("who sees this: a DM's line names the other DMs and the chosen Players, and
   assert.equal(whoSeesWords({ kind: "dms", readers: [] }, 1), "Only you see this page.");
   assert.equal(whoSeesWords({ kind: "dms", readers: [] }, 2), "Only you and the other DMs see this page.");
   assert.equal(whoSeesWords({ kind: "author" }, 3), "Only you see this page. Not even the DM sees it.");
-  assert.equal(whoSeesWords({ kind: "party", readers: [] }, 1), "Every player and Viewer sees this page.");
+  assert.equal(whoSeesWords({ kind: "party", readers: [] }, 1), "Everyone in the campaign sees this page.");
   assert.equal(whoSeesWords({ kind: "chosen", readers: [bree, corin] }, 2), "Bree, Corin and the DMs see this page.");
   assert.equal(whoSeesWords({ kind: "chosen", readers: [ash, bree, corin] }, 2), "Ash, Bree, Corin and the DMs see this page.");
   assert.equal(whoSeesWords({ kind: "chosen", readers: [bree] }, 1), "Bree and you see this page.");
@@ -76,7 +76,7 @@ test("the picker's heading and lines", () => {
   assert.deepEqual((["page", "secret", "title", "field"] as const).map(pickerHeading), ["Who sees this page", "Who sees this secret", "Who sees this name", "Who sees this value"]);
   assert.equal(onlyYouLine(1), "Only you see it.");
   assert.equal(onlyYouLine(2), "Only you and the other DMs see it.");
-  assert.equal(AUDIENCE_WORDS.partySees, "Every player and Viewer sees it.");
+  assert.equal(AUDIENCE_WORDS.partySees, "Everyone in the campaign sees it.");
   assert.equal(AUDIENCE_WORDS.noPlayers, "No players yet. Invite them from Members.");
 });
 
@@ -173,7 +173,7 @@ test("who sees it now and since when, by the change that led there, and what a h
   assert.equal(nowWords(of({ kind: "chosen", readers: [bree] }), null, null, now), "Now: Bree and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin] }), null, null, now), "Now: Ash, Bree, Corin and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }), null, null, now), "Now: 4 players and you");
-  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: every player and Viewer, since Dec 23, 2:15 am · by a former member");
+  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: everyone in the campaign, since Dec 23, 2:15 am · by a former member");
   assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · by Ash · Bree may remember", "hidden again");
   assert.equal(nowWords(of(none), null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
   assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "party", readers: [] }), null, now), "Now: Bree, Corin and you", "a change that led elsewhere tells nothing of now");
