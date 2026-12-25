@@ -728,6 +728,26 @@ describe("the controls at every interface size", () => {
     assert.deepEqual(ends, { "sign-in": LOOK_SCALES.map(() => "fills"), "account-open": LOOK_SCALES.map(() => "its own width") });
   });
 
+  test("in the audience picker an arrow key moves the pick and the focus ring with it, and a tap draws none", async () => {
+    const { context, page } = await openContext(LAPTOP);
+    try {
+      await opened(page, "page", 100);
+      await page.getByRole("button", { name: /^Who sees this page: / }).first().click();
+      const picker = page.getByRole("dialog", { name: "Who sees this page", exact: true });
+      const picks = picker.getByRole("radio");
+      const ring = () => picks.evaluateAll((all) => (all as unknown as Array<{ checked: boolean; ownerDocument: { defaultView: { getComputedStyle(el: unknown): { outlineStyle: string } } } }>).map((radio) => `${radio.checked ? "picked" : "not"} ${radio.ownerDocument.defaultView.getComputedStyle(radio).outlineStyle}`));
+      await picks.first().check();
+      assert.deepEqual((await ring()).filter((r) => r.endsWith("solid")), []);
+      await picks.first().focus();
+      await page.keyboard.press("ArrowDown");
+      assert.deepEqual(await ring(), ["not none", "picked solid", "not none"]);
+      await page.keyboard.press("ArrowDown");
+      assert.deepEqual(await ring(), ["not none", "not none", "picked solid"]);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the cards of Account and of a campaign's Settings stand 16 px apart, the one that deletes too", async () => {
     const { context, page } = await openContext(LAPTOP);
     const apart: Record<string, number[]> = {};

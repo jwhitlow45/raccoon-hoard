@@ -414,6 +414,8 @@ export function AudiencePicker({
   // What the history keeps of it: the newest change stands in the line of who sees it now, and what came before under its own button.
   const { changes, none } = state.history === null ? { changes: [], none: null } : historyOf(state.history, item, shown.kind, state.historyTrimmed);
   const [past, setPast] = useState(false);
+  // Whether a key was the last to touch the choices, which Safari forgets of a radio (globals.css).
+  const [byKey, setByKey] = useState(false);
   const players = state.players ?? [];
   const names = namesFrom(shown, state.players);
   // Who can read it now but for the trash, null while an item's page is still being read, and what its page or the trash keeps from whom.
@@ -513,7 +515,7 @@ export function AudiencePicker({
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>
         {ready && (
-          <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
+          <fieldset aria-labelledby={titleId} data-by-key={byKey ? "" : undefined} onKeyDown={() => setByKey(true)} onPointerDown={() => setByKey(false)} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
             <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
               {AUDIENCE_WORDS.onlyYou}
             </Choice>

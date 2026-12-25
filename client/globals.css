@@ -153,7 +153,9 @@ a:hover {
   color: #fff4cc;
 }
 
-:focus-visible {
+:focus-visible,
+/* Safari takes the ring from a radio as an arrow key moves the pick, so its group says that a key was the last to move it (components/Sharing.tsx). */
+[data-by-key] input[type="radio"]:focus {
   outline: 2px solid #f7df00;
   outline-offset: 2px;
 }
