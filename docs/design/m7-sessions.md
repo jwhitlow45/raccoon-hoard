@@ -92,7 +92,7 @@ create table if not exists session_clues (
   position int not null,
   note text check (char_length(note) between 1 and 300),
   target_page_id uuid,
-  target_item text check (target_item in ('page', 'secret', 'title', 'field')),
+  target_item text constraint session_clues_target_item_check check (target_item in ('page', 'secret', 'title', 'field')),
   target_secret_id uuid,
   target_part text,                       -- 'title' or a field's key, for a true value
   done_at timestamptz,                    -- ticked, by a reveal or by hand
@@ -106,9 +106,11 @@ create table if not exists session_clues (
   foreign key (campaign_id, target_page_id) references pages (campaign_id, id) on delete cascade,
   foreign key (target_page_id, target_secret_id) references page_secrets (page_id, id) on delete cascade,
   foreign key (target_page_id, target_part) references page_true_values (page_id, part) on delete cascade,
-  check ((note is null) = (target_page_id is not null)),
-  check ((target_page_id is null) = (target_item is null) and (target_item = 'secret') = (target_secret_id is not null)
-         and (target_item in ('title', 'field')) = (target_part is not null))
+  constraint session_clues_note_or_link_check check ((note is null) = (target_page_id is not null)),
+  -- Named, as is target_item's check (session_clues_target_item_check), since milestone 7b widens both by name.
+  constraint session_clues_target_ids_check
+    check ((target_page_id is null) = (target_item is null) and (target_item = 'secret') = (target_secret_id is not null)
+           and (target_item in ('title', 'field')) = (target_part is not null))
 );
 
 -- Each change's session, and a log entry as an item of history (sections 5.6 and 5.8).
@@ -483,7 +485,7 @@ Milestones 3 to 5's suites and file names. Socket tests use real sockets against
 
 | Requirement | Test | Suite |
 | --- | --- | --- |
-| Schema | Applies twice to a fresh database and once to milestone 5's, the format stays 1, the five tables' and new columns' grants, policies and triggers and no others, `game_sessions` made with every DM Session page and by the backfill and the startup step for one without, the partial unique index, the checks holding `started_at`, `ended_at` and `at` to milliseconds and refusing a time with microseconds as the app's role, the plan's two checks, `page_secrets_tab_kind` and `page_secrets_plan_check`, present by name after a fresh run and after a second one and refusing any audience but `dms`, readers or an anchor, one plan a page, `session_log_deleted` read only under W, `hoard_count_page()` counting entries, their link rows, deleted IDs and the plan in `dm_bytes` after a fresh run and a second one, milestone 6's anchor and placing steps passing over the plan, `reveals.item` taking `entry`, the source test's list of writer-only columns and the link map's rows with no `source_entry`, real inserts of `source_entry`, `session_id` and `entry_id` as the app's role, no update of `source_entry`, the replaced `reveals_key_check` and `page_links_source_check`, `page_links_entry_check`, `session_log_content_check` refusing a `content_rev` above `rev`, the index `session_log_campaign` that an add's count reads, the triggers `log_readers`, `log_deleting` and `recap_source` with a delete of an entry taking the history lock, and the source test failing a query or definer function that reads `page_secrets` and names no `tab` | integration |
+| Schema | Applies twice to a fresh database and once to milestone 5's, the format stays 1, the five tables' and new columns' grants, policies and triggers and no others, `game_sessions` made with every DM Session page and by the backfill and the startup step for one without, the partial unique index, the checks holding `started_at`, `ended_at` and `at` to milliseconds and refusing a time with microseconds as the app's role, the plan's two checks, `page_secrets_tab_kind` and `page_secrets_plan_check`, present by name after a fresh run and after a second one, a second run over milestone 7b's rows swapping no widened check back and refusing any audience but `dms`, readers or an anchor, one plan a page, `session_log_deleted` read only under W, `hoard_count_page()` counting entries, their link rows, deleted IDs and the plan in `dm_bytes` after a fresh run and a second one, milestone 6's anchor and placing steps passing over the plan, `reveals.item` taking `entry`, the source test's list of writer-only columns and the link map's rows with no `source_entry`, real inserts of `source_entry`, `session_id` and `entry_id` as the app's role, no update of `source_entry`, the replaced `reveals_key_check` and `page_links_source_check`, `page_links_entry_check`, `session_log_content_check` refusing a `content_rev` above `rev`, the index `session_log_campaign` that an add's count reads, the triggers `log_readers`, `log_deleting` and `recap_source` with a delete of an entry taking the history lock, and the source test failing a query or definer function that reads `page_secrets` and names no `tab` | integration |
 | Row-level security | Every role, a member who left, a preview of a Player and of the party, and no scope, reading and writing each new table: entries by audience as the secrets' cases, a plan never to a Player or a preview, checklist items and spare names to DMs alone, link rows of an entry under its policy, and a departing Player leaving every entry's readers with an emptied list falling back to `dms`, through main's cleanup cut off at every batch and its catalog by column | integration, property |
 | The lane and the page | The lane's order by each viewer's own values with a DM-only Number, a hidden session absent, a trashed one absent, the chips' words, **New session**'s numbers with two DMs at once, a Player's Session, **New party page** and party editing on a Session page meeting milestone 6's check, the tabs each viewer sees with an empty tab never drawn for a reader or a preview and every tab drawn for a DM writer, and the side panel | integration, browser |
 | The plan | The template, the schema's refusals in each part, the structure walk's allowlist for scenes, one `main` kept, one `opening` and one `stop` kept after two template restores at once, an empty plan's template, the plan's edits refused when grouped with another document, an `edit` whose `add`, `delete` or `move` names the plan answering `invalid`, the checklist refusing the plan as a target, each path of Appendix I on its side of the plan, a body store keeping the plan's link rows attached, a hide relabeling a 200 KiB plan without a refusal, no socket of a non-DM or a demoted DM receiving the plan or an update of it, links and images in the plan read by DMs alone, **Linked from** with a plan sentence for a Player and a DM, **Duplicate**, the full-load memory gate with a plan at its bound, and People's order | integration, unit, browser |
@@ -762,25 +764,59 @@ Refusals keep milestone 3's line, with the code. No line holds an entry's text, 
 
 ## Appendix E. The schema's security SQL
 
-Beside section 1's tables, in commit 1. `add constraint` has no `if not exists`, so each named check and foreign key goes in once, by name, in a `do` block as milestone 4's do, and `reveals_item_check`, `reveals_key_check`, `page_links_source_check` and milestone 6's unique key on `page_links` are each replaced only while its text differs.
+Beside section 1's tables, in commit 1. `add constraint` has no `if not exists`, so each named check and foreign key goes in once, by name, in a `do` block as milestone 4's do, and `reveals_item_check`, `reveals_key_check`, `page_links_source_check` and milestone 6's `page_links_handle` are each replaced only while this milestone's own kind or column is missing from it. schema.sql holds a check that several milestones widen once, with its full list, and milestone 7b widens these statements in place, so a run never swaps a wider check back. The checklist's two checks carry names, `session_clues_target_item_check` and `session_clues_target_ids_check`, which milestone 7b widens by name.
 
 ```sql
--- The plan's check, and the foreign keys that need the tables above.
---   page_secrets_plan_check: check ((tab is null) = (anchor is not null)
---                                  and (tab is null or (audience = 'dms' and cardinality(readers) = 0)))
---   session_log_bytes_check: check (bytes = 128 + octet_length(body::text))
---   session_log_content_check: check (content_rev between 1 and rev and (content_by is null) = (content_seq is null)
---                                    and content_seq > 0)
---   reveals_item_check: check (item in ('page', 'secret', 'title', 'field', 'entry'))
---   reveals_key_check, replaced: check ((item = 'secret') = (secret_id is not null) and (item = 'field') = (field_key is not null)
---                                       and (item = 'entry') = (entry_id is not null))
---   page_links_source_check, replaced: check (num_nonnulls(source_secret, source_value, source_entry) <= 1)
---   page_links' unique key, milestone 6's, replaced: unique nulls not distinct (source_page_id, source_secret, source_value,
---                                                    source_entry, id)
---   reveals_session_fkey: foreign key (campaign_id, session_id) references pages (campaign_id, id) on delete set null (session_id)
---   reveals_entry_fkey: foreign key (page_id, entry_id) references session_log (page_id, id) on delete cascade
---   page_links_entry_fkey: foreign key (source_page_id, source_entry) references session_log (page_id, id) on delete cascade
---   page_links_entry_check: check (source_entry is null or (label is null and sentence = '' and sentence_marks is null))
+-- The plan's check, the log's checks, the widened checks of history and links, and the foreign keys that need the
+-- tables above, each added once by name. schema.sql holds a check that several milestones widen once, with its full
+-- list, and a later milestone widens that statement in place: the lists here are the checks as of this milestone,
+-- milestone 7b's `pin` and `path` among them once it is built. Each is replaced only while this milestone's own kind or
+-- column is missing from it, so no run of the file swaps a wider check back.
+do $$
+declare
+  k record;
+begin
+  if exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_item_check'
+               and pg_get_constraintdef(oid) !~ '''entry''') then
+    alter table reveals drop constraint reveals_item_check;
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.reveals'::regclass and conname = 'reveals_key_check'
+               and pg_get_constraintdef(oid) !~ 'entry_id') then
+    alter table reveals drop constraint reveals_key_check;
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.page_links'::regclass and conname = 'page_links_source_check'
+               and pg_get_constraintdef(oid) !~ 'source_entry') then
+    alter table page_links drop constraint page_links_source_check;
+  end if;
+  -- Milestone 6's key on page_links, one handle space for each document, by its name: each entry is its own.
+  if exists (select 1 from pg_constraint where conrelid = 'public.page_links'::regclass and conname = 'page_links_handle'
+               and pg_get_constraintdef(oid) !~ 'source_entry') then
+    alter table page_links drop constraint page_links_handle;
+  end if;
+  for k in select * from (values
+      ('page_secrets', 'page_secrets_plan_check',
+       'check ((tab is null) = (anchor is not null) and (tab is null or (audience = ''dms'' and cardinality(readers) = 0)))'),
+      ('session_log', 'session_log_bytes_check', 'check (bytes = 128 + octet_length(body::text))'),
+      ('session_log', 'session_log_content_check',
+       'check (content_rev between 1 and rev and (content_by is null) = (content_seq is null) and content_seq > 0)'),
+      ('reveals', 'reveals_item_check', 'check (item in (''page'', ''secret'', ''title'', ''field'', ''entry''))'),
+      ('reveals', 'reveals_key_check',
+       'check ((item = ''secret'') = (secret_id is not null) and (item = ''field'') = (field_key is not null) and (item = ''entry'') = (entry_id is not null))'),
+      ('page_links', 'page_links_source_check', 'check (num_nonnulls(source_secret, source_value, source_entry) <= 1)'),
+      ('page_links', 'page_links_handle', 'unique nulls not distinct (source_page_id, source_secret, source_value, source_entry, id)'),
+      ('reveals', 'reveals_session_fkey',
+       'foreign key (campaign_id, session_id) references pages (campaign_id, id) on delete set null (session_id)'),
+      ('reveals', 'reveals_entry_fkey', 'foreign key (page_id, entry_id) references session_log (page_id, id) on delete cascade'),
+      ('page_links', 'page_links_entry_fkey',
+       'foreign key (source_page_id, source_entry) references session_log (page_id, id) on delete cascade'),
+      ('page_links', 'page_links_entry_check',
+       'check (source_entry is null or (label is null and sentence = '''' and sentence_marks is null))'))
+    as t (tab, name, def) loop
+    if not exists (select 1 from pg_constraint where conrelid = ('public.' || k.tab)::regclass and conname = k.name) then
+      execute format('alter table %I add constraint %I %s', k.tab, k.name, k.def);
+    end if;
+  end loop;
+end $$;
 create index if not exists session_log_order on session_log (page_id, at, created_at, id);
 create index if not exists session_log_readers on session_log (campaign_id) where cardinality(readers) > 0;
 -- An add counts the campaign's live entries against its 20,000 (section 5.5), so the count reads no other campaign's.

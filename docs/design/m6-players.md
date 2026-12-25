@@ -23,8 +23,7 @@ alter table pages add column if not exists dm_bytes integer not null default 0; 
 alter table pages add column if not exists cut_rev integer not null default 0;           -- the room's number for the last DM's removal of a top-level block
 alter table page_secrets add column if not exists store_rev integer not null default 0;  -- the secret's own stores
 alter table pages add column if not exists taken_down_at timestamptz;   -- a DM took this owned page down into its owner's trash
--- pages_type_check gains 'journal', pages_check becomes (audience <> 'author' or owner_id is not null), and new checks: party_edits only on audience 'party'
--- outside the trash, no owner among its own readers, a take-down's mark only in the trash and never on Only me, and a Session page with no owner and no party editing (Appendix E).
+-- pages_type_check gains 'journal', pages_check becomes pages_owner_check, and new checks hold party editing, an owner's own lists, a take-down's mark and Session pages (Appendix E).
 
 create table if not exists page_notes (
   campaign_id uuid not null references campaigns on delete cascade,
@@ -54,7 +53,7 @@ create table if not exists note_links (    -- a link or mention inside a note, k
   primary key (note_id, id),
   foreign key (campaign_id, target_page_id) references pages (campaign_id, id) on delete set null (target_page_id));
 create index if not exists note_links_target on note_links (campaign_id, target_page_id);  -- a page's deletion, Linked from and milestone 8's Mentioned in
--- page_links' key becomes one handle space per document: the body and the fields share one, and each secret and each true value has its own, unique nulls not distinct (source_page_id, source_secret, source_value, id).
+-- page_links' key becomes page_links_handle, one handle space per document: the body and the fields share one, each secret and each true value has its own (Appendix E).
 alter table page_bytes add column if not exists party boolean not null default false;  -- the party's row with owner_id null, or a member's party row
 -- page_bytes' unique key on (campaign_id, owner_id) is dropped by name and replaced by unique nulls not distinct (campaign_id, owner_id, party), checked by a second run of the file.
 alter table pages add column if not exists dms_left_at timestamptz;  -- when an owned page left the DMs' sight, cleared at its return
@@ -68,7 +67,7 @@ create table if not exists item_shares (   -- when an owned page or a note first
   shared_at timestamptz not null default now(),
   -- Milestone 7b adds pin_id to the count and to this key under its name, which hoard_record_shares() names.
   constraint item_shares_one unique nulls not distinct (page_id, note_id, recipient, reader_id),
-  check (num_nonnulls(page_id, note_id) = 1 and (recipient = 'reader') = (reader_id is not null)),
+  constraint item_shares_check check (num_nonnulls(page_id, note_id) = 1 and (recipient = 'reader') = (reader_id is not null)),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade);
 create index if not exists item_shares_reader on item_shares (campaign_id, reader_id) where reader_id is not null;  -- the reader cleanup and New for you
 
@@ -689,6 +688,23 @@ begin
       execute format('alter table %I add constraint %I check (%s)', c.tab, c.name, c.body);
     end if;
   end loop;
+end $$;
+-- page_links' key, one handle space for each document (section 1), named so that milestone 7 widens it by name. The
+-- primary key from milestone 4c goes only while page_links_handle is missing, so a second run changes nothing.
+-- pages_type_check gains 'journal', replaced only while 'journal' is missing, as every widened check here is.
+do $$ begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.page_links'::regclass and conname = 'page_links_handle') then
+    alter table page_links drop constraint if exists page_links_pkey;
+    alter table page_links add constraint page_links_handle unique nulls not distinct (source_page_id, source_secret, source_value, id);
+  end if;
+  if exists (select 1 from pg_constraint where conrelid = 'public.pages'::regclass and conname = 'pages_type_check'
+               and pg_get_constraintdef(oid) !~ '''journal''') then
+    alter table pages drop constraint pages_type_check;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.pages'::regclass and conname = 'pages_type_check') then
+    alter table pages add constraint pages_type_check check (type in ('person', 'character', 'creature', 'place', 'faction',
+      'item', 'quest', 'session', 'lore', 'handout', 'map', 'journal'));
+  end if;
 end $$;
 -- Every new table reads through its policies below.
 alter table page_notes enable row level security;
