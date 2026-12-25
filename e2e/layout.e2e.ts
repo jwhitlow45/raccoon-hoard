@@ -71,6 +71,15 @@ test("words that hold a box of words are told, since what follows would lie over
   assert.deepEqual(await problems(`<span data-words=""><span data-words="">Mira Vell</span></span>`), ['the words "Mira Vell" stand in other words']);
 });
 
+test("a control without a name is told, and a hidden one is not", async () => {
+  const field = (attributes: string) => `<input style="width:40px;flex:0 0 auto" ${attributes}>`;
+  assert.deepEqual(await problems(field('id="location"')), ['<input id="location"> has no name']);
+  assert.deepEqual(await problems(`<button><svg width="12" height="12"></svg></button><a href="/c"> </a>`), ["<button> has no name", "<a> has no name"]);
+  assert.deepEqual(await problems(`<label for="a">Name</label>${field('id="a"')}<b id="b">Type</b>${field('aria-labelledby="b"')}${field('aria-label="Date"')}`), []);
+  assert.deepEqual(await problems('<div role="textbox" style="width:80px">Typed</div><button role="radio">85%</button>'), ["<div> has no name"]);
+  assert.deepEqual(await problems(`<button>Save</button><a href="/c"><img alt="Home" width="12" height="12"></a>${field('type="hidden"')}<span aria-hidden="true">${field("")}</span>`), []);
+});
+
 test("a step of the path at its least is no room to give, however far a finger hits past its words, and none is cut beside free room", async () => {
   const path = async (step: number, room = "max-content") => {
     const context = await browser.newContext({ viewport: { width: 768, height: 400 } });

@@ -380,10 +380,28 @@ export function wordsInWords(): string[] {
   return Array.from(w.document.querySelectorAll("[data-words] [data-words]"), (el) => `the words "${(el.textContent ?? "").slice(0, 40)}" stand in other words`);
 }
 
-/** What stands past its place: anything sideways, what only hidden words make room to scroll to, and words in words. */
+/** Every control that a screen reader has no words for: a field without a label, and a button or a link that shows a sign alone and has none either. */
+export function namelessControls(): string[] {
+  type Control = El & { labels?: ArrayLike<El> | null };
+  const w = globalThis as unknown as Win & { document: { getElementById(id: string): El | null } };
+  const problems: string[] = [];
+  for (const el of Array.from(w.document.querySelectorAll("a[href], button, input, select, textarea, [role=textbox], [role=combobox]")) as Control[]) {
+    const box = el.getBoundingClientRect();
+    if ((box.width === 0 && box.height === 0) || w.getComputedStyle(el).visibility === "hidden" || el.closest("[aria-hidden=true]")) continue;
+    // What a field holds is its value and not its name.
+    const field = /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || /^(textbox|combobox)$/.test(el.getAttribute("role") ?? "");
+    const named = (el.getAttribute("aria-labelledby") ?? "").split(" ").map((id) => w.document.getElementById(id)?.textContent);
+    const pictures = Array.from(el.querySelectorAll("img"), (img) => img.getAttribute("alt"));
+    const words = [el.getAttribute("aria-label"), ...named, ...Array.from(el.labels ?? [], (label) => label.textContent), ...(field ? [] : [el.textContent, ...pictures])];
+    if (words.every((text) => (text ?? "").trim() === "")) problems.push(`<${el.tagName.toLowerCase()}${el.id === "" ? "" : ` id="${el.id}"`}> has no name`);
+  }
+  return problems;
+}
+
+/** What stands past its place, anything sideways, what only hidden words make room to scroll to and words in words, and every control without a name. */
 export async function checkSideways(page: Page): Promise<string[]> {
   await settled(page);
-  return [...(await page.evaluate(sidewaysOverflow)), ...(await page.evaluate(hiddenRoom)), ...(await page.evaluate(wordsInWords))];
+  return [...(await page.evaluate(sidewaysOverflow)), ...(await page.evaluate(hiddenRoom)), ...(await page.evaluate(wordsInWords)), ...(await page.evaluate(namelessControls))];
 }
 
 export function checkTargets(page: Page): Promise<string[]> {
