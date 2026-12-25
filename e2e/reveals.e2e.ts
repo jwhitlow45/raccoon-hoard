@@ -294,7 +294,7 @@ describe("revealing and hiding again", () => {
         // Who sees it since that Undo, and under it the reveal and the hide before.
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} the real name`, exact: true }));
         const picker = pickerOf(again.page);
-        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · Ash$`)).waitFor();
+        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
         await layoutOk(again.page, size, "item-history", { fullPage: false });
@@ -526,7 +526,7 @@ describe("a list of Other names only the DM sees", () => {
         // Its history in the picker: the Undo, which says who sees it now, and the reveal and the hide before it.
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Other names`, exact: true }));
         // The page is read again after the Undo, and until then the picker has the audience before it.
-        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · Ash$`)).waitFor();
+        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
         assert.equal(await picker.getByRole("list", { name: "History" }).getByRole("listitem").count(), 2);

@@ -322,10 +322,10 @@ describe("sharing a page, end to end", () => {
         await history.getByRole("listitem").first().filter({ hasText: /^Shared with Bree · / }).waitFor();
         const lines = await history.getByRole("listitem").allTextContents();
         assert.equal(lines.length, 4);
-        assert.match(lines[0]!, /^Shared with Bree · [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m · Ash$/);
-        assert.match(lines[1]!, /^Hidden from Bree · .* · Ash · Bree may remember$/);
-        assert.match(lines[2]!, /^Hidden from everyone but 5 players · .* · Ash · everyone but 5 players may remember$/);
-        assert.match(lines[3]!, /^Shared with the party · .* · Ash$/);
+        assert.match(lines[0]!, /^Shared with Bree · [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m · by Ash$/);
+        assert.match(lines[1]!, /^Hidden from Bree · .* · by Ash · Bree may remember$/);
+        assert.match(lines[2]!, /^Hidden from everyone but 5 players · .* · by Ash · everyone but 5 players may remember$/);
+        assert.match(lines[3]!, /^Shared with the party · .* · by Ash$/);
         await history.scrollIntoViewIfNeeded();
         await layoutOk(page, size, "history");
       } finally {
@@ -679,7 +679,7 @@ describe("what comes in while the audience picker is open", () => {
       await boxButton(page, "Shared with Bree").waitFor();
       await page.unroute(history);
       const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
-      await picker.getByText(/^Now: Bree and the DMs, since .* Wren$/).waitFor();
+      await picker.getByText(/^Now: Bree and the DMs, since .* · by Wren$/).waitFor();
     } finally {
       await done(context);
     }
@@ -852,7 +852,7 @@ describe("sharing's review fixes", () => {
       const panel = page.getByRole("complementary", { name: "Properties" });
       const history = panel.getByRole("list", { name: "History" });
       await history.getByRole("listitem").first().waitFor();
-      assert.deepEqual((await history.getByRole("listitem").allTextContents()).map((line) => line.replace(/ · .* · /, " · ")), ["Shared with the party · Ash"]);
+      assert.deepEqual((await history.getByRole("listitem").allTextContents()).map((line) => line.replace(/ · .* · /, " · ")), ["Shared with the party · by Ash"]);
       await page.getByText("The party sees this page", { exact: true }).first().waitFor();
       assert.equal(await page.getByRole("button", { name: /^Who sees this page/ }).count(), 0, "no picker in an archived campaign");
       await panel.getByText("No page links here yet.", { exact: true }).waitFor();

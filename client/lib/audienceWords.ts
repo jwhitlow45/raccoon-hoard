@@ -158,7 +158,7 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
 
 /**
  * The picker's line as it opens: who can read it at this moment, and since
- * when, "Now: Bree, Corin and you, since Dec 6, 9:41 pm · Ash", and who may
+ * when, "Now: Bree, Corin and you, since Dec 6, 9:41 pm · by Ash", and who may
  * remember it when that change hid it from somebody. An item (`item`, its
  * kind) tells no since when, as its page may have been shared after it. It
  * dates its own change apart: "Now: Bree and you. Shared Dec 6, 9:41 pm ·
@@ -381,7 +381,7 @@ export function historyWhen(at: string, now: Date = new Date()): string {
 
 /**
  * A history row (Appendix C): "Shared with the party · Dec 6, 9:41 pm ·
- * Corin", "Hidden from Bree · Dec 7, 8:02 pm · Ash · Bree may remember",
+ * Corin", "Hidden from Bree · Dec 7, 8:02 pm · by Ash · Bree may remember",
  * or "by a former member" for a DM who left. A change from Bree to Corin
  * says both.
  */
@@ -394,7 +394,7 @@ export function historyLine(change: HistoryChange, now: Date = new Date()): stri
 /** Who made a change, and who may remember what it hid from them. */
 function changedBy(change: HistoryChange): string[] {
   const { lose } = wentTo(change);
-  return [change.by ?? `by ${AUDIENCE_WORDS.formerMember}`, ...(lose === null ? [] : [`${lose} may remember`])];
+  return [`by ${change.by ?? AUDIENCE_WORDS.formerMember}`, ...(lose === null ? [] : [`${lose} may remember`])];
 }
 
 /** Who a change showed it to and who it hid it from. One from some chosen Players to others does both. */

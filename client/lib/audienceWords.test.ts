@@ -169,12 +169,12 @@ test("who sees it now and since when, by the change that led there, and what a h
   const readers = [bree, corin];
   /** The page's own line, or an item's whose page lets everyone read it. */
   const of = (set: PageAudience, dmCount = 1) => ({ set, reads: set, dmCount });
-  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree, Corin and you, since Dec 23, 2:15 am · Ash");
+  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree, Corin and you, since Dec 23, 2:15 am · by Ash");
   assert.equal(nowWords(of({ kind: "chosen", readers: [bree] }), null, null, now), "Now: Bree and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin] }), null, null, now), "Now: Ash, Bree, Corin and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }), null, null, now), "Now: 4 players and you");
   assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: every player and Viewer, since Dec 23, 2:15 am · by a former member");
-  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · Ash · Bree may remember", "hidden again");
+  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · by Ash · Bree may remember", "hidden again");
   assert.equal(nowWords(of(none), null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
   assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "party", readers: [] }), null, now), "Now: Bree, Corin and you", "a change that led elsewhere tells nothing of now");
   // Every DM reads it, so a campaign with more than one names them.
@@ -213,9 +213,9 @@ test("an item tells when its own sharing changed, and never since when somebody 
   const set = { kind: "chosen" as const, readers: [bree] };
   // Shared on Dec 22, while only the DMs read its page, and the page two days later.
   const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 22, 21, 41).toISOString(), by: "Ash", from: only, to: set };
-  assert.equal(nowWords({ item: "secret", set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · Ash");
-  assert.equal(nowWords({ item: "field", set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm · Ash · Bree may remember");
-  assert.equal(nowWords({ item: "title", set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · Ash · Corin may remember");
+  assert.equal(nowWords({ item: "secret", set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · by Ash");
+  assert.equal(nowWords({ item: "field", set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm · by Ash · Bree may remember");
+  assert.equal(nowWords({ item: "title", set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm · by Ash · Corin may remember");
   assert.equal(nowWords({ item: "secret", set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
 });
 
@@ -277,11 +277,11 @@ test("a history row: what changed, when, who, and who may remember", () => {
   const change = (from: HistoryChange["from"], to: HistoryChange["to"], by: string | null = "Corin"): HistoryChange => ({ id: "h", item: "page", at, by, from, to });
   const none = { kind: "dms" as const, readers: [] };
   const theParty = { kind: "party" as const, readers: [] };
-  assert.equal(historyLine(change(none, theParty), now), "Shared with the party · Dec 6, 9:41 pm · Corin");
-  assert.equal(historyLine(change(none, { kind: "chosen", readers: [bree] }), now), "Shared with Bree · Dec 6, 9:41 pm · Corin");
-  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, none, "Ash"), now), "Hidden from Bree · Dec 6, 9:41 pm · Ash · Bree may remember");
-  assert.equal(historyLine(change(theParty, none), now), "Hidden from the party · Dec 6, 9:41 pm · Corin · the party may remember");
-  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, { kind: "chosen", readers: [corin] }), now), "Shared with Corin and hidden from Bree · Dec 6, 9:41 pm · Corin · Bree may remember");
+  assert.equal(historyLine(change(none, theParty), now), "Shared with the party · Dec 6, 9:41 pm · by Corin");
+  assert.equal(historyLine(change(none, { kind: "chosen", readers: [bree] }), now), "Shared with Bree · Dec 6, 9:41 pm · by Corin");
+  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, none, "Ash"), now), "Hidden from Bree · Dec 6, 9:41 pm · by Ash · Bree may remember");
+  assert.equal(historyLine(change(theParty, none), now), "Hidden from the party · Dec 6, 9:41 pm · by Corin · the party may remember");
+  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, { kind: "chosen", readers: [corin] }), now), "Shared with Corin and hidden from Bree · Dec 6, 9:41 pm · by Corin · Bree may remember");
   assert.equal(historyLine(change(theParty, none, null), now), "Hidden from the party · Dec 6, 9:41 pm · by a former member · the party may remember");
-  assert.equal(historyLine(change({ kind: "chosen", readers: [{ id: "z", displayName: null }] }, none), now), "Hidden from a former member · Dec 6, 9:41 pm · Corin · a former member may remember");
+  assert.equal(historyLine(change({ kind: "chosen", readers: [{ id: "z", displayName: null }] }, none), now), "Hidden from a former member · Dec 6, 9:41 pm · by Corin · a former member may remember");
 });
