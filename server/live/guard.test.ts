@@ -267,6 +267,64 @@ describe("a copy's edit", () => {
   });
 });
 
+describe("the blocks an edit touched", () => {
+  test("are those it types in, inserts beside and deletes", () => {
+    const room = seeded("one", "two", "three", "four");
+    const tab = tabOf(room, 21);
+    const ids = () => fragmentOf(room).toArray().map((b) => (b as Y.XmlElement)._item!.id);
+    const [one, two, three, four] = ids();
+    const touched = (update: Uint8Array) => new Set(touchedBlocks(scratchOf(room, update), update).map((b) => `${b.client}:${b.clock}`));
+    const key = (id: Y.ID) => `${id.client}:${id.clock}`;
+    assert.deepEqual(touched(change(tab, () => textOf(tab, 1).insert(1, "X"))), new Set([key(two!)]));
+    const deleting = tabOf(room, 23);
+    assert.deepEqual(touched(change(deleting, () => fragmentOf(deleting).delete(2, 1))), new Set([key(three!)]));
+    const inserting = tabOf(room, 24);
+    const inserted = touched(change(inserting, () => fragmentOf(inserting).insert(3, [para("new")])));
+    assert.ok(inserted.has(key(three!)) && inserted.has(key(four!)) && !inserted.has(key(one!)) && inserted.size === 3, "the new block and the two it sits between");
+  });
+});
+
+/** A delete set naming exactly `ranges`, as a tab's `own` names a deleted block once for all it held. */
+function deleteSetOf(ranges: Array<{ client: number; clock: number; len: number }>): DeleteSet {
+  const bytes: number[] = [];
+  const uint = (n: number) => {
+    while (n > 0x7f) {
+      bytes.push((n & 0x7f) | 0x80);
+      n = Math.floor(n / 128);
+    }
+    bytes.push(n);
+  };
+  const clients = [...new Set(ranges.map((r) => r.client))];
+  uint(clients.length);
+  for (const client of clients) {
+    const own = ranges.filter((r) => r.client === client);
+    uint(client);
+    uint(own.length);
+    for (const r of own) {
+      uint(r.clock);
+      uint(r.len);
+    }
+  }
+  uint(0);
+  return Y.decodeSnapshot(Uint8Array.from(bytes)).ds;
+}
+
+test("a copy's own deletion of a block stands for what the block held, where the room keeps its items", () => {
+  // A room that collects keeps no link from a deleted block's children to it, so only a room that keeps them reads this.
+  const room = new Y.Doc({ gc: false });
+  room.clientID = 7;
+  fragmentOf(room).insert(0, ["one", "two", "three"].map(para));
+  const copy = tabOf(room, 21);
+  const base = Y.snapshot(copy);
+  const block = (fragmentOf(copy).get(1) as Y.XmlElement)._item!.id;
+  // The copy's deletion reached the room once, but its answer did not reach the tab, which sends it again.
+  Y.applyUpdate(room, change(copy, () => fragmentOf(copy).delete(1, 1)));
+  const part = (own: DeleteSet) => ({ doc: SECRET, room, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room)), base, own, secretRev: 0 });
+  const drawn = { blocks: new Map(), secrets: [SECRET] };
+  assert.equal(checkCopy([part(deleteSetOf([{ client: block.client, clock: block.clock, len: 1 }]))], 4, drawn), "pass");
+  assert.equal(checkCopy([part(deleteSetOf([]))], 4, drawn), "stale", "a deletion it never named");
+});
+
 test("ranges join when they overlap or touch, by client", () => {
   assert.deepEqual(mergeRanges([{ client: 2, clock: 0, len: 1 }, { client: 1, clock: 4, len: 2 }, { client: 1, clock: 0, len: 4 }, { client: 1, clock: 5, len: 3 }]), [{ client: 1, clock: 0, len: 8 }, { client: 2, clock: 0, len: 1 }]);
 });
