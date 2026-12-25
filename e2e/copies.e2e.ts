@@ -262,6 +262,55 @@ describe("unsaved edits kept on the device", () => {
       }
     });
 
+  test("while the server can't be reached, a page, a list, Your campaigns and the app as it starts are read again by themselves after 5, 15 and 45 seconds and then each minute, and keep their words and the focus meanwhile (WORDS-OPUS-4)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "The Tide");
+    const api = `/api/campaigns/${campaign.id}/pages`;
+    const context = await newContext(LAPTOP, dm);
+    try {
+      for (const { path, read, shows } of [
+        { path: `/c/${campaign.id}/pages/${made.id}`, read: `${api}/${made.id}`, shows: (page: Page) => page.getByRole("textbox", { name: "Title" }) },
+        { path: `/c/${campaign.id}/lore`, read: api, shows: (page: Page) => page.getByRole("link", { name: "The Tide" }) },
+        { path: "/campaigns", read: "/api/campaigns", shows: (page: Page) => page.getByRole("link", { name: /Lanterns of Vel/ }) },
+        { path: "/campaigns", read: "/api/config", shows: (page: Page) => page.getByRole("link", { name: /Lanterns of Vel/ }) },
+      ]) {
+        const page = await openPage(context, "/account");
+        let reads = 0;
+        let away = true;
+        await page.route((url) => url.pathname === read, (route) => {
+          reads++;
+          return away ? route.abort() : route.continue();
+        });
+        await page.clock.install();
+        await page.goto(server.origin + path);
+        const again = page.getByRole("button", { name: "Try again", exact: true });
+        await again.waitFor();
+        await page.clock.pauseAt(new Date(Date.now() + 1_000));
+        await again.focus();
+        const first = reads;
+        for (const [i, seconds] of [5, 15, 45, 60, 60].entries()) {
+          // A second or so has gone by since the first failure, when the clock was stopped.
+          await page.clock.runFor(1_000 * (seconds - (i === 0 ? 3 : 1)));
+          await sleep(200);
+          assert.equal(reads, first + i, `${read}: not yet after ${seconds} s`);
+          await page.clock.runFor(i === 0 ? 3_000 : 1_000);
+          await waitFor(`${read} read after ${seconds} s`, async () => reads === first + i + 1 || null);
+          // Its failure sets the next wait.
+          await sleep(200);
+          assert.equal(await again.evaluate((el) => (el as unknown as { ownerDocument: { activeElement: unknown } }).ownerDocument.activeElement === el), true, "the button stays, and keeps the focus");
+        }
+        away = false;
+        await page.clock.runFor(60_000);
+        await shows(page).first().waitFor();
+        assert.equal(await again.count(), 0);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [PHONE, LAPTOP])
     test(`further down a page the formatting bar says what isn't saved, moves none of the text for it, and says nothing beside the page's own status, at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });

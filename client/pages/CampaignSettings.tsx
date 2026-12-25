@@ -254,13 +254,16 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
   const retried = useRef(false);
   useFocusOnError(error, { leaveHeir: heirRef }, statusRef);
 
+  // The newest read's answer alone counts, so one that hangs until its time is up says nothing over a newer one's.
+  const asked = useRef(0);
   const load = useCallback(() => {
     if (!dm) return;
     const since = sessionGeneration();
+    const n = ++asked.current;
     const count = campaign.memberCount;
     listMembers(campaign.id).then(
       (list) => {
-        if (since !== sessionGeneration()) return;
+        if (n !== asked.current || since !== sessionGeneration()) return;
         setMembers(list);
         setReadAt(count);
         setReadFailed(null);
@@ -268,7 +271,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
       (err: unknown) => {
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
         else if (err instanceof ApiError && err.code === "not_found") retry();
-        else if (since === sessionGeneration()) setReadFailed({ error: err });
+        else if (n === asked.current && since === sessionGeneration()) setReadFailed({ error: err });
       },
     );
   }, [campaign.id, campaign.memberCount, dm, retry]);
@@ -442,8 +445,8 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
                     </p>
                     <TryAgain
                       error={readFailed.error}
-                      again={() => {
-                        retried.current = true;
+                      again={(byItself) => {
+                        retried.current = !byItself;
                         load();
                       }}
                     />

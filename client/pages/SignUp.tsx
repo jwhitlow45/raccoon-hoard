@@ -55,6 +55,8 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   // Why the check failed, or null while it has not.
   const [checkFailed, setCheckFailed] = useState<{ error: unknown } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Whether the next check is one that nobody pressed for.
+  const byItself = useRef(false);
   // Kept here, since sending drops the invite, which would show the page without one.
   const [sentTo, setSentTo] = useLinkOutcome<string>();
   // A campaign invite the server says no longer works, kept here for the same reason, since the page then drops it.
@@ -70,10 +72,18 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   useEffect(() => {
     if (invite === null || account) return;
     let current = true;
-    setWorks(null);
-    setCheckFailed(null);
+    // That one leaves why the last check failed on the page until its answer.
+    if (!byItself.current) {
+      setWorks(null);
+      setCheckFailed(null);
+    }
+    byItself.current = false;
     inviteWorks(invite).then(
-      (ok) => current && setWorks(ok),
+      (ok) => {
+        if (!current) return;
+        setWorks(ok);
+        setCheckFailed(null);
+      },
       (error: unknown) => current && setCheckFailed({ error }),
     );
     return () => {
@@ -96,8 +106,9 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
       <Notice title="Sign up" text={commonWords(checkFailed.error)}>
         <TryAgain
           error={checkFailed.error}
-          again={() => {
-            outcomeReplacesControl();
+          again={(nobodyPressed) => {
+            byItself.current = nobodyPressed;
+            if (!nobodyPressed) outcomeReplacesControl();
             setAttempt((n) => n + 1);
           }}
         />

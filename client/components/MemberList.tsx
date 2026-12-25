@@ -87,16 +87,19 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
   // The control that opened the step, which focus goes back to when it closes with Cancel.
   const opener = useRef<HTMLElement | null>(null);
 
+  // The newest read's answer alone counts, so one that hangs until its time is up takes away no list that came since.
+  const reads = useRef(0);
   const load = useCallback(() => {
     const since = sessionGeneration();
+    const n = ++reads.current;
     getMembers(campaign.id).then(
       ({ members, heldSeats }) => {
-        if (since === sessionGeneration()) setState((was) => ({ status: "ready", members: memberRows(was.status === "ready" ? was.members : [], members), heldSeats }));
+        if (n === reads.current && since === sessionGeneration()) setState((was) => ({ status: "ready", members: memberRows(was.status === "ready" ? was.members : [], members), heldSeats }));
       },
       (error: unknown) => {
         if (error instanceof ApiError && error.code === "no_session") signedOut(since);
         else if (error instanceof ApiError && error.code === "not_found") retry();
-        else if (since === sessionGeneration()) setState({ status: "failed", error });
+        else if (n === reads.current && since === sessionGeneration()) setState({ status: "failed", error });
       },
     );
   }, [campaign.id, retry]);

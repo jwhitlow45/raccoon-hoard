@@ -402,7 +402,7 @@ function Unreachable({ error }: { error: unknown }) {
           {commonWords(error)}
         </p>
         <Foot>
-          <TryAgain kind="main" error={error} again={() => void loadSession()} />
+          <TryAgain kind="main" error={error} again={(byItself) => void loadSession(byItself)} />
         </Foot>
       </section>
     </SignedOutShell>

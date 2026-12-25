@@ -223,7 +223,7 @@ export function PageList({ campaign, role, dmCount, section, type, count, narrow
           <p role="status" style={muted}>
             {pageReadWords(listed.error)}
           </p>
-          <TryAgain error={listed.error} again={() => load()} />
+          <TryAgain error={listed.error} again={(byItself) => (byItself ? void refresh() : load())} />
         </>
       ) : listed.rows.length === 0 ? (
         <p style={muted}>{writer ? section.empty : PAGE_WORDS.nothingShared}</p>

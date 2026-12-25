@@ -78,6 +78,9 @@ function nextSignIn(): void {
 /** How many times an answer is dropped before the tab makes do: for a stale ticket it shows that it could not start, with **Try again**, and for a newer look it draws that one. */
 const ADOPT_TRIES = 5;
 
+/** The number of the newest load, whose answer alone counts. */
+let newestLoad = 0;
+
 /**
  * Asks the server for both. A failure of either shows the page that says so, with a way to try again.
  *
@@ -85,11 +88,16 @@ const ADOPT_TRIES = 5;
  * epoch under it (docs/design/m3-pages.md, section 5.6), so an answer that
  * another tab's sign-in or sign-out overtook is dropped and read again, and
  * starting up never replaces a newer epoch (SEC-08, SEC-12).
+ *
+ * One that nobody pressed for, `byItself`, leaves why the last one failed on
+ * the screen until its answer. The newest one alone counts, so one that
+ * hangs until its time is up never takes away the app that a press started.
  */
-export async function loadSession(): Promise<void> {
+export async function loadSession(byItself = false): Promise<void> {
   watchEpoch();
+  const load = ++newestLoad;
   const since = generation;
-  set({ status: "loading" });
+  if (!byItself) set({ status: "loading" });
   const { epochs } = device();
   for (let tries = 1; ; tries++) {
     const ticket = epochs.ticket();
@@ -103,17 +111,19 @@ export async function loadSession(): Promise<void> {
     } catch (error) {
       next = { status: "failed", error };
     }
+    if (load !== newestLoad) return;
     if (since !== generation) {
       // The answer is about a sign-in that has ended, so ask again rather than wait in loading.
-      if (state.status === "loading") await loadSession();
+      if (state.status !== "ready") await loadSession(byItself);
       return;
     }
     const account = next.status === "ready" ? next.account : null;
     let stale: boolean;
     if (account && sessionId !== null) {
       const adopted = await epochs.adopt(ticket, account.id, sessionId);
+      if (load !== newestLoad) return;
       if (since !== generation) {
-        if (state.status === "loading") await loadSession();
+        if (state.status !== "ready") await loadSession(byItself);
         return;
       }
       stale = adopted === "stale";

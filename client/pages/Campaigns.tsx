@@ -32,21 +32,24 @@ export function Campaigns({ narrow }: { narrow: boolean }) {
   useOutcomeFocus(noticeRef, notice !== null);
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; campaigns: CampaignListing[] } | { status: "failed"; error: unknown }>({ status: "loading" });
 
-  const load = useCallback(() => {
+  // The newest read's answer alone counts, so one that hangs until its time is up takes away no list that came since.
+  const asked = useRef(0);
+  const load = useCallback((byItself: boolean) => {
     const since = sessionGeneration();
-    setState({ status: "loading" });
+    const n = ++asked.current;
+    if (!byItself) setState({ status: "loading" });
     listCampaigns().then(
       (campaigns) => {
-        if (since === sessionGeneration()) setState({ status: "ready", campaigns });
+        if (n === asked.current && since === sessionGeneration()) setState({ status: "ready", campaigns });
       },
       (error: unknown) => {
         if (error instanceof ApiError && error.code === "no_session") signedOut(since);
-        else if (since === sessionGeneration()) setState({ status: "failed", error });
+        else if (n === asked.current && since === sessionGeneration()) setState({ status: "failed", error });
       },
     );
   }, []);
 
-  useEffect(load, [load]);
+  useEffect(() => load(false), [load]);
 
   const open = state.status === "ready" ? state.campaigns.filter((c) => !c.archived) : [];
   const archived = state.status === "ready" ? state.campaigns.filter((c) => c.archived) : [];

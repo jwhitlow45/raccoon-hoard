@@ -61,6 +61,23 @@ test("an account change that answers after a sign-out, a deletion or another sig
   }
 });
 
+test("a load that nobody pressed for keeps the last one's failure on the screen until its answer, and one that ends after a newer one changes nothing (WORDS-OPUS-4)", async () => {
+  heldFetch({});
+  await loadSession();
+  assert.equal(snapshot().status, "failed");
+
+  const byItself = heldFetch({ "/api/config": json(CONFIG), "/api/account": json({ error: "internal" }, 500) });
+  const hangs = loadSession(true);
+  await Promise.resolve();
+  assert.equal(snapshot().status, "failed", "not loading");
+
+  await ready(BREE);
+  assert.equal(snapshot().status, "ready");
+  for (const release of byItself.values()) release();
+  await hangs;
+  assert.equal(snapshot().status, "ready", "its late failure takes nothing away");
+});
+
 test("a change that answers while the same sign-in holds applies", async () => {
   await ready(BREE);
   const since = sessionGeneration();
