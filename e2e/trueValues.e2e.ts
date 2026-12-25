@@ -1678,6 +1678,43 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     assert.deepEqual(moved, []);
   });
 
+  test("a DM alone on a slow line is asked and refused nothing, as they type on over texts of their own still on their way (SAY-OPUS-9)", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    try {
+      await editorReady(page);
+      // Each request waits here until it is let go.
+      const waiting: Array<() => void> = [];
+      await page.route("**/properties", async (route) => {
+        await new Promise<void>((go) => waiting.push(go));
+        await route.continue();
+      });
+      const answers: number[] = [];
+      page.on("response", (response) => void (response.url().endsWith("/properties") && answers.push(response.status())));
+      const goes = async () => {
+        const [go, before] = [await waitFor("a request", async () => waiting.shift() ?? null), answers.length];
+        go();
+        await waitFor("its answer", async () => answers.length > before || null);
+      };
+      for (const [field, name] of [[page.getByRole("textbox", { name: "Title", exact: true }), "Lio"], [page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you"), "Duelist"]] as const) {
+        for (const text of ["One", "Two"]) {
+          await field.fill(`${name} ${text}`);
+          await field.press("Enter");
+        }
+        await field.fill(`${name} Three`);
+        await goes();
+        await field.press("Enter");
+        await goes();
+        await goes();
+      }
+      assert.deepEqual([answers, await w.stored()], [[200, 200, 200, 200, 200, 200], { title: "Lio Three", class: "Duelist Three" }]);
+      await says(page, "Saved");
+      assert.equal(await page.getByRole("group", { name: ANY }).count(), 0);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a DM alone on two devices is asked only over what they shared on the other one while they typed", async () => {
     const w = await shared(LAPTOP);
     const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];

@@ -41,6 +41,8 @@ class Server {
   readonly plain: Record<string, unknown> = {};
   /** What another DM's **Change type** makes it. A Lore page has no Status. */
   type: "character" | "lore" = "character";
+  /** The texts it refused, each over another than its write named, or for more to see. */
+  readonly refused: string[] = [];
   /** Hears each text stored, before it is. */
   stores: (part: Part, text: string, base: readonly string[] | undefined) => void = () => undefined;
   #at = 1;
@@ -65,7 +67,10 @@ class Server {
     for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
       const other = body.base?.[part] !== undefined && !body.base[part].includes(this.stored[part]);
-      if (other || widens(body.saw?.[part] ?? DMS_ALONE, idsOf(this.set[part]))) throw new ApiError(409, "audience_changed", null, { part, audience: this.set[part], value: this.stored[part] });
+      if (other || widens(body.saw?.[part] ?? DMS_ALONE, idsOf(this.set[part]))) {
+        this.refused.push(text);
+        throw new ApiError(409, "audience_changed", null, { part, audience: this.set[part], value: this.stored[part] });
+      }
     }
     Object.assign(this.plain, body.fields);
     for (const [part, text] of texts) {
@@ -888,16 +893,42 @@ test("a text saved as its page is left never goes over the value another DM wrot
   }
 });
 
+test("a text typed while two of its screen's own are on their way names both, though the first one's answer comes before it goes (SAY-OPUS-9)", async () => {
+  for (const part of PARTS) {
+    for (const texts of [["one", "two", "three"], ["one", "two", "three", "four"]]) {
+      const held: Array<() => void> = [];
+      const s = await opened(new Server(), { held });
+      // Each text is typed while the one before it is out and those before that are answered, and goes after the next answer.
+      for (const [i, text] of texts.entries()) {
+        s.type(part, text);
+        await settled();
+        if (i > 1) held.shift()!();
+        await settled();
+        s.save(part);
+        await settled();
+        assert.equal(held.length, 1, "one request at a time");
+      }
+      while (held.length > 0) {
+        held.shift()!();
+        await settled();
+      }
+      assert.deepEqual([s.server.refused, s.server.stored[part], s.text(part), s.asks(part)], [[], texts.at(-1), texts.at(-1), null]);
+      assert.equal(textWaits(s.store.snapshot()), false);
+    }
+  }
+});
+
 test("a DM alone on one screen is never asked, however fast they type and whatever becomes of the answers, and their last text is stored", async () => {
   const step = fc.record({ part: fc.constantFrom<Part>(...PARTS), do: fc.constantFrom("type", "type", "save", "save", "answer", "answer", "offline", "lost", "online", "read") });
   await fc.assert(
-    fc.asyncProperty(fc.array(step, { maxLength: 40 }), fc.boolean(), async (steps, keeps) => {
+    // Long runs, since a text goes over another of its own only after two of it are on their way.
+    fc.asyncProperty(fc.array(step, { minLength: 20, maxLength: 60, size: "max" }), fc.boolean(), async (steps, keeps) => {
       const net = { online: true, lost: false };
       const held: Array<() => void> = [];
       const s = await opened(new Server(), { online: () => net.online, lost: () => net.lost, held });
       if (keeps) s.store.keepCopies(KEEPS);
       let n = 0;
-      const check = () => assert.deepEqual(PARTS.map(s.asks), [null, null]);
+      const check = () => assert.deepEqual([PARTS.map(s.asks), s.server.refused], [[null, null], []]);
       for (const { part, do: what } of steps) {
         if (what === "type") s.type(part, `text ${++n}`);
         else if (what === "save") s.save(part);

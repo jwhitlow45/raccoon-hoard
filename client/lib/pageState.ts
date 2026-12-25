@@ -582,9 +582,13 @@ function seenNow(state: PageState, key: string): Seen {
     return { sawAlias: state.server?.values?.alias != null, ...(real === null ? {} : { saw: idsOf(real.audience) }) };
   }
   if (onlyOf(key) === null || state.server === null) return {};
-  // A write of it still to be answered may be stored by the time this one goes.
+  return { saw: draft === undefined ? idsOf((partNow(state, key) ?? NOBODYS).audience) : (draft.saw ?? DMS_ALONE), base: andSent(state, key, draft?.base ?? [serverText(state.server, key)]) };
+}
+
+/** `base`, and each text of the value of `key` this screen still has on its way, which may be stored by the time one typed over it goes (SAY-OPUS-9). */
+function andSent(state: PageState, key: string, base: readonly string[]): string[] {
   const sent = pending(state).flatMap((op) => (op.kind === "set" && op.key === key ? [asText(op.value)] : op.kind === "props" && op.input.fields?.[key] !== undefined ? [asText(op.input.fields[key] as string | number | null)] : []));
-  return { saw: draft === undefined ? idsOf((partNow(state, key) ?? NOBODYS).audience) : (draft.saw ?? DMS_ALONE), base: sent.reduce(withTitle, [...(draft?.base ?? [serverText(state.server, key)])]) };
+  return sent.reduce(withTitle, [...base]);
 }
 
 /** What a draft or a write says its screen showed. */
@@ -1596,7 +1600,7 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   // One typed on since goes over what this write stored.
   for (const key of Object.keys(typedOf(op))) {
     const draft = next.drafts[key];
-    if (draft?.base !== undefined && draft.state !== "saved" && next.server !== null) next = setDraft(next, key, { ...draft, base: [serverText(next.server, key)] });
+    if (draft?.base !== undefined && draft.state !== "saved" && next.server !== null) next = setDraft(next, key, { ...draft, base: andSent(next, key, [serverText(next.server, key)]) });
   }
   if (op.kind === "names") next = { ...next, namesError: null };
   if (op.kind === "type") next = { ...next, typeError: null, notice: null };
