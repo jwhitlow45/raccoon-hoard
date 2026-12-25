@@ -60,7 +60,7 @@ class Server {
   /** The route: a value more people read than the write's screen showed is refused, as is one that holds another than the write names, and one that stays the same is not. */
   write(body: PropertiesInput): object {
     const texts = [["title", body.title], ["status", body.trueValues?.status]] as const;
-    if (this.type === "lore" && (body.fields ?? body.trueValues) !== undefined) throw new ApiError(400, "invalid_body", null, { field: "fields.status" });
+    if (this.type === "lore" && (body.fields ?? body.trueValues) !== undefined) throw new ApiError(400, "invalid_body", null, { field: body.trueValues === undefined ? "fields.status" : "trueValues.status" });
     for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
       const other = body.base?.[part] !== undefined && !body.base[part].includes(this.stored[part]);
@@ -223,6 +223,7 @@ test("the question says whose value changed, to what, and who sees it as well, o
   const [one, other] = ["bree-1", "bree-2"].map((id) => ({ more: sees(id), now: sees(id), stored: "dead", other: false }));
   assert.equal(asksWords(itemOf("status"), one!, { type: "character", audience: party }), asksWords(itemOf("status"), other!, { type: "character", audience: party }));
   assert.notEqual(askedOf(one!), askedOf(other!));
+  assert.notEqual(askedOf(one!), askedOf({ ...one!, stored: "another" }));
   assert.equal(askedOf(one!), askedOf({ ...one!, now: { kind: "chosen", readers: [{ id: "bree-1", displayName: "Bree of the Docks" }] } }));
 });
 
@@ -541,6 +542,32 @@ test("a text whose field another DM's Change type takes away waits apart, asking
     assert.deepEqual([waiting(), textWaits(s.store.snapshot()), s.device?.held.drafts ?? null, typedUnsaved()], [[], false, null, false]);
     s.store.end();
   }
+});
+
+test("a text whose write finds its field gone stands in its line alone, and a value stored or a field emptied by then leaves none (SOL-10)", async () => {
+  const status = keyOf("status");
+  const server = new Server();
+  const s = await opened(server);
+  s.type("status", "alive");
+  server.type = "lore";
+  s.save("status");
+  await settled();
+  assert.deepEqual([strays(s.store.snapshot()), s.store.snapshot().notice, s.store.snapshot().server?.type], [[[status, "alive"]], null, "lore"]);
+  s.drop("status");
+  server.type = "character";
+  s.read();
+  await settled();
+  s.type("status", "missing");
+  s.save("status");
+  await settled();
+  assert.deepEqual([server.stored.status, s.store.snapshot().drafts[status]?.state], ["missing", "saved"]);
+  s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
+  s.store.dispatch({ type: "type", key: "class", value: "" });
+  server.type = "lore";
+  s.read();
+  await settled();
+  assert.deepEqual([strays(s.store.snapshot()), textWaits(s.store.snapshot())], [[], false]);
+  s.store.end();
 });
 
 test("a text whose field is back is saved, or asks again, and one its page's copy or its tab held is shown once as the page opens again", async () => {
