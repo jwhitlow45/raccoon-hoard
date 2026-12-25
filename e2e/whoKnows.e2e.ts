@@ -812,6 +812,40 @@ describe("Who knows what, refused and gated", () => {
     }
   }
 
+  test("another DM writes another Status while Share again's picker is open: the share for Bree is refused, and the next goes out with the one the list was read with (MFL-SOL-06)", async () => {
+    const w = await campaignWithCast();
+    const bree = await accountId(w.players[PLAYER_NAMES.indexOf("Bree")]!);
+    const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const sets = async (status: string) => {
+      const res = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/properties`, { trueValues: { status } });
+      assert.equal(res.status, 200, await res.clone().text());
+    };
+    const stored = async () => (await db.query<{ value: unknown; audience: string }>("select value, audience from page_true_values where page_id = $1", [mira.id])).rows[0];
+    const item = { kind: "field", key: "status" };
+    await sets("dead");
+    await share(w.dm, w.id, mira.id, { audience: "party" });
+    for (const to of [{ audience: "chosen", readers: [bree] }, { audience: "dms" }]) await share(w.dm, w.id, mira.id, { ...to, item });
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      const list = lineOf(page, "Bree");
+      await openLine(list);
+      const picker = await openAgain(page, LAPTOP, list, "Mira Vell, status");
+      await sets("missing");
+      const share = picker.getByRole("button", { name: "Share with Bree", exact: true });
+      const again = page.waitForResponse((res) => res.url().endsWith(`/who-knows-what?member=${bree}`));
+      await share.click();
+      await picker.getByText("Mira Vell, or who sees it, changed since this list was read. Check it, then share it again.", { exact: true }).waitFor();
+      assert.deepEqual(await stored(), { value: "missing", audience: "dms" });
+      // The list is read again behind it, so the same press goes out with the value as it is now.
+      await again;
+      await share.click();
+      await picker.waitFor({ state: "hidden" });
+      assert.deepEqual(await stored(), { value: "missing", audience: "chosen" });
+    } finally {
+      await done(context);
+    }
+  });
+
   test("another DM hides a page from Corin while Share again's picker is open: the share for Bree is refused, the list reads again, and the next leaves Corin out", async () => {
     await staleShare("Hidden Ledger", ["Corin"], async (w, _idOf, pageId) => share(w.dm, w.id, pageId, { audience: "dms" }), ["Bree"]);
   });

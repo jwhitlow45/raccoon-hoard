@@ -349,7 +349,7 @@ describe("an alias", () => {
     const before = await stored(t.mira.id);
     const answer = await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
     assert.equal(answer.title, t.real, "the DM reads the real name");
-    assert.deepEqual(answer.values, { alias: ALIAS, fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 1 });
+    assert.deepEqual(answer.values, { alias: ALIAS, fields: {}, parts: [{ part: "title", audience: "dms", readers: [], valueAt: await valueAt(t.mira.id, "title") }], linkedFrom: 1 });
     const after = await stored(t.mira.id);
     assert.equal(after.title, ALIAS, "the page row holds the alias");
     assert.ok(after.updated_at > before.updated_at, "every reader reads a new title");
@@ -1075,13 +1075,19 @@ describe("an alias", () => {
   });
 });
 
+/** A value's own time, by which a DM's answer says which value it is, read as the owner past the policies. */
+async function valueAt(pageId: string, part: string): Promise<string | undefined> {
+  const { rows } = await owner.query<{ at: Date; micros: number }>("select date_trunc('second', updated_at) as at, extract(microseconds from updated_at)::int % 1000000 as micros from page_true_values where page_id = $1 and part = $2", [pageId, part]);
+  return rows[0] && `${rows[0].at.getTime() / 1_000}.${String(rows[0].micros).padStart(6, "0")}`;
+}
+
 describe("a value only the DMs see", () => {
   test("Status Alive for the party and Dead for the DMs marks each reader's Status, in the page, the list, the link map, the menu and the preview", async () => {
     const t = await aliased();
     await written(t.dm, t.campaign, t.mira.id, { fields: { status: "alive" } });
     const answer = await written(t.dm, t.campaign, t.mira.id, { trueValues: { status: "dead" } });
     assert.equal(answer.fields.status, "dead");
-    assert.deepEqual(answer.values, { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [] }], linkedFrom: 1 });
+    assert.deepEqual(answer.values, { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [], valueAt: await valueAt(t.mira.id, "status") }], linkedFrom: 1 });
     for (const [who, status] of [
       [t.dm, "dead"],
       [t.bree, "alive"],
@@ -1560,8 +1566,8 @@ describe("Duplicate", () => {
       alias: ALIAS,
       fields: {},
       parts: [
-        { part: "status", audience: "dms", readers: [] },
-        { part: "title", audience: "dms", readers: [] },
+        { part: "status", audience: "dms", readers: [], valueAt: await valueAt(copy.id, "status") },
+        { part: "title", audience: "dms", readers: [], valueAt: await valueAt(copy.id, "title") },
       ],
       linkedFrom: 0,
     });

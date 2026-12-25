@@ -66,8 +66,10 @@ export type KnowsChange = { at: string; hidden: boolean; via: "party" | "chosen"
  * once history no longer keeps it, and for one they no longer read, the
  * newest change of it kept that gave or took it, which "may remember"
  * dates. `audience` is the entry's own audience as a DM reads it, the
- * page's or the item's, which **Share again** widens, and `cover` its
- * page's cover as a DM reads it (docs/design/m4b-covers.md, section 4).
+ * page's or the item's, which **Share again** widens, `valueAt` which
+ * value a real name's or a field's entry is of, as the page's own answer
+ * says it (`TrueValuePart`), and `cover` its page's cover as a DM reads it
+ * (docs/design/m4b-covers.md, section 4).
  */
 export type KnowsEntry = {
   entry: string;
@@ -75,6 +77,7 @@ export type KnowsEntry = {
   secretId?: string;
   key?: string;
   excerpt?: string;
+  valueAt?: string;
   pageId: string;
   title: string;
   type: PageType;

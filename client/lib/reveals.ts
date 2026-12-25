@@ -19,14 +19,19 @@ type Change = (body: AudienceInput) => Promise<PageAudience>;
 /**
  * A page screen's reveals through its page's store: each change in the
  * store's queue, as the alias and the values go (`storeWrites()`), and the
- * read after it in the same queue. So no read sent before a reveal or a
+ * audience it answered shown at once, with a read after it in the same
+ * queue. So no read sent before a reveal or a
  * hide answers after it, and nothing that shows an item's audience from
  * the page, the counts, a value's row or the audience the picker sends as
  * `from`, shows the one it had once the change is stored (M4C3-ASTRA-12's
  * rule).
  */
-export function storeReveals(store: Pick<PageStore, "sendReveal" | "dispatch">, change: Change): { change: Change; read: () => void } {
-  return { change: (body) => store.sendReveal(() => change(body)), read: () => store.dispatch({ type: "read" }) };
+export function storeReveals(store: Pick<PageStore, "sendReveal" | "dispatch">, change: Change): { change: Change; read: () => void; changed: (item: RevealItem, audience: PageAudience) => void } {
+  return {
+    change: (body) => store.sendReveal(() => change(body)),
+    read: () => store.dispatch({ type: "read" }),
+    changed: (item, audience) => store.dispatch({ type: "audience", item, audience }),
+  };
 }
 
 /**
@@ -47,9 +52,14 @@ export type RevealsDeps = {
   transport: SharingTransport;
   /** The item's audience as the screen shows it now, or null when the page no longer holds it. */
   audience: (item: RevealItem) => PageAudience | null;
+  /** Which value the screen shows of a real name or a field now, and whether one was written on it (`SharingDeps`). */
+  valueAt: (item: RevealItem) => string | null;
+  wrote: (valueAt: string) => boolean;
   /** The item as the lines name it, "this secret", "the real name", "Status". */
   name: (item: RevealItem) => string;
-  /** Reads the page again: after each change, and when a refusal says the screen is stale. */
+  /** Shows the audience an item's change answered, with a read of the page behind it. */
+  changed: (item: RevealItem, audience: PageAudience) => void;
+  /** Reads the page again, when a refusal says the screen is stale. */
   read: () => void;
   /** A refusal that means the page or the campaign changed: the page and the campaign read again. */
   moved: () => void;
@@ -57,7 +67,7 @@ export type RevealsDeps = {
   stands: () => boolean;
   signedOut: () => void;
   /** Words for `409 audience_changed`. */
-  stale: string;
+  stale: (item: RevealItem) => string;
   /** What a widening waits for first, and its words when the page's writes are not stored (`SharingDeps.settle`). */
   settle?: SharingDeps["settle"];
 };
@@ -119,19 +129,25 @@ export class ItemReveals {
       transport: deps.transport,
       audience: () => deps.audience(item),
       title: () => deps.name(item),
-      // The answer is the item's audience alone, so the screen reads the page again for its secrets and values.
-      changed: () => deps.read(),
+      valueAt: () => deps.valueAt(item),
+      wrote: deps.wrote,
+      changed: (audience) => deps.changed(item, audience),
       moved: deps.moved,
       stands: () => !this.#ended && deps.stands(),
       signedOut: deps.signedOut,
       item,
-      stale: { words: () => deps.stale, then: deps.read },
+      stale: { words: () => deps.stale(item), then: deps.read },
       ...(deps.settle === undefined ? {} : { settle: deps.settle }),
     });
     this.#show({ item, sharing, picking: true });
     void sharing.readHistory();
     void sharing.readPlayers();
     return sharing;
+  }
+
+  /** The screen shows the page anew, which can take **Undo** of the item last opened away (`Sharing.shows()`). */
+  shows(): void {
+    this.#current?.sharing.shows();
   }
 
   /** The screen closed, or its reader is no DM who writes the page: nothing more shows. */

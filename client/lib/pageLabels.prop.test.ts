@@ -120,7 +120,7 @@ function pageOf(server: Server): Page {
     title: server.title,
     audience: { kind: "dms", readers: [] },
     fields: { ...(server.names.length === 0 ? {} : { [OTHER_NAMES]: [...server.names] }), ...(factions.length === 0 ? {} : { factions }), ...(location.length === 0 ? {} : { location }) },
-    values: { alias: null, fields: narrow.length > 0 && wide.length > 0 ? { location: wide } : {}, parts: narrow.length > 0 ? [{ part: "location", audience: "dms", readers: [] }] : [], linkedFrom: 0 },
+    values: { alias: null, fields: narrow.length > 0 && wide.length > 0 ? { location: wide } : {}, parts: narrow.length > 0 ? [{ part: "location", audience: "dms", readers: [], valueAt: "1766620800.000001" }] : [], linkedFrom: 0 },
     // The server writes each label into every body and secret that holds its handle.
     body: docOf(server.shape, (handle, at) => server.labels[handle] ?? `typed ${at}`),
     bodyRev: server.rev,

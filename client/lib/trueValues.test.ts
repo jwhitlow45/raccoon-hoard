@@ -285,7 +285,7 @@ function dmPage(): Page {
     title: "Mira Vell",
     audience: { kind: "dms", readers: [] },
     fields: { status: "alive" },
-    values: { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [] }], linkedFrom: 0 },
+    values: { alias: null, fields: { status: "alive" }, parts: [{ part: "status", audience: "dms", readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 },
     body: { type: "doc", content: [{ type: "paragraph" }] },
     bodyRev: 1,
     links: {},

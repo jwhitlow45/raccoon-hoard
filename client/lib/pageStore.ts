@@ -6,7 +6,7 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts"
 import { device, onCopies, useWaitingNames } from "./device.ts";
 import { sentBetween, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
-import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
@@ -152,6 +152,8 @@ export class PageStore {
   readonly #readWaiters = new Map<number, Array<(page: Page | null) => void>>();
   /** The editor's body saves, by the number each call took. */
   readonly #bodyAsks = new Map<number, BodyAsk>();
+  /** The true values this screen's own writes stored (`wrote()`). */
+  readonly #wrote = new Set<string>();
   #asks = 0;
   /** What runs as the store starts to close: the editor's hand-over of its last save. */
   readonly #beforeClose = new Set<() => void>();
@@ -614,8 +616,8 @@ export class PageStore {
    * a value's write goes, settling with the audience route's answer or its
    * error. So a read sent before it never answers after it, and nothing on
    * the page shows the audience the item had once the change is stored. The
-   * route answers the item's audience alone, so the caller reads the page
-   * again after it, in the same queue.
+   * route answers the item's audience alone, which the caller shows
+   * (`audience`), with a read of the page after it, in the same queue.
    */
   sendReveal<T>(send: () => Promise<T>): Promise<T> {
     if (!this.#live()) return Promise.reject(noAnswer());
@@ -638,6 +640,15 @@ export class PageStore {
    */
   sendCover<T>(send: () => Promise<T>): Promise<T> {
     return this.sendReveal(send);
+  }
+
+  /**
+   * Whether a true value was written on this screen, by which value it is
+   * (`TrueValuePart.valueAt`): the DM typed it here, so it is no surprise
+   * to a reveal that waited for it (`SharingDeps.wrote`).
+   */
+  wrote(valueAt: string): boolean {
+    return this.#wrote.has(valueAt);
   }
 
   /** A reveal's or a cover's turn: its own request, whose answer settles its caller and changes nothing on the page. */
@@ -956,6 +967,10 @@ export class PageStore {
     }
     const heldBefore = this.#state.held.length;
     if ("page" in outcome && this.#behindFrom !== null && op.id > this.#behindFrom) this.#behindFrom = null;
+    if ("properties" in outcome) {
+      const written = partsOf(op);
+      for (const { part, valueAt } of outcome.properties.values?.parts ?? []) if (written.includes(part)) this.#wrote.add(valueAt);
+    }
     this.#step({ type: "answer", id: op.id, outcome });
     if (!("error" in outcome) && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));
     // A copy's properties held for the connection, or queued again after another device changed the Other names they

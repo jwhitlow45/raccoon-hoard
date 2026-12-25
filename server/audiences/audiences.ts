@@ -3,6 +3,7 @@ import { widens, type Audience, type AudienceIds, type RevealItem, type SharedAu
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { storeBytes, type PageDeps } from "../pages/pages.ts";
+import { VALUE_AT } from "../pages/time.ts";
 import { refusedWrite, requireWriter } from "../pages/writer.ts";
 
 /*
@@ -25,9 +26,11 @@ type Actor = { account: string; campaign: string };
 /**
  * An audience a DM asks for, with its Players' IDs, the item it is for,
  * the page itself when absent, and when the asker sends one, the audience
- * they read, which the item must still have (D-261207-7).
+ * they read, which the item must still have (D-261207-7), and which value
+ * they read of a real name or a field, which a change that shows it to
+ * more people must still find (D-261207-7).
  */
-export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined };
+export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined; valueAt?: string | undefined };
 
 /** A change that was made, for the route's log line: its item, the audiences before and after and how many Players it is shared with now. */
 export type Changed = { item: RevealItem; from: Audience; to: Audience; readers: number };
@@ -55,11 +58,11 @@ export function readerList(ids: readonly string[]): string[] {
  */
 const ITEM_SQL = {
   secret: {
-    lock: "select i.audience, i.readers, i.id from page_secrets i where i.campaign_id = $1 and i.page_id = $2 and i.id = $3 for no key update",
+    lock: "select i.audience, i.readers, i.id, null as value_at from page_secrets i where i.campaign_id = $1 and i.page_id = $2 and i.id = $3 for no key update",
     set: "update page_secrets set audience = $4, readers = $5 where campaign_id = $1 and page_id = $2 and id = $3",
   },
   value: {
-    lock: "select i.audience, i.readers, i.id from page_true_values i where i.campaign_id = $1 and i.page_id = $2 and i.part = $3 for no key update",
+    lock: `select i.audience, i.readers, i.id, ${VALUE_AT("i")} as value_at from page_true_values i where i.campaign_id = $1 and i.page_id = $2 and i.part = $3 for no key update`,
     set: "update page_true_values set audience = $4, readers = $5 where campaign_id = $1 and page_id = $2 and part = $3",
   },
 } as const;
@@ -100,7 +103,12 @@ function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof IT
  *    before another DM hid it, never shares an item again with someone
  *    just hidden from it (D-261207-7). It is decided under the page's
  *    lock, and only for a writer of the page, so no one learns an
- *    audience they could not read.
+ *    audience they could not read. A real name or a field's value that the
+ *    change shows to more people must also still be the one the request
+ *    says its screen showed, or the change answers the same: another DM may
+ *    have written another since, or the same DM right under **Undo**, and
+ *    the audience alone would match (D-261207-7). A change that only hides
+ *    it is made whatever is stored, so hiding always works.
  * 5. Each reader must be a current Player of the campaign, or the change
  *    answers `409 readers_changed` with the IDs that are not. A membership
  *    change takes the campaign's lock exclusively, so none can land
@@ -131,12 +139,13 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   if (!page) throw await refusedWrite(tx, actor.campaign, pageId);
   if (page.audience === "author") throw new HttpError(400, "invalid_body", { extra: { field: "audience" } });
   const item: RevealItem = to.item ?? { kind: "page" };
-  const stored = item.kind === "page" ? { audience: page.audience, readers: page.readers, id: pageId } : await lockItem(tx, actor.campaign, pageId, item);
+  const stored = item.kind === "page" ? { audience: page.audience, readers: page.readers, id: pageId, value_at: null } : await lockItem(tx, actor.campaign, pageId, item);
   if (stored === null) throw to.from !== undefined ? new HttpError(409, "audience_changed") : new HttpError(404, "not_found", { extra: { field: "item" } });
   const readers = to.audience === "chosen" ? readerList(to.readers) : [];
   const from = await shownAudience(tx, actor.campaign, stored);
   if (to.from !== undefined && !sameAudience(from, { kind: to.from.kind, readers: readerList(to.from.readers) })) throw new HttpError(409, "audience_changed");
   const next: AudienceIds = { kind: to.audience, readers };
+  if (to.valueAt !== undefined && to.valueAt !== stored.value_at && widens(from, next)) throw new HttpError(409, "audience_changed");
   await requirePlayers(tx, actor.campaign, readers);
   if (sameAudience(from, next)) return null;
   if (widens(from, next) && !(await deps.disk.free())) throw new HttpError(507, "storage_full");
@@ -183,10 +192,10 @@ async function currentPlayers(tx: Queryable, campaignId: string, ids: readonly s
   return readerList(rows.map((r) => r.account_id));
 }
 
-/** An item's stored audience and ID, its row locked after its page's, or null when the page no longer holds it. */
-async function lockItem(tx: Queryable, campaignId: string, pageId: string, item: Exclude<RevealItem, { kind: "page" }>): Promise<{ audience: Audience; readers: string[]; id: string } | null> {
+/** An item's stored audience and ID, and which value a real name or a field holds, its row locked after its page's, or null when the page no longer holds it. */
+async function lockItem(tx: Queryable, campaignId: string, pageId: string, item: Exclude<RevealItem, { kind: "page" }>): Promise<{ audience: Audience; readers: string[]; id: string; value_at: string | null } | null> {
   const row = itemRow(item);
-  const { rows } = await tx.query<{ audience: Audience; readers: string[]; id: string }>(row.sql.lock, [campaignId, pageId, row.key]);
+  const { rows } = await tx.query<{ audience: Audience; readers: string[]; id: string; value_at: string | null }>(row.sql.lock, [campaignId, pageId, row.key]);
   return rows[0] ?? null;
 }
 

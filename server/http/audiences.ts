@@ -45,7 +45,7 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
         retryIfLockedOut(() =>
           withScope(pool, actor, async (tx) => {
             const item = input.item ?? { kind: "page" };
-            const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item });
+            const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item, valueAt: input.valueAt });
             if (changed) {
               // IDs, audiences and a count alone (Appendix E): a secret by its ID and a field by its key, never a value.
               const of = item.kind === "secret" ? { secretId: item.id } : item.kind === "field" ? { key: item.key } : {};

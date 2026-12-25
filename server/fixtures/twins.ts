@@ -1923,6 +1923,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The campaign a request's path names, for the reader IDs that are canaries there. */
 const CAMPAIGN_PATH = /^\/api\/campaigns\/([0-9a-f-]{36})(?:[/?]|$)/i;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/** Which value a true value's row holds, its own time in seconds (`VALUE_AT`, server/pages/time.ts). */
+const VALUE_TIME = /^\d{1,12}\.\d{6}$/;
+
+/** The time a text of an answer is, in whole milliseconds as an answer's dates keep it, or null for any other text. */
+function timeOf(text: string): number | null {
+  if (ISO_TIME.test(text)) return Date.parse(text);
+  return VALUE_TIME.test(text) ? Number(text.slice(0, -3).replace(".", "")) : null;
+}
 const PURGE_MS = PURGE_DAYS * 86_400_000;
 
 /** The DB's clock now, in milliseconds with their fraction, which a step's own times follow. */
@@ -2136,12 +2144,12 @@ export class TwinRun {
   #times(side: 0 | 1, value: unknown): Map<string, string> {
     const texts = new Set<string>();
     const collect = (v: unknown): void => {
-      if (typeof v === "string" && ISO_TIME.test(v)) texts.add(v);
+      if (typeof v === "string" && timeOf(v) !== null) texts.add(v);
       else if (Array.isArray(v)) v.forEach(collect);
       else if (typeof v === "object" && v !== null) Object.values(v).forEach(collect);
     };
     collect(value);
-    const located = [...texts].map((text) => ({ text, at: this.#locate(side, Date.parse(text)) }));
+    const located = [...texts].map((text) => ({ text, at: this.#locate(side, timeOf(text)!) }));
     const tags = new Map<string, string>();
     for (const { text, at } of located) {
       if (at === null) {

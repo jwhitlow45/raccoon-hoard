@@ -255,6 +255,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
       audience: () => (lists.entry(key, entry.entry) ?? entry).audience,
       // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
       item,
+      valueAt: () => lists.entry(key, entry.entry)?.valueAt ?? null,
       title: () => entry.title,
       changed: (audience) => {
         lists.changed(entry.entry, audience, openRef.current);
@@ -424,6 +425,7 @@ function Picker({ picking, picked, sharing, dmCount, wide, close }: { picking: P
   return (
     <AudiencePicker
       shown={picked.audience}
+      valueAt={picked.valueAt ?? null}
       start={shareAgainTo(picked, picking.who) ?? undefined}
       named={entryName(picked)}
       subject={picking.item.kind === "page" ? picked.title : itemName(picking.item, picked)}

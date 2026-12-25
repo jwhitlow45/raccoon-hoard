@@ -44,6 +44,7 @@ import type { Queryable } from "../auth/tx.ts";
 import { readableImage, type ReadableImage } from "../images/paths.ts";
 import { marksOf, viewerDoc, viewerSentence, type LabelTarget } from "./labels.ts";
 import { UNREADABLE_STRUCTS } from "./structs.ts";
+import { VALUE_AT } from "./time.ts";
 
 /*
  * The projection's first part (docs/design/m3-pages.md, section 2): every
@@ -484,7 +485,8 @@ export async function linkTitles(q: Queryable, campaignId: string, pageId: strin
  * What a DM reads beside a page's own values (docs/design/m4-audiences.md,
  * section 5.10): the alias while a real name stands apart, the page-wide
  * value of each field that has a narrower one, and each narrower value's
- * part and audience, with the chosen Players by name, and how many other
+ * part and audience, with the chosen Players by name and which value it
+ * is, and how many other
  * DM pages an alias would rewrite, for its step. Undefined for any
  * viewer but a DM, the previews included, so a reader's answer holds one
  * value of each part and nothing of what they do not read, and for a page
@@ -494,7 +496,7 @@ export async function projectValues(q: Queryable, campaignId: string, pageId: st
   const { rows } = await q.query<{ dm: boolean; title: string; aliased: boolean; parts: PageValues["parts"] | null; fields: Record<string, FieldValue> | null; linked_from: number | null }>(
     `select (select hoard_viewer_role()) = 'dm' and p.owner_id is null as dm, p.title,
             exists (select 1 from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id and v.part = 'title') as aliased,
-            (select json_agg(json_build_object('part', v.part, 'audience', ${SHOWN_KIND("v")}, 'readers', ${READERS_JSON("v")}) order by v.part)
+            (select json_agg(json_build_object('part', v.part, 'audience', ${SHOWN_KIND("v")}, 'readers', ${READERS_JSON("v")}, 'valueAt', ${VALUE_AT("v")}) order by v.part)
                from page_true_values v where v.campaign_id = p.campaign_id and v.page_id = p.id) as parts,
             (select json_object_agg(f.key, f.value order by f.key) from page_fields f
               where f.campaign_id = p.campaign_id and f.page_id = p.id
@@ -827,6 +829,7 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
       hidden: boolean | null;
       via: "party" | "chosen" | null;
       item_audience: { kind: SharedAudience; readers: Array<{ id: string; displayName: string }> } | null;
+      value_at: string | null;
       secret_body: unknown;
     } & AudienceRow &
       CoverColumns
@@ -861,6 +864,7 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     item: r.item,
     ...(r.item === "secret" ? { secretId: r.ikey, excerpt: excerptOf(viewerDoc(r.secret_body, titles.get(r.id) ?? new Map()), KNOWS_EXCERPT_MAX) } : {}),
     ...(r.item === "field" ? { key: r.ikey } : {}),
+    ...(r.value_at === null ? {} : { valueAt: r.value_at }),
     pageId: r.id,
     title: r.title,
     type: r.type,
@@ -1011,6 +1015,7 @@ select w.player, n.*, x.*
     select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
            case when si.id is not null then json_build_object('kind', ${SHOWN_KIND("si")}, 'readers', ${READERS_JSON("si")})
                 when vi.id is not null then json_build_object('kind', ${SHOWN_KIND("vi")}, 'readers', ${READERS_JSON("vi")}) end as item_audience,
+           case when vi.id is not null then ${VALUE_AT("vi")} end as value_at,
            si.body as secret_body, ${COVER_COLUMNS}, s.part, s.sort_at
       from shown s
       -- Each row's page and item by its key, one lookup for each row sent. The offset keeps each a lookup: a join planned

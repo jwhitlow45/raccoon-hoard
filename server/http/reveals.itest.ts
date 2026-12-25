@@ -305,6 +305,56 @@ describe("revealing an item", () => {
     assert.equal(missing.statusCode, 404, missing.body);
   });
 
+  test("a real name or a value is shown to more people only while the one the asker's screen showed is stored, which each write of it changes and no change of its audience does, and hiding it always works (MEMBERS-FIRST-OPUS-9)", async () => {
+    const t = await table();
+    const write = async (body: unknown) => {
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm2, body);
+      assert.equal(res.statusCode, 200, res.body);
+    };
+    const valueAt = async (part: string) => (await page(t.dm, t.campaign, t.page)).values?.parts.find((p) => p.part === part)?.valueAt;
+    for (const { item, part, values } of [
+      { item: { kind: "field", key: "status" }, part: "status", values: [{ trueValues: { status: "missing" } }, { trueValues: { status: "dead" } }] },
+      { item: { kind: "title" }, part: "title", values: [{ title: canary("Vessa"), sawAlias: true }, { title: t.realName, sawAlias: true }] },
+    ]) {
+      const first = await valueAt(part);
+      assert.match(first ?? "", /^\d+\.\d{6}$/);
+      await revealed(t.dm, t.campaign, t.page, { ...chosen(item, t.bree), valueAt: first });
+      await revealed(t.dm, t.campaign, t.page, { ...only(item), valueAt: first });
+      assert.equal(await valueAt(part), first, "an audience's change leaves it, so an honest Undo still goes out");
+      const before = await stored(t.page);
+      await write(values[0]);
+      const second = await valueAt(part);
+      assert.notEqual(second, first);
+      for (const to of [chosen(item, t.bree), party(item)]) {
+        const stale = await reveal(t.dm, t.campaign, t.page, { ...to, from: dmsAlone, valueAt: first });
+        assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "audience_changed" }]);
+      }
+      assert.deepEqual((await changes(t.dm, t.campaign, t.page)).length, ((before as { reveals: unknown[] }).reveals).length, "nothing was recorded");
+      // The same words again are another writing of them, which that screen did not see either.
+      await write(values[1]);
+      assert.equal((await reveal(t.dm, t.campaign, t.page, { ...party(item), valueAt: first })).statusCode, 409);
+      await revealed(t.dm, t.campaign, t.page, { ...chosen(item, t.bree, t.corin), valueAt: await valueAt(part) });
+      // Hidden from one, from everybody, and the audience it has already: none shows it to anybody more.
+      for (const to of [chosen(item, t.corin), chosen(item, t.corin), only(item)]) await revealed(t.dm, t.campaign, t.page, { ...to, valueAt: first });
+      // From Corin to Bree hides it from one and shows it to another, so it is held to the value too.
+      await revealed(t.dm, t.campaign, t.page, chosen(item, t.corin));
+      assert.equal((await reveal(t.dm, t.campaign, t.page, { ...chosen(item, t.bree), valueAt: first })).statusCode, 409);
+      await revealed(t.dm, t.campaign, t.page, only(item));
+    }
+    // Removed and written anew, it is another one.
+    const removed = await valueAt("status");
+    await write({ trueValues: { status: null } });
+    assert.equal((await reveal(t.dm, t.campaign, t.page, { ...party({ kind: "field", key: "status" }), from: dmsAlone, valueAt: removed })).statusCode, 409);
+    await write({ trueValues: { status: "dead" } });
+    assert.equal((await reveal(t.dm, t.campaign, t.page, { ...party({ kind: "field", key: "status" }), from: dmsAlone, valueAt: removed })).statusCode, 409);
+    // It goes with a real name or a value alone, in the form the page's answer has it.
+    for (const body of [{ audience: "party", valueAt: "1.000000" }, { ...party({ kind: "secret", id: t.secret }), valueAt: "1.000000" }, { ...party({ kind: "title" }), valueAt: "yesterday" }]) {
+      assert.equal((await reveal(t.dm, t.campaign, t.page, body)).statusCode, 400);
+    }
+    // Who else reads the page learns nothing of it.
+    assert.equal((await page(t.bree, t.campaign, t.page)).values, undefined);
+  });
+
   test("the same audience twice records one change, a reader list naming anyone but a current Player answers readers_changed, and the database's own check is named for each table", async () => {
     const t = await table();
     await revealed(t.dm, t.campaign, t.page, chosen({ kind: "field", key: "status" }, t.bree, t.corin));

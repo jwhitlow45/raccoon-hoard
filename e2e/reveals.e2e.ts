@@ -864,10 +864,98 @@ test("an Undo that is refused says why beside the label, the page's, a value's, 
       // Shared with everybody on another device, which this screen hasn't heard of.
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item }));
       await press(LAPTOP, undo);
-      await place.getByText(REVEAL_WORDS.stale, { exact: true }).waitFor();
+      await place.getByText(item.kind === "secret" ? REVEAL_WORDS.stale : REVEAL_WORDS.staleValue, { exact: true }).waitFor();
       await place.getByRole("button", { name: `Who sees ${name}: The party sees this`, exact: true }).waitFor();
     }
     await layoutOk(dm.page, LAPTOP, "undo-refused");
+  } finally {
+    await done(dm.context);
+  }
+});
+
+/** Reads the page again, as a tab does that is shown again. */
+const shownAgain = (page: Page) =>
+  page.evaluate(() => {
+    const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+
+test("an Undo, and a share, never show a player a value or a real name that the screen did not show: another DM's, one written anew, the DM's own next pick and a new name (MEMBERS-FIRST-OPUS-9, MFL-SOL-06)", async () => {
+  const w = await world(LAPTOP);
+  const wren = await signedUpAccount(server, { displayName: "Wren" });
+  await addMember(w.id, wren.email, "dm");
+  const sets = async (body: Record<string, unknown>) => ok(await api(wren, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, body));
+  const stored = async (part: string) => (await db.query<{ value: unknown; audience: string }>("select value, audience from page_true_values where page_id = $1 and part = $2", [w.mira.id, part])).rows[0];
+  const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+  try {
+    await editorReady(dm.page);
+    const picker = pickerOf(dm.page);
+    const panel = dm.page.getByRole("complementary", { name: "Properties" });
+    const share = picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true });
+    /** Shares what the label says with Bree and hides it again, which leaves **Undo**. */
+    const sharesAndHides = async (place: Locator, name: string) => {
+      const label = labelOf(place, name);
+      await label.and(dm.page.getByRole("button", { name: /: Only you/ })).waitFor();
+      await press(LAPTOP, label);
+      await pickBree(LAPTOP, picker);
+      await press(LAPTOP, share);
+      await picker.waitFor({ state: "hidden" });
+      await hide(LAPTOP, label, LONG_NAME);
+      const undo = place.getByRole("button", { name: `Undo: Hidden from ${LONG_NAME}.`, exact: true });
+      await undo.waitFor();
+      return undo;
+    };
+    const refused = panel.getByText(REVEAL_WORDS.staleValue, { exact: true });
+    const field = (words: string) => panel.getByLabel(`Status, ${words}`, { exact: true });
+
+    // Another DM writes another Status, which this screen hasn't heard of.
+    let undo = await sharesAndHides(panel, "Status");
+    await sets({ trueValues: { status: "missing" } });
+    await press(LAPTOP, undo);
+    await refused.waitFor();
+    assert.deepEqual(await stored("status"), { value: "missing", audience: "dms" });
+    await undo.waitFor({ state: "detached" });
+    await waitFor("the new Status on the screen", async () => (await field("only you").inputValue()) === "missing" || null);
+
+    // Removed and written anew by the other DM.
+    undo = await sharesAndHides(panel, "Status");
+    await sets({ trueValues: { status: null } });
+    await shownAgain(dm.page);
+    await labelOf(panel, "Status").waitFor({ state: "detached" });
+    await sets({ trueValues: { status: "dead" } });
+    await shownAgain(dm.page);
+    await labelOf(panel, "Status").waitFor();
+    assert.equal(await undo.count(), 0, "no Undo beside a value that was never shared");
+
+    // The DM's own next pick, right under a bare "Undo".
+    undo = await sharesAndHides(panel, "Status");
+    await field("only you").selectOption("missing");
+    await undo.waitFor({ state: "detached" });
+    await waitFor("the pick stored", async () => (await stored("status"))?.value === "missing" || null);
+    assert.equal((await stored("status"))?.audience, "dms");
+
+    // The picker shows Missing, and another DM's Dead is stored behind it.
+    await press(LAPTOP, labelOf(panel, "Status"));
+    await picker.getByText("Status: Missing", { exact: true }).waitFor();
+    await sets({ trueValues: { status: "dead" } });
+    await pickBree(LAPTOP, picker);
+    await press(LAPTOP, share);
+    await picker.getByText(REVEAL_WORDS.staleValue, { exact: true }).waitFor();
+    assert.deepEqual(await stored("status"), { value: "dead", audience: "dms" });
+    await picker.getByText("Status: Dead", { exact: true }).waitFor();
+    // What the picker shows now is what goes out.
+    await press(LAPTOP, share);
+    await picker.waitFor({ state: "hidden" });
+    assert.deepEqual(await stored("status"), { value: "dead", audience: "chosen" });
+
+    // The page renamed after its real name was hidden.
+    undo = await sharesAndHides(await aliasOf(dm.page), "the real name");
+    const title = dm.page.getByRole("textbox", { name: "Title" });
+    await title.fill("Vessa the Traitor");
+    await title.blur();
+    await undo.waitFor({ state: "detached" });
+    await waitFor("the new name stored", async () => (await stored("title"))?.value === "Vessa the Traitor" || null);
+    assert.equal((await stored("title"))?.audience, "dms");
   } finally {
     await done(dm.context);
   }

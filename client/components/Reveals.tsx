@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { Page, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
 import { AUDIENCE_WORDS, audienceBoxName, audienceLook, itemInWords } from "../lib/audienceWords.ts";
@@ -7,7 +7,7 @@ import { itemNamed } from "../lib/itemNamed.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { ItemReveals, itemKey, storeReveals, type OpenItem } from "../lib/reveals.ts";
-import { itemAudience, itemName, itemSubject, REVEAL_WORDS } from "../lib/revealWords.ts";
+import { itemAudience, itemName, itemSubject, itemValueAt, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { pastPageWords } from "../lib/secretWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { sharesPage, type SharingState } from "../lib/sharing.ts";
@@ -65,7 +65,13 @@ export function useItemReveals({
         members: () => listMembers(campaignId),
       },
       audience: (item) => (latest.current.page === null ? null : itemAudience(latest.current.page, item)),
+      valueAt: (item) => (latest.current.page === null ? null : itemValueAt(latest.current.page, item)),
+      wrote: (valueAt) => store.wrote(valueAt),
       name: (item) => (latest.current.page === null ? "" : itemSubject(item, latest.current.page)),
+      changed: (item, audience) => {
+        queued.changed(item, audience);
+        latest.current.changed();
+      },
       read: () => {
         queued.read();
         latest.current.changed();
@@ -76,7 +82,7 @@ export function useItemReveals({
       },
       stands: () => stands(fence),
       signedOut: () => signedOut(fence.since),
-      stale: REVEAL_WORDS.stale,
+      stale: (item) => (item.kind === "secret" ? REVEAL_WORDS.stale : REVEAL_WORDS.staleValue),
       // A reveal publishes what the page stores, so it waits for the page's writes, and a hide goes at once (B4-FABLE-2).
       settle: { stored: () => latest.current.settle(), words: REVEAL_WORDS.unsaved },
     });
@@ -86,6 +92,8 @@ export function useItemReveals({
       setReveals(null);
     };
   }, [writes, session, store, campaignId, pageId]);
+  // Before the page is painted, so no **Undo** stands beside what it was never about.
+  useLayoutEffect(() => reveals?.shows(), [reveals, page]);
   return reveals;
 }
 
@@ -131,6 +139,7 @@ export function RevealPicker({ reveals, page, secret, dmCount, wide }: { reveals
     <AudiencePicker
       key={itemKey(current.item)}
       shown={shown}
+      valueAt={itemValueAt(page, current.item)}
       named={current.item.kind === "page" ? page.title : itemNamed(current.item, page, secret)}
       subject={itemName(current.item, page)}
       page={page.audience}

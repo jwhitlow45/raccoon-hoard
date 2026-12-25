@@ -3,14 +3,14 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
-import { PAGE_SESSION_HEADER, type HistoryChange, type PageAudience } from "#shared/pages.ts";
+import { PAGE_SESSION_HEADER, type HistoryChange, type Page, type PageAudience } from "#shared/pages.ts";
 import type { KnowsEntriesAnswer, KnowsEntry, KnowsMember } from "#shared/whoKnows.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
-import { freshIp, insertAccount, insertPage, insertPlayers, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
+import { freshIp, insertAccount, insertPage, insertPlayers, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { WHO_KNOWS_SQL } from "../pages/project.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -354,6 +354,24 @@ describe("who knows what", () => {
     await shared(other.dm, other.campaign, await page(other.campaign), { audience: "chosen", readers: many });
     assert.equal((await owner.query("select 1 from reveals where id = $1", [gone])).rowCount, 0, "the allowance took the share");
     assert.deepEqual((await list(other.dm, other.campaign, "party")).map(said), [[taken, true, null, false]]);
+  });
+
+  test("an entry of a real name or a value says which value it is of, as its page does, and a page's or a secret's says none", async () => {
+    const { dm, bree, campaign } = await table();
+    const id = await page(campaign, { audience: "party" });
+    await insertTrueValue(owner, { campaign, page: id, part: "title", value: "Vessa Kane" });
+    await insertTrueValue(owner, { campaign, page: id, part: "status", value: "dead" });
+    const secret = await insertSecret(owner, { campaign, page: id, at: 0 });
+    for (const item of [{ kind: "title" }, { kind: "field", key: "status" }, { kind: "secret", id: secret }]) await shared(dm, campaign, id, { audience: "chosen", readers: [bree.id], item });
+    const res = await call("GET", `/api/campaigns/${campaign}/pages/${id}`, dm);
+    const at = new Map(res.json<{ page: Page }>().page.values?.parts.map((p) => [p.part, p.valueAt]));
+    assert.equal(at.size, 2);
+    const entries = await list(dm, campaign, bree.id);
+    assert.deepEqual(
+      entries.map((e) => [e.item, e.valueAt]).sort(),
+      [["field", at.get("status")], ["secret", undefined], ["title", at.get("title")]],
+    );
+    assert.deepEqual((await list(dm, campaign, "party")).map((e) => [e.item, e.valueAt]), [["page", undefined]]);
   });
 
   test("Share again goes through the audience route: a hidden page shared again with Bree moves to what she reads now, with Corin kept, and a Player who left is refused", async () => {

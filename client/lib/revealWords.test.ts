@@ -13,7 +13,7 @@ import { everShared, itemAudience, itemCounts, itemName, notYetRoom, notYetWords
 const bree = { id: "b", displayName: "Bree" };
 const corin = { id: "c", displayName: "Corin" };
 const secret = (id: string, audience: PageSecret["audience"], readers: PageSecret["readers"] = []): PageSecret => ({ id, at: 0, body: {}, updatedAt: "", ...(audience === undefined ? {} : { audience, readers }) });
-const part = (name: string, audience: TrueValuePart["audience"], readers: TrueValuePart["readers"] = []): TrueValuePart => ({ part: name, audience, readers });
+const part = (name: string, audience: TrueValuePart["audience"], readers: TrueValuePart["readers"] = []): TrueValuePart => ({ part: name, audience, readers, valueAt: "1766620800.000001" });
 
 function page(secrets: PageSecret[], parts: TrueValuePart[] | null): Pick<Page, "secrets" | "values" | "type"> {
   return { type: "person", secrets, ...(parts === null ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) };

@@ -16,7 +16,7 @@ const chosen = (...readers: Array<typeof bree>): PageAudience => ({ kind: "chose
 function person(audience: PageAudience, wide: string | null, part?: Pick<TrueValuePart, "audience" | "readers">) {
   const pageWide: Record<string, FieldValue> = wide === null ? {} : { status: wide };
   if (part === undefined) return { type: "person" as const, audience, secrets: [], fields: pageWide };
-  return { type: "person" as const, audience, secrets: [], fields: { status: "dead" }, values: { alias: null, fields: pageWide, parts: [{ part: "status", everShared: false, ...part } as TrueValuePart], linkedFrom: 0 } };
+  return { type: "person" as const, audience, secrets: [], fields: { status: "dead" }, values: { alias: null, fields: pageWide, parts: [{ part: "status", valueAt: "1766620800.000001", ...part }], linkedFrom: 0 } };
 }
 
 const only = { audience: "dms" as const, readers: [] };

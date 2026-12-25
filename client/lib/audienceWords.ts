@@ -361,10 +361,12 @@ export function pickedGoneWords(ids: readonly string[], names: Names): string {
 /**
  * A change refused because the page's audience changed since its asker
  * read it (`409 audience_changed`, D-261207-7), as **Who knows what** says
- * it. A page's own screen has words of its own for it (`REVEAL_WORDS`).
+ * it. Of a real name or a field's value it can be the value that changed.
+ * A page's own screen has words of its own for it (`REVEAL_WORDS`).
  */
-export function audienceChangedWords(title: string): string {
-  return `Who sees ${title} changed since this list was read. Check it, then share it again.`;
+export function audienceChangedWords(title: string, item: RevealItem = { kind: "page" }): string {
+  const what = item.kind === "title" || item.kind === "field" ? `${title}, or who sees it,` : `Who sees ${title}`;
+  return `${what} changed since this list was read. Check it, then share it again.`;
 }
 
 /** An audience as a history row recorded it, for the comparisons above, with its Players' names. */

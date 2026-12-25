@@ -17,3 +17,13 @@ export async function contentTime(tx: Queryable): Promise<string> {
   if (at === undefined) throw new Error("the database read no time");
   return at;
 }
+
+/**
+ * Which value a true value's row holds now, as a DM reads it and sends it
+ * back with a reveal (`TrueValuePart.valueAt`, docs/design/m4-audiences.md,
+ * D-261207-7): its own time, which every write of the value moves under
+ * the page's lock and no change of its audience does. As seconds in text,
+ * since a JavaScript date drops the microseconds, and one text for one time
+ * whatever time zone a session has. An expression over a row's alias.
+ */
+export const VALUE_AT = (v: string) => `extract(epoch from ${v}.updated_at)::text`;

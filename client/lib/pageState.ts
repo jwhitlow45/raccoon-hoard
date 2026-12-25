@@ -1,12 +1,13 @@
 import type { Role } from "#shared/campaigns.ts";
 import { splitDocument } from "#shared/editor/secrets.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, TITLE_BASE_MAX, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, TITLE_BASE_MAX, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput, type RevealItem } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, propertiesInput, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
+import { withItemAudience } from "./revealWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
 import { keysOf, later, latestOf, mergeProps, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Edit, type Typed } from "./typedEdits.ts";
 
@@ -126,7 +127,7 @@ export type GoneCheck = { key: string; value: FieldValue | null; type: PageType;
  * copy is still its hold's, and goes with it (M3D-ASTRA-22).
  */
 export type Op =
-  | { id: number; epoch: number; kind: "read"; check?: GoneCheck }
+  | { id: number; epoch: number; kind: "read"; check?: GoneCheck; /** The page's audience changed on this screen after it was sent. */ shared?: true }
   /** `sawAlias` is the title's draft's, carried through a hold, a retry and the device's copy (M4C3-ASTRA-08). */
   | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; edit: Edit; kept?: true; sawAlias?: boolean }
   /** A names write's turn. It carries no names: its request is the intended list as it stands when the turn comes. */
@@ -352,11 +353,13 @@ export type PageEvent =
   /** This tab took or let go of the page's copy on the device. */
   | { type: "keep"; on: boolean }
   /**
-   * The page's audience a DM's change answered (docs/design/m4-audiences.md,
-   * section 5.2), shown at once, with a read queued behind any out now, so
-   * an answer to a read sent before the change never leaves the old one.
+   * The audience a DM's change of the page, or of `item` inside it, answered
+   * (docs/design/m4-audiences.md, sections 5.2 and 5.12), shown at once,
+   * with a read queued behind any out now. A page's change goes beside the
+   * queue, so a read may be out that began before it: the answer to one
+   * keeps this audience, or the page would show the old one for a moment.
    */
-  | { type: "audience"; audience: PageAudience }
+  | { type: "audience"; audience: PageAudience; item?: RevealItem }
   /**
    * The page's cover a write answered (docs/design/m4b-covers.md, section
    * 5.1), with the page's `updatedAt`, shown at once with a read queued
@@ -538,6 +541,12 @@ function titleBegun(state: PageState): boolean {
 function titleOf(op: Op): string | undefined {
   if (op.kind === "set") return op.key === TITLE ? asText(op.value) : undefined;
   return op.kind === "props" ? op.input.title : undefined;
+}
+
+/** The parts whose true value a write stores where they have one, `title` for the page's name: what the DM typed on this screen. */
+export function partsOf(op: Op): string[] {
+  if (op.kind === "values") return Object.entries(op.body.trueValues ?? {}).flatMap(([key, value]) => (value === null ? [] : [key]));
+  return titleOf(op) === undefined ? [] : [TITLE];
 }
 
 /** The edit of the title a write sets, or undefined for none, as from a copy written before copies kept edits. */
@@ -999,7 +1008,9 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       // page, or no longer sees its readers' names, must not put them back before React ends the screen's sharing
       // (M4C-SOL-01).
       if (state.server === null || state.closing || !state.server.canEdit || state.server.audience.readers === undefined) return state;
-      return reducePage({ ...state, server: { ...state.server, audience: event.audience } }, { type: "read" });
+      const item = event.item ?? { kind: "page" };
+      const sent = item.kind === "page" ? state.sent.map((op) => (op.kind === "read" ? { ...op, shared: true as const } : op)) : state.sent;
+      return reducePage({ ...state, sent, server: withItemAudience(state.server, item, event.audience) }, { type: "read" });
     }
     case "cover": {
       // Only over a page this screen still writes: a write answered after a read under a role that no longer writes the
@@ -1293,8 +1304,7 @@ function followUp(state: PageState, saveId: string, bodyRev: number): PageState 
 function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("error" in outcome) return refused(state, op, outcome.error);
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
-  // A reveal's answer is the item's audience alone, so the page shows it from the read its caller queues behind it. A
-  // cover's caller shows its answer's cover itself, with that read.
+  // A reveal's caller shows the audience its answer brought, and a cover's its cover, each with a read behind it.
   if ("revealed" in outcome) return state;
   if ("bodySaved" in outcome) {
     const next = op.kind === "body" ? followUp(state, op.req.saveId, outcome.bodySaved.bodyRev) : state;
@@ -1511,9 +1521,11 @@ function keepCheck(state: PageState, op: Op): PageState {
   return op.kind === "read" && op.check !== undefined ? { ...state, checks: [...state.checks, op.check] } : state;
 }
 
-function readAnswered(state: PageState, op: Op, page: Page): PageState {
+function readAnswered(state: PageState, op: Op, read: Page): PageState {
   // A read sent before the membership changed is never shown, nor builds on.
   if (state.paused && op.epoch < state.epoch) return keepCheck(state, op);
+  // One sent before the page's audience changed here still shows a writer that change, which the read behind it confirms.
+  const page = op.kind === "read" && op.shared === true && state.server !== null && read.canEdit && read.audience.readers !== undefined ? { ...read, audience: state.server.audience } : read;
   const checks = op.kind === "read" && op.check !== undefined ? [...state.checks, op.check] : state.checks;
   // The read the names waited for shows them as stored, which they open on (M3D-R7-OPUS-1).
   const wait = state.namesWait;

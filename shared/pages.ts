@@ -294,7 +294,12 @@ const RevealItemBody = z.discriminatedUnion("kind", [
  * still has it, else `409 audience_changed` (D-261207-7). Every change the
  * app makes sends it, since a screen may show an audience older than the
  * one stored, and what **Undo** brings back must be what the change
- * replaced, not what another DM had already taken away.
+ * replaced, not what another DM had already taken away. `valueAt` goes
+ * with a real name or a field's value alone: which value the asker's
+ * screen showed, as `TrueValuePart` carries it. A change that shows the
+ * value to more people is made only while that one is stored, else `409
+ * audience_changed` too, or a DM would show players a value nobody on that
+ * screen had seen (D-261207-7). One that only hides it is always made.
  */
 export const AudienceBody = z
   .object({
@@ -302,7 +307,9 @@ export const AudienceBody = z
     readers: ReaderIds.optional(),
     from: z.object({ kind: z.enum(AUDIENCES), readers: ReaderIds }).optional(),
     item: RevealItemBody.optional(),
+    valueAt: z.string().regex(/^\d{1,12}\.\d{6}$/).optional(),
   })
+  .refine((body) => body.valueAt === undefined || body.item?.kind === "title" || body.item?.kind === "field", { message: "valueAt goes with a real name or a value alone", path: ["valueAt"] })
   .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
 export type AudienceInput = z.input<typeof AudienceBody>;
 
@@ -458,17 +465,21 @@ export type Page = {
 
 /**
  * A part's narrower value as a DM reads it (docs/design/m4-audiences.md,
- * sections 5.10 and 5.12): its part, `title` or a field's key, and its
- * audience, with the chosen Players by name.
+ * sections 5.10 and 5.12): its part, `title` or a field's key, its
+ * audience, with the chosen Players by name, and `valueAt`, which tells
+ * this value from any other the part had or gets. That is the value's own
+ * time in seconds, to the microsecond and as text, which every write of
+ * the value moves and no change of its audience does. A real name's moves
+ * with its own cover too, which goes to the same readers.
  */
-export type TrueValuePart = { part: string; audience: SharedAudience; readers: AudienceReader[] };
+export type TrueValuePart = { part: string; audience: SharedAudience; readers: AudienceReader[]; valueAt: string };
 
 /**
  * What a DM reads beside a page's own values (section 5.10): `alias`, the
  * page's title as every other reader reads it while a real name stands
  * apart, else null, `fields`, the page-wide value of each field with a
  * narrower one, none for a field only some read, and `parts`, every
- * narrower value's part and audience.
+ * narrower value's part and audience and which value it is.
  */
 export type PageValues = {
   alias: string | null;

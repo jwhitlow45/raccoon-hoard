@@ -502,6 +502,9 @@ describe("the harness fails twins that differ where the viewer can see", () => {
     const PURGE = 30 * DAY;
     run.compare("in step", answer({ x: iso(a1), purge: iso(a1 + PURGE) }), answer({ x: iso(b2), purge: iso(b2 + PURGE) }));
     run.compare("in order", answer({ x: iso(a1), y: iso(a2) }), answer({ x: iso(b1), y: iso(b2) }));
+    const seconds = (ms: number, micros: number) => `${Math.floor(ms / 1_000)}.${String((ms % 1_000) * 1_000 + micros).padStart(6, "0")}`;
+    run.compare("a value's time in step", answer({ x: iso(a1), valueAt: seconds(a1, 422) }), answer({ x: iso(b1), valueAt: seconds(b1, 0) }));
+    assert.throws(() => run.compare("a value's time an hour on", answer({ valueAt: seconds(a1, 422) }), answer({ valueAt: seconds(b1 + 3_600_000, 422) })), /the same body/);
     assert.throws(() => run.compare("an hour on", answer({ x: iso(a1) }), answer({ x: iso(b1 + 3_600_000) })), /the same body/);
     assert.throws(() => run.compare("a purge a day off", answer({ x: iso(a1), purge: iso(a1 + PURGE) }), answer({ x: iso(b1), purge: iso(b1 + PURGE + DAY) })), /the same body/);
     assert.throws(() => run.compare("a purge alone a day off", answer({ purge: iso(a1 + PURGE) }), answer({ purge: iso(b1 + PURGE + DAY) })), /the same body/);

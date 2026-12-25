@@ -15,6 +15,8 @@ import type { Audience as Look } from "./theme.ts";
 export const REVEAL_WORDS = {
   /** A change refused because the item changed since the screen read it (`409 audience_changed`). */
   stale: "Who sees this changed since this page was read. Check it, then try again.",
+  /** The same of a real name or a field's value, which another DM may have written anew instead. */
+  staleValue: "This, or who sees it, changed since this page was read. Check it, then try again.",
   /** A reveal while the page's last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
   unsaved: "Your last changes to this page aren't saved, so it isn't revealed yet.",
 } as const;
@@ -49,9 +51,31 @@ export function itemAudience(page: Pick<Page, "secrets" | "values">, item: Revea
     const secret = page.secrets.find((s) => s.id === item.id);
     return secret?.audience === undefined ? null : { kind: secret.audience, readers: secret.readers ?? [] };
   }
-  if (item.kind === "page") return null;
-  const part = page.values?.parts.find((p) => p.part === (item.kind === "title" ? "title" : item.key));
-  return part === undefined ? null : { kind: part.audience, readers: part.readers };
+  const part = partOf(page, item);
+  return part === null ? null : { kind: part.audience, readers: part.readers };
+}
+
+/** Which value a real name or a field has on this page, as a reveal says it back to the server (`TrueValuePart.valueAt`), or null for an item without one, or one the page no longer holds. */
+export function itemValueAt(page: Pick<Page, "values">, item: RevealItem): string | null {
+  return partOf(page, item)?.valueAt ?? null;
+}
+
+function partOf(page: Pick<Page, "values">, item: RevealItem): TrueValuePart | null {
+  if (item.kind !== "title" && item.kind !== "field") return null;
+  return page.values?.parts.find((p) => p.part === (item.kind === "title" ? "title" : item.key)) ?? null;
+}
+
+/**
+ * `page` with an item's audience as a change of it answered. The route
+ * answers that alone, and the read behind it brings the rest.
+ */
+export function withItemAudience(page: Page, item: RevealItem, answered: PageAudience): Page {
+  if (answered.kind === "author") return page;
+  const now = { audience: answered.kind, readers: answered.readers ?? [] };
+  if (item.kind === "page") return { ...page, audience: answered };
+  if (item.kind === "secret") return { ...page, secrets: page.secrets.map((s) => (s.id === item.id ? { ...s, ...now } : s)) };
+  const part = partOf(page, item);
+  return part === null || page.values === undefined ? page : { ...page, values: { ...page.values, parts: page.values.parts.map((p) => (p === part ? { ...p, ...now } : p)) } };
 }
 
 /** The chosen Players who read a page, by ID. */

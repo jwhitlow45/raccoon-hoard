@@ -18,7 +18,7 @@ import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 const PAGE = { id: "22222222-2222-4222-8222-222222222222", type: "person", title: "Mira Vell", audience: { kind: "dms", readers: [] }, fields: {}, body: null, bodyRev: 0, links: {}, updatedAt: "", canEdit: true, trashed: false } as unknown as Page;
 
 function read(alias: string | null): PageState {
-  const page = { ...PAGE, values: { alias, fields: {}, parts: alias === null ? [] : [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 0 } } as Page;
+  const page = { ...PAGE, values: { alias, fields: {}, parts: alias === null ? [] : [{ part: "title", audience: "dms", readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 } } as Page;
   const state = reducePage(initialPage({ role: "dm", archived: false }), { type: "sending", id: 1 });
   return reducePage(state, { type: "answer", id: 1, outcome: { page } });
 }
@@ -65,7 +65,7 @@ test("a title refused as alias_changed keeps the DM's title with words, and the 
 
 /** The answer to a read: the page, with an alias standing or none. */
 function pageAs(alias: string | null): Page {
-  return { ...PAGE, values: { alias, fields: {}, parts: alias === null ? [] : [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 0 } } as Page;
+  return { ...PAGE, values: { alias, fields: {}, parts: alias === null ? [] : [{ part: "title", audience: "dms", readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 } } as Page;
 }
 
 /** Sends the next op and answers it with `outcome`. */
@@ -235,7 +235,7 @@ test("a properties answer gives the body kept the labels it came with, an alias'
   const properties = { id: PAGE.id, type: PAGE.type, title: "Mira Vell", fields: {}, updatedAt: "" };
   const labels = { h: "The Harbormaster" };
   // The alias rewrites the label of every link to the page, its own mention's included.
-  const values = { alias: "The Harbormaster", fields: {}, parts: [{ part: "title", audience: "dms", readers: [] }], linkedFrom: 0 };
+  const values = { alias: "The Harbormaster", fields: {}, parts: [{ part: "title", audience: "dms", readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 };
   const alias = answer(reducePage(opened(), { type: "sendValues", body: { alias: "The Harbormaster" }, ask: 1 }), { properties: { ...properties, values } as never, links: { h: self }, labels });
   // Another DM's alias since this screen's read, which Change type's answer carries the labels of.
   const retyped = answer(reducePage(opened(), { type: "changeType", to: "place" }), { properties: { ...properties, type: "place" }, links: { h: self }, labels });

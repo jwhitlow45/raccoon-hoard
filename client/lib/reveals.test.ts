@@ -25,8 +25,11 @@ const member = (accountId: string, displayName: string): CampaignMember => ({ ac
 function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>; history?: readonly HistoryChange[]; trimmed?: boolean; settle?: () => Promise<boolean> } = {}) {
   const sent: AudienceInput[] = [];
   let reads = 0;
-  // What the screen shows of each item: it moves only when the page's read lands, which the test does by hand.
+  // What the screen shows of each item: a change's answer at once, and what a read brings, which the test does by hand.
   const shown = new Map<string, PageAudience>();
+  // Which value each real name or field has on the screen, by its item, and those written on it.
+  const values = new Map<string, string>();
+  const wrote = new Set<string>();
   const deps: RevealsDeps = {
     transport: {
       change: (body) => {
@@ -37,15 +40,21 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
       members: () => Promise.resolve([member("b", "Bree"), member("c", "Corin")]),
     },
     audience: (item) => shown.get(itemKey(item)) ?? { kind: "dms", readers: [] },
+    valueAt: (item) => values.get(itemKey(item)) ?? null,
+    wrote: (valueAt) => wrote.has(valueAt),
+    changed: (item, audience) => {
+      shown.set(itemKey(item), audience);
+      reads += 1;
+    },
     name: (item) => (item.kind === "secret" ? "This secret" : "The real name"),
     read: () => void (reads += 1),
     moved: () => undefined,
     stands: () => true,
     signedOut: () => undefined,
-    stale: "stale",
+    stale: () => "stale",
     ...(opts.settle === undefined ? {} : { settle: { stored: opts.settle, words: "unsaved" } }),
   };
-  return { reveals: new ItemReveals(deps), sent, reads: () => reads, shown };
+  return { reveals: new ItemReveals(deps), sent, reads: () => reads, shown, values, wrote };
 }
 
 const secret: RevealItem = { kind: "secret", id: "s1" };
@@ -59,18 +68,117 @@ test("a reveal made on an audience a read has replaced since names that one, so 
 });
 
 test("a reveal names its item and the audience its screen showed, reads the page again, and Undo builds on what it answered", async () => {
-  const { reveals, sent, reads } = harness();
+  const { reveals, sent, reads, shown } = harness();
   const sharing = reveals.open(secret);
   // The picker reads the Players as it opens, before the DM picks.
   await sharing.readPlayers();
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
   assert.deepEqual(sent[0], { audience: "chosen", readers: ["b"], item: secret, from: { kind: "dms", readers: [] } });
   assert.equal(reads(), 1, "the page reads again for its secrets");
-  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree.", undo: { kind: "dms", readers: [] } });
-  // The page's read has not landed, so the screen still shows only you: Undo builds on the answer, not on that.
+  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree.", undo: { kind: "dms", readers: [] }, valueAt: null });
+  // Should the screen still show only you, Undo builds on the answer, not on that.
+  shown.set(itemKey(secret), { kind: "dms", readers: [] });
   assert.equal(await sharing.undo(), true);
   assert.deepEqual(sent[1], { audience: "dms", item: secret, from: { kind: "chosen", readers: ["b"] } });
 });
+
+/** An item only the DMs see, holding a value, on a server that keeps the route's rules, and a screen that shows it as read. */
+function hiddenValue(item: RevealItem) {
+  const dms: PageAudience = { kind: "dms", readers: [] };
+  const bree: PageAudience = { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }] };
+  let stored: { audience: PageAudience; valueAt: string | null } = { audience: bree, valueAt: "1.000001" };
+  const h = harness({
+    change: (body) => {
+      const shows = body.audience === "party" || (body.audience === "chosen" && stored.audience.kind === "dms");
+      if (stored.valueAt === null || body.from?.kind !== stored.audience.kind || (shows && body.valueAt !== stored.valueAt)) return Promise.reject(new ApiError(409, "audience_changed", null));
+      stored = { ...stored, audience: body.audience === "chosen" ? bree : { kind: body.audience, readers: [] } };
+      return Promise.resolve(stored.audience);
+    },
+  });
+  const key = itemKey(item);
+  const reads = () => {
+    h.shown.set(key, stored.audience);
+    if (stored.valueAt === null) h.values.delete(key);
+    else h.values.set(key, stored.valueAt);
+    h.reveals.shows();
+  };
+  reads();
+  /** Writes the value anew, or removes it. It starts out as the DMs' alone where there was none. */
+  const writes = (valueAt: string | null) => void (stored = { audience: stored.valueAt === null ? dms : stored.audience, valueAt });
+  return { ...h, writes, reads, stored: () => stored.audience.kind };
+}
+
+for (const item of [{ kind: "field", key: "status" }, { kind: "title" }] satisfies RevealItem[]) {
+  const what = item.kind === "title" ? "a real name" : "a value";
+
+  test(`Undo of a hide never shows a player another ${item.kind === "title" ? "real name" : "value"} than the one hidden, whoever wrote it, and stands only beside that one (MEMBERS-FIRST-OPUS-9, ${what})`, async () => {
+    const h = hiddenValue(item);
+    const sharing = h.reveals.open(item);
+    const hides = async () => {
+      assert.equal(await sharing.share({ kind: "dms", readers: [] }), true);
+      h.reads();
+      assert.equal(sharing.snapshot().notice?.words, "Hidden from Bree.");
+    };
+    await hides();
+    // Another DM writes another one, which this screen has not heard of.
+    h.writes("2.000001");
+    assert.equal(await sharing.undo(), false);
+    assert.deepEqual([h.stored(), sharing.snapshot().error, sharing.snapshot().notice], ["dms", "stale", null]);
+    // An honest Undo gives back what was hidden.
+    h.reads();
+    await sharing.share({ kind: "chosen", readers: ["b"] });
+    await hides();
+    assert.equal(await sharing.undo(), true);
+    assert.equal(h.stored(), "chosen");
+    // One the DM writes right after the hide: it is no surprise to a share, and still not what Undo is about.
+    h.reads();
+    await hides();
+    h.writes("3.000001");
+    h.wrote.add("3.000001");
+    const early = h.sent.length;
+    assert.equal(await sharing.undo(), false, "tapped before the screen shows it as stored");
+    assert.deepEqual([h.sent.length, h.stored()], [early + 1, "dms"]);
+    h.reads();
+    await sharing.share({ kind: "chosen", readers: ["b"] });
+    await hides();
+    h.writes("4.000001");
+    h.wrote.add("4.000001");
+    h.reads();
+    assert.equal(sharing.snapshot().notice, null, "gone once it is stored");
+    // Removed and written anew.
+    await sharing.share({ kind: "chosen", readers: ["b"] });
+    await hides();
+    h.writes(null);
+    h.reads();
+    assert.equal(sharing.snapshot().notice, null);
+    h.writes("5.000001");
+    h.reads();
+    assert.equal(sharing.snapshot().notice, null, "it does not come back beside a new one");
+    assert.equal(h.stored(), "dms");
+  });
+
+  test(`the picker's share goes out only with the one it showed or the one the DM typed, and a hide whatever is stored (MFL-SOL-06, ${what})`, async () => {
+    const h = hiddenValue(item);
+    const sharing = h.reveals.open(item);
+    // The picker's drawing and another DM's new one behind it.
+    h.writes("2.000001");
+    assert.equal(await sharing.share({ kind: "dms", readers: [] }), true, "hiding never waits for the right one");
+    h.reads();
+    h.writes("3.000001");
+    assert.equal(await sharing.share({ kind: "party", readers: [] }), false);
+    assert.deepEqual([h.stored(), sharing.snapshot().error], ["dms", "stale"]);
+    // Read as the DM presses: the button they pressed was drawn with the one before.
+    h.reads();
+    h.writes("4.000001");
+    h.reads();
+    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), false);
+    assert.equal(h.sent.at(-1)?.valueAt, "3.000001");
+    // Typed here just before, and stored while the share waited for it.
+    h.wrote.add("4.000001");
+    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), true);
+    assert.equal(h.stored(), "party");
+  });
+}
 
 test("a stale screen's refusal says so and reads the page again, and the item's history is its own", async () => {
   const change = (item: HistoryChange["item"], extra: Partial<HistoryChange> = {}): HistoryChange => ({ id: `${item}${extra.secretId ?? extra.key ?? ""}`, item, at: "2026-12-06T21:41:00.000Z", by: "Ash", from: { kind: "dms", readers: [] }, to: { kind: "party", readers: [] }, ...extra });
@@ -135,7 +243,7 @@ function slowPage(opts: { trashed?: boolean } = {}) {
     title: "Mira Vell",
     audience: { kind: "party", readers: [] },
     fields: { status: "alive" },
-    values: { alias: null, fields: { status: "dead" }, parts: [{ part: "status", audience, readers: [] }], linkedFrom: 0 },
+    values: { alias: null, fields: { status: "dead" }, parts: [{ part: "status", audience, readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 },
     body: { type: "doc", content: [{ type: "paragraph" }] },
     bodyRev: 1,
     links: {},
@@ -205,7 +313,9 @@ test("a hide asked while the read after a reveal is out goes after that read, so
   await settled();
   // Only a page the store is given passes through its labels (M4C3-ASTRA-14), and the reveal's answer gives none.
   assert.equal(s.store.snapshot().server, before, "the reveal's answer leaves the page as it was, its body and labels included");
-  queued.read();
+  queued.changed(status, { kind: "party", readers: [] });
+  assert.equal(s.shown(), "party", "its caller shows what it answered at once");
+  assert.equal(s.store.snapshot().server?.body, before?.body);
   await settled();
   // The reveal is stored, and the read after it went with the server as the reveal left it, an answer slow to come.
   assert.deepEqual(s.out.map((o) => o.kind), ["read"]);
@@ -219,11 +329,11 @@ test("a hide asked while the read after a reveal is out goes after that read, so
   assert.deepEqual(s.out.map((o) => o.kind), ["read"], "the hide waits for the read out, which then can never answer after it");
   s.out.shift()!.answer();
   await settled();
-  assert.equal(s.shown(), "party", "the read shows the reveal while the hide waits");
+  assert.equal(s.shown(), "party", "and the read shows the same while the hide waits");
   assert.deepEqual(s.out.map((o) => o.kind), ["reveal"]);
   s.out.shift()!.answer();
   assert.deepEqual(await hide, { kind: "dms", readers: [] });
-  queued.read();
+  queued.changed(status, { kind: "dms", readers: [] });
   await settled();
   s.out.shift()!.answer();
   await settled();
@@ -422,12 +532,15 @@ test("a reveal on a page whose editor's last save is stuck is refused and sends 
   const reveals = new ItemReveals({
     transport: { change: queued.change, history: () => Promise.resolve({ changes: [], trimmed: false }), members: () => Promise.resolve([member("b", "Bree")]) },
     audience: () => audience,
+    valueAt: () => null,
+    wrote: () => false,
+    changed: () => undefined,
     name: () => "Status",
     read: () => undefined,
     moved: () => undefined,
     stands: () => true,
     signedOut: () => undefined,
-    stale: REVEAL_WORDS.stale,
+    stale: () => REVEAL_WORDS.stale,
     settle: { stored: () => settleWrites(store, null), words: REVEAL_WORDS.unsaved },
   });
   const sharing = reveals.open(status);
@@ -457,6 +570,41 @@ test("a widening's wait asks the values only the DMs see first, and the page's s
   assert.deepEqual(asked, ["values", "values", "store", "store"]);
 });
 
+test("the page's store knows which values and which real name were written on this screen, and no other's in the same answers (MFL-SOL-06)", async () => {
+  const start = slowPage();
+  start.out.shift()!.answer();
+  await settled();
+  const read = start.store.snapshot().server!;
+  const part = (name: string, valueAt: string): TrueValuePart => ({ part: name, audience: "dms", readers: [], valueAt });
+  let parts: TrueValuePart[] = [];
+  const store = new PageStore(
+    { role: "dm", archived: false },
+    {
+      transport: {
+        read: () => Promise.resolve(read),
+        write: () => Promise.resolve({ properties: { id: read.id, type: read.type, title: "Vessa", fields: {}, updatedAt: "", values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }, links: {}, labels: {} }),
+        retype: () => Promise.reject(new Error("not asked")),
+        saveBody: () => Promise.reject(new Error("not asked")),
+      },
+      generation: () => 0,
+      schedule: () => () => undefined,
+      signedOut: () => undefined,
+      retry: () => undefined,
+    },
+  );
+  await settled();
+  parts = [part("class", "2.000001"), part("status", "3.000001"), part("title", "1.000001")];
+  await store.sendValues({ trueValues: { status: "missing" } });
+  assert.deepEqual(["1.000001", "2.000001", "3.000001"].map((at) => store.wrote(at)), [false, false, true], "another DM's class and real name came with it");
+  parts = [part("status", "4.000001"), part("title", "5.000001")];
+  store.dispatch({ type: "type", key: TITLE, value: "Vessa" });
+  store.dispatch({ type: "submit", key: TITLE });
+  await settled();
+  assert.deepEqual(["4.000001", "5.000001"].map((at) => store.wrote(at)), [false, true]);
+  await store.sendValues({ trueValues: { status: null } });
+  assert.equal(store.wrote("4.000001"), false, "a removal writes no value");
+});
+
 test("a list of Other names only the DMs read reveals, hides again and undoes as a value does, by its field's key, and counts as a value (M4C4-ASTRA-08)", async () => {
   const names: RevealItem = { kind: "field", key: "other_names" };
   const { reveals, sent, shown } = harness();
@@ -471,7 +619,7 @@ test("a list of Other names only the DMs read reveals, hides again and undoes as
     { audience: "dms", item: names, from: { kind: "chosen", readers: ["b"] } },
     { audience: "chosen", readers: ["b"], item: names, from: { kind: "dms", readers: [] } },
   ]);
-  const page = { type: "person" as const, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [] }], linkedFrom: 0 } };
+  const page = { type: "person" as const, secrets: [], values: { alias: null, fields: {}, parts: [{ part: "other_names", audience: "dms" as const, readers: [], valueAt: "1766620800.000001" }], linkedFrom: 0 } };
   assert.equal(itemName(names, page), "Other names");
   assert.deepEqual(itemAudience(page, names), { kind: "dms", readers: [] });
   assert.deepEqual(itemCounts(page, 1).map((c) => c.words), ["Only you: 1 value"]);
@@ -512,12 +660,15 @@ test("an item's change with no audience on screen is refused with words and the 
   const reveals = new ItemReveals({
     transport: { change: (body) => (sent.push(body), Promise.resolve({ kind: body.audience, readers: [] })), history: () => Promise.resolve({ changes: [], trimmed: false }), members: () => Promise.resolve([]) },
     audience: () => null,
+    valueAt: () => null,
+    wrote: () => false,
+    changed: () => undefined,
     name: () => "This secret",
     read: () => void (reads += 1),
     moved: () => undefined,
     stands: () => true,
     signedOut: () => undefined,
-    stale: "stale",
+    stale: () => "stale",
   });
   const sharing = reveals.open(secret);
   assert.equal(await sharing.share({ kind: "party", readers: [] }), false);

@@ -104,6 +104,8 @@ export function useSharing({
   }, [reads, session, campaignId, pageId]);
 
   const state = useSyncExternalStore(sharing?.subscribe ?? noSubscribe, sharing?.snapshot ?? noState);
+  // Before the page is painted, so no **Undo** stands beside an audience its change did not leave.
+  useLayoutEffect(() => sharing?.shows(), [sharing, page]);
   return { sharing, state };
 }
 
@@ -168,7 +170,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide, beside }:
   const row = useRef<HTMLDivElement>(null);
   const alias = useRef<HTMLDivElement>(null);
   const stacked = useStacked(row, button, alias, !wide);
-  const undo = <ChangeUndo sharing={sharing} state={state} from={button} shown={page.audience} />;
+  const undo = <ChangeUndo sharing={sharing} state={state} from={button} />;
   return (
     <div ref={row} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minWidth: 0, maxWidth: "100%" }}>
       <AudienceBox
@@ -226,14 +228,11 @@ function useStacked(row: RefObject<HTMLElement | null>, box: RefObject<HTMLEleme
  * undone. What it changed says its new audience in its own label, so the
  * words of the change are for a screen reader (`ChangeHeard`). As this goes
  * with the focus in it, that label, `from`, takes the focus. `of` names
- * what it changed, for a list of more than one. `shown` is the page's
- * audience on the screen: once that is no longer the one the change left,
- * as after another DM's, there is nothing to undo.
+ * what it changed, for a list of more than one.
  */
-export function ChangeUndo({ shown, ...rest }: { sharing: Sharing | null; state: SharingState | null; from: { readonly current: HTMLElement | null }; of?: string; shown?: PageAudience; kind?: "act" | "actQuiet"; style?: CSSProperties | undefined }) {
+export function ChangeUndo(rest: { sharing: Sharing | null; state: SharingState | null; from: { readonly current: HTMLElement | null }; of?: string; kind?: "act" | "actQuiet"; style?: CSSProperties | undefined }) {
   const { sharing, state } = rest;
   if (sharing === null || state === null || state.notice === null || state.notice.undo === null) return null;
-  if (shown !== undefined && state.answered !== null && !sameAudience(idsOf(shown), idsOf(state.answered))) return null;
   return <UndoButton {...rest} sharing={sharing} busy={state.busy} words={state.notice.words} />;
 }
 
@@ -331,7 +330,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * `shown` is the item's audience, `subject` names it in the lines, `page`
  * is the page's audience, for the line that says who cannot read the page
  * yet, `trashed` says that the page is in the trash, where only the DMs
- * read it, and `item` picks its history. **Share again** opens it with its
+ * read it, `item` picks its history, and `valueAt` is which value the
+ * screen shows of a real name or a field, which a share says with it. **Share again** opens it with its
  * choice made (`start`, D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
@@ -345,6 +345,7 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  */
 export function AudiencePicker({
   shown,
+  valueAt = null,
   named,
   subject,
   page,
@@ -359,6 +360,7 @@ export function AudiencePicker({
   onClose,
 }: {
   shown: PageAudience;
+  valueAt?: string | null;
   /** Which page or item it is of, as the reader knows it, or null for what has no words of its own. */
   named: string | null;
   subject: string;
@@ -491,7 +493,7 @@ export function AudiencePicker({
 
   const share = async () => {
     if (what === null) return;
-    if (await sharing.share(to, shown)) onClose();
+    if (await sharing.share(to, shown, valueAt)) onClose();
   };
 
   // From 1,024 px with nothing to hang under, as an item's menu that closed as it opened the picker, the picker stands

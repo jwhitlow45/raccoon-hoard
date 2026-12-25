@@ -18,14 +18,16 @@ import { pageReadWords, pageRefusal } from "./pageWords.ts";
  * screen showed as `from`, a page's as an item's, so a stale screen never
  * widens anything further than the DM saw, and what **Undo** brings back is
  * what the change really replaced, never what another DM had already changed.
+ * A real name's or a field's change also says which value the screen showed,
+ * so none is ever shown to a player that nobody on this screen had seen.
  */
 
 /** What the screen shows of sharing. */
 export type SharingState = {
   /** A change out now, so a second tap sends nothing. */
   busy: boolean;
-  /** The line a change left, and the audience **Undo** sends back, or null after an undo. */
-  notice: { words: string; undo: AudienceIds | null } | null;
+  /** The line a change left, the audience **Undo** sends back, or null after an undo, and which value the change was about, for a real name or a field. */
+  notice: { words: string; undo: AudienceIds | null; valueAt: string | null } | null;
   /** The audience the last change answered, or null before one. **Undo** sends it as `from`, since the screen's own read of it may not have landed. */
   answered: PageAudience | null;
   /** Why the last change was refused, in words. */
@@ -76,6 +78,14 @@ export type SharingDeps = {
   known?: () => Names;
   /** The item a change is of, absent for the page itself (section 5.12). */
   item?: RevealItem;
+  /**
+   * Which value the screen shows of a real name or a field now
+   * (`TrueValuePart.valueAt`), null once the page holds none. A change that
+   * shows it to more people is refused once another one is stored.
+   */
+  valueAt?: () => string | null;
+  /** Whether a value was written on this screen. A widening waits for the page's writes, so the value it goes out with can be newer than its picker's drawing, and still what the DM typed. */
+  wrote?: (valueAt: string) => boolean;
   /** Words for `409 audience_changed`, in place of **Who knows what**'s, with what the screen does then. */
   stale?: { words: () => string; then: () => void };
   /**
@@ -267,20 +277,41 @@ export class Sharing {
   }
 
   /**
+   * The screen shows the page anew: a change can be undone only while its
+   * audience is still the one the change left, and its value the one the
+   * change was about. Once either is another, **Undo** is gone for good. It
+   * would otherwise come back with an audience that somebody else set again,
+   * or stand beside a value it was never about.
+   */
+  shows(): void {
+    const { busy, notice, answered } = this.#state;
+    if (busy || answered === null || notice === null || notice.undo === null) return;
+    const now = this.#deps.audience();
+    if (now !== null && sameAudience(idsOf(now), idsOf(answered)) && (this.#deps.valueAt?.() ?? null) === notice.valueAt) return;
+    this.#set({ notice: null });
+  }
+
+  /**
    * Changes the page's audience to `to`. True when the change was stored
    * or the page already had it, so the picker closes. The line it leaves
    * says what changed, with **Undo** back to the audience before, and a
    * share that changed nothing leaves none. `before` is the audience the
    * choice was made on, from the same drawing of the picker, since a read
-   * that lands after that may bring a newer one. The server makes the change
+   * that lands after that may bring a newer one, and so is `valueAt`, which
+   * value of a real name or a field it showed. The server makes the change
    * only on that audience, so it is what was really there before.
    */
-  async share(to: AudienceIds, before: PageAudience | null = this.#deps.audience()): Promise<boolean> {
+  async share(to: AudienceIds, before: PageAudience | null = this.#deps.audience(), valueAt: string | null = this.#deps.valueAt?.() ?? null): Promise<boolean> {
     // A page's own screen shows the page, so with none it sends nothing. An item's goes on to `#send()`, which refuses it.
     if (this.#state.busy || (before === null && !this.#ofItem())) return false;
     const from = before === null ? null : idsOf(before);
     const names = this.#names(before);
-    return this.#send(to, before, () => (from === null || sameAudience(from, to) ? null : { words: doneWords(from, to, names), undo: from }));
+    // The page's writes go before the change, so what the DM typed in the value meanwhile is the value it is about.
+    const about = () => {
+      const now = this.#deps.valueAt?.() ?? null;
+      return now !== null && this.#deps.wrote?.(now) === true ? now : valueAt;
+    };
+    return this.#send(to, before, about, () => (from === null || sameAudience(from, to) ? null : { words: doneWords(from, to, names), undo: from, valueAt: about() }));
   }
 
   /** Whether the change is of one of the page's items. */
@@ -289,11 +320,16 @@ export class Sharing {
     return item !== undefined && item.kind !== "page";
   }
 
-  /** **Undo**: sends the audience before the last change, as a change of its own, with its own history row. The server refuses it once somebody else changed the audience since. */
+  /**
+   * **Undo**: sends the audience before the last change, as a change of its
+   * own, with its own history row. The server refuses it once somebody else
+   * changed the audience since, and one that shows a value again once
+   * another is stored, whoever wrote it.
+   */
   async undo(): Promise<boolean> {
-    const back = this.#state.notice?.undo;
-    if (this.#state.busy || back === undefined || back === null) return false;
-    return this.#send(back, this.#state.answered ?? this.#deps.audience(), () => ({ words: undoneWords(this.#deps.title()), undo: null }));
+    const { busy, notice, answered } = this.#state;
+    if (busy || notice === null || notice.undo === null) return false;
+    return this.#send(notice.undo, answered ?? this.#deps.audience(), () => notice.valueAt, () => ({ words: undoneWords(this.#deps.title()), undo: null, valueAt: null }));
   }
 
   /** Each account's name the line may need: the screen's own, then the Players' and the page's readers'. */
@@ -301,12 +337,12 @@ export class Sharing {
     return new Map([...(this.#deps.known?.() ?? []), ...namesFrom(audience, this.#state.players)]);
   }
 
-  /** Sends one change, made on `shown`, and leaves the line that `notice` says once it is stored. */
-  async #send(to: AudienceIds, shown: PageAudience | null, notice: () => SharingState["notice"]): Promise<boolean> {
+  /** Sends one change, made on `shown` and of the value `about` names once the page's writes are stored, and leaves the line that `notice` says after it. */
+  async #send(to: AudienceIds, shown: PageAudience | null, about: () => string | null, notice: () => SharingState["notice"]): Promise<boolean> {
     // An item's change with no audience on screen could not say what it was built on, so it is refused, never sent
     // without `from`, and the page reads again (M4C4-OPUS-7).
     if (shown === null && this.#ofItem()) {
-      this.#set({ error: this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title()) });
+      this.#set({ error: this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title(), this.#deps.item) });
       this.#deps.stale?.then();
       return false;
     }
@@ -321,7 +357,8 @@ export class Sharing {
       if (!this.#stands()) return false;
       // Every change says which audience it was made on, so the server refuses one whose audience has changed since.
       const from = shown === null ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
-      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() ? { item: this.#deps.item } : {}), ...from };
+      const valueAt = about();
+      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() ? { item: this.#deps.item } : {}), ...from, ...(valueAt === null ? {} : { valueAt }) };
       const audience = await this.#deps.transport.change(body);
       if (!this.#stands()) return false;
       const left = notice();
@@ -348,7 +385,7 @@ export class Sharing {
       return pickedGoneWords(ids, names);
     }
     if (err instanceof ApiError && err.code === "read_only") return AUDIENCE_WORDS.readOnly;
-    if (err instanceof ApiError && err.code === "audience_changed") return this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title());
+    if (err instanceof ApiError && err.code === "audience_changed") return this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title(), this.#deps.item);
     return pageRefusal(err, { change: true });
   }
 }

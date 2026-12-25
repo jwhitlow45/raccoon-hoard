@@ -810,7 +810,7 @@ function fieldsOf(w: World, account: number, campaign: number, index: number, ti
 /**
  * What a DM reads beside a page's own values (section 5.10): the alias while a real name stands apart, the page-wide
  * value of each field with a narrower one, and every narrower value's part and audience with its chosen Players by
- * name. Nothing for anyone else, the previewed Player and the party included, nor on a page with an owner.
+ * name, and its own time, which says which value it is. Nothing for anyone else, the previewed Player and the party included, nor on a page with an owner.
  */
 function valuesOf(w: World, account: number, campaign: number, index: number): PageValues | undefined {
   const page = w.pages[index]!;
@@ -823,7 +823,7 @@ function valuesOf(w: World, account: number, campaign: number, index: number): P
   return {
     alias: truths.some((v) => v.part === "title") ? page.title : null,
     fields: Object.fromEntries(truths.flatMap((v) => (v.part !== "title" && page.fields[v.part] !== undefined ? [[v.part, page.fields[v.part]!]] : []))),
-    parts: truths.map((v) => ({ part: v.part, audience: v.audience, readers: byName(v.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })) })),
+    parts: truths.map((v) => ({ part: v.part, audience: v.audience, readers: byName(v.readers).map((r) => ({ id: accounts[r]!, displayName: nameOf(r) })), valueAt: (v.updatedAt / 1_000).toFixed(6) })),
     linkedFrom: sources.size,
   };
 }
