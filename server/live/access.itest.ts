@@ -430,12 +430,12 @@ describe("access narrowed", () => {
        values ($1, $2, $3, 'body', $4, '', 0, 0, null, null, 'A label')`,
       [page, randomUUID(), w.campaign, target],
     );
-    /** The page's facts and revision as the DM's HTTP read gives them now. */
+    /** The page's facts and revision as the DM's HTTP read gives them now, a `null` revision read as none, as a `mode` leaves it out. */
     const asHttp = async () => {
       const res = await call(w, w.dm, "GET", `/pages/${page}`);
       assert.equal(res.statusCode, 200, res.body);
-      const p = (res.json() as { page: { links: unknown; images: unknown; labels?: unknown; bodyRev?: number } }).page;
-      return { facts: { links: p.links, images: p.images, ...(p.labels === undefined ? {} : { labels: p.labels }) }, rev: p.bodyRev };
+      const p = (res.json() as { page: { links: unknown; images: unknown; labels?: unknown; bodyRev?: number | null } }).page;
+      return { facts: { links: p.links, images: p.images, ...(p.labels === undefined ? {} : { labels: p.labels }) }, rev: p.bodyRev ?? undefined };
     };
     const asMode = (m: Record<string, unknown>) => ({ facts: m.facts, rev: m.rev });
     const dm = await connect(w, w.dm);
