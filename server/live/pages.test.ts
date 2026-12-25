@@ -314,11 +314,13 @@ describe("a recheck", () => {
     assert.equal(s.ws.sent.at(-1)?.t, "opened");
     await pages.recheck(CAMPAIGN, [s], null);
     assert.equal(s.ws.sent.length, 1, "nothing changed, nothing sent");
-    access = { edit: false, why: "archived", rev: 3, secrets: [] };
-    facts = { links: {}, images: [], labels: { h: "Label" } };
+    // An archived campaign's page has no revision and no labels for anyone, as the projection gives it.
+    access = { edit: false, why: "archived", rev: null, secrets: [] };
+    facts = { links: {}, images: [] };
     await pages.recheck(CAMPAIGN, [s], null);
-    assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "read", m: 2, why: "archived", rev: 3, facts });
+    assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "read", m: 2, why: "archived", facts });
     access = { edit: true, why: null, rev: 4, secrets: [] };
+    facts = { links: {}, images: [], labels: { h: "Label" } };
     await pages.recheck(CAMPAIGN, [s], null);
     assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "edit", m: 3, rev: 4, facts });
   });

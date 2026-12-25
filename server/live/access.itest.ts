@@ -5,6 +5,7 @@ import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
+import type { LiveFacts } from "#shared/live/messages.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
@@ -420,27 +421,55 @@ describe("access narrowed", () => {
     player.ws.close();
   });
 
-  test("a trash turns the DM's page read with trashed and a restore gives edit back, and an archive does so for the campaign", async () => {
+  test("a trash turns the DM's page read with trashed and a restore gives edit back, and an archive does so for the campaign, each mode's facts and revision as the DM's HTTP read gives them", async () => {
     const w = await world();
+    const target = await insertPage(owner, { campaign: w.campaign, audience: "party", title: "Target" });
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    await owner.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, detached_at, source_secret, label)
+       values ($1, $2, $3, 'body', $4, '', 0, 0, null, null, 'A label')`,
+      [page, randomUUID(), w.campaign, target],
+    );
+    /** The page's facts and revision as the DM's HTTP read gives them now. */
+    const asHttp = async () => {
+      const res = await call(w, w.dm, "GET", `/pages/${page}`);
+      assert.equal(res.statusCode, 200, res.body);
+      const p = (res.json() as { page: { links: unknown; images: unknown; labels?: unknown; bodyRev?: number } }).page;
+      return { facts: { links: p.links, images: p.images, ...(p.labels === undefined ? {} : { labels: p.labels }) }, rev: p.bodyRev };
+    };
+    const asMode = (m: Record<string, unknown>) => ({ facts: m.facts, rev: m.rev });
     const dm = await connect(w, w.dm);
     const player = await connect(w, w.player);
     dm.open(page);
-    await dm.next("opened");
+    const opened = await dm.next("opened");
+    assert.deepEqual(asMode(opened), await asHttp());
     player.open(page);
     await player.next("opened");
     assert.equal((await call(w, w.dm, "DELETE", `/pages/${page}`)).statusCode, 204);
-    const mode = await dm.next("mode");
-    assert.equal(mode.mode, "read");
-    assert.equal(mode.why, "trashed");
+    const trashed = await dm.next("mode");
+    assert.equal(trashed.mode, "read");
+    assert.equal(trashed.why, "trashed");
+    // A trashed page's writer still reads its revision and the stored labels, to restore it from.
+    assert.deepEqual(asMode(trashed), await asHttp());
+    assert.equal(typeof trashed.rev, "number");
+    assert.ok((trashed.facts as LiveFacts).labels !== undefined, "a trashed page's writer reads the labels");
     assert.deepEqual(await player.next("closed"), { t: "closed", page, o: 1, why: "gone" });
     assert.equal((await call(w, w.dm, "POST", `/pages/${page}/restore`)).statusCode, 200);
-    assert.equal((await dm.next("mode")).mode, "edit");
+    const restored = await dm.next("mode");
+    assert.equal(restored.mode, "edit");
+    assert.deepEqual(asMode(restored), await asHttp());
+    assert.deepEqual(asMode(restored), asMode(opened));
     assert.equal((await call(w, w.dm, "POST", "/archive")).statusCode, 200);
     const archived = await dm.next("mode");
     assert.equal(archived.why, "archived");
+    // An archived campaign's pages are read by all alike: no revision, no labels.
+    assert.deepEqual(asMode(archived), await asHttp());
+    assert.equal(archived.rev, undefined);
+    assert.equal((archived.facts as LiveFacts).labels, undefined);
     assert.equal((await call(w, w.dm, "POST", "/reopen")).statusCode, 200);
-    assert.equal((await dm.next("mode")).mode, "edit");
+    const reopened = await dm.next("mode");
+    assert.equal(reopened.mode, "edit");
+    assert.deepEqual(asMode(reopened), asMode(opened));
     dm.ws.close();
     player.ws.close();
   });
