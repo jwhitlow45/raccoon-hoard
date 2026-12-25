@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, use
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret } from "#shared/pages.ts";
-import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
+import { fieldOf, PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn, TakenOver } from "../components/CampaignHome.tsx";
 import { linkAlone } from "../components/Form.tsx";
@@ -34,6 +34,7 @@ import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
+import { EDITOR_WORDS, statusWords } from "../lib/editorWords.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
@@ -41,18 +42,17 @@ import { forgottenSeen, wasForgotten, wasForgottenAsFormerDm } from "../lib/devi
 import { imageCalls, useImageFetch } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
-import { moreSeeWords } from "../lib/moreSee.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { editable, readsAlone, shownPage, textOf, TITLE, titleAsks, typeChanging, type PageState } from "../lib/pageState.ts";
+import { asksOf, editable, readsAlone, shownPage, textOf, textWaits, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
 import { everShared, itemCounts } from "../lib/revealWords.ts";
 import { removalHistory, sharesPage } from "../lib/sharing.ts";
 import { TITLE_PART, type TrueValuesState } from "../lib/trueValues.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
-import { changeTypeWords, PAGE_WORDS, pageRefusal } from "../lib/pageWords.ts";
+import { changeTypeWords, fieldNotSaved, PAGE_WORDS, pageRefusal } from "../lib/pageWords.ts";
 import { pageStatus } from "../lib/pageStatus.ts";
 import { duplicate, useAdded, useCopying } from "../lib/duplicating.ts";
 import { deletePage } from "../lib/trashing.ts";
@@ -64,6 +64,7 @@ import { audience, color, font, gap, leading, radius, space, touch, weight } fro
 import { useNarrow } from "../lib/useNarrow.ts";
 import { useWide } from "../lib/useWide.ts";
 import { watchSize } from "../lib/watchSize.ts";
+import { partOf } from "../lib/typedEdits.ts";
 import { DOING } from "../lib/working.ts";
 
 /**
@@ -323,7 +324,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   }
 
   const canEdit = editable(state);
-  const asked = titleAsks(state);
+  const asked = asksOf(state, TITLE);
   const section = sectionOfType(page.type);
   // A writer restores a page in the trash in an open campaign: W holds for it, as for any write but the trash's own.
   const mayRestore = page.trashed && page.canEdit && !archived && session !== null;
@@ -382,8 +383,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
   };
   const status = pageStatus(page, dmCount);
-  // The first of the values whose field asks whether more people may see what was typed.
-  const valueAsks = Object.entries(valuesState?.asks ?? {}).flatMap(([key, { saw }]) => values?.moreSee(key, saw) ?? []).map((more) => moreSeeWords(more, page.audience))[0] ?? null;
+  // Its reader takes the editor's "Saved" for the whole page's, so it waits for the title and the fields too (D-261225-15).
+  const autosave: StatusLine | null = textWaits(state) && (saveStatus === null || saveStatus.words === statusWords("saved")) ? { words: EDITOR_WORDS.notSavedYet, detail: null, tone: "warning" } : saveStatus;
   const namesValues = archived || preview ? null : values;
   const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
@@ -485,15 +486,13 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         {asked !== null && (
           <MoreSeeStep
             item={{ kind: "title" }}
-            saw={asked.saw}
-            now={asked.now}
-            more={asked.more}
-            page={page.audience}
+            asks={asked}
+            page={page}
             opener={titleBox}
             questionId={TITLE_ASKS}
             says
-            save={(saw) => store.dispatch({ type: "saveTitle", saw })}
-            drop={() => store.dispatch({ type: "dropTitle" })}
+            save={(saw, over) => store.dispatch({ type: "save", key: TITLE, saw, over })}
+            drop={() => store.dispatch({ type: "drop", key: TITLE })}
           />
         )}
         {page.cover !== null && coverFrame === "whole" && headerCover}
@@ -523,11 +522,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </AudienceWord>
           )}
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
-          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: saveStatus?.tone === "warning" ? color.dangerText : color.textMuted }}>
+          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: autosave?.tone === "warning" ? color.dangerText : color.textMuted }}>
             {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
                 move under the row's other words first, so short words keep to one line. */}
-            {saveStatus && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{saveStatus.words}</span>}
-            {saveStatus?.detail && <span>{saveStatus.detail}</span>}
+            {autosave && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{autosave.words}</span>}
+            {autosave?.detail && <span>{autosave.detail}</span>}
           </span>
         </div>
         {(shares || names) && (
@@ -581,7 +580,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           (readsAlone(state) ? (
             <PageFacts page={page} calls={calls} />
           ) : (
-            <DetailsFold page={page} calls={calls} refused={refusedIn(state, valuesState, aliasOpen, valueAsks)} open={detailsOpen} setOpen={setDetailsOpen}>
+            <DetailsFold page={page} calls={calls} refused={refusedIn(state, valuesState, aliasOpen)} open={detailsOpen} setOpen={setDetailsOpen}>
               {panel("fields")}
             </DetailsFold>
           ))}
@@ -599,7 +598,6 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}
               onStatus={setSaveStatus}
-              asks={asked !== null || valueAsks !== null}
               campaignMoved={retry}
               keepKey={keepKey}
               copies={!preview}
@@ -672,7 +670,7 @@ function TitleField({ store, state, box: ref }: { store: PageStore; state: PageS
         value={value}
         spellCheck
         aria-invalid={error !== null || undefined}
-        aria-describedby={titleAsks(state) === null ? undefined : TITLE_ASKS}
+        aria-describedby={asksOf(state, TITLE) === null ? undefined : TITLE_ASKS}
         onChange={(e) => store.dispatch({ type: "type", key: TITLE, value: e.target.value.replace(/[\r\n]+/g, " ") })}
         onBlur={() => store.dispatch({ type: "submit", key: TITLE })}
         onKeyDown={(e) => {
@@ -695,12 +693,14 @@ function TitleField({ store, state, box: ref }: { store: PageStore; state: PageS
 /** The question under the title, which describes it. */
 const TITLE_ASKS = "title-asks";
 
-/** Why something in the page's fields was not saved or read, or what one of them asks (`asks`), for the line that keeps them out of sight. The title and the alias's card say their own. */
-function refusedIn(state: PageState, values: TrueValuesState | null, aliasOpen: boolean, asks: string | null): string | null {
+/** Why something in the page's fields was not saved or read, or that one of them asks first, for the line that keeps them out of sight. The title and the alias's card say their own. */
+function refusedIn(state: PageState, values: TrueValuesState | null, aliasOpen: boolean): string | null {
   const field = Object.entries(state.drafts).find(([key, draft]) => key !== TITLE && draft.error !== null)?.[1].error;
   const value = values?.error != null && !(aliasOpen && values.error.part === TITLE_PART) ? values.error.words : null;
   const problem = Object.entries(values?.problems ?? {}).find(([place]) => place !== ALIAS_NAME)?.[1];
-  return state.notice ?? state.readError ?? field ?? state.namesError ?? problem ?? value ?? asks;
+  const asks = Object.keys(state.drafts).find((key) => key !== TITLE && asksOf(state, key) !== null);
+  const asking = asks === undefined || state.server === null ? null : fieldNotSaved(fieldOf(state.server.type, partOf(asks))?.label ?? asks);
+  return state.notice ?? state.readError ?? field ?? state.namesError ?? problem ?? value ?? asking;
 }
 
 /**

@@ -144,8 +144,6 @@ export type PageEditorProps = {
    */
   beforeClose: (run: () => void) => () => void;
   onStatus: (status: StatusLine | null) => void;
-  /** Whether the title or a value on the page's screen asks who may see what was typed, so not all of the page is saved. */
-  asks: boolean;
   /** A refusal that means the campaign or the reader's role changed, so the page asks for the campaign again. */
   campaignMoved: () => void;
   /** The page's key for text kept in this tab (client/lib/keptText.ts), which this editor shows when it opens. */
@@ -210,7 +208,7 @@ function linksKept(view: LinkView, links: Readonly<Record<string, string>> = {})
   for (const [handle, pageId] of Object.entries(links)) view.made(handle, pageId, null);
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, asks, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -880,13 +878,11 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     if (mode !== "edit" || !view) return onStatus(stopped ? { words: statusWords("not_saved"), detail: null, tone: "warning" } : null);
     if (propsUnkept && !browserOffline && view.status !== "not_saved") return onStatus({ words: EDITOR_WORDS.propsUnkept, detail: null, tone: "warning" });
     const status = view.status === "saved" && (propsHeld || propsUnkept) ? "offline" : view.status;
-    // Its reader takes the word for the whole page's, so it waits for that answer too (D-261225-15).
-    if (status === "saved" && asks) return onStatus({ words: EDITOR_WORDS.notSavedYet, detail: null, tone: "warning" });
     const detail = status === "saving" && view.waiting ? waitingWords(view.waiting.why, view.waiting.at, now, copyKept) : null;
     // Offline with no copy on the device, closing the tab loses the text, so the status warns as Not saved does.
     const warns = status === "not_saved" || (status === "offline" && !copyKept);
     onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet" });
-  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline, asks]);
+  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline]);
   useEffect(() => () => onStatus(null), []);
 
   /** **Edit here**, from a tab that shows the page read only. Its fence is taken before it asks (M3D-SEC-12). */

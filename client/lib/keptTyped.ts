@@ -1,15 +1,16 @@
-import type { AudienceIds } from "#shared/pages.ts";
+import { useMemo, useSyncExternalStore } from "react";
+import { useCopies, type CopyListing } from "./device.ts";
 import type { CopyDrafts } from "./deviceStore.ts";
 import { onTakenOver, signInTakenOver } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration } from "./session.ts";
 
 /*
- * What a DM typed into a value or a title and left the page with, while
- * more people saw it than the DM's screen had shown
- * (docs/design/m4-audiences.md, D-261225-15). No words can show any more by
- * then, so it stays in this tab for the page's next screen, whose field asks
- * what to do with it. A title comes here only from a screen whose tab kept
- * no copy of the page on the device, which holds it otherwise.
+ * What a DM typed into a real name or a value only some read, and the
+ * server has not stored, in a tab that keeps no copy of the page on the
+ * device (docs/design/m4-audiences.md, D-261225-15): the same drafts a copy
+ * holds, in this tab's memory, from the first key, so the header, **Sign
+ * out** and **Reload** count them as they count a copy, and the page's next
+ * screen here takes them up as it takes up a copy's (`textsLeft()`).
  *
  * As with the text an editor could not save (client/lib/keptText.ts), each
  * entry is the sign-in's that typed it, which its page's key names
@@ -17,15 +18,24 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
  * clears them all.
  */
 
-/** A value's text as typed, and whom the value was set for on the screen its typing began on. */
-export type TypedValue = { text: string; saw: AudienceIds };
+/** The page the drafts are of, as the header names it. */
+type PageNamed = Pick<CopyListing, "campaign" | "page" | "title">;
 
-type Kept = { values: Map<string, TypedValue>; title: CopyDrafts | null };
+const kept = new Map<string, { page: PageNamed; drafts: CopyDrafts; stays: boolean }>();
+const listeners = new Set<() => void>();
+let listed: readonly CopyListing[] = [];
 
-const kept = new Map<string, Kept>();
+function changed(): void {
+  const now = [...kept.values()].map(({ page, drafts, stays }): CopyListing => ({ ...page, stuck: null, kept: 0, asks: stays || drafts.asks !== undefined }));
+  // Each key changes the text, and nobody who counts the pages has to hear it.
+  if (JSON.stringify(now) === JSON.stringify(listed)) return;
+  listed = now;
+  for (const listener of [...listeners]) listener();
+}
 
 export function clearTyped(): void {
   kept.clear();
+  changed();
 }
 
 onNewSignIn(clearTyped);
@@ -38,47 +48,45 @@ export function pageKey(campaignId: string, pageId: string): string {
 
 const current = (key: string): boolean => key.startsWith(`${sessionGeneration()}:`) && !signInTakenOver();
 
-function keep(key: string, change: (held: Kept) => void): void {
-  if (!current(key)) return;
-  const held = kept.get(key) ?? { values: new Map<string, TypedValue>(), title: null };
-  change(held);
-  kept.set(key, held);
+/** Keeps `drafts` as all the page's screen holds, null for nothing. `stays`: that screen has closed and sends nothing more, so they wait for the page's next one. */
+export function keepTyped(key: string, page: PageNamed, drafts: CopyDrafts | null, stays: boolean): void {
+  if (drafts === null || !current(key)) kept.delete(key);
+  else kept.set(key, { page, drafts, stays });
+  changed();
 }
 
-/** Keeps the text of the value of the field `field` for the page's next screen. */
-export function keepValue(key: string, field: string, typed: TypedValue): void {
-  keep(key, (held) => void held.values.set(field, typed));
-}
-
-/** Keeps the page's title for it, as its draft was. */
-export function keepTitle(key: string, title: CopyDrafts): void {
-  keep(key, (held) => void (held.title = title));
-}
-
-/** The values kept for the page, by field, which are the screen's from here. */
-export function takeValues(key: string): Map<string, TypedValue> {
-  const held = current(key) ? kept.get(key) : undefined;
-  if (held === undefined) return new Map();
-  const { values } = held;
-  held.values = new Map();
-  return values;
-}
-
-/** The same for the title, or null for none. */
-export function takeTitle(key: string): CopyDrafts | null {
-  const held = current(key) ? kept.get(key) : undefined;
-  if (held === undefined) return null;
-  const { title } = held;
-  held.title = null;
-  return title;
+/** What is kept for the page, for its next screen to take up, or null for nothing. */
+export function typedLeft(key: string): CopyDrafts | null {
+  return current(key) ? (kept.get(key)?.drafts ?? null) : null;
 }
 
 /** Drops what is kept for the page, as once it is gone or its reader is no DM of it any more. */
 export function dropTyped(key: string): void {
   kept.delete(key);
+  changed();
 }
 
 /** Whether this tab keeps any, for **Reload**'s question (client/live/reload.ts), since a reload takes it. */
 export function typedUnsaved(): boolean {
-  return [...kept].some(([key, held]) => current(key) && (held.values.size > 0 || held.title !== null));
+  return [...kept.keys()].some(current);
+}
+
+/** The pages whose copies on this device, or whose text in this tab alone, are not stored yet, for the header and the sign-out step, each page once. */
+export function useUnsavedPages(account: string | null): readonly CopyListing[] {
+  const copies = useCopies(account);
+  const typed = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => listed,
+  );
+  return useMemo(() => unsavedPages(copies, account === null ? [] : typed), [account, copies, typed]);
+}
+
+/** `copies` and the pages `typed` holds text of, each page once. */
+export function unsavedPages(copies: readonly CopyListing[], typed: readonly CopyListing[]): readonly CopyListing[] {
+  if (typed.length === 0) return copies;
+  const both = copies.map((copy) => ({ ...copy, asks: copy.asks || typed.some((t) => t.page === copy.page && t.asks) }));
+  return [...both, ...typed.filter((t) => !copies.some((copy) => copy.page === t.page))];
 }

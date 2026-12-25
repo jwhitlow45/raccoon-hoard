@@ -21,8 +21,10 @@ import { pressedPlace } from "./rowsInPlace.ts";
  * once another tab or another DM took away what it asks about.
  *
  * `act` is the button that does it, `children` what else to choose or type
- * first, and `leave` the way out where **Cancel** isn't the word. `inside`
- * is a step in a raised box of its own, which a line parts from the rest.
+ * first, and `leave` the way out where **Cancel** isn't the word. Where
+ * the way out throws away what somebody typed, `discard` is its word and it
+ * is red, apart from the rest. `inside` is a step in a raised box of its
+ * own, which a line parts from the rest.
  */
 export function AskStep({
   question,
@@ -32,6 +34,7 @@ export function AskStep({
   takesFocus = true,
   act,
   leave = "Cancel",
+  discard,
   inside = false,
   onLeave,
   children,
@@ -44,6 +47,7 @@ export function AskStep({
   takesFocus?: boolean;
   act?: ReactNode;
   leave?: string;
+  discard?: string;
   inside?: boolean;
   onLeave: () => void;
   children?: ReactNode;
@@ -68,6 +72,10 @@ export function AskStep({
       });
     };
   }, []);
+  const out = () => {
+    onLeave();
+    opener.current?.focus();
+  };
   return (
     <div ref={step} role="group" aria-labelledby={id} style={inside ? line : box}>
       <p ref={words} id={id} tabIndex={-1} style={{ margin: 0, lineHeight: leading.body, outline: "none", ...breaksAnywhere }}>
@@ -76,15 +84,18 @@ export function AskStep({
       {children}
       <Foot
         leave={
-          <Button
-            kind="leave"
-            onClick={() => {
-              onLeave();
-              opener.current?.focus();
-            }}
-          >
-            {leave}
-          </Button>
+          discard === undefined && (
+            <Button kind="leave" onClick={out}>
+              {leave}
+            </Button>
+          )
+        }
+        far={
+          discard !== undefined && (
+            <Button kind="remove" sign="trash-2" onClick={out}>
+              {discard}
+            </Button>
+          )
         }
       >
         {act}

@@ -783,16 +783,16 @@ describe("a question that another DM's change leaves nothing to ask", () => {
         await holdClock(page);
         await pastDoubleTap(page);
         await panel.getByLabel(/^Status, /).selectOption("missing");
-        const step = panel.getByRole("group", { name: "Corin sees this now. Save it for them too?", exact: true });
+        const step = panel.getByRole("group", { name: "Corin reads Status now. What you typed isn't saved yet.", exact: true });
         await step.waitFor();
         // The finger was on its way to what stood there.
-        for (const name of ["Save for them too", "Hide it from them", "Cancel"]) {
+        for (const name of ["Save for Corin too", "Hide it and save", "Discard"]) {
           await tapAt(page, size, await middle(step.getByRole("button", { name, exact: true })));
           await draws(page);
           assert.deepEqual([await step.count(), await stored()], [1, "dead"], name);
         }
         await pastDoubleTap(page);
-        await tapAt(page, size, await middle(step.getByRole("button", { name: "Save for them too", exact: true })));
+        await tapAt(page, size, await middle(step.getByRole("button", { name: "Save for Corin too", exact: true })));
         await waitFor("the value stored", async () => (await stored()) === "missing" || null);
         await step.waitFor({ state: "detached" });
       } finally {

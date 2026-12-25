@@ -14,6 +14,7 @@ import { heldNameWords, PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
 import { itemName, partLead, partWords } from "../lib/revealWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
+import { onlyKey } from "../lib/typedEdits.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
@@ -198,7 +199,8 @@ function FieldBlock({
   const [adding, setAdding] = useState(false);
   const takes = page.values !== undefined && takesOnlyYou(field);
   const held = page.values?.parts.some((p) => p.part === field.key) === true;
-  const offered = takes && !held && !adding && values !== null && valuesState !== null;
+  const typed = state.drafts[onlyKey(field.key)] !== undefined;
+  const offered = takes && !held && !adding && !typed && values !== null && valuesState !== null;
   // Once the list of pages only the DMs see showed, its label and an Add stay until the page is opened again, as a field's own do.
   const [left, setLeft] = useState(false);
   if (!left && field.kind === "pages" && (held || adding)) setLeft(true);
@@ -220,7 +222,7 @@ function FieldBlock({
       {left ? "Add" : valueWords.onlyYouSee}
     </Add>
   );
-  const own = { page, values, state: valuesState, adding, setAdding, history };
+  const own = { page, store, adding, setAdding, history };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.between : gap.within, width: "100%", minWidth: 0 }}>
       <FieldRow field={field} store={store} state={state} canEdit={canEdit} links={links} also={offered && !left ? onlyYou : null} />
@@ -232,7 +234,7 @@ function FieldBlock({
           </AddLine>
         </div>
       )}
-      {takes && (field.kind === "pages" ? <OnlyYouPages field={field} store={store} links={links} {...own} /> : <OnlyYouValue field={field} {...own} />)}
+      {takes && (field.kind === "pages" ? <OnlyYouPages field={field} values={values} state={valuesState} links={links} {...own} /> : <OnlyYouValue field={field} state={state} writes={values !== null && valuesState !== null} {...own} />)}
     </div>
   );
 }

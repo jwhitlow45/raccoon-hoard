@@ -6,18 +6,21 @@ import { ApiError } from "./api.ts";
 import { idsOf, sameAudience } from "./audienceIds.ts";
 import { followProps, type PropsCopy } from "./copyProps.ts";
 import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
-import { dropTyped, keepValue, pageKey, takeTitle, takeValues, typedUnsaved } from "./keptTyped.ts";
-import { DMS_ALONE, moreSee, moreSeeWords, withoutMore } from "./moreSee.ts";
-import { TITLE, textOf, titleAsks } from "./pageState.ts";
-import { closeStore, PageStore } from "./pageStore.ts";
+import { dropTyped, keepTyped, pageKey, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
+import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
+import { asksWords, saveWords } from "./moreSeeWords.ts";
+import { asksOf, textOf, textWaits, TITLE } from "./pageState.ts";
+import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { signedOut } from "./session.ts";
-import { FieldDraft, storeWrites, TrueValues } from "./trueValues.ts";
+import { onlyKey } from "./typedEdits.ts";
 
 /*
- * A text typed while its value was set for fewer than see it by the time it
- * is saved (docs/design/m4-audiences.md, D-261225-15): the server refuses
- * it, or the screen that knows holds it back, the field asks once, and the
- * text is neither lost nor shown to anybody the DM has not said yes to.
+ * A text typed over something its DM has not seen by the time it is saved
+ * (docs/design/m4-audiences.md, D-261225-15, D-261225-21): its value was
+ * set for fewer than see it by then, or it waited and another DM wrote
+ * another. The server refuses it, or the screen that knows holds it back,
+ * the field asks once, and the text is neither lost, nor shown to anybody
+ * the DM has not said yes to, nor stored over what they have not read.
  */
 
 const party: PageAudience = { kind: "party", readers: [] };
@@ -25,40 +28,63 @@ const dms: PageAudience = { kind: "dms", readers: [] };
 const chosen = (...names: string[]): PageAudience => ({ kind: "chosen", readers: names.map((name) => ({ id: name.toLowerCase(), displayName: name })) });
 
 type Part = "title" | "status";
+const PARTS = ["title", "status"] as const;
+const keyOf = (part: Part): string => (part === "title" ? TITLE : onlyKey(part));
+const itemOf = (part: Part) => (part === "title" ? { kind: "title" as const } : { kind: "field" as const, key: part });
 
-/** A page with an alias and a value only the DMs see, on a server that keeps the properties route's rule. */
+/** A page with an alias and a value only the DMs see, on a server that keeps the properties route's rules. */
 class Server {
   readonly stored: Record<Part, string> = { title: "Mira Vell", status: "dead" };
   readonly set: Record<Part, PageAudience> = { title: dms, status: dms };
   /** Hears each text stored, before it is. */
-  stores: (part: Part, text: string) => void = () => undefined;
+  stores: (part: Part, text: string, base: readonly string[] | undefined) => void = () => undefined;
   #at = 1;
   readonly #valueAt: Record<Part, number> = { title: 1, status: 1 };
 
   page(): Page {
-    const parts = (["title", "status"] as const).map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
+    const parts = PARTS.map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
     return { id: "p1", type: "character", title: this.stored.title, audience: party, fields: { status: this.stored.status }, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } } as unknown as Page;
   }
 
-  /** The route: a value more people read than the write's screen showed is refused, and one that stays the same is not. */
+  /** Another DM writes `text` on a screen of their own. */
+  wrote(part: Part, text: string): void {
+    this.stored[part] = text;
+    this.#valueAt[part] = ++this.#at;
+  }
+
+  /** The route: a value more people read than the write's screen showed is refused, as is one that waited over another than it names, and one that stays the same is not. */
   write(body: PropertiesInput): object {
-    for (const [part, text] of [["title", body.title], ["status", body.trueValues?.status]] as const) {
+    const texts = [["title", body.title], ["status", body.trueValues?.status]] as const;
+    for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
-      if (widens(body.saw?.[part] ?? DMS_ALONE, idsOf(this.set[part]))) throw new ApiError(409, "audience_changed", null, { part, audience: this.set[part] });
+      const other = body.base?.[part] !== undefined && !body.base[part].includes(this.stored[part]);
+      if (other || widens(body.saw?.[part] ?? DMS_ALONE, idsOf(this.set[part]))) throw new ApiError(409, "audience_changed", null, { part, audience: this.set[part], value: this.stored[part] });
     }
-    for (const [part, text] of [["title", body.title], ["status", body.trueValues?.status]] as const) {
+    for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
-      this.stores(part, text);
-      this.stored[part] = text;
-      this.#valueAt[part] = ++this.#at;
+      this.stores(part, text, body.base?.[part]);
+      this.wrote(part, text);
     }
     const { id, type, title, fields, updatedAt, values } = this.page();
     return { properties: { id, type, title, fields, updatedAt, values }, links: {}, labels: {} };
   }
 }
 
-/** One device's screen of the page, whose requests each answer only when the test says so, or at once with `quick`. */
-function screen(server: Server, opts: { online?: () => boolean } = {}) {
+/** The page's name in this tab's memory. */
+const NAMED = { campaign: "c1", page: "p1", title: "Mira Vell" };
+
+type Opts = {
+  online?: () => boolean;
+  /** Holds each write until its turn here is run, which answers it. */
+  held?: Array<() => void>;
+  /** The page's key in this tab, whose memory and closing screen the store then follows, as a screen does. */
+  key?: string;
+  /** The timers it asks for, by how long each waits. */
+  timers?: Array<{ ms: number; run: () => void }>;
+};
+
+/** One screen of the page. */
+function screen(server: Server, { online, held, key, timers }: Opts = {}) {
   const writes: PropertiesInput[] = [];
   const store = new PageStore(
     { role: "dm", archived: false },
@@ -66,30 +92,48 @@ function screen(server: Server, opts: { online?: () => boolean } = {}) {
       transport: {
         read: async () => server.page(),
         write: async (body) => {
-          if (opts.online?.() === false) throw new ApiError(0, "network", null);
+          if (online?.() === false) throw new ApiError(0, "network", null);
           writes.push(body);
+          if (held !== undefined) await new Promise<void>((go) => held.push(go));
           return server.write(body) as never;
         },
         retype: () => Promise.reject(new Error("not asked")),
         saveBody: () => Promise.reject(new Error("not asked")),
       },
       generation: () => 0,
-      schedule: () => () => undefined,
+      schedule: (run, ms) => {
+        timers?.push({ ms, run });
+        return () => undefined;
+      },
       signedOut: () => undefined,
       retry: () => undefined,
+      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, title, ended) => keepTyped(key, { ...NAMED, title }, drafts, ended) } }),
     },
   );
-  const type = (text: string) => store.dispatch({ type: "type", key: TITLE, value: text });
-  const save = () => store.dispatch({ type: "submit", key: TITLE });
-  return { store, writes, type, save, asks: () => titleAsks(store.snapshot())?.more ?? null, title: () => textOf(store.snapshot(), TITLE), read: () => store.dispatch({ type: "read" }) };
+  return {
+    store,
+    writes,
+    type: (part: Part, text: string) => store.dispatch({ type: "type", key: keyOf(part), value: text }),
+    save: (part: Part) => store.dispatch({ type: "submit", key: keyOf(part) }),
+    yes: (part: Part) => {
+      const asks = asksOf(store.snapshot(), keyOf(part))!;
+      store.dispatch({ type: "save", key: keyOf(part), saw: idsOf(asks.now), over: asks.stored });
+    },
+    drop: (part: Part) => store.dispatch({ type: "drop", key: keyOf(part) }),
+    asks: (part: Part) => asksOf(store.snapshot(), keyOf(part)),
+    more: (part: Part) => asksOf(store.snapshot(), keyOf(part))?.more ?? null,
+    text: (part: Part) => textOf(store.snapshot(), keyOf(part)),
+    draft: (part: Part) => store.snapshot().drafts[keyOf(part)],
+    read: () => store.dispatch({ type: "read" }),
+  };
 }
 
 const settled = async () => {
-  for (let i = 0; i < 40; i++) await Promise.resolve();
+  for (let i = 0; i < 60; i++) await Promise.resolve();
 };
 
-async function opened(server = new Server()) {
-  const s = screen(server);
+async function opened(server = new Server(), opts: Opts = {}) {
+  const s = screen(server, opts);
   await settled();
   return { server, ...s };
 }
@@ -105,316 +149,477 @@ function copy() {
   return { held, hooks, end: () => void (ended = true) };
 }
 
-test("only those a text was not typed for are named, and hiding it from them leaves the rest", () => {
-  const cases: Array<[AudienceIds, PageAudience, PageAudience | null, AudienceIds, string]> = [
-    [DMS_ALONE, party, { kind: "party" }, DMS_ALONE, "The party sees this now. Save it for them too?"],
-    [DMS_ALONE, chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin sees this now. Save it for them too?"],
-    [idsOf(chosen("Bree")), chosen("Bree", "Corin", "Dana"), chosen("Corin", "Dana"), idsOf(chosen("Bree")), "Corin and Dana see this now. Save it for them too?"],
-    [idsOf(chosen("Bree")), chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin sees this now. Save it for them too?"],
-    [idsOf(chosen("Bree")), party, { kind: "party" }, idsOf(chosen("Bree")), "The party sees this now. Save it for them too?"],
-    [idsOf(chosen("Bree")), dms, null, DMS_ALONE, ""],
-    [idsOf(party), party, null, DMS_ALONE, ""],
-    [idsOf(party), chosen("Bree"), null, DMS_ALONE, ""],
-  ];
-  for (const [saw, now, more, left, words] of cases) {
-    const found = moreSee(saw, now);
-    assert.deepEqual(found, more);
-    if (found === null) continue;
-    assert.deepEqual(withoutMore(saw, now), left);
-    assert.equal(moreSeeWords(found, party), words);
-    assert.equal(widens(saw, withoutMore(saw, now)), false);
-  }
-  assert.equal(moreSeeWords(party, dms), `The party sees this once they see the page. Save it for them too?`, "nobody reads the page yet");
-});
-
-test("a real name typed while another DM shared it is refused with nothing stored, stays typed with its question, and goes to whom the DM says yes to", async () => {
-  const s = await opened();
-  s.type("Mira the Elder");
-  s.server.set.title = party;
-  s.save();
-  await settled();
-  assert.deepEqual([s.server.stored.title, s.title(), s.asks()], ["Mira Vell", "Mira the Elder", { kind: "party" }]);
-  assert.deepEqual(s.writes[0], { title: "Mira the Elder", sawAlias: true, saw: { title: DMS_ALONE } });
-  assert.equal(s.store.unsaved(), true);
-  // Typed on, left again and again: it stands, and nothing goes.
-  s.type("Mira the Eldest");
-  assert.notEqual(s.asks(), null);
-  s.save();
-  s.save();
-  await settled();
-  assert.equal(s.writes.length, 1);
-  assert.equal(await s.store.settle(), false, "a share waits for the answer");
-  s.store.dispatch({ type: "saveTitle", saw: idsOf(party) });
-  await settled();
-  assert.deepEqual([s.server.stored.title, s.asks(), s.writes.length], ["Mira the Eldest", null, 2]);
-  // Typed anew, it is typed for those who see it.
-  s.type("Mira Vell");
-  s.save();
-  await settled();
-  assert.deepEqual([s.server.stored.title, s.asks()], ["Mira Vell", null]);
-});
-
-test("a real name the screen knows to be shared since its typing began asks without a request, and Cancel shows the stored one", async () => {
-  const s = await opened();
-  s.type("Mira the Elder");
-  s.server.set.title = chosen("Corin");
-  s.read();
-  await settled();
-  assert.equal(s.asks(), null, "nothing asks while the DM types");
-  s.save();
-  assert.deepEqual([s.asks(), s.writes.length], [chosen("Corin"), 0]);
-  // Shared with one more meanwhile, the question names them too.
-  s.server.set.title = chosen("Corin", "Dana");
-  s.read();
-  await settled();
-  assert.deepEqual(s.asks(), chosen("Corin", "Dana"));
-  s.store.dispatch({ type: "dropTitle" });
-  assert.deepEqual([s.title(), s.asks(), s.store.unsaved()], ["Mira Vell", null, false]);
-  // The name as stored shows nobody anything new.
-  s.type("Mira Vel");
-  s.server.set.title = party;
-  s.read();
-  await settled();
-  s.type("Mira Vell");
-  s.save();
-  await settled();
-  assert.deepEqual([s.asks(), s.store.unsaved()], [null, false]);
-});
-
-test("a real name hidden from those its question named is saved by itself, and one the DM shared on this very screen asks nothing", async () => {
-  const s = await opened();
-  s.type("Mira the Elder");
-  s.server.set.title = party;
-  s.save();
-  await settled();
-  assert.notEqual(s.asks(), null);
-  s.server.set.title = dms;
-  s.store.dispatch({ type: "audience", item: { kind: "title" }, audience: dms });
-  await settled();
-  assert.deepEqual([s.server.stored.title, s.asks()], ["Mira the Elder", null]);
-  // Typed as the DM's own share is on its way.
-  s.type("Mira Vell");
-  s.server.set.title = party;
-  s.store.dispatch({ type: "audience", item: { kind: "title" }, audience: party });
-  s.save();
-  await settled();
-  assert.deepEqual([s.server.stored.title, s.asks()], ["Mira Vell", null]);
-});
-
-test("a real name refused on a closed page stays in its copy as a draft, asks as the page opens again, and the copy's other edits go", async () => {
-  const server = new Server();
-  const first = await opened(server);
+/** A screen that keeps the page's copy, on what `left` holds of it. */
+async function copied(server: Server, left: { props: CopyProps | null; drafts: CopyDrafts | null } = { props: null, drafts: null }, opts: Opts = {}) {
+  const s = await opened(server, opts);
   const device = copy();
-  first.store.keepCopies(KEEPS);
-  followProps(first.store, device.hooks, { props: null, drafts: null });
-  first.type("Mira the Elder");
-  server.set.title = party;
-  closeStore(pageKey("c1", "p1"), first.store);
+  s.store.keepCopies(KEEPS);
+  const { stop } = followProps(s.store, device.hooks, left);
   await settled();
-  assert.equal(server.stored.title, "Mira Vell");
-  assert.deepEqual([device.held.props, device.held.drafts?.fields, device.held.drafts?.asks, device.held.kept], [null, { title: "Mira the Elder" }, true, []]);
-  assert.equal(takeTitle(pageKey("c1", "p1")), null, "the copy has it");
-  const again = await opened(server);
-  again.store.keepCopies(KEEPS);
-  const next = copy();
-  followProps(again.store, next.hooks, { props: { fields: { class: "Rogue 3" }, typed: { class: { id: "c", at: 1 } } }, drafts: device.held.drafts });
-  await settled();
-  assert.deepEqual([again.title(), again.asks(), next.held.drafts?.asks, next.held.props], ["Mira the Elder", { kind: "party" }, true, null]);
-  assert.deepEqual(again.writes.at(-1)?.fields, { class: "Rogue 3" }, "the rest goes on without it");
-  again.store.dispatch({ type: "saveTitle", saw: idsOf(party) });
-  await settled();
-  assert.deepEqual([server.stored.title, next.held.drafts, next.held.props], ["Mira the Elder", null, null]);
-});
-
-test("once another tab takes the page's copy, its field asks about the title and the first one's no more", async () => {
-  const server = new Server();
-  const first = await opened(server);
-  const device = copy();
-  first.store.keepCopies(KEEPS);
-  const { stop } = followProps(first.store, device.hooks, { props: null, drafts: null });
-  first.type("Mira the Elder");
-  server.set.title = party;
-  first.save();
-  await settled();
-  assert.notEqual(first.asks(), null);
-  device.end();
-  stop();
-  first.store.keepCopies(null);
-  assert.deepEqual([first.asks(), first.title()], [null, "Mira Vell"]);
-  const second = await opened(server);
-  second.store.keepCopies(KEEPS);
-  const next = copy();
-  followProps(second.store, next.hooks, { props: null, drafts: device.held.drafts });
-  await settled();
-  assert.deepEqual([second.asks(), second.title(), server.stored.title], [{ kind: "party" }, "Mira the Elder", "Mira Vell"]);
-});
-
-test("a real name refused on a closed page whose tab kept no copy waits in the tab for the page's next screen", async () => {
-  const server = new Server();
-  const first = await opened(server);
-  first.type("Mira the Elder");
-  server.set.title = party;
-  closeStore(pageKey("c1", "p2"), first.store);
-  await settled();
-  assert.equal(typedUnsaved(), true);
-  const title = takeTitle(pageKey("c1", "p2"));
-  assert.ok(title !== null);
-  assert.equal(typedUnsaved(), false);
-  const again = screen(server);
-  again.store.carryTitle(title);
-  await settled();
-  assert.deepEqual([again.title(), again.asks(), again.writes.length], ["Mira the Elder", { kind: "party" }, 0]);
-  // Left once more without a word, it waits on.
-  closeStore(pageKey("c1", "p2"), again.store);
-  assert.deepEqual(takeTitle(pageKey("c1", "p2"))?.fields, { title: "Mira the Elder" });
-});
-
-/** The values of a screen, with the field of Status as `OnlyYouValue` drives it. */
-function field(s: { store: PageStore }, key: string) {
-  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", page: () => s.store.snapshot().server, kept: () => takeValues(key), keep: (name, typed) => keepValue(key, name, typed), moved: () => undefined, stands: () => true, signedOut: () => undefined });
-  const stored = () => String(s.store.snapshot().server?.fields.status);
-  const draft = new FieldDraft(stored());
-  const left = values.snapshot().asks.status;
-  if (left !== undefined) draft.cameRefused(left.text, left.saw);
-  const setFor = (): AudienceIds => {
-    const part = s.store.snapshot().server!.values!.parts.find((p) => p.part === "status")!;
-    return idsOf({ kind: part.audience, readers: part.readers });
-  };
-  const asks = () => {
-    const asked = values.snapshot().asks.status;
-    return asked === undefined ? null : values.moreSee("status", asked.saw);
-  };
-  const save = () => {
-    const typed = { text: draft.text, saw: draft.saw };
-    const settle = draft.sent();
-    void values.setValue("status", draft.text, typed).then(settle);
-  };
-  s.store.subscribe(() => {
-    draft.stored(stored());
-    if (values.snapshot().asks.status !== undefined && asks() === null) save();
-  });
-  values.track("only-status", draft, save);
-  return { values, draft, asks, save, type: (text: string) => draft.typed(text, setFor()), for: (saw: AudienceIds) => draft.for(saw) };
+  return { ...s, device, stop };
 }
 
-test("a value typed while another DM shared it stays in its field with its question, and goes to whom the DM says yes to", async () => {
+test("only those a text was not typed for are named, and hiding it from them leaves the rest", () => {
+  const cases: Array<[AudienceIds, PageAudience, PageAudience | null, AudienceIds, string, string]> = [
+    [DMS_ALONE, party, { kind: "party" }, DMS_ALONE, "The party reads Status now. What you typed isn't saved yet.", "Save for the party too"],
+    [DMS_ALONE, chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin reads Status now. What you typed isn't saved yet.", "Save for Corin too"],
+    [idsOf(chosen("Bree")), chosen("Bree", "Corin", "Dana"), chosen("Corin", "Dana"), idsOf(chosen("Bree")), "Corin and Dana read Status now. What you typed isn't saved yet.", "Save for them too"],
+    [idsOf(chosen("Bree")), chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin reads Status now. What you typed isn't saved yet.", "Save for Corin too"],
+    [idsOf(chosen("Bree")), party, { kind: "party" }, idsOf(chosen("Bree")), "The party reads Status now. What you typed isn't saved yet.", "Save for the party too"],
+    [idsOf(chosen("Bree")), dms, null, DMS_ALONE, "", "Save mine"],
+    [idsOf(party), party, null, DMS_ALONE, "", "Save mine"],
+    [idsOf(party), chosen("Bree"), null, DMS_ALONE, "", "Save mine"],
+  ];
+  for (const [saw, now, more, left, words, button] of cases) {
+    const found = moreSee(saw, now);
+    assert.deepEqual(found, more);
+    assert.equal(saveWords(found), button);
+    if (found === null) continue;
+    assert.deepEqual(withoutMore(saw, now), left);
+    assert.equal(asksWords(itemOf("status"), { more: found, stored: "dead", other: false }, { type: "character", audience: party }), words);
+    assert.equal(widens(saw, withoutMore(saw, now)), false);
+  }
+});
+
+test("the question says whose value changed, to what, and who reads it as well, or that nobody of them reads its page yet", () => {
+  const says = (part: Part, more: PageAudience | null, stored: string, other: boolean, audience: PageAudience = party) => asksWords(itemOf(part), { more, stored, other }, { type: "character", audience });
+  assert.equal(says("title", { kind: "party" }, "Mira Vell", false), "The party reads the real name now. What you typed isn't saved yet.");
+  assert.equal(says("status", { kind: "party" }, "dead", false, dms), "The party reads Status once they see the page. What you typed isn't saved yet.");
+  assert.equal(says("status", null, "missing", true), 'Status is now "Missing". What you typed isn\'t saved yet.');
+  assert.equal(says("title", null, "Mira Vell", true), 'The real name is now "Mira Vell". What you typed isn\'t saved yet.');
+  assert.equal(says("status", { kind: "party" }, "missing", true), 'Status is now "Missing", and the party reads it. What you typed isn\'t saved yet.');
+  assert.equal(says("status", chosen("Bree", "Corin"), "missing", true, dms), 'Status is now "Missing", and Bree and Corin read it once they see the page. What you typed isn\'t saved yet.');
+  assert.equal(says("status", null, "", true), "Status has no value now. What you typed isn't saved yet.");
+  // A long value is cut, since the question is about whether it goes.
+  const long = asksWords({ kind: "field", key: "class" }, { more: null, stored: "word ".repeat(40).trim(), other: true }, { type: "character", audience: party });
+  assert.ok(long.length < 140 && long.includes('…". What'), long);
+});
+
+test("a text typed while another DM shared its value is refused with nothing stored, stays typed with its question, and goes to whom the DM says yes to", async () => {
+  for (const part of PARTS) {
+    const s = await opened();
+    const before = s.server.stored[part];
+    s.type(part, "alive");
+    s.server.set[part] = party;
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.text(part), s.asks(part)], [before, "alive", { saw: DMS_ALONE, now: party, more: { kind: "party" }, stored: before, other: false }]);
+    assert.deepEqual(s.writes[0], part === "title" ? { title: "alive", sawAlias: true, saw: { title: DMS_ALONE } } : { trueValues: { status: "alive" }, saw: { status: DMS_ALONE } });
+    assert.deepEqual([s.store.unsaved(), textWaits(s.store.snapshot())], [true, true]);
+    // Typed on, left again and again: it stands, and nothing goes.
+    s.type(part, "missing");
+    assert.notEqual(s.asks(part), null);
+    s.save(part);
+    s.save(part);
+    await settled();
+    assert.equal(s.writes.length, 1);
+    assert.equal(await s.store.settle(), false, "a share waits for the answer");
+    s.yes(part);
+    assert.deepEqual([s.asks(part), textWaits(s.store.snapshot())], [null, true], "not stored yet, so the page says so");
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part), s.writes.length, textWaits(s.store.snapshot())], ["missing", null, 2, false]);
+    // Typed anew, it is typed for those who see it.
+    s.type(part, before);
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part)], [before, null]);
+  }
+});
+
+test("a text the screen knows more people see since its typing began asks without a request, and Discard shows the stored one", async () => {
+  for (const part of PARTS) {
+    const s = await opened();
+    const before = s.server.stored[part];
+    s.type(part, "alive");
+    s.server.set[part] = chosen("Corin");
+    s.read();
+    await settled();
+    assert.equal(s.asks(part), null, "nothing asks while the DM types");
+    s.save(part);
+    assert.deepEqual([s.more(part), s.writes.length], [chosen("Corin"), 0]);
+    // Shared with one more meanwhile, the question names them too.
+    s.server.set[part] = chosen("Corin", "Dana");
+    s.read();
+    await settled();
+    assert.deepEqual(s.more(part), chosen("Corin", "Dana"));
+    s.drop(part);
+    assert.deepEqual([s.text(part), s.asks(part), s.store.unsaved()], [before, null, false]);
+    // The value as stored shows nobody anything new.
+    s.type(part, "missing");
+    s.server.set[part] = party;
+    s.read();
+    await settled();
+    s.type(part, before);
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.asks(part), s.store.unsaved()], [null, false]);
+  }
+});
+
+test("a text whose value is hidden from those its question named is saved by itself, and one the DM shared on this very screen asks nothing", async () => {
+  for (const part of PARTS) {
+    const s = await opened();
+    s.type(part, "alive");
+    s.server.set[part] = party;
+    s.save(part);
+    await settled();
+    assert.notEqual(s.asks(part), null);
+    s.server.set[part] = dms;
+    s.store.dispatch({ type: "audience", item: itemOf(part), audience: dms });
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part)], ["alive", null]);
+    // Typed as the DM's own share is on its way.
+    s.type(part, "missing");
+    s.server.set[part] = party;
+    s.store.dispatch({ type: "audience", item: itemOf(part), audience: party });
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part)], ["missing", null]);
+  }
+});
+
+test("a text refused on a closed page stays in its copy as a draft, asks as the page opens again, and the copy's other edits go", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const before = server.stored[part];
+    const first = await copied(server);
+    first.type(part, "alive");
+    server.set[part] = party;
+    closeStore(pageKey("c1", "p1"), first.store);
+    await settled();
+    const { held } = first.device;
+    assert.deepEqual([server.stored[part], held.props, held.drafts?.fields, held.drafts?.asks, held.kept], [before, null, { [keyOf(part)]: "alive" }, { [keyOf(part)]: true }, []]);
+    const again = await copied(server, { props: { fields: { class: "Rogue 3" }, typed: { class: { id: "c", at: 1 } } }, drafts: held.drafts });
+    assert.deepEqual([again.text(part), again.more(part), again.device.held.drafts?.asks, again.device.held.props], ["alive", { kind: "party" }, { [keyOf(part)]: true }, null]);
+    assert.deepEqual(again.writes.at(-1)?.fields, { class: "Rogue 3" }, "the rest goes on without it");
+    again.yes(part);
+    await settled();
+    assert.deepEqual([server.stored[part], again.device.held.drafts, again.device.held.props], ["alive", null, null]);
+  }
+});
+
+test("a value hidden before its page could be read again after the refusal asks no more, and the text is saved", async () => {
+  for (const part of PARTS) {
+    const s = await opened();
+    s.type(part, "alive");
+    s.server.set[part] = party;
+    const { page } = s.server;
+    s.server.page = () => {
+      throw new ApiError(0, "network", null);
+    };
+    s.save(part);
+    await settled();
+    assert.deepEqual(s.more(part), { kind: "party" }, "the refusal says it, with no read");
+    s.server.page = page;
+    s.server.set[part] = dms;
+    s.store.dispatch({ type: "audience", item: itemOf(part), audience: dms });
+    assert.equal(s.asks(part), null);
+    await settled();
+    assert.equal(s.server.stored[part], "alive");
+  }
+});
+
+test("a page that takes no writes asks nothing: until it is read again after a change of role, and in an archived campaign, whose text stays in the page's copy", async () => {
+  for (const part of PARTS) {
+    const s = await copied(new Server());
+    s.type(part, "alive");
+    s.server.set[part] = party;
+    s.save(part);
+    await settled();
+    s.store.dispatch({ type: "membership", role: "player", archived: false });
+    assert.equal(s.asks(part), null);
+    await settled();
+    assert.notEqual(s.asks(part), null);
+    s.store.dispatch({ type: "membership", role: "player", archived: true });
+    await settled();
+    assert.equal(s.asks(part), null);
+    assert.equal(s.device.held.drafts?.fields?.[keyOf(part)], "alive");
+  }
+});
+
+test("once another tab takes the page's copy, its fields ask and the first one's no more", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const before = server.stored[part];
+    const first = await copied(server);
+    first.type(part, "alive");
+    server.set[part] = party;
+    first.save(part);
+    await settled();
+    assert.notEqual(first.asks(part), null);
+    first.device.end();
+    first.stop();
+    first.store.keepCopies(null);
+    assert.deepEqual([first.asks(part), first.text(part)], [null, before]);
+    const second = await copied(server, { props: null, drafts: first.device.held.drafts });
+    assert.deepEqual([second.more(part), second.text(part), server.stored[part]], [{ kind: "party" }, "alive", before]);
+  }
+});
+
+test("a text refused on a closed page whose tab kept no copy waits in the tab, counted, and asks on the page's next screen", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const key = pageKey("c1", `closed-${part}`);
+    const first = await opened(server, { key });
+    first.type(part, "alive");
+    assert.equal(typedUnsaved(), true, "from the first key");
+    server.set[part] = party;
+    closeStore(key, first.store);
+    await settled();
+    assert.deepEqual([typedUnsaved(), typedLeft(key)?.fields], [true, { [keyOf(part)]: "alive" }]);
+    const again = await opened(server, { key });
+    assert.deepEqual([again.text(part), again.more(part), again.writes.length], ["alive", { kind: "party" }, 0]);
+    // Left once more without a word, it waits on.
+    closeStore(key, again.store);
+    assert.deepEqual(typedLeft(key)?.fields, { [keyOf(part)]: "alive" });
+    const last = await opened(server, { key });
+    last.yes(part);
+    await settled();
+    assert.deepEqual([server.stored[part], typedUnsaved()], ["alive", false]);
+    last.store.close();
+  }
+});
+
+test("a text the device refused to keep, as when it is full, waits in the tab as its page is left, whether its save was refused or failed", async () => {
+  for (const part of PARTS) {
+    for (const online of [true, false]) {
+      const server = new Server();
+      const before = server.stored[part];
+      const key = pageKey("c1", `full-${part}-${online}`);
+      const s = await opened(server, { key, online: () => online });
+      const device = copy();
+      s.store.keepCopies(KEEPS);
+      const { stop } = followProps(s.store, { ...device.hooks, written: () => [] }, { props: null, drafts: null });
+      s.type(part, "alive");
+      server.set[part] = party;
+      closeStore(key, s.store);
+      await settled();
+      // As PageEditor lets the copy of a closed page go.
+      s.store.keepCopies(null);
+      stop();
+      assert.deepEqual([server.stored[part], typedLeft(key)?.fields], [before, { [keyOf(part)]: "alive" }]);
+      const next = await opened(server, { key });
+      assert.deepEqual([next.text(part), next.more(part)], ["alive", { kind: "party" }]);
+      next.drop(part);
+      next.store.close();
+      assert.equal(typedUnsaved(), false);
+    }
+  }
+});
+
+test("a refusal that comes late leaves the newer text the DM typed since, on the screen and on the page's next one (SOL-01)", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const key = pageKey("c1", `late-${part}`);
+    const held: Array<() => void> = [];
+    const s = await opened(server, { key, held });
+    s.type(part, "alive");
+    s.save(part);
+    await settled();
+    server.set[part] = party;
+    s.type(part, "missing");
+    held.shift()!();
+    await settled();
+    assert.deepEqual([s.text(part), s.draft(part)?.state], ["missing", "typing"]);
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.text(part), s.more(part), s.writes.length], ["missing", { kind: "party" }, 1]);
+    s.drop(part);
+    // The same, with the page left and opened again before the refusal comes: the next screen waits for it, and asks.
+    server.set[part] = dms;
+    s.read();
+    await settled();
+    s.type(part, "alive");
+    server.set[part] = party;
+    s.save(part);
+    await settled();
+    closeStore(key, s.store);
+    const next = await opened(server, { key });
+    assert.equal(next.store.snapshot().view, "loading", "the page waits for its last screen's answer");
+    held.shift()!();
+    await settled();
+    assert.deepEqual([next.text(part), next.more(part)], ["alive", { kind: "party" }]);
+    next.drop(part);
+    next.store.close();
+    assert.equal(typedUnsaved(), false);
+  }
+});
+
+test("a text whose save fails after its page was left is not lost: its copy keeps it to send, and with none this tab does (SOL-02)", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const key = pageKey("c1", `lost-${part}`);
+    const s = await opened(server, { key, online: () => false });
+    s.type(part, "alive");
+    closeStore(key, s.store);
+    await settled();
+    assert.deepEqual(typedLeft(key)?.fields, { [keyOf(part)]: "alive" });
+    const next = await opened(server, { key });
+    assert.deepEqual([server.stored[part], typedUnsaved(), next.asks(part)], ["alive", false, null], "it goes by itself as the page opens again");
+    next.store.close();
+    const other = new Server();
+    const kept = await copied(other, { props: null, drafts: null }, { online: () => false });
+    kept.type(part, "alive");
+    closeStore(pageKey("c1", "p1"), kept.store);
+    await settled();
+    const left = { props: kept.device.held.props, drafts: kept.device.held.drafts };
+    assert.deepEqual(part === "title" ? left.props?.title : left.props?.fields?.[keyOf(part)], "alive");
+    assert.deepEqual([left.props?.saw, left.props?.base?.[keyOf(part)]?.[0], left.drafts], [{ [keyOf(part)]: DMS_ALONE }, other.stored[part], null]);
+    await copied(other, left);
+    assert.equal(other.stored[part], "alive");
+  }
+});
+
+test("a page opened again while its last screen's save meets no answer reads itself after 10 seconds, holds that text, and writes nothing before that save ends (SOL-03)", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const key = pageKey("c1", `stuck-${part}`);
+    const held: Array<() => void> = [];
+    const timers: NonNullable<Opts["timers"]> = [];
+    const s = await opened(server, { key, held });
+    s.type(part, "alive");
+    closeStore(key, s.store);
+    await settled();
+    const next = await opened(server, { key, timers });
+    assert.equal(next.store.snapshot().view, "loading");
+    timers.find((t) => t.ms === CLOSE_BOUND_MS)!.run();
+    await settled();
+    assert.deepEqual([next.store.snapshot().view, next.text(part), textWaits(next.store.snapshot()), typedUnsaved(), next.writes.length], ["ready", "alive", true, true, 0]);
+    // The text goes on from there, and that save's answer is no other DM's value to it.
+    next.type(part, "missing");
+    next.save(part);
+    await settled();
+    assert.equal(next.writes.length, 0);
+    held.shift()!();
+    await settled();
+    assert.deepEqual([server.stored[part], next.asks(part), typedUnsaved()], ["missing", null, false]);
+    next.store.close();
+  }
+});
+
+test("two DMs whose texts waited are both asked before either goes over a newer value, each about the one stored by then, and an edit that goes at once is the last one (D-261225-21)", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const nets = [{ online: false }, { online: false }];
+    const [ana, ben] = await Promise.all(nets.map((net) => copied(server, { props: null, drafts: null }, { online: () => net.online })));
+    assert.ok(ana !== undefined && ben !== undefined);
+    ana.type(part, "alive");
+    ana.save(part);
+    ben.type(part, "retired");
+    ben.save(part);
+    await settled();
+    assert.deepEqual([textWaits(ana.store.snapshot()), textWaits(ben.store.snapshot())], [true, true]);
+    // A third DM writes another while both are away.
+    server.wrote(part, "missing");
+    for (const [i, dm] of [ana, ben].entries()) {
+      nets[i]!.online = true;
+      dm.store.resend();
+    }
+    await settled();
+    const asked = { saw: DMS_ALONE, now: dms, more: null, stored: "missing", other: true };
+    assert.deepEqual([server.stored[part], ana.asks(part), ben.asks(part)], ["missing", asked, asked]);
+    assert.deepEqual([ana.text(part), ben.text(part)], ["alive", "retired"]);
+    ana.yes(part);
+    await settled();
+    assert.equal(server.stored[part], "alive");
+    // Ben said yes to going over "missing", which is no longer there.
+    ben.yes(part);
+    await settled();
+    assert.deepEqual([server.stored[part], ben.asks(part)?.stored, ben.text(part)], ["alive", "alive", "retired"]);
+    ben.yes(part);
+    await settled();
+    assert.equal(server.stored[part], "retired");
+    // Ana types on a screen that has not read that, and saves at once: the last save wins.
+    ana.type(part, "missing");
+    ana.save(part);
+    await settled();
+    assert.deepEqual([server.stored[part], ana.asks(part)], ["missing", null]);
+  }
+});
+
+test("a text that waited, typed over a value its own device stored since, goes without a question", async () => {
+  for (const part of PARTS) {
+    const net = { online: true };
+    const s = await copied(new Server(), { props: null, drafts: null }, { online: () => net.online });
+    s.type(part, "alive");
+    s.save(part);
+    await settled();
+    net.online = false;
+    s.type(part, "missing");
+    s.save(part);
+    await settled();
+    s.type(part, "retired");
+    s.save(part);
+    net.online = true;
+    s.store.resend();
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part), s.store.unsaved()], ["retired", null, false]);
+  }
+});
+
+test("an emptied value goes only on the DM's word, and one left empty, or whose write waited while another DM wrote, keeps what the page holds", async () => {
   const s = await opened();
-  const f = field(s, pageKey("c1", "p3"));
-  f.type("missing");
-  s.server.set.status = chosen("Corin");
-  f.save();
+  s.type("status", "");
+  s.save("status");
   await settled();
-  assert.deepEqual([s.server.stored.status, f.draft.text, f.asks(), f.values.snapshot().error], ["dead", "missing", chosen("Corin"), null]);
-  assert.equal(f.values.unsaved(), true);
-  f.save();
+  assert.deepEqual([s.writes.length, s.draft("status")?.state], [0, "typing"], "its own question stands first");
+  s.store.dispatch({ type: "leave", key: keyOf("status") });
+  assert.deepEqual([s.draft("status"), s.text("status")], [undefined, "dead"], "a field left empty keeps its value");
+  s.type("status", "");
+  s.store.dispatch({ type: "submit", key: keyOf("status"), clears: true });
   await settled();
-  assert.equal(s.writes.length, 1, "left again, it asks without a request");
-  f.for(idsOf(chosen("Corin")));
-  f.save();
+  assert.deepEqual(s.writes, [{ trueValues: { status: null }, saw: { status: DMS_ALONE } }]);
+  const net = { online: false };
+  const away = await copied(new Server(), { props: null, drafts: null }, { online: () => net.online });
+  away.type("status", "");
+  away.store.dispatch({ type: "submit", key: keyOf("status"), clears: true });
   await settled();
-  assert.deepEqual([s.server.stored.status, f.asks(), f.values.unsaved()], ["missing", null, false]);
-  assert.deepEqual(s.writes.at(-1), { trueValues: { status: "missing" }, saw: { status: idsOf(chosen("Corin")) } });
+  away.server.wrote("status", "missing");
+  net.online = true;
+  away.store.resend();
+  await settled();
+  assert.deepEqual([away.server.stored.status, away.text("status"), away.asks("status"), away.store.unsaved()], ["missing", "missing", null, false]);
 });
 
-test("a value typed on after another DM's share was read is still what its first key saw, and one the DM shared here while typing asks nothing", async () => {
-  const s = await opened();
-  const f = field(s, pageKey("c1", "p6"));
-  f.type("miss");
-  s.server.set.status = party;
-  s.read();
-  await settled();
-  f.type("missing");
-  f.save();
-  assert.deepEqual([f.asks(), s.writes.length], [{ kind: "party" }, 0]);
-  f.for(idsOf(party));
-  f.save();
-  await settled();
-  s.server.set.status = dms;
-  s.read();
-  await settled();
-  // The DM's own share lands while they type.
-  f.type("alive");
-  s.server.set.status = party;
-  s.store.dispatch({ type: "audience", item: { kind: "field", key: "status" }, audience: party });
-  f.save();
-  await settled();
-  assert.deepEqual([f.asks(), s.server.stored.status], [null, "alive"]);
+test("a refusal that names nothing its DM has not seen, or that the page's next read denies, ends in words, and nothing is sent again without end", async () => {
+  for (const part of PARTS) {
+    for (const [audience, more, sent] of [[dms, null, 1], [party, null, 2]] as const) {
+      const s = await opened();
+      const write = s.server.write.bind(s.server);
+      s.server.write = () => {
+        throw new ApiError(409, "audience_changed", null, { part, audience, value: s.server.stored[part] });
+      };
+      s.type(part, "alive");
+      s.save(part);
+      await settled();
+      assert.deepEqual([s.writes.length, s.more(part), s.text(part), typeof s.draft(part)?.error], [sent, more, "alive", "string"]);
+      // Tried again, it goes.
+      s.server.write = write;
+      s.type(part, "missing");
+      s.save(part);
+      await settled();
+      assert.equal(s.server.stored[part], "missing");
+    }
+  }
 });
 
-test("a refusal that names nobody the text was not typed for is said in words, and nothing is sent again by itself", async () => {
-  const s = await opened();
-  const f = field(s, pageKey("c1", "p8"));
-  const write = s.server.write.bind(s.server);
-  s.server.write = (body) => {
-    throw new ApiError(409, "audience_changed", null, { part: body.title === undefined ? "status" : "title", audience: dms });
-  };
-  s.type("Mira the Elder");
-  s.save();
-  f.type("missing");
-  f.save();
-  await settled();
-  assert.deepEqual([s.writes.length, s.asks(), f.asks()], [2, null, null]);
-  assert.equal(s.title(), "Mira the Elder");
-  assert.equal(typeof s.store.snapshot().drafts[TITLE]?.error, "string");
-  assert.deepEqual([f.draft.text, f.values.snapshot().error?.part], ["missing", "status"]);
-  // Tried again, both go.
-  s.server.write = write;
-  s.type("Mira the Eldest");
-  s.save();
-  f.save();
-  await settled();
-  assert.deepEqual([s.server.stored.title, s.server.stored.status], ["Mira the Eldest", "missing"]);
-});
-
-test("a value whose question nobody answered waits in the tab as its page is left", async () => {
-  const server = new Server();
-  const key = pageKey("c1", "p7");
-  const s = await opened(server);
-  const f = field(s, key);
-  f.type("missing");
-  server.set.status = party;
-  f.save();
-  await settled();
-  assert.notEqual(f.asks(), null);
-  f.values.leave();
-  f.values.end();
-  assert.deepEqual([...takeValues(key)], [["status", { text: "missing", saw: DMS_ALONE }]]);
-});
-
-test("a value refused after its page was left waits in the tab, asks on the page's next screen, and is saved by itself once nobody more sees it", async () => {
-  const server = new Server();
-  const key = pageKey("c1", "p4");
-  const first = await opened(server);
-  const f = field(first, key);
-  f.type("missing");
-  server.set.status = party;
-  f.values.leave();
-  f.values.end();
-  closeStore(key, first.store);
-  await settled();
-  assert.deepEqual([server.stored.status, typedUnsaved()], ["dead", true]);
-  const again = await opened(server);
-  const next = field(again, key);
-  assert.deepEqual([next.draft.text, next.asks()], ["missing", { kind: "party" }]);
-  assert.equal(typedUnsaved(), false);
-  server.set.status = dms;
-  again.read();
-  await settled();
-  assert.deepEqual([server.stored.status, next.asks()], ["missing", null]);
-});
-
-test("a text left for the page's next screen is its sign-in's alone", () => {
+test("a text left for the page's next screen is its sign-in's alone, and its page is listed once beside its copy", () => {
+  const drafts = { fields: { [keyOf("status")]: "alive" }, typed: { [keyOf("status")]: { id: "a", at: 1 } } };
+  const listing = { ...NAMED, stuck: null, kept: 0, asks: true };
+  const copyOf = { ...listing, asks: false };
+  assert.deepEqual(unsavedPages([], [listing]), [listing]);
+  assert.deepEqual(unsavedPages([copyOf], [listing]), [listing], "a page of both is one page, which asks");
+  assert.deepEqual(unsavedPages([copyOf], []), [copyOf]);
   const key = pageKey("c1", "p5");
-  const typed = { text: "missing", saw: DMS_ALONE };
-  keepValue(key, "status", typed);
+  keepTyped(key, NAMED, drafts, true);
+  assert.equal(typedUnsaved(), true);
   signedOut();
-  assert.equal(typedUnsaved(), false);
-  assert.deepEqual([takeValues(key).size, takeValues(pageKey("c1", "p5")).size], [0, 0]);
+  assert.deepEqual([typedUnsaved(), typedLeft(key), typedLeft(pageKey("c1", "p5"))], [false, null, null]);
   // A write of the sign-in before that is answered late leaves nothing either.
-  keepValue(key, "status", typed);
+  keepTyped(key, NAMED, drafts, true);
   assert.equal(typedUnsaved(), false);
   const now = pageKey("c1", "p5");
-  keepValue(now, "status", typed);
+  keepTyped(now, NAMED, drafts, true);
   assert.equal(typedUnsaved(), true);
   dropTyped(now);
   assert.equal(typedUnsaved(), false);
@@ -434,21 +639,21 @@ test("a DM alone on two devices is never asked, unless they shared the value on 
     fc.asyncProperty(fc.array(step, { maxLength: 40 }), async (steps) => {
       const server = new Server();
       const devices = await Promise.all(
-        [0, 1].map(async (_, i) => {
+        [0, 1].map(async () => {
           const net = { online: true };
-          const s = screen(server, { online: () => net.online });
-          await settled();
+          const s = await opened(server, { online: () => net.online });
           s.store.keepCopies(KEEPS);
-          return { ...s, net, status: field(s, pageKey("c2", `device${i}`)) };
+          return { ...s, net };
         }),
       );
+      type Device = (typeof devices)[number];
       // Which parts the other device set for more people since each device's typing of it began, or that its screen had not read by then.
       const widened = [new Set<Part>(), new Set<Part>()];
-      const dirty = (d: (typeof devices)[number], p: Part) => (p === "title" ? !["saved", undefined].includes(d.store.snapshot().drafts[TITLE]?.state) : d.status.draft.unsaved());
+      const dirty = (d: Device, p: Part) => !["saved", undefined].includes(d.draft(p)?.state);
       const check = () => {
         devices.forEach((d, i) => {
-          for (const [p, asks] of [["title", d.asks()], ["status", d.status.asks()]] as const) {
-            if (asks === null) continue;
+          for (const p of PARTS) {
+            if (d.more(p) === null) continue;
             asked += 1;
             assert.ok(widened[i]!.has(p), `device ${i} asks about ${p}, which nobody shared on the other`);
           }
@@ -456,8 +661,10 @@ test("a DM alone on two devices is never asked, unless they shared the value on 
       };
       // Whom each text was typed for: whom its device showed as the typing began, or whom the DM set it for there since.
       const typedFor = new Map<string, AudienceIds>();
-      const textNow = (d: (typeof devices)[number], p: Part) => (p === "title" ? d.title() : d.status.draft.text);
-      server.stores = (p, text) => assert.equal(widens(typedFor.get(text)!, idsOf(server.set[p])), false, `${text} went to more than it was typed for`);
+      server.stores = (p, text, base) => {
+        assert.equal(widens(typedFor.get(text)!, idsOf(server.set[p])), false, `${text} went to more than it was typed for`);
+        assert.ok(base === undefined || base.includes(server.stored[p]), `${text}, which waited, went over ${server.stored[p]}, which its device never showed`);
+      };
       let n = 0;
       for (const s of steps) {
         const d = devices[s.on]!;
@@ -466,13 +673,10 @@ test("a DM alone on two devices is never asked, unless they shared the value on 
           const behind = !sameAudience(idsOf({ kind: shown.audience, readers: shown.readers }), idsOf(server.set[s.part]));
           if (!dirty(d, s.part) && !behind) widened[s.on]!.delete(s.part);
           const text = s.part === "title" ? `Name ${++n}` : `value ${++n}`;
-          typedFor.set(text, dirty(d, s.part) ? typedFor.get(textNow(d, s.part))! : idsOf({ kind: shown.audience, readers: shown.readers }));
-          if (s.part === "title") d.type(text);
-          else d.status.type(text);
-        } else if (s.do === "save") {
-          if (s.part === "title") d.save();
-          else if (d.status.draft.typing()) d.status.save();
-        } else if (s.do === "read") d.read();
+          typedFor.set(text, dirty(d, s.part) ? typedFor.get(d.text(s.part))! : idsOf({ kind: shown.audience, readers: shown.readers }));
+          d.type(s.part, text);
+        } else if (s.do === "save") d.save(s.part);
+        else if (s.do === "read") d.read();
         else if (s.do === "settle") await settled();
         else if (s.do === "offline") d.net.online = false;
         else if (s.do === "online") {
@@ -483,17 +687,16 @@ test("a DM alone on two devices is never asked, unless they shared the value on 
           const shown = d.store.snapshot().server?.values?.parts.find((p) => p.part === s.part);
           if (!d.net.online || shown === undefined) continue;
           if (widens(idsOf({ kind: shown.audience, readers: shown.readers }), idsOf(s.to))) {
-            d.save();
-            if (d.status.draft.typing()) d.status.save();
+            for (const p of PARTS) d.save(p);
             await settled();
-            if (d.store.unsaved() || d.status.values.unsaved()) continue;
+            if (d.store.unsaved()) continue;
           }
           const now = d.store.snapshot().server!.values!.parts.find((p) => p.part === s.part)!;
           if (!sameAudience(idsOf({ kind: now.audience, readers: now.readers }), idsOf(server.set[s.part]))) continue;
           if (widens(idsOf(server.set[s.part]), idsOf(s.to))) widened[1 - s.on]!.add(s.part);
           server.set[s.part] = s.to;
-          if (dirty(d, s.part)) typedFor.set(textNow(d, s.part), idsOf(s.to));
-          d.store.dispatch({ type: "audience", item: s.part === "title" ? { kind: "title" } : { kind: "field", key: "status" }, audience: s.to });
+          if (dirty(d, s.part)) typedFor.set(d.text(s.part), idsOf(s.to));
+          d.store.dispatch({ type: "audience", item: itemOf(s.part), audience: s.to });
         }
         check();
       }

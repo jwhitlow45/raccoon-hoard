@@ -8,11 +8,11 @@ import { device, onCopies, useWaitingNames } from "./device.ts";
 import { sentBetween, type CopyDrafts, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { alongOf, itemKey, type Own } from "./goesAlong.ts";
-import { dropTyped, keepTitle, pageKey, takeTitle } from "./keptTyped.ts";
-import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { dropTyped, keepTyped, pageKey, typedLeft } from "./keptTyped.ts";
+import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, textsLeft, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
-import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
+import { keysOf, latestOf, newEdit, seenIn, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { onTakenOver, screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -23,6 +23,9 @@ export const TITLE_PAUSE_MS = 1_000;
 
 /** How long **Duplicate** and a widening wait for the page's last writes, the bound a closing editor waits for its last save. */
 export const SETTLE_MS = 10_000;
+
+/** How long a delete, and the page's next screen's first read, wait for its last writes, as a closing editor waits for its last save. */
+export const CLOSE_BOUND_MS = 10_000;
 
 /** The page's four routes, as the store calls them. The model test gives its own. */
 export type PageTransport = {
@@ -113,9 +116,18 @@ export type PageStoreDeps = {
    * ended, so the page's writes stay one at a time across a close and a
    * reopen and its first read sees them (M3B-ASTRA-16, OPUS-19). A closed
    * store with only a read out is not waited for, since its answer changes
-   * nothing (OPUS-23).
+   * nothing (OPUS-23). Where its request takes longer than
+   * `CLOSE_BOUND_MS`, this store reads the page all the same, and only its
+   * writes wait on.
    */
   after?: PageStore | null;
+  /**
+   * This tab's memory of what the page's screens hold unsaved of a real
+   * name or a value only some read while the device keeps no copy of it
+   * (client/lib/keptTyped.ts): what the last screen left, which this one
+   * takes up, and what this one holds. Unset, as in a preview, nothing.
+   */
+  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, title: string, ended: boolean) => void };
   /**
    * Whether writes wait now: true while the tab previews a campaign, when
    * only reads go (docs/design/m4-audiences.md, section 5.4, OPUS-13).
@@ -149,6 +161,9 @@ export class PageStore {
   readonly #typeWaiters = new Map<number, (changed: boolean) => void>();
   /** Whether the store before this one still has writes to send. */
   #waiting = false;
+  #before: PageStore | null = null;
+  /** Whether this store reads the page while its writes still wait for the one before. */
+  #readsAhead = false;
   /** The page's stored secrets as the newest read made for a DM with no preview gave them, and who hears each. */
   #dmRead: StoredRead | null = null;
   readonly #dmReadListeners = new Set<(read: StoredRead) => void>();
@@ -182,11 +197,20 @@ export class PageStore {
     const before = deps.after;
     if (before && !before.snapshot().ended) {
       this.#waiting = true;
+      this.#before = before;
+      const cancel = deps.schedule(() => {
+        this.#readsAhead = true;
+        this.#pump();
+      }, CLOSE_BOUND_MS);
       const stop = before.subscribe(() => {
         if (!before.snapshot().ended) return;
         stop();
+        cancel();
         this.#waiting = false;
-        this.#pump();
+        this.#before = null;
+        // What this screen read ahead may be from before that store's last write.
+        if (this.#readsAhead) this.dispatch({ type: "read" });
+        else this.#pump();
       });
     }
     this.#pump();
@@ -243,6 +267,7 @@ export class PageStore {
   /** The page's copy, which holds the edits `left`, goes to another hold, or to none. */
   leftInCopy(left: Edits): void {
     this.#left = left;
+    this.#tellTyped();
   }
 
   /**
@@ -750,32 +775,36 @@ export class PageStore {
     this.#pump();
   }
 
-  /** The title typed on this page's last screen here, until the page is read (D-261225-15). */
-  #carried: CopyDrafts | null = null;
+  /** Whether this screen took up what the page's last one in this tab left typed. */
+  #tookTyped = false;
 
-  /** Types the title `drafts` holds again once the page is read, as it was typed on its last screen here, and saves it, so its field asks if it still must. */
-  carryTitle(drafts: CopyDrafts): void {
-    this.#carried = drafts;
-    this.#typeCarried();
+  /**
+   * Types again what the page's last screen in this tab left unsaved, as it
+   * was typed there, and saves it, so its field asks where it must
+   * (D-261225-15). Only once the page is read, which waits for that screen's
+   * store (`after`), so a refusal still on its way is not missed.
+   */
+  #takeTyped(): void {
+    if (this.#tookTyped || this.#state.closing || !editable(this.#state)) return;
+    this.#tookTyped = true;
+    // That store may still send them, whose answer changes only what these then meet.
+    if (this.#before !== null) this.#before.#tookTyped = false;
+    const left = this.#deps.typed?.left() ?? null;
+    for (const [key, value] of Object.entries(left?.fields ?? {})) {
+      // What the person typed here since goes over it.
+      if (left === null || this.#state.drafts[key] !== undefined) continue;
+      const edit = left.typed?.[key];
+      this.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), seen: seenIn(left, key), waited: true });
+      this.dispatch({ type: "submit", key });
+    }
+    this.#tellTyped();
   }
 
-  #typeCarried(): void {
-    const text = this.#carried?.fields?.[TITLE];
-    if (this.#carried === null || !editable(this.#state)) return;
-    const { sawAlias, saw, typed } = this.#carried;
-    this.#carried = null;
-    // What the person typed here since goes over it.
-    if (text === undefined || this.#state.drafts[TITLE] !== undefined) return;
-    this.dispatch({ type: "type", key: TITLE, value: text, ...(typed?.[TITLE] === undefined ? {} : { edit: typed[TITLE] }), sawAlias: sawAlias === true, saw });
-    this.dispatch({ type: "submit", key: TITLE });
-  }
-
-  /** The title a closing screen leaves with its question unanswered, for the page's next one here, or null where the page's copy on the device holds it. */
-  titleLeft(): CopyDrafts | null {
-    if (this.#carried !== null) return this.#carried;
-    const draft = this.#state.drafts[TITLE];
-    if (draft?.asks !== true || this.#state.keeps || this.#left.some(([, { id }]) => id === draft.edit.id)) return null;
-    return { fields: { [TITLE]: draft.value }, typed: { [TITLE]: draft.edit }, sawAlias: true, ...(draft.saw === undefined ? {} : { saw: draft.saw }) };
+  /** Tells this tab's memory what this screen holds that no copy on the device does, once it took up what the last one left there. A copy this tab keeps has it, until it is let go and says what the device took. */
+  #tellTyped(): void {
+    if (!this.#tookTyped) return;
+    const copied = new Set(this.#left.map(([, { id }]) => id));
+    this.#deps.typed?.keep(this.#copy === null ? textsLeft(this.#state, copied) : null, this.#state.server?.title ?? "", this.#state.ended);
   }
 
   #set(next: PageState): void {
@@ -785,6 +814,7 @@ export class PageStore {
       this.#cancelTitle?.();
       this.#cancelTitle = null;
     }
+    this.#tellTyped();
     for (const listener of this.#listeners) listener();
     // An answer that ends the store, `409 session_changed`, leaves nothing for the editor to wait on.
     if (next.ended) this.#settleWaiters();
@@ -910,9 +940,8 @@ export class PageStore {
   #pump(): void {
     for (;;) {
       if (!this.#live()) return;
-      if (this.#waiting) break;
       const op = nextToSend(this.#state);
-      if (op === null) break;
+      if (op === null || (this.#waiting && !(this.#readsAhead && op.kind === "read"))) break;
       // While the tab previews, a write waits in its turn, and the reads behind it with it, until the preview ends: a
       // closed screen's last writes, held ones and a copy's included (OPUS-13). A previewing screen's store sends reads alone.
       if (op.kind !== "read" && this.#deps.held?.() === true) break;
@@ -1067,7 +1096,7 @@ export class PageStore {
     // A DM's alias, value only the DMs see or reveal asks for the campaign again from its own control, which hears its
     // refusal.
     if ("error" in outcome && op.kind !== "read" && op.kind !== "values" && op.kind !== "reveal" && movedOn(outcome.error)) this.#deps.retry();
-    this.#typeCarried();
+    this.#takeTyped();
     this.#pump();
   }
 }
@@ -1090,9 +1119,6 @@ export const storeKey = pageKey;
 
 /** Each screen's store's key, as it was made, so closing it early names the sign-in it began under. */
 const keys = new WeakMap<PageStore, string>();
-
-/** How long a delete waits for its page's last writes, as a closing editor waits for its last save. */
-const CLOSE_BOUND_MS = 10_000;
 
 /**
  * Closes the page's store before its screen does, as **Delete page** does
@@ -1210,12 +1236,12 @@ function writing(state: PageState): boolean {
  * screen then shows the server's type and names again, which the copy
  * holds anyway. A draft refused with no words is a field another tab's
  * **Change type** took away, which the page no longer has, unless its field
- * asks who may see it (`titleAsks()`).
+ * asks first (`asksOf()`).
  */
 function stored(state: PageState, waited: ReadonlySet<Op["kind"]>): boolean {
   if (state.sessionChanged || state.held.length > 0) return false;
   if (state.nameDraft !== null && state.nameDraft.value.trim() !== "") return false;
-  for (const draft of Object.values(state.drafts)) if (draft.state !== "saved" && !(draft.state === "refused" && draft.error === null && draft.asks !== true)) return false;
+  for (const draft of Object.values(state.drafts)) if (draft.state !== "saved" && !(draft.state === "refused" && draft.error === null && draft.waited !== true)) return false;
   if (waited.has("type") && state.typeError !== null) return false;
   return !(waited.has("names") && state.namesError !== null);
 }
@@ -1239,17 +1265,12 @@ export function closeStore(key: string, store: PageStore): void {
     if (fence !== null && !signInTakenOver()) heldNames.set(key, { value: draft.value, fence });
     store.dispatch({ type: "dropName" });
   }
-  const keepsTitle = () => {
-    const title = store.titleLeft();
-    if (title !== null) keepTitle(key, title);
-  };
-  if (store.snapshot().ended || !writing(store.snapshot())) return keepsTitle();
+  if (store.snapshot().ended || !writing(store.snapshot())) return;
   draining.set(key, store);
   const stop = store.subscribe(() => {
     const state = store.snapshot();
     if (!state.ended && writing(state)) return;
     stop();
-    keepsTitle();
     if (draining.get(key) === store) draining.delete(key);
   });
 }
@@ -1350,6 +1371,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.amend(fence.account, fence.epoch, pageId, (edits) => withoutEdits(edits, stored));
       },
       after: preview ? null : drainingStore(key),
+      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts: CopyDrafts | null, title: string, ended: boolean) => keepTyped(key, { campaign: campaignId, page: pageId, title }, drafts, ended) } }),
       held,
       onReleased,
     });
@@ -1359,8 +1381,6 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     const account = owner.status === "ready" && !preview ? (owner.account?.id ?? null) : null;
     made.dispatch({ type: "deviceNames", list: account === null ? null : device().store.waitingNames(account, pageId) });
     if (!preview) carryHeldName(key, made);
-    const title = preview ? null : takeTitle(key);
-    if (title !== null) made.carryTitle(title);
     keys.set(made, key);
     setStore(made);
     // The page's link calls name the same session as its reads and writes (docs/design/m3-pages.md, sections 5.7 and 5.8),

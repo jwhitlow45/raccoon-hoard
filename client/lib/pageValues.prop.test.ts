@@ -3,8 +3,9 @@ import { test } from "node:test";
 import fc from "fast-check";
 import type { LinkMap, Page, PageProperties } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
+import { textOf } from "./pageState.ts";
 import { PageStore } from "./pageStore.ts";
-import { FieldDraft, storeWrites, TrueValues } from "./trueValues.ts";
+import { onlyKey } from "./typedEdits.ts";
 
 /*
  * A DM's value only the DMs see, written through the page's queue while
@@ -34,6 +35,8 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: fc.constant<Step>({ kind: "other" }) },
   { weight: 1, arbitrary: fc.constant<Step>({ kind: "read" }) },
 );
+
+const STATUS = onlyKey("status");
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -77,10 +80,15 @@ async function run(steps: readonly Step[]): Promise<void> {
       transport: {
         read: () => hold(dmPage(status)),
         write: (body) => {
-          const next = body.trueValues?.status;
-          if (typeof next === "string") store_(next);
+          const next = String(body.trueValues?.status);
+          store_(next);
           const { id, type, title, fields, updatedAt, values } = dmPage(status);
-          return hold<{ properties: PageProperties; links: LinkMap }>({ properties: { id, type, title, fields, updatedAt, ...(values === undefined ? {} : { values }) }, links: {} });
+          const answer = hold<{ properties: PageProperties; links: LinkMap }>({ properties: { id, type, title, fields, updatedAt, ...(values === undefined ? {} : { values }) }, links: {} });
+          answer.then(
+            () => (floor = Math.max(floor, storedAt.get(next)!)),
+            () => undefined,
+          );
+          return answer;
         },
         retype: () => Promise.reject(new Error("not asked")),
         saveBody: () => Promise.reject(new Error("not asked")),
@@ -91,43 +99,26 @@ async function run(steps: readonly Step[]): Promise<void> {
       retry: () => undefined,
     },
   );
+  /** The order the DM's newest write that was answered as stored was stored in, which nothing shown may predate. */
+  let floor = 0;
   out.shift()!.answer();
   await settled();
-  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => undefined, stands: () => true, signedOut: () => undefined });
-  const draft = new FieldDraft("o0");
   const shown = () => String(store.snapshot().server?.fields.status);
-  // As OnlyYouValue's effect feeds its control each value the page shows.
-  let last = shown();
-  store.subscribe(() => {
-    if (shown() === last) return;
-    last = shown();
-    draft.stored(last);
-  });
-  /** The order the DM's newest stored write was stored in, which nothing shown may predate. */
-  let floor = 0;
-  const writes: Array<{ settled: boolean }> = [];
+  const draft = () => store.snapshot().drafts[STATUS];
   let typed = 0;
   let others = 0;
   const check = (where: string) => {
     assert.ok(out.length <= 1, `ONE_OUT ${where}`);
     assert.ok((storedAt.get(shown()) ?? -1) >= floor, `NEVER_OLDER, the page shows ${shown()} ${where}`);
-    const control = storedAt.get(draft.text);
-    // The control holds a stored value, or the DM's own text not yet answered or refused.
-    if (control !== undefined && !draft.waiting()) assert.ok(control >= floor || draft.text.startsWith("d"), `NEVER_OLDER, the control shows ${draft.text} ${where}`);
+    // The control holds what the page shows, or the DM's own newest text until that is stored.
+    if (draft() === undefined || draft()!.state === "saved") assert.equal(textOf(store.snapshot(), STATUS), shown(), `the control and the page ${where}`);
+    else assert.equal(textOf(store.snapshot(), STATUS), `d${typed}`, `NEVER_OLDER, the control ${where}`);
   };
   for (const [i, s] of steps.entries()) {
     switch (s.kind) {
       case "type": {
-        const text = `d${++typed}`;
-        draft.typed(text);
-        const settle = draft.sent();
-        const write = { settled: false };
-        writes.push(write);
-        void values.setValue("status", text).then((ok) => {
-          settle(ok);
-          write.settled = true;
-          if (ok) floor = Math.max(floor, storedAt.get(text) ?? floor);
-        });
+        store.dispatch({ type: "type", key: STATUS, value: `d${++typed}` });
+        store.dispatch({ type: "submit", key: STATUS });
         break;
       }
       case "answer":
@@ -155,18 +146,14 @@ async function run(steps: readonly Step[]): Promise<void> {
     await settled();
     check("while the rest answer");
   }
-  assert.ok(
-    writes.every((w) => w.settled),
-    "SETTLES",
-  );
+  assert.notEqual(draft()?.state, "submitted", "SETTLES");
   store.dispatch({ type: "read" });
   await settled();
   out.shift()?.answer();
   await settled();
   assert.equal(shown(), status, "SHOWS_STORED: the page shows what the server holds");
   // The control follows it unless the DM's last write was refused or lost, whose text stays for them to fix.
-  const refusedLast = values.snapshot().error !== null;
-  if (!refusedLast) assert.equal(draft.text, status, "SHOWS_STORED: the control shows what the page shows");
+  if (draft()?.state !== "refused") assert.equal(textOf(store.snapshot(), STATUS), status, "SHOWS_STORED: the control shows what the page shows");
   store.end();
 }
 

@@ -7,7 +7,7 @@ import { EDITOR_WORDS } from "./editorWords.ts";
 import { PAGE_WORDS, pageRefusal } from "./pageWords.ts";
 import { provesNothing } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { editsIn, takenFrom, upTo, withoutTyped, type Edits as TypedEdits, type Typed } from "./typedEdits.ts";
+import { editsIn, partOf, takenFrom, upTo, withoutTyped, type Edits as TypedEdits, type Typed } from "./typedEdits.ts";
 import { holdsEdits, KEPT_TEXT_MAX, MAX_KEPT, MAX_LINES, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField, type KeptNameEdit, type Stuck, type WriteResult } from "./deviceStore.ts";
 
 /*
@@ -574,7 +574,8 @@ export function stuckBy(code: string): Stuck | null {
 }
 
 /** A kept field value's label, from the first type that has the key, since the type the value was typed for is gone. */
-export function keptLabel(key: string): string {
+export function keptLabel(draftKey: string): string {
+  const key = partOf(draftKey);
   for (const type of PAGE_TYPE_KEYS) {
     const label = fieldOf(type, key)?.label;
     if (label !== undefined) return label;

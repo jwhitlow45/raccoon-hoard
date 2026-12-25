@@ -1,5 +1,6 @@
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import type { CopyDrafts, CopyProps } from "./deviceStore.ts";
+import type { Seen } from "./pageState.ts";
 
 /*
  * Which edit is which, and which is newer (docs/design/m3-pages.md, section
@@ -22,6 +23,29 @@ import type { CopyDrafts, CopyProps } from "./deviceStore.ts";
 
 /** The draft key of the title. No type has a field of that key. */
 export const TITLE = "title";
+
+/** What stands before a field's key in the draft key of its value only some read, which stands beside the field's own (docs/design/m4-audiences.md, section 5.10). */
+const ONLY = "only:";
+
+/** The draft key of the value only some read of the field `field`. */
+export function onlyKey(field: string): string {
+  return ONLY + field;
+}
+
+/** The field whose value only some read `key` is of, or null for the title and a field's own value. */
+export function onlyOf(key: string): string | null {
+  return key.startsWith(ONLY) ? key.slice(ONLY.length) : null;
+}
+
+/** The part of a page `key` writes, as the server names it: the title, or a field's key. */
+export function partOf(key: string): string {
+  return onlyOf(key) ?? key;
+}
+
+/** The draft key of what a refusal names as `part`: the real name's, or that of a value only some read. */
+export function keyOfPart(part: string): string {
+  return part === TITLE ? TITLE : onlyKey(part);
+}
 
 /** One edit of the title or a field, each keystroke its own: which it is, and when it was typed by this device's clock. */
 export type Edit = { id: string; at: number };
@@ -58,10 +82,32 @@ export function latestOf(typed: Typed | undefined, more: Typed | undefined): Typ
   return all;
 }
 
-/** `typed` with only the keys `keep` takes, as a part of a copy to spread: none at all once it is empty. */
-function typedOnly(typed: Typed | undefined, keep: (key: string) => boolean): { typed?: Typed } {
-  const left = Object.fromEntries(Object.entries(typed ?? {}).filter(([key]) => keep(key)));
-  return Object.keys(left).length === 0 ? {} : { typed: left };
+/** What a copy says of its texts by key: the edit each was typed as, whom its screen showed its part set for, what it went over, and whether it asks. */
+type Said = Pick<CopyDrafts, "typed" | "saw" | "base" | "asks">;
+
+/** The key of the value a `400 invalid_body` names in `field`, a page-wide one or one only some read, or null for none. */
+export function refusedKey(field: unknown): string | null {
+  const [part, key] = typeof field === "string" ? field.split(".", 2) : [];
+  if (key === undefined) return null;
+  return part === "fields" ? key : part === "trueValues" ? onlyKey(key) : null;
+}
+
+/** The text of `key` as `props` holds it, "" for a field emptied. */
+export function textIn(props: CopyProps, key: string): string {
+  const value = key === TITLE ? props.title : props.fields?.[key];
+  return typeof value === "string" || typeof value === "number" ? String(value) : "";
+}
+
+/** What `held` says the screen showed that its text of `key` was typed on. */
+export function seenIn(held: Pick<CopyDrafts, "sawAlias" | "saw" | "base">, key: string): Seen {
+  const [saw, base] = [held.saw?.[key], held.base?.[key]];
+  return { ...(key === TITLE ? { sawAlias: held.sawAlias === true } : {}), ...(saw === undefined ? {} : { saw }), ...(base === undefined ? {} : { base }) };
+}
+
+/** What `held` says of the keys `keep` takes, as parts of a copy to spread: none of a part once it is empty. */
+export function saidOf({ typed, saw, base, asks }: Said, keep: (key: string) => boolean): Said {
+  const left = Object.entries({ typed, saw, base, asks }).map(([part, by]) => [part, Object.fromEntries(Object.entries(by ?? {}).filter(([key]) => keep(key)))] as const);
+  return Object.fromEntries(left.filter(([, by]) => Object.keys(by).length > 0));
 }
 
 /** The keys of the title and the fields `input` writes. */
@@ -75,13 +121,11 @@ export function keysOf(input: Pick<CopyProps, "title" | "fields"> | null): strin
  * goes too: alone it would count as something to send (TWS-06).
  */
 export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProps | null {
-  const { typed, ...kept } = input;
-  const left: CopyProps = { ...kept, ...typedOnly(typed, (key) => keysOf(input).includes(key) && !keys.includes(key)) };
+  const { typed, saw, base, ...kept } = input;
+  const left: CopyProps = { ...kept, ...saidOf({ typed, saw, base }, (key) => keysOf(input).includes(key) && !keys.includes(key)) };
   if (keys.includes(TITLE)) {
     delete left.title;
     delete left.sawAlias;
-    delete left.saw;
-    delete left.base;
   }
   if (keys.includes(OTHER_NAMES)) {
     delete left.otherNames;
@@ -101,9 +145,16 @@ export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProp
 export function draftsWithout(drafts: CopyDrafts, keys: readonly string[]): CopyDrafts | null {
   const { fields: texts, sawAlias, saw, asks, base, typed, ...rest } = drafts;
   const fields = Object.fromEntries(Object.entries(texts ?? {}).filter(([key]) => !keys.includes(key)));
-  const title = fields[TITLE] === undefined ? {} : { ...(sawAlias === undefined ? {} : { sawAlias }), ...(saw === undefined ? {} : { saw }), ...(asks === undefined ? {} : { asks }), ...(base === undefined ? {} : { base }) };
-  const left: CopyDrafts = { ...rest, ...(Object.keys(fields).length === 0 ? {} : { fields }), ...title, ...typedOnly(typed, (key) => !keys.includes(key)) };
+  const left: CopyDrafts = { ...rest, ...(Object.keys(fields).length === 0 ? {} : { fields }), ...(fields[TITLE] === undefined || sawAlias === undefined ? {} : { sawAlias }), ...saidOf({ typed, saw, asks, base }, (key) => !keys.includes(key)) };
   return Object.keys(left).length === 0 ? null : left;
+}
+
+/** `drafts` with `text` as the draft of `key`, what its screen showed, and whether it asks. */
+export function withDraft(drafts: CopyDrafts | null, key: string, text: string, said: Seen & { edit?: Edit | undefined; asks?: true }): CopyDrafts {
+  const { fields, typed, saw, base, asks, ...rest } = (drafts === null ? null : draftsWithout(drafts, [key])) ?? {};
+  const add = <T>(by: Record<string, T> | undefined, now: T | undefined) => (now === undefined ? by : { ...by, [key]: now });
+  const all: Said = { typed: add(typed, said.edit), saw: add(saw, said.saw), base: add(base, said.base === undefined ? undefined : [...said.base]), asks: add(asks, said.asks) };
+  return { ...rest, fields: { ...fields, [key]: text }, ...(said.sawAlias === true ? { sawAlias: true } : {}), ...saidOf(all, () => true) };
 }
 
 /** What a copy holds of the title and the fields: the values submitted, and the text as typed. */
@@ -163,6 +214,6 @@ export function mergeProps(a: CopyProps | null, b: CopyProps | null): CopyProps 
   if (under === null || upper === null) return under ?? upper;
   const merged: CopyProps = { ...under, ...upper };
   if (under.fields !== undefined || upper.fields !== undefined) merged.fields = { ...under.fields, ...upper.fields };
-  if (under.typed !== undefined || upper.typed !== undefined) merged.typed = { ...under.typed, ...upper.typed };
+  for (const part of ["typed", "saw", "base"] as const) if (under[part] !== undefined || upper[part] !== undefined) Object.assign(merged, { [part]: { ...under[part], ...upper[part] } });
   return merged;
 }

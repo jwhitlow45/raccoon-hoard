@@ -9,7 +9,7 @@ import { fieldOf, type PageType } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { editable, initialPage, namesOf, nextToSend, reducePage, requestOf, shownPage, textOf, typeChanging, type Outcome, type PageEvent, type PageState } from "./pageState.ts";
-import { closeStore, drainingStore, PageStore } from "./pageStore.ts";
+import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 
 /*
@@ -175,7 +175,9 @@ class Harness {
   /** The server's role changed since the store last learned a new one, so what it shows may have been read under either. */
   roleMoved = false;
   readonly requests: Request[] = [];
-  readonly timers: Array<{ run: () => void; cancelled: boolean }> = [];
+  readonly timers: Array<{ run: () => void; ms: number; cancelled: boolean }> = [];
+  /** The screens that read the page though the one before still has a request out, which takes longer than they wait. */
+  readonly readAhead = new Set<number>();
   newestSeen = 0;
   store: PageStore;
   // The model.
@@ -240,8 +242,12 @@ class Harness {
         saveBody: (req) => this.#send(n, { kind: "body", req }),
       },
       generation: () => this.generation,
-      schedule: (run) => {
-        const timer = { run, cancelled: false };
+      schedule: (run, ms) => {
+        const ahead = () => {
+          this.readAhead.add(n);
+          run();
+        };
+        const timer = { run: ms === CLOSE_BOUND_MS ? ahead : run, ms, cancelled: false };
         this.timers.push(timer);
         return () => {
           timer.cancelled = true;
@@ -279,9 +285,9 @@ class Harness {
     assert.ok(!this.sessionChangedStores.has(store), `a ${request.kind} went out after the server said session_changed`);
     assert.ok(!(this.closedStores.has(store) && request.kind === "read"), "a read went out after the screen closed");
     // One page, one request at a time, across a close and a reopen too (M3B-ASTRA-16), a body save included, but for a
-    // closed screen's read, whose answer changes nothing (OPUS-23).
+    // closed screen's read, whose answer changes nothing (OPUS-23), and the read of a screen that waited its 10 seconds.
     assert.ok(
-      this.requests.every((r) => r.store === store || (r.kind === "read" && this.closedStores.has(r.store))),
+      this.requests.every((r) => r.store === store || (r.kind === "read" && (this.closedStores.has(r.store) || this.readAhead.has(r.store))) || (request.kind === "read" && this.readAhead.has(store))),
       "two screens of one page had requests out at once",
     );
     assert.equal(this.requests.filter((r) => r.store === store).length, 0, `a ${request.kind} went out while another request was out`);
@@ -562,10 +568,11 @@ class Harness {
   /** Everything the store and the server have waiting, run to the end. */
   async settle(): Promise<void> {
     for (let guard = 0; guard < 200; guard++) {
-      const timer = this.timers.find((t) => !t.cancelled);
+      // A request is answered within the time a screen waits for it.
+      const timer = this.timers.find((t) => !t.cancelled && (t.ms < CLOSE_BOUND_MS || this.requests.length === 0));
       if (timer !== undefined) {
         timer.cancelled = true;
-        this.#submitted("title");
+        if (timer.ms !== CLOSE_BOUND_MS) this.#submitted("title");
         timer.run();
         await flush();
         continue;
@@ -629,7 +636,7 @@ class Harness {
         const timer = this.timers.find((t) => !t.cancelled);
         if (timer === undefined) return;
         timer.cancelled = true;
-        if (!this.away) this.#submitted("title");
+        if (!this.away && timer.ms !== CLOSE_BOUND_MS) this.#submitted("title");
         timer.run();
         await flush();
         return;

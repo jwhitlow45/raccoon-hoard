@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboard
 import { createPortal } from "react-dom";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
-import { useCopies } from "../lib/device.ts";
+import { useUnsavedPages } from "../lib/keptTyped.ts";
 import { navigate } from "../lib/navigation.ts";
 import { inLayout } from "../lib/scale.ts";
 import { signOutDevice } from "../lib/signOut.ts";
@@ -42,7 +42,7 @@ export function AccountMenu({ account }: { account: Account }) {
   const [place, setPlace] = useState<{ top: number; right: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const copies = useCopies(account.id);
+  const copies = useUnsavedPages(account.id);
   const [asking, setAsking] = useAsks(copies.length, busy);
   const narrowest = useNarrowest();
   const button = useRef<HTMLButtonElement>(null);

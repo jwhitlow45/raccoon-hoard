@@ -1202,7 +1202,7 @@ test("an answer to one tab's title takes that edit alone out of the copy: anothe
     await w.render();
     await w.editHere();
     await w.render();
-    w.store!.dispatch({ type: "type", key: "title", value: words, sawAlias: true });
+    w.store!.dispatch({ type: "type", key: "title", value: words, seen: { sawAlias: true } });
     await flush();
     await w.answer("ok", first);
     assert.equal(w.stored.title, words);

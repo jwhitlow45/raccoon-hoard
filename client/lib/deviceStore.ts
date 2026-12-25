@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
-import { matchKey, READERS_MAX, SHARED_AUDIENCES, BASE_MAX, type AudienceIds, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
+import { BASE_MAX, matchKey, READERS_MAX, SHARED_AUDIENCES, type AudienceIds, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { keysOf, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
+import { keysOf, onlyOf, partOf, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
 
 /*
  * What this device keeps in `localStorage` for its sign-in
@@ -85,9 +85,11 @@ export type KeptField = { key: string; label: string; value: string | number | n
  * The longest key of a value kept apart: a field's key is at most 32, and a
  * kept Other name's is `other_names+`, then its whole key or `=` and the
  * name as written, each at most `KEPT_TEXT_MAX` (pageCopy.ts, `keptNames()`).
- * Titles and field drafts keep their 32.
  */
 export const KEPT_KEY_MAX = 16 + 1_024;
+
+/** The longest key of a text typed: a field's 32, and what stands before one whose value only some read (`onlyKey()`). */
+const DRAFT_KEY_MAX = 40;
 
 /** The most values a copy keeps apart: the title, a type's fields, and ten Other names to add and ten to remove. */
 export const MAX_KEPT = 40;
@@ -108,20 +110,25 @@ export const KEPT_TEXT_MAX = 1_024;
  * from another writer's (docs/design/m4-audiences.md, section 5.8).
  * `typed` is the edit the title and each field were typed as, by key
  * (client/lib/typedEdits.ts). Neither it nor `otherNamesSent` ever goes to
- * the server (`propertiesInput()`). `saw` is whom the real name was set for
- * on the screen the title was typed on, for a title typed while an alias
- * stood (D-261225-15).
+ * the server (`propertiesInput()`). `fields` holds a field's value only some
+ * read beside its own, under a key of its own (`onlyKey()`). `saw` is whom
+ * such a value, or the real name while an alias stood, was set for on the
+ * screen its text was typed on, by key (D-261225-15).
  */
-export type CopyProps = { title?: string; sawAlias?: boolean; saw?: AudienceIds; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue>; typed?: Typed };
+export type CopyProps = { title?: string; sawAlias?: boolean; saw?: CopySaw; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue>; typed?: Typed };
+
+/** Whom each text was typed for, by key. A text with none was typed for the DMs alone. */
+export type CopySaw = Record<string, AudienceIds>;
 
 /**
- * What a copy's values were written over, as the properties route takes it
- * (docs/design/m3-pages.md, D-261223-47). `title`: the title its own was
- * typed over, then each title this device sent since, whose answer may
- * have been lost. A copy written before copies kept one has none, so its
- * title waits for the person unless the page holds it already.
+ * What the title and the values only some read were written over, by key
+ * (docs/design/m3-pages.md, D-261223-47, docs/design/m4-audiences.md,
+ * D-261225-21): the text its own was typed over, then each this device
+ * sent since, whose answer may have been lost. A copy written before
+ * copies kept one has none, so its title waits for the person unless the
+ * page holds it already.
  */
-export type CopyBase = { title?: string[] };
+export type CopyBase = Record<string, string[]>;
 
 /** `titles` with `title` as the newest, once, within the route's bound, the title first typed over always among them. */
 export function withTitle(titles: readonly string[], title: string): string[] {
@@ -138,15 +145,20 @@ export function withSent(lists: readonly (readonly string[])[], list: readonly s
   return [...lists.filter((l) => !same(l)).map((l) => [...l]), [...list]].slice(-SENT_MAX);
 }
 
-/** A copy's properties as the route takes them: without the lists and the edits this device keeps for itself. */
+/** A copy's properties as the route takes them: each part by its own name, without the lists and the edits this device keeps for itself. */
 export function propertiesInput(props: CopyProps): PropertiesInput {
-  const { otherNamesSent: _sent, typed: _typed, saw, ...input } = props;
-  return saw === undefined ? input : { ...input, saw: sawTitle(saw) };
-}
-
-/** Whom a title's write saw the real name set for, as the properties route takes it. */
-export function sawTitle(saw: AudienceIds): NonNullable<PropertiesInput["saw"]> {
-  return saw.kind === "author" ? {} : { title: { kind: saw.kind, readers: [...saw.readers] } };
+  const { title, sawAlias, saw, base, fields, otherNamesSent: _sent, typed: _typed, ...names } = props;
+  const parts = <T>(by: Record<string, T> | undefined, takes: (key: string, value: T) => boolean = () => true) => Object.fromEntries(Object.entries(by ?? {}).flatMap(([key, value]) => (takes(key, value) ? [[partOf(key), value]] : [])));
+  const all = {
+    title,
+    sawAlias,
+    saw: parts(saw, (_, { kind }) => kind !== "author"),
+    base: parts(base),
+    ...names,
+    fields: parts(fields, (key) => onlyOf(key) === null),
+    trueValues: parts(fields, (key) => onlyOf(key) !== null),
+  };
+  return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined && (typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 0)));
 }
 
 /** The Other names a `409 names_changed` answers, the list stored now (docs/design/m4-audiences.md, section 5.8). */
@@ -295,11 +307,11 @@ export type CopyDrafts = {
   name?: string;
   /** Whether the screen showed an alias when the title's draft was typed (M4C3-ASTRA-08). A copy with none saw no alias. */
   sawAlias?: boolean;
-  /** Whom the real name was set for on that screen, as `CopyProps` keeps it. A copy with none saw it set for the DMs alone. */
-  saw?: AudienceIds;
-  /** The title's draft was to be saved and more people see the real name than on that screen, so it waits for the page to ask (D-261225-15). */
-  asks?: true;
-  /** What the title's draft was typed over, as `CopyProps` keeps it. */
+  /** Whom the real name and each value only some read were set for on that screen, as `CopyProps` keeps it. */
+  saw?: CopySaw;
+  /** Each text that was to be saved over something its DM had not seen, so it waits for the page to ask (D-261225-15, D-261225-21), by key. */
+  asks?: Record<string, true>;
+  /** What the texts were typed over, as `CopyProps` keeps it. */
   base?: CopyBase;
   /** The edit each text was typed as, by key, as `CopyProps` keeps it. A new Other name has none. */
   typed?: Typed;
@@ -420,9 +432,9 @@ const SaveShape = z.object({
 /** A copy written before copies kept edits has none, and each of its values counts as older than any edit. */
 const TypedShape = z.record(z.string(), z.object({ id: Short, at: z.number() }));
 
-const BaseShape = z.object({ title: z.array(z.string().max(1_024)).max(BASE_MAX).optional() });
+const BaseShape = z.record(z.string().max(DRAFT_KEY_MAX), z.array(z.string().max(1_024)).max(BASE_MAX));
 
-const SawShape = z.object({ kind: z.enum(SHARED_AUDIENCES), readers: z.array(UUID).max(READERS_MAX) });
+const SawShape = z.record(z.string().max(DRAFT_KEY_MAX), z.object({ kind: z.enum(SHARED_AUDIENCES), readers: z.array(UUID).max(READERS_MAX) }));
 
 const EditsShape = z.object({
   campaign: UUID,
@@ -453,11 +465,11 @@ const EditsShape = z.object({
   titles: z.record(z.string().max(32), z.string().max(KEPT_TEXT_MAX)).optional(),
   drafts: z
     .object({
-      fields: z.record(z.string().max(32), z.string().max(DRAFT_MAX)).optional(),
+      fields: z.record(z.string().max(DRAFT_KEY_MAX), z.string().max(DRAFT_MAX)).optional(),
       name: z.string().max(DRAFT_MAX).optional(),
       sawAlias: z.boolean().optional(),
       saw: SawShape.optional(),
-      asks: z.literal(true).optional(),
+      asks: z.record(z.string().max(DRAFT_KEY_MAX), z.literal(true)).optional(),
       base: BaseShape.optional(),
       typed: TypedShape.optional(),
     })

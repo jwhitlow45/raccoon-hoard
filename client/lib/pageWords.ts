@@ -277,6 +277,11 @@ export function fieldGoneWords(label: string, type: PageType): string {
   return `${label} isn't part of ${typeNoun(type)} any more, so your change to it wasn't saved.`;
 }
 
+/** The line that keeps a page's fields out of sight, while one of them asks before it saves (D-261225-15). */
+export function fieldNotSaved(label: string): string {
+  return `${label} isn't saved yet`;
+}
+
 /** The header's line for pages whose copies wait on the person (Appendix G): "1 page not saved", "2 pages not saved". */
 export function notSavedWords(n: number): string {
   return n === 1 ? "1 page not saved" : `${n.toLocaleString("en-US")} pages not saved`;

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useCopies, type CopyListing } from "../lib/device.ts";
+import type { CopyListing } from "../lib/device.ts";
+import { useUnsavedPages } from "../lib/keptTyped.ts";
 import { useLocation } from "../lib/navigation.ts";
 import { notSavedWords } from "../lib/pageWords.ts";
 import { color, font, space, touch, weight } from "../lib/theme.ts";
@@ -9,15 +10,16 @@ import { OpenArrow } from "./OpenButton.tsx";
 /**
  * The header's "1 page not saved" (docs/design/m3-pages.md, section 5.6,
  * Appendix G): the pages whose copies on this device met a conflict or a
- * refusal when they were sent, keep a field value apart, or hold a title
- * whose page asks who may see it, each linking
- * to its page, where the person chooses. A copy that only waits for the
- * connection is not listed: it goes by itself. Nor is the title of the
- * page on screen, whose question stands under it.
+ * refusal when they were sent, keep a field value apart, or hold a text
+ * whose page asks about it, and those this tab alone holds such a text of
+ * (client/lib/keptTyped.ts), each linking to its page, where the person
+ * chooses. A copy that only waits for the connection is not listed: it goes
+ * by itself. Nor is the text of the page on screen, whose question stands
+ * under its field.
  */
 export function UnsavedPages({ account, narrow }: { account: string; narrow: boolean }) {
   const { pathname } = useLocation();
-  const waiting = useCopies(account).filter((copy) => stopped(copy) || (copy.asks && pathname !== pathOf(copy)));
+  const waiting = useUnsavedPages(account).filter((copy) => stopped(copy) || (copy.asks && pathname !== pathOf(copy)));
   const [open, setOpen] = useState(false);
   if (waiting.length === 0) return null;
   const words = notSavedWords(waiting.length);

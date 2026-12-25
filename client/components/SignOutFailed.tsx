@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords, stillSignedIn } from "../lib/accountWords.ts";
-import { useCopies } from "../lib/device.ts";
+import { useUnsavedPages } from "../lib/keptTyped.ts";
 import { navigate } from "../lib/navigation.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signOutDevice } from "../lib/signOut.ts";
@@ -32,7 +32,7 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
   const statusRef = useRef<HTMLParagraphElement>(null);
   useOutcomeFocus(textRef);
 
-  const copies = useCopies(account.id);
+  const copies = useUnsavedPages(account.id);
   const [asking, setAsking] = useAsks(copies.length, busy);
   const signOut = useRef<HTMLButtonElement>(null);
 

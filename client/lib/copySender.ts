@@ -5,16 +5,16 @@ import type { Page, PropertiesInput } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, withTitle, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, withTitle, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
-import { refusedForMore } from "./moreSee.ts";
+import { refusedUnseen } from "./moreSee.ts";
 import { keptLabel, keptNames, keptTitle, stuckBy, titleRefusal, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { draftsWithout, keysOf, later, TITLE, withoutKeys } from "./typedEdits.ts";
+import { keyOfPart, keysOf, later, refusedKey, seenIn, textIn, TITLE, withDraft, withoutKeys } from "./typedEdits.ts";
 
 /*
  * Sending the copies kept on this device (docs/design/m3-pages.md, section
@@ -457,10 +457,12 @@ export class CopySender {
         }
         if (err.code === "session_changed") return { next: "stop", edits: current };
         if (saveFailure(err).kind === "temporary") return { next: this.#stopFor(err), edits: current };
-        // A title more people see by now than its screen showed is a draft again, which its page asks about, and the rest
-        // of the copy goes on (D-261225-15).
-        if (input.title !== undefined && refusedForMore(err) !== null) {
-          const asked = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : withoutKeys(props, [TITLE]), drafts: withAskedTitle(current.drafts ?? null, props) }, titles));
+        // A real name or a value only some read that would go over something its DM has not seen is a draft again, which
+        // its page asks about, and the rest of the copy goes on (D-261225-15, D-261225-21).
+        const notSeen = refusedUnseen(err);
+        const asks = notSeen === null ? null : keyOfPart(notSeen.part);
+        if (asks !== null && keysOf(input).includes(asks)) {
+          const asked = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : withoutKeys(props, [asks]), drafts: withAsked(current.drafts ?? null, props, asks) }, titles));
           if (!(await this.#write(guard, asked))) return { next: "next", edits: written.edits };
           current = written.edits;
           continue;
@@ -495,7 +497,7 @@ export class CopySender {
           continue;
         }
         const field = err.code === "invalid_body" ? err.detail.field : undefined;
-        const key = typeof field === "string" && field.startsWith("fields.") ? field.slice("fields.".length) : null;
+        const key = refusedKey(field);
         if (key === null || input.fields?.[key] === undefined) {
           await this.#write(guard, { ...current, stuck: stuckBy(err.code ?? "refused") });
           return { next: "next", edits: current };
@@ -531,13 +533,12 @@ function withTitles(edits: Edits, titles: Titles): Edits {
   return titles === undefined ? rest : { ...rest, titles };
 }
 
-/** A copy's drafts with the title `props` holds among them, to ask about, unless the person typed on since. */
-function withAskedTitle(drafts: CopyDrafts | null, props: CopyProps | null): CopyDrafts | null {
-  const { title, sawAlias, saw, base, typed } = props ?? {};
-  if (title === undefined || (drafts?.fields?.[TITLE] !== undefined && later(drafts.typed?.[TITLE], typed?.[TITLE]))) return drafts;
-  const { [TITLE]: edit } = typed ?? {};
-  const rest = drafts === null ? null : draftsWithout(drafts, [TITLE]);
-  return { ...rest, fields: { ...rest?.fields, [TITLE]: title }, ...(edit === undefined ? {} : { typed: { ...rest?.typed, [TITLE]: edit } }), ...(sawAlias === undefined ? {} : { sawAlias }), ...(saw === undefined ? {} : { saw }), ...(base === undefined ? {} : { base }), asks: true };
+/** A copy's drafts with the text `props` holds of `key` among them, to ask about, unless the person typed on since, or it was a field emptied, which holds none. */
+function withAsked(drafts: CopyDrafts | null, props: CopyProps | null, key: string): CopyDrafts | null {
+  const edit = props?.typed?.[key];
+  const text = props === null ? "" : textIn(props, key);
+  if (props === null || text === "" || (drafts?.fields?.[key] !== undefined && later(drafts.typed?.[key], edit))) return drafts;
+  return withDraft(drafts, key, text, { ...seenIn(props, key), edit, asks: true });
 }
 
 /**
@@ -587,8 +588,8 @@ export function namesOnto(props: CopyProps, sentBase: readonly string[], now: re
 export function unsent(props: CopyProps, sent: CopyProps): CopyProps | null {
   const gone = keysOf(props).filter((key) => keysOf(sent).includes(key) && props.typed?.[key]?.id === sent.typed?.[key]?.id);
   const left: CopyProps = withoutKeys(props, [...gone, OTHER_NAMES]) ?? {};
-  // A title goes over the one sent, too.
-  if (left.base?.title !== undefined && sent.title !== undefined) left.base = { title: withTitle(left.base.title, sent.title) };
+  // A text goes over the one sent, too.
+  if (left.base !== undefined) left.base = Object.fromEntries(Object.entries(left.base).map(([key, over]) => [key, keysOf(sent).includes(key) ? withTitle(over, textIn(sent, key)) : over]));
   // A list goes with the base it was built on, and the lists sent before it that may be stored.
   if (props.otherNames !== undefined && !sameValue(props.otherNames, sent.otherNames)) {
     left.otherNames = props.otherNames;

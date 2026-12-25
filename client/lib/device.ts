@@ -106,7 +106,7 @@ export function onCopies(heard: () => void): () => void {
 }
 
 /** A copy as the header and the sign-out step list it. */
-export type CopyListing = { page: string; campaign: string; title: string; stuck: Edits["stuck"]; kept: number; /** A title typed waits for its page to ask who may see it (D-261225-15). */ asks: boolean };
+export type CopyListing = { page: string; campaign: string; title: string; stuck: Edits["stuck"]; kept: number; /** A text typed waits for its page to ask about it (D-261225-15, D-261225-21). */ asks: boolean };
 
 let listed: { account: string; version: number; copies: CopyListing[] } | null = null;
 
@@ -115,7 +115,7 @@ export function copiesOf(account: string): CopyListing[] {
   if (listed?.account === account && listed.version === copiesVersion) return listed.copies;
   const copies = device()
     .store.copies(account)
-    .map(({ page, edits }) => ({ page, campaign: edits.campaign, title: edits.props?.title ?? edits.title, stuck: edits.stuck, kept: edits.kept.length, asks: edits.drafts?.asks === true }));
+    .map(({ page, edits }) => ({ page, campaign: edits.campaign, title: edits.props?.title ?? edits.title, stuck: edits.stuck, kept: edits.kept.length, asks: edits.drafts?.asks !== undefined }));
   listed = { account, version: copiesVersion, copies };
   return copies;
 }

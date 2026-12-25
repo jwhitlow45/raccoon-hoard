@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { Account } from "#shared/accounts.ts";
 import { commonWords } from "../lib/accountWords.ts";
-import { useCopies } from "../lib/device.ts";
+import { useUnsavedPages } from "../lib/keptTyped.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signOutDevice } from "../lib/signOut.ts";
 import { color, space } from "../lib/theme.ts";
@@ -51,7 +51,7 @@ export function SignedInAlready({ title, account, text, afterSignOut }: { title:
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   // Signing out deletes the copies of unsaved edits this device keeps, so Sign out asks first, as the account menu's does.
-  const copies = useCopies(account.id);
+  const copies = useUnsavedPages(account.id);
   const [asking, setAsking] = useAsks(copies.length, busy);
   const signOut = useRef<HTMLButtonElement>(null);
 

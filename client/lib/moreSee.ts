@@ -1,13 +1,13 @@
-import type { AudienceIds, PageAudience, RevealItem } from "#shared/pages.ts";
+import type { AudienceIds, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import { playersWords, readsNow } from "./audienceWords.ts";
 
 /*
- * A text typed for the DMs alone, or for some players, that more people
- * would see by the time it is saved, since another DM shared its value
- * meanwhile (docs/design/m4-audiences.md, D-261225-15). Each write says
- * whom its value was set for on the screen the typing began on (`saw`), the
- * server refuses one that more people read, and the screen asks.
+ * A text typed over something its DM has not seen by the time it is saved
+ * (docs/design/m4-audiences.md, D-261225-15, D-261225-21): another DM
+ * showed the value to more people meanwhile, or, for a text that waited,
+ * wrote another. Each write says what the screen its typing began on
+ * showed, the server refuses one that would go to anybody that screen did
+ * not name, or over a value it did not show, and the field asks.
  */
 
 export const DMS_ALONE: AudienceIds = { kind: "dms", readers: [] };
@@ -20,25 +20,19 @@ export function moreSee(saw: AudienceIds, now: PageAudience): PageAudience | nul
   return more.length === 0 ? null : { kind: "chosen", readers: more };
 }
 
-/** Whom a value is left for once those a text was not typed for no longer see it: **Hide it from them**. */
+/** Whom a value is left for once those a text was not typed for no longer see it: **Hide it and save**. */
 export function withoutMore(saw: AudienceIds, now: PageAudience): AudienceIds {
   const readers = now.kind === "party" ? saw.readers : (now.readers ?? []).map((r) => r.id).filter((id) => saw.readers.includes(id));
   return saw.kind !== "chosen" || readers.length === 0 ? DMS_ALONE : { kind: "chosen", readers: [...readers].sort() };
 }
 
-/** The question under the field, which names only whom the text was not typed for, and says when none of them can read its `page` yet. */
-export function moreSeeWords(more: PageAudience, page: PageAudience): string {
-  const names = (more.readers ?? []).map((r) => r.displayName);
-  const who = more.kind === "party" ? "The party sees" : `${playersWords(names)} ${names.length === 1 ? "sees" : "see"}`;
-  return `${who} this ${readsNow(more, page).kind === "dms" ? "once they see the page" : "now"}. Save it for them too?`;
-}
+/** What a refusal says the page holds in `part`, "title" for the real name, that the text refused was not typed over. */
+export type NotSeen = { part: string; audience: PageAudience; value: string | number | null };
 
-export const MORE_SEE_WORDS = { save: "Save for them too", hide: "Hide it from them", cancel: "Cancel" } as const;
-
-/** The value a write was refused for since more people see it, with whom it is set for now, or null for any other refusal. */
-export function refusedForMore(error: unknown): { item: Extract<RevealItem, { kind: "title" | "field" }>; audience: PageAudience } | null {
+/** What a write was refused for, or null for any other refusal. */
+export function refusedUnseen(error: unknown): NotSeen | null {
   if (!(error instanceof ApiError) || error.code !== "audience_changed") return null;
-  const { part, audience } = error.detail as { part?: unknown; audience?: unknown };
+  const { part, audience, value } = error.detail as { part?: unknown; audience?: unknown; value?: unknown };
   if (typeof part !== "string" || typeof audience !== "object" || audience === null) return null;
-  return { item: part === "title" ? { kind: "title" } : { kind: "field", key: part }, audience: audience as PageAudience };
+  return { part, audience: audience as PageAudience, value: typeof value === "string" || typeof value === "number" ? value : null };
 }

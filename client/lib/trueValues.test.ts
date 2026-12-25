@@ -1,32 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { LinkMap, Page, PageAudience, PageProperties, PropertiesInput } from "#shared/pages.ts";
+import type { AudienceIds, LinkMap, Page, PageProperties, PagesFieldEntry, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
-import type { TypedValue } from "./keptTyped.ts";
 import { PageStore } from "./pageStore.ts";
 import { FieldDraft, refusal, storeWrites, TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { valueWords } from "./valueWords.ts";
 
 /*
- * A page screen's alias and values only the DMs see
+ * A page screen's alias and the pages its DM picks for the DMs alone
  * (docs/design/m4-audiences.md, sections 5.10 and 5.11, Appendix C): what
  * each write sends, one at a time, the page read again after it, and each
  * refusal in its own words, the limits a hide meets naming no page but
  * the one the DM writes.
  */
 
-function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () => ({}), left: ReadonlyMap<string, TypedValue> = new Map()) {
+function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () => ({})) {
   const sent: PropertiesInput[] = [];
   const calls = { changed: 0, moved: 0, signedOut: 0 };
   let standing = true;
   let title = "Mira Vell";
   let page: Page | null = null;
   let stored = async () => true;
-  /** Whom each value is set for as the page shows it, whom this screen set it for itself, and what it leaves for the page's next screen. */
-  const set = new Map<string, PageAudience>();
-  const given = new Map<string, string>();
-  const kept = new Map<string, TypedValue>();
   /** The real names written on this screen, by which one each is. */
   const mine = new Set<string>();
   const deps: TrueValuesDeps = {
@@ -42,18 +37,11 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
     signedOut: () => void calls.signedOut++,
     stored: () => stored(),
     wrote: (_, valueAt) => mine.has(valueAt),
-    sees: (key) => set.get(key) ?? null,
-    gave: (key, audience) => given.get(key) === JSON.stringify(audience),
-    kept: () => left,
-    keep: (key, typed) => void kept.set(key, typed),
   };
   const values = new TrueValues(deps);
   return {
     values,
     sent,
-    set,
-    given,
-    kept,
     calls,
     fall: () => (standing = false),
     rename: (next: string) => (title = next),
@@ -63,37 +51,42 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
   };
 }
 
-test("Use alias, Remove alias and a value only you see each send one properties write, and a stored one reads the page again", async () => {
+const DMS: AudienceIds = { kind: "dms", readers: [] };
+
+/** One page picked, as a request names it. */
+const picked = (handle: string): PagesFieldEntry[] => [{ link: handle }];
+
+test("Use alias, Remove alias and the pages of a field only you see each send one properties write, and a stored one reads the page again", async () => {
   const h = harness();
   assert.equal(await h.values.setAlias("The Harbormaster"), true);
   assert.equal(await h.values.removeAlias("1.000000"), true);
-  assert.equal(await h.values.setValue("status", "dead"), true);
-  assert.equal(await h.values.setValue("status", null), true);
-  assert.deepEqual(h.sent, [{ alias: "The Harbormaster" }, { alias: null, valueAt: "1.000000" }, { trueValues: { status: "dead" } }, { trueValues: { status: null } }]);
+  assert.equal(await h.values.setPages("status", picked("dead"), DMS), true);
+  assert.equal(await h.values.setPages("status", null, DMS), true);
+  assert.deepEqual(h.sent, [{ alias: "The Harbormaster" }, { alias: null, valueAt: "1.000000" }, { trueValues: { status: picked("dead") }, saw: { status: DMS } }, { trueValues: { status: null } }]);
   assert.equal(h.calls.changed, 4);
-  assert.deepEqual(h.values.snapshot(), { busy: false, error: null, problems: {}, asks: {} });
+  assert.deepEqual(h.values.snapshot(), { busy: false, error: null, problems: {} });
 });
 
-test("a value written while another write is out waits for its answer and then goes, the newest of each field alone, so a second field's blur is never dropped (M4C3-ASTRA-02, B3-FABLE-6)", async () => {
+test("the pages picked while another write is out wait for its answer and then go, the newest of each field alone, so a second field's pick is never dropped (M4C3-ASTRA-02, B3-FABLE-6)", async () => {
   const answers: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
   const h = harness(() => new Promise<unknown>((resolve, reject) => answers.push({ resolve: () => resolve({}), reject })));
-  const first = h.values.setValue("status", "dead");
+  const first = h.values.setPages("status", picked("dead"), DMS);
   assert.equal(h.values.snapshot().busy, true);
-  // The DM blurs a second field, then types it again and blurs once more, while the first write is out.
-  const second = h.values.setValue("class", "Rogue 3");
-  const again = h.values.setValue("class", "Rogue 4");
+  // The DM picks in a second field, and once more, while the first write is out.
+  const second = h.values.setPages("class", picked("Rogue 3"), DMS);
+  const again = h.values.setPages("class", picked("Rogue 4"), DMS);
   const alias = h.values.setAlias("The Harbormaster");
   assert.equal(h.sent.length, 1, "nothing more goes while the first is out");
   // The first is refused: its words stay under its field while the next goes.
   answers[0]!.reject(new ApiError(429, "rate_limited", 60, { limit: "names:hide", max: 20 }));
   assert.equal(await first, false);
   await Promise.resolve();
-  assert.deepEqual(h.sent.at(-1), { trueValues: { class: "Rogue 4" } }, "the field's newest value goes, never the older one");
+  assert.deepEqual(h.sent.at(-1), { trueValues: { class: picked("Rogue 4") }, saw: { class: DMS } }, "the field's newest value goes, never the older one");
   assert.equal(h.values.snapshot().error?.part, "status");
   answers[1]!.resolve();
   assert.deepEqual([await second, await again], [true, true], "both callers hear the write that stood for them");
   await Promise.resolve();
-  assert.deepEqual(h.sent, [{ trueValues: { status: "dead" } }, { trueValues: { class: "Rogue 4" } }, { alias: "The Harbormaster" }]);
+  assert.deepEqual(h.sent, [{ trueValues: { status: picked("dead") }, saw: { status: DMS } }, { trueValues: { class: picked("Rogue 4") }, saw: { class: DMS } }, { alias: "The Harbormaster" }]);
   answers[2]!.resolve();
   assert.equal(await alias, true);
   assert.equal(h.values.snapshot().busy, false);
@@ -103,15 +96,15 @@ test("a value written while another write is out waits for its answer and then g
 test("writes waiting behind one out go nowhere once the screen closes or the sign-in moves", async () => {
   let release!: () => void;
   const h = harness(() => new Promise<unknown>((resolve) => (release = () => resolve({}))));
-  const first = h.values.setValue("status", "dead");
-  const waiting = h.values.setValue("class", "Rogue 3");
+  const first = h.values.setPages("status", picked("dead"), DMS);
+  const waiting = h.values.setPages("class", picked("Rogue 3"), DMS);
   h.fall();
   release();
   assert.deepEqual([await first, await waiting], [false, false]);
   assert.equal(h.sent.length, 1);
   const closed = harness(() => new Promise<unknown>(() => undefined));
-  void closed.values.setValue("status", "dead");
-  const behind = closed.values.setValue("class", "Rogue 3");
+  void closed.values.setPages("status", picked("dead"), DMS);
+  const behind = closed.values.setPages("class", picked("Rogue 3"), DMS);
   closed.values.end();
   // A write left waiting would never settle, so the check gives it a moment rather than wait forever.
   assert.equal(await Promise.race([behind, new Promise((settle) => setTimeout(() => settle("never settled"), 50))]), false);
@@ -155,7 +148,7 @@ test("an alias too long for a page that mentions it, and no room for the links, 
     throw new ApiError(400, "page_too_big", null, { part: "links" });
   });
   assert.equal(await tooLong.values.setAlias("A very long name"), false);
-  assert.deepEqual(tooLong.values.snapshot(), { busy: false, error: { part: TITLE_PART, words: valueWords.aliasTooLong, alias: "A very long name" }, problems: {}, asks: {} });
+  assert.deepEqual(tooLong.values.snapshot(), { busy: false, error: { part: TITLE_PART, words: valueWords.aliasTooLong, alias: "A very long name" }, problems: {} });
   let fail!: (err: unknown) => void;
   const full = harness(() => new Promise<unknown>((_resolve, reject) => (fail = reject)));
   const out = full.values.setAlias("The Harbormaster");
@@ -168,7 +161,7 @@ test("an alias too long for a page that mentions it, and no room for the links, 
   const field = harness(async () => {
     throw new ApiError(429, "rate_limited", 60, { limit: "names:hide", max: 20 });
   });
-  assert.equal(await field.values.setValue("status", "dead"), false);
+  assert.equal(await field.values.setPages("status", picked("dead"), DMS), false);
   assert.equal(field.values.snapshot().error?.part, "status");
   field.values.dismiss();
   assert.equal(field.values.snapshot().error, null);
@@ -179,29 +172,6 @@ test("an alias too long for a page that mentions it, and no room for the links, 
   });
   assert.equal(await busy.values.setAlias("The Harbormaster"), false);
   assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: "This can't be saved right now. Try again in a moment.", alias: "The Harbormaster" });
-});
-
-test("a Remove the free-disk floor stops says the value isn't removed, as the floor's other refusals word it, and a value it stops from being written says the change isn't saved", async () => {
-  const full = harness(async () => {
-    throw new ApiError(507, "storage_full", null);
-  });
-  assert.equal(await full.values.setValue("status", null), false);
-  assert.deepEqual(full.values.snapshot().error, { part: "status", words: valueWords.notRemovedShortOfSpace });
-  assert.equal(await full.values.setValue("status", "dead"), false);
-  assert.deepEqual(full.values.snapshot().error, { part: "status", words: "The server is short of space, so this change isn't saved. Try again later." });
-});
-
-test("a value only the DMs see that the server refuses as too long says so with the field's limit, as the page-wide field's check does, and one it cannot hold says which characters to use", async () => {
-  const refused = harness(async (body) => {
-    throw new ApiError(400, "invalid_body", null, { field: `trueValues.${Object.keys(body.trueValues ?? {})[0] ?? ""}` });
-  });
-  assert.equal(await refused.values.setValue("class", "x".repeat(201)), false);
-  assert.deepEqual(refused.values.snapshot().error, { part: "class", words: "Use at most 200 characters." });
-  assert.equal(await refused.values.setValue("class", "Two\nlines"), false);
-  assert.deepEqual(refused.values.snapshot().error, { part: "class", words: "Use letters, numbers, spaces, punctuation and symbols only, on one line." });
-  // A value refused for anything its text does not explain keeps the page's own words.
-  assert.equal(await refused.values.setValue("status", "unknown"), false);
-  assert.deepEqual(refused.values.snapshot().error, { part: "status", words: pageRefusal(new ApiError(400, "invalid_body", null, { field: "trueValues.status" }), { change: true }) });
 });
 
 test("a refusal that means the page or the campaign changed reads both again, and a lost sign-in signs out", async () => {
@@ -250,52 +220,6 @@ test("the words never call a real name a true title, nor a value only you see a 
   assert.equal(valueWords.aliasLine("Mira Vell", 0), "Players see this name in place of Mira Vell. Anyone who already read Mira Vell may remember it.");
 });
 
-test("a newer text submitted while an older write is out stays through that write's read, and refused stays for the DM to fix, until they type or send again (M4C3-ASTRA-10)", async () => {
-  const outs: Array<(err?: unknown) => void> = [];
-  const h = harness(() => new Promise<unknown>((resolve, reject) => outs.push((err) => (err === undefined ? resolve(undefined) : reject(err)))));
-  const draft = new FieldDraft("");
-  // As OnlyYouValue sends each, settling the draft with the write's outcome.
-  const send = (text: string) => {
-    draft.typed(text);
-    const settle = draft.sent();
-    return h.values.setValue("class", text).then(settle);
-  };
-  const a = send("Rogue 3");
-  const b = send("Rogue 4");
-  assert.equal(draft.waiting(), true);
-  // A's write is stored and its read lands, while B waits behind it.
-  outs.shift()!();
-  await a;
-  draft.stored("Rogue 3");
-  assert.equal(draft.text, "Rogue 4", "an older write's read never replaces newer text");
-  // B is refused: its text stays, with its words, for the DM to fix, through any read.
-  await Promise.resolve();
-  outs.shift()!(new ApiError(429, "rate_limited", 60, { limit: "page:writes", max: 60 }));
-  await b;
-  assert.equal(draft.waiting(), false);
-  draft.stored("Rogue 3");
-  assert.equal(draft.text, "Rogue 4", "a refused text stays");
-  assert.equal(h.values.snapshot().error?.part, "class");
-  // Sent again and stored, the next read shows the stored value.
-  const again = send("Rogue 4");
-  outs.shift()!();
-  await again;
-  draft.stored("Rogue 4");
-  draft.stored("Rogue 5");
-  assert.equal(draft.text, "Rogue 5", "once the newest write is stored, another DM's change shows");
-  // An older write refused after a newer one went changes nothing of the newer one's outcome.
-  const older = send("Rogue 6");
-  const newer = send("Rogue 7");
-  outs.shift()!(new ApiError(500, "internal", null));
-  await older;
-  await Promise.resolve();
-  outs.shift()!();
-  await newer;
-  draft.stored("Rogue 7");
-  draft.stored("Rogue 8");
-  assert.equal(draft.text, "Rogue 8");
-});
-
 /** A DM's page whose Status only the DMs read, "alive" for everyone else. */
 function dmPage(): Page {
   return {
@@ -319,33 +243,19 @@ function dmPage(): Page {
   };
 }
 
-/**
- * A page whose Status only the DMs read the server holds, each request
- * answered with the server as it stood when the request went, held until
- * the test lets it answer, as a slow connection does.
- */
-function slowServer(first: string) {
-  let status = first;
+/** A page on a server each of whose answers is held until the test lets it come, as a slow connection does. */
+function slowServer() {
   const out: Array<{ kind: "read" | "write"; answer: () => void }> = [];
-  const page = (): Page => ({ ...dmPage(), fields: { status } });
   const properties = (): { properties: PageProperties; links: LinkMap; labels: Record<string, string> } => {
-    const { id, type, title, fields, updatedAt, values } = page();
+    const { id, type, title, fields, updatedAt, values } = dmPage();
     return { properties: { id, type, title, fields, updatedAt, ...(values === undefined ? {} : { values }) }, links: {}, labels: {} };
   };
   const store = new PageStore(
     { role: "dm", archived: false },
     {
       transport: {
-        read: () => {
-          const now = page();
-          return new Promise((resolve) => out.push({ kind: "read", answer: () => resolve(now) }));
-        },
-        write: (body) => {
-          const next = body.trueValues?.status;
-          if (typeof next === "string") status = next;
-          const now = properties();
-          return new Promise((resolve) => out.push({ kind: "write", answer: () => resolve(now) }));
-        },
+        read: () => new Promise((resolve) => out.push({ kind: "read", answer: () => resolve(dmPage()) })),
+        write: () => new Promise((resolve) => out.push({ kind: "write", answer: () => resolve(properties()) })),
         retype: () => Promise.reject(new Error("not asked")),
         saveBody: () => Promise.reject(new Error("not asked")),
       },
@@ -355,56 +265,10 @@ function slowServer(first: string) {
       retry: () => undefined,
     },
   );
-  return { store, out, held: () => status, shown: () => store.snapshot().server?.fields.status };
+  return { store, out };
 }
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
-
-test("a value written while the read after an older write is out goes after that read, so the read never shows the older value once the newer is stored, on the panel, the header or the field's own control (M4C3-ASTRA-12)", async () => {
-  const s = slowServer("alive");
-  s.out.shift()!.answer();
-  await settled();
-  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => undefined, stands: () => true, signedOut: () => undefined });
-  const draft = new FieldDraft("alive");
-  // What the page shows, each time it changes, and the field's control as OnlyYouValue's effect feeds it.
-  const shown: unknown[] = [];
-  s.store.subscribe(() => {
-    const now = s.shown();
-    if (shown.at(-1) !== now) shown.push(now);
-    draft.stored(String(now));
-  });
-  const send = (text: string) => {
-    draft.typed(text);
-    const settle = draft.sent();
-    return values.setValue("status", text).then(settle);
-  };
-  const a = send("dead");
-  await settled();
-  assert.deepEqual(s.out.map((o) => o.kind), ["write"]);
-  s.out.shift()!.answer();
-  assert.equal(await a, undefined);
-  await settled();
-  // A is stored, and the read after it went with the server as A left it, an answer that is slow to come.
-  assert.deepEqual(s.out.map((o) => o.kind), ["read"]);
-  const b = send("missing");
-  await settled();
-  assert.deepEqual(s.out.map((o) => o.kind), ["read"], "B waits for the read out, which then can never answer after it");
-  assert.equal(s.held(), "dead");
-  s.out.shift()!.answer();
-  await settled();
-  assert.equal(draft.text, "missing", "the read shows A while B waits, and the DM's text stays");
-  s.out.shift()!.answer();
-  await b;
-  await settled();
-  assert.equal(s.held(), "missing");
-  assert.equal(s.shown(), "missing", "B's own answer shows it at once");
-  s.out.shift()!.answer();
-  await settled();
-  assert.deepEqual(shown, ["alive", "dead", "missing"], "once B is stored nothing shows A again");
-  assert.equal(draft.text, "missing");
-  assert.equal(s.out.length, 0);
-  assert.deepEqual(values.snapshot(), { busy: false, error: null, problems: {}, asks: {} }, "both writes were stored");
-});
 
 test("a value's write in the page's queue settles with its own refusal, which its control acts on, and none is asked while the page cannot be written", async () => {
   let refuse: ApiError | null = new ApiError(429, "rate_limited", 60, { limit: "page:writes", max: 60 });
@@ -432,16 +296,16 @@ test("a value's write in the page's queue settles with its own refusal, which it
   );
   await settled();
   let moved = 0;
-  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => void moved++, stands: () => true, signedOut: () => undefined });
-  assert.equal(await values.setValue("status", "dead"), false);
+  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, moved: () => void moved++, stands: () => true, signedOut: () => undefined });
+  assert.equal(await values.setPages("status", picked("dead"), DMS), false);
   assert.deepEqual(values.snapshot().error, { part: "status", words: refusal(refuse, "Mira Vell") }, "the route's own refusal, in its words");
   assert.deepEqual([moved, retried], [0, 0]);
   // A refusal that means the page moved asks for the campaign again, once: the store leaves that to the control.
   refuse = new ApiError(409, "page_in_trash", null);
-  assert.equal(await values.setValue("status", "dead"), false);
+  assert.equal(await values.setPages("status", picked("dead"), DMS), false);
   assert.deepEqual([moved, retried], [1, 0]);
   refuse = null;
-  assert.equal(await values.setValue("status", "dead"), true, "the queue goes on after a refusal");
+  assert.equal(await values.setPages("status", picked("dead"), DMS), true, "the queue goes on after a refusal");
   // A page in the trash, or an archived campaign's, takes no write: none is asked, and the control hears why.
   page = { ...dmPage(), trashed: true };
   store.dispatch({ type: "read" });
@@ -469,9 +333,9 @@ test("before a widening, the values wait until no write of theirs is queued or o
 
   // A write out and another waiting behind it: settle answers only once both are answered.
   status.typed("Alive");
-  void h.values.setValue("status", "alive").then(status.sent());
+  void h.values.setPages("status", picked("alive"), DMS).then(status.sent());
   cls.typed("Bard");
-  void h.values.setValue("class", "Bard").then(cls.sent());
+  void h.values.setPages("class", picked("Bard"), DMS).then(cls.sent());
   let answer: boolean | "waiting" = "waiting";
   void h.values.settle().then((stored) => (answer = stored));
   answers.shift()!.resolve();
@@ -486,7 +350,7 @@ test("before a widening, the values wait until no write of theirs is queued or o
   // Text typed and not sent, then a refused write, each leave the field showing what is not stored.
   status.typed("Missing");
   assert.equal(await h.values.settle(), false, "typed and not sent");
-  void h.values.setValue("status", "missing").then(status.sent());
+  void h.values.setPages("status", picked("missing"), DMS).then(status.sent());
   const refused = h.values.settle();
   answers.shift()!.reject(new ApiError(400, "invalid_body", null));
   assert.equal(await refused, false, "refused, its text still on screen");
@@ -503,7 +367,7 @@ test("before a widening, the values wait until no write of theirs is queued or o
 
 test("a widening's wait for the values ends false after its bound, and at once when the screen closes", async () => {
   const h = harness(() => new Promise<unknown>(() => undefined));
-  void h.values.setValue("status", "dead");
+  void h.values.setPages("status", picked("dead"), DMS);
   assert.equal(await h.values.settle(5), false, "a write still out after the bound");
   const waiting = h.values.settle(60_000);
   h.values.end();
@@ -554,7 +418,7 @@ test("the values count for Reload's question while a write is out or waits, or a
   const stop = h.values.track("status", status, () => undefined);
   status.typed("Dead");
   assert.equal(h.values.unsaved(), true, "typed and not sent");
-  void h.values.setValue("status", "dead").then(status.sent());
+  void h.values.setPages("status", picked("dead"), DMS).then(status.sent());
   void h.values.removeAlias("1.000000");
   assert.equal(h.values.unsaved(), true, "one out and one waiting");
   answers.shift()!.resolve();
@@ -564,7 +428,7 @@ test("the values count for Reload's question while a write is out or waits, or a
   await tick();
   assert.equal(h.values.unsaved(), false, "both stored");
   status.typed("Missing");
-  void h.values.setValue("status", "missing").then(status.sent());
+  void h.values.setPages("status", picked("missing"), DMS).then(status.sent());
   answers.shift()!.reject(new ApiError(400, "invalid_body", null));
   await tick();
   assert.equal(h.values.unsaved(), true, "refused, its text still on screen");
@@ -576,7 +440,7 @@ test("the values count for Reload's question while a write is out or waits, or a
 });
 
 test("a text typed and not sent goes out as the screen goes, and what waits behind a write goes after it, before the page's store ends (MEMBERS-FIRST-OPUS-3)", async () => {
-  const s = slowServer("alive");
+  const s = slowServer();
   s.out.shift()!.answer();
   await settled();
   const sent: PropertiesInput[] = [];
@@ -585,7 +449,7 @@ test("a text typed and not sent goes out as the screen goes, and what waits behi
     sent.push(body);
     return queue.write(body);
   };
-  const values = new TrueValues({ ...queue, write, title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...queue, write, title: () => "Mira Vell", page: () => null, moved: () => undefined, stands: () => true, signedOut: () => undefined });
   s.store.beforeClose(() => values.leave());
   const alias = new FieldDraft("");
   const untouched = new FieldDraft("Rogue");
@@ -595,15 +459,15 @@ test("a text typed and not sent goes out as the screen goes, and what waits behi
     void values.setAlias(alias.text).then(alias.sent());
   });
   values.track("only-class", untouched, () => saves.push("class"));
-  void values.setValue("species", "Tiefling");
-  const waited = values.setValue("status", "missing");
+  void values.setPages("species", picked("Tiefling"), DMS);
+  const waited = values.setPages("status", picked("missing"), DMS);
   alias.typed("The Harbormaster");
   // As React ends a page's screen: its store first, then what writes through it.
   s.store.close();
   values.leave();
   values.end();
   assert.deepEqual(saves, ["The Harbormaster"], "once, and no field nobody typed in");
-  assert.deepEqual(sent, [{ trueValues: { species: "Tiefling" } }, { trueValues: { status: "missing" } }, { alias: "The Harbormaster" }]);
+  assert.deepEqual(sent, [{ trueValues: { species: picked("Tiefling") }, saw: { species: DMS } }, { trueValues: { status: picked("missing") }, saw: { status: DMS } }, { alias: "The Harbormaster" }]);
   const answered: string[] = [];
   while (s.out.length > 0) {
     const { kind, answer } = s.out.shift()!;
@@ -612,8 +476,7 @@ test("a text typed and not sent goes out as the screen goes, and what waits behi
     await settled();
   }
   assert.deepEqual(answered, ["write", "write", "write"], "each in its turn, and no read of a page that closed");
-  assert.equal(await waited, true);
-  assert.deepEqual([s.held(), s.store.snapshot().ended], ["missing", true]);
+  assert.deepEqual([await waited, s.store.snapshot().ended], [true, true]);
 });
 
 test("a page that a changed role took from the screen for a moment is read again once what was typed there is stored, and nothing goes under another sign-in (MEMBERS-FIRST-OPUS-3)", async () => {
