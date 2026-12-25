@@ -925,7 +925,7 @@ describe("Reload after a new version's 4005", () => {
       await go(first, `/c/${campaign}/pages/${made}`);
       await editing(first);
       await go(page, `/c/${campaign}/pages/${made}`);
-      await editing(page);
+      await page.getByText("This page is open for editing in another tab.", { exact: true }).waitFor();
       await waitFor("the first socket", () => stand.hellos() >= 1);
       await page.route("**/properties", (route) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "invalid_body" }) }));
       stand.latest()!.close({ code: CLOSE.version });

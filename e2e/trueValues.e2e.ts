@@ -1448,7 +1448,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await editorReady(first);
       const second = await context.newPage();
       await second.goto(first.url());
-      await editorReady(second);
+      await second.getByText("This page is open for editing in another tab.", { exact: true }).waitFor();
       const field = (page: Page) => page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
       const asked: string[] = [];
       let stay = true;
@@ -1468,15 +1468,18 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await reload(second);
       await waitFor("what the page has stored", async () => (await field(second).inputValue({ timeout: 1_000 }).catch(() => null)) === "Duelist 3");
       assert.deepEqual(asked.splice(0), ["second beforeunload", "second beforeunload"]);
-      // As soon as the first key, before its copy's next write.
       stay = true;
       await field(first).click();
       await field(first).fill("Duelist 5");
+      await waitFor("the text in the device's copy", () => first.evaluate(() => Object.entries((globalThis as unknown as { localStorage: Record<string, string> }).localStorage).some(([key, value]) => key.startsWith("hoard.draft.") && value.includes("Duelist 5"))));
       await first.reload();
       await editorReady(first);
-      await waitFor("the text the copy kept", async () => (await field(first).inputValue()) === "Duelist 5");
+      await waitFor("the text the copy kept, stored", async () => (await field(first).inputValue()) === "Duelist 5" && (await w.stored()).class === "Duelist 5");
+      // Nor before its copy's next write, which goes as the page is asked to go.
+      await field(first).fill("Duelist 6");
+      await first.reload();
+      await editorReady(first);
       assert.deepEqual(asked, []);
-      assert.equal((await w.stored()).class, "Duelist 3");
     } finally {
       await done(context);
     }
