@@ -16,6 +16,7 @@ import { lookFromAnotherTab } from "./lookScreens.ts";
  * own suites (duplicate, preview, trash and covers).
  */
 
+const SMALL = { width: 320, height: 640, phone: true } as const;
 const PHONE = { width: 390, height: 844, phone: true } as const;
 const LAPTOP = { width: 1280, height: 800, phone: false } as const;
 type Size = { readonly width: number; readonly height: number; readonly phone: boolean };
@@ -80,17 +81,30 @@ function focused(page: Page): Promise<string | null> {
   });
 }
 
+/** How far the last of the three dots stands from the column's edge, where **Saved** under them ends: 0 on it, more inside it. */
+async function dotsFromEdge(page: Page, actions: Locator): Promise<number> {
+  // The drawing leaves 3 of its 24 units empty at its side.
+  const dots = await actions.locator("svg").evaluate((el) => {
+    const box = (el as unknown as { getBoundingClientRect(): { right: number; width: number } }).getBoundingClientRect();
+    return box.right - (box.width * 3) / 24;
+  });
+  const saved = (await page.getByRole("status", { name: "Autosave" }).boundingBox())!;
+  return Math.round((saved.x + saved.width - dots) * 10) / 10;
+}
+
 const top = async (target: Locator) => (await target.boundingBox())?.y;
 
 describe("the page's menu", () => {
-  for (const size of [PHONE, LAPTOP]) {
+  for (const size of [SMALL, PHONE, LAPTOP]) {
     test(`lies over the page and moves nothing, and closes on Escape, a tap beside it and Back, at ${size.width} px`, async () => {
       const { context, page, menu, actions } = await openPage(size, `Mira ${size.width}`);
       try {
         const under = page.getByRole("button", { name: "Add text", exact: true });
         const before = await top(under);
+        assert.equal(await dotsFromEdge(page, actions), 0, "the dots stand on the column's edge");
         await press(size, actions);
         await menu.waitFor();
+        assert.equal(await dotsFromEdge(page, actions), 0, "open they stand where they stood");
         assert.equal(await top(under), before, "nothing moves as it opens");
         assert.deepEqual(await menu.getByRole("button").allTextContents(), ["Preview as", "Add a cover…", "Duplicate", "Delete page"]);
         const lines = await menu.getByRole("button").evaluateAll((all) => all.map((el) => (el as unknown as { getBoundingClientRect(): { height: number } }).getBoundingClientRect().height));
