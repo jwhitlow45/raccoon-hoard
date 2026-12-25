@@ -247,7 +247,9 @@ describe("the send buffer", () => {
   });
 
   test("past a share, a socket whose account is inside its floor never closes, even holding the most", () => {
-    const buffers = new SendBuffers({ address: MIB, server: 1024 * MIB, perMessage: 0 });
+    // A fixed clock, as its neighbors have: with the real one, a millisecond between two queues makes the sender's the
+    // queue that moved longest ago, and it closes in place of the one this test means (ROOMS-OPUS-22).
+    const buffers = new SendBuffers({ address: MIB, server: 1024 * MIB, perMessage: 0 }, () => 0);
     const inside = outlet("p", "ps", "x");
     const many = Array.from({ length: 8 }, (_, i) => outlet("q", `qs${i}`, "x"));
     assert.ok(queue(inside, Buffer.alloc(120 * KIB), buffers, quiet));
