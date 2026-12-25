@@ -476,7 +476,8 @@ describe("a load's resets", () => {
         return store;
       },
     });
-    const histories: LiveAccess["histories"] = { body: null, secrets: new Map() };
+    // What is stored once the load committed: the body under the history it built.
+    const histories: LiveAccess["histories"] = { body: "h1", secrets: new Map() };
     const rooms = new Rooms({
       load: async (campaign, account, page): Promise<Loaded> => ({ room: { campaign, page, loader: account, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map() }, changed: new Set(["body"]), anchors: new Map(), rev: 1 }),
       executors: new Executors(),
@@ -502,7 +503,7 @@ describe("a load's resets", () => {
     const before = reads;
     pages.open(writer, "p1", null, 1, 10);
     await new Promise((resolve) => setImmediate(resolve));
-    for (const s of others) assert.equal((s.ws.sent.at(-1) as { t?: string }).t, "reset");
+    for (const s of others) assert.ok(s.ws.sent.some((m) => (m as { t?: string }).t === "reset"), "each other subscription took the reset");
     rooms.stop();
     return reads - before;
   }

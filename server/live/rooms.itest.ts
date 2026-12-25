@@ -772,6 +772,43 @@ describe("a room", () => {
     assert.ok(reset && contentOf(reset.state as string).includes("dawn"), "the DM, who still reads it, takes the reload");
   });
 
+  test("a first load's reset reaches a reader with the page's facts, read again, when a save that took no hold put a link in before the load and its recheck comes after (ROOMS-ASTRA-02, ROOMS-OPUS-19)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const target = await insertPage(owner, { campaign: w.campaign, audience: "party", title: "The Lighthouse" });
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.deepEqual((read.facts as { links: Record<string, unknown> }).links, {});
+    // The save's first ask answers as it would before the Player's open, so it takes no hold, and the recheck it
+    // queues after its commit waits until the DM's open has loaded the room.
+    const { holds } = liveOf(app);
+    const live = holds.live.bind(holds);
+    const recheckSoon = holds.recheckSoon.bind(holds);
+    let asks = 0;
+    const queued: Array<() => void> = [];
+    holds.live = (c: string, pg: string) => (asks++ === 0 ? false : live(c, pg));
+    holds.recheckSoon = (c: string, pg: string) => void queued.push(() => recheckSoon(c, pg));
+    const from = player.messages.length;
+    const handle = randomUUID();
+    try {
+      const linked = doc(paragraph(text("Harbor lights by "), { type: "pageMention", attrs: { link: handle, text: "The Lighthouse" } }));
+      const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: 0, saveId: randomUUID(), doc: linked, newLinks: { [handle]: target } });
+      assert.equal(saved.statusCode, 200, saved.body);
+      assert.equal(queued.length, 1, "the save queued its recheck");
+      const dm = await connect(w, w.dm);
+      assert.equal((await answer(dm, dm.open(page))).t, "opened");
+      await settled(player);
+    } finally {
+      delete (holds as unknown as { live?: unknown }).live;
+      delete (holds as unknown as { recheckSoon?: unknown }).recheckSoon;
+    }
+    for (const run of queued) run();
+    await settled(player);
+    const after = player.messages.slice(from).filter((m) => m.page === page);
+    assert.deepEqual(after.map((m) => [m.t, m.doc]), [["reset", "body"], ["update", undefined]], "the reset, then the facts");
+    assert.deepEqual(Object.keys((after[1]!.facts as { links: Record<string, unknown> }).links), [handle], "the new link, with its entry");
+  });
+
   test("a reload's reset brings the page's facts where a document's change moved them, none where it left them, and a hidden secret's change sends nothing (ROOMS-ASTRA-02)", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });

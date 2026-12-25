@@ -224,6 +224,12 @@ export class LivePages {
    */
   async recheck(campaign: string, sockets: readonly PageSocket[], page: string | null): Promise<void> {
     const loads = await this.#refresh(campaign, page);
+    await this.#applyAll(campaign, sockets, page, loads);
+    for (const room of this.#d.rooms.list(campaign, page)) this.#editors(campaign, room.page, null);
+  }
+
+  /** Applies each viewer's access, read again, to the subscriptions of `sockets` on the page, or on every page with `page` null, with the `reset`s of `loads`. */
+  async #applyAll(campaign: string, sockets: readonly PageSocket[], page: string | null, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>): Promise<void> {
     const viewers = new Map<string, { viewer: Viewer; subs: Array<{ s: PageSocket; sub: Subscription }> }>();
     for (const s of sockets) {
       if (s.closing || s.seat.ended) continue;
@@ -237,7 +243,6 @@ export class LivePages {
     }
     const states = new Map<RoomDoc, string>();
     for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs, loads, states);
-    for (const room of this.#d.rooms.list(campaign, page)) this.#editors(campaign, room.page, null);
   }
 
   /**
@@ -385,8 +390,22 @@ export class LivePages {
         this.#lost(s, page, o, loaded.refused, loaded.refused === "busy" ? BUSY_RETRY_S : undefined);
         return;
       }
-      // Others holding a document the load changed take it whatever becomes of this open.
-      this.#loaded(s, loaded);
+      // Others holding a document the load built take it whatever becomes of this open, as from a recheck's load: each
+      // viewer's access and facts are read again first, so a reader never holds a new text with the old links and
+      // images, and a document it no longer reads goes no further (ROOMS-ASTRA-02, ROOMS-OPUS-19). A read that fails
+      // closes those subscriptions `busy`, since they hold a history no longer stored.
+      if (loaded.changed.size > 0) {
+        const others = this.#d.socketsOf(s.campaign).filter((x) => x !== s && x.pages.has(page));
+        try {
+          await this.#applyAll(s.campaign, others, page, new Map([[page, loaded]]));
+        } catch (err) {
+          if (!(err instanceof PoolBusy)) this.#d.log.error({ err, campaignId: s.campaign, pageId: page }, "page recheck failed");
+          for (const x of others) {
+            const sub = x.pages.get(page);
+            if (sub && !x.closing) this.#lost(x, page, sub.o, "busy", BUSY_RETRY_S);
+          }
+        }
+      }
       if (s.closing || s.seat.ended || !latest()) {
         // The room stays loaded, and its count of editors goes to the rooms as a close's would, so with none left it
         // unloads after its time (ROOMS-ASTRA-05, ROOMS-OPUS-10).
@@ -434,36 +453,6 @@ export class LivePages {
     if (access.rev !== null) opened.rev = access.rev;
     this.#send(s, opened);
     if (sub.mode === "edit") this.#d.rooms.editors(s.campaign, page, 1);
-  }
-
-  /**
-   * After a load that gave documents a new history: `reset` to each subscription holding one but the opener's, and the
-   * anchors of a body built again go to each reader of those secrets whose anchor they change, one
-   * that held the body without a state having none (Appendix J, STORED-DOCS-OPUS-11).
-   */
-  #loaded(opener: PageSocket | null, loaded: Extract<Loaded, { room: Room }>): void {
-    const { room, changed, anchors } = loaded;
-    if (changed.size === 0 && anchors.size === 0) return;
-    const states = new Map<RoomDoc, string>();
-    for (const s of this.#d.socketsOf(room.campaign)) {
-      if (s === opener) continue;
-      const sub = s.pages.get(room.page);
-      if (!sub) continue;
-      for (const doc of changed) {
-        if (!sub.docs.has(doc)) continue;
-        const held = doc === "body" ? room.body : room.secrets.get(doc);
-        if (!held) continue;
-        sub.docs.set(doc, held.history);
-        if (doc === "body") sub.bodyState = true;
-        this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
-      }
-      // Anchors come only from a body built again, whose reset above went to every subscription,
-      // so each now holds a state its anchors point into. An anchor at the body's start has the same bytes in every
-      // build and goes to no one again (ROOMS-OPUS-7, ROOMS-OPUS-17).
-      const moved = sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id));
-      for (const id of moved) sub.anchors.set(id, anchors.get(id)!);
-      if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved.map((id) => [id, anchors.get(id)!])) } });
-    }
   }
 
   /**
