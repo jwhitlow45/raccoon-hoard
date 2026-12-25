@@ -12,7 +12,8 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * In a column up to `layout.narrowColumn` wide, as a phone's is, and over
  * the page at any width, it ends at the right, with the way out first and
  * the main step last, where a thumb is. In a column that narrow the main
- * step fills what the way out leaves, but not in a dialog of a laptop. A
+ * step fills what the way out leaves, and a second step that has to go to
+ * a line of its own fills that, but not in a dialog of a laptop. A
  * form of a page with more room ends at the left, under its fields, with
  * the main step first and the way out after it. Where the two don't fit one
  * line the way out stands under the main step on every side, so what a step

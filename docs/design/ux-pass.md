@@ -448,7 +448,8 @@ one somebody came for.
 - **A step ends at the right,** Cancel and then Main, where a thumb is: over
   the page, and in every column up to 480 px wide, as a phone's page, a
   laptop's side panel and the card of a page before sign-in are. In such a
-  column Main fills what Cancel leaves. Where Main's words change with what
+  column Main fills what Cancel leaves, and a second step that doesn't fit
+  beside Main fills the line it goes to. Where Main's words change with what
   is chosen, as in the sharing sheet, Cancel stands at the line's left end at
   every width, so no words of Main move it. In a layout under 320 px that Main
   holds the room of two lines, since one is too short to say whom it shares

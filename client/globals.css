@@ -236,12 +236,18 @@ a:hover {
 
 /* In a narrow column the main step is as wide as the way out leaves
    (components/Foot.tsx). A red button never is: a wide one looks like the
-   thing to press. !important, since the button's own width is inline. */
+   thing to press. !important, since the button's own width is inline.
+   Where a second step has to go to a line of its own it fills that one,
+   and beside the main step it leaves that step nearly all of the room. */
 [data-main-fills]:has(> [data-kind="main"]) {
   flex: 1 1 auto;
 }
 
 [data-main-fills] > [data-kind="main"] {
+  flex: 1000 1 auto !important;
+}
+
+[data-main-fills] > [data-kind="main"] ~ [data-kind="act"] {
   flex: 1 1 auto !important;
 }
 

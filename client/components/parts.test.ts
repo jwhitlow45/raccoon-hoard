@@ -228,12 +228,14 @@ describe("Foot", () => {
     assert.match(alone, /data-main-fills=""[^>]*justify-content:flex-start/);
   });
 
-  test("only the main step fills a narrow column, never a red button", async () => {
+  test("only the main step fills a narrow column, and a second one the line it has to itself, never a red button", async () => {
     const css = await readFile(here("../globals.css"), "utf8");
     const fills = [...css.matchAll(/([^{}]*data-main-fills[^{}]*)\{([^}]*)\}/g)].map((m) => [m[1]!.replace(/\/\*[\s\S]*?\*\//g, "").trim(), m[2]!.trim()]);
     assert.deepEqual(fills, [
       ['[data-main-fills]:has(> [data-kind="main"])', "flex: 1 1 auto;"],
-      ['[data-main-fills] > [data-kind="main"]', "flex: 1 1 auto !important;"],
+      // Beside a second step it takes the room that is left, all but a thousandth.
+      ['[data-main-fills] > [data-kind="main"]', "flex: 1000 1 auto !important;"],
+      ['[data-main-fills] > [data-kind="main"] ~ [data-kind="act"]', "flex: 1 1 auto !important;"],
       // What takes something away then goes to a line of its own, or it would stand right beside the widened step.
       ['[data-main-fills]:has(> [data-kind="main"]) ~ [data-far]', "flex: 1 0 100%;"],
     ]);

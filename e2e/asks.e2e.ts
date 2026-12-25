@@ -28,7 +28,8 @@ import { DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLi
 
 const PHONE = { width: 390, height: 844, phone: true } as const;
 const LAPTOP = { width: 1440, height: 900, phone: false } as const;
-type Size = typeof PHONE | typeof LAPTOP;
+const NARROW = { width: 360, height: 780, phone: true } as const;
+type Size = typeof PHONE | typeof LAPTOP | typeof NARROW;
 
 let server: Server;
 let browser: Browser;
@@ -803,6 +804,28 @@ describe("a question that another DM's change leaves nothing to ask", () => {
 });
 
 describe("a question that opens under a field", () => {
+  test("fills each line of a narrow phone with a step where they don't fit one", async () => {
+    const w = await world();
+    const ash = await signedUpAccount(server, { email: newAddress("ash"), displayName: "Ash" });
+    await addMember(w.id, ash.email, "dm");
+    const { context, page } = await open(NARROW, w.dm, `/c/${w.id}/pages/${w.person}`);
+    try {
+      await editorReady(page);
+      const panel = await detailsOf(page);
+      const at = `${w.id}/pages/${w.person}`;
+      await api(ash, "POST", `${at}/audience`, asShown((await api<{ page: PageAnswer }>(ash, "GET", at)).page, { audience: "party", item: { kind: "field", key: "status" } }));
+      await panel.getByLabel(/^Status, /).selectOption("missing");
+      const step = panel.getByRole("group", { name: "The party reads Status now. What you typed isn't saved yet.", exact: true });
+      const boxOf = async (part: Locator) => (await part.boundingBox())!;
+      const words = await boxOf(step.locator("p").first());
+      const [save, hide] = await Promise.all(["Save for the party too", "Hide it and save"].map((name) => boxOf(step.getByRole("button", { name, exact: true }))));
+      assert.ok(hide!.y >= save!.y + save!.height, "each on a line of its own");
+      for (const [name, box] of [["save", save!], ["hide", hide!]] as const) assert.deepEqual([Math.round(box.x), Math.round(box.width)], [Math.round(words.x), Math.round(words.width)], name);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("keeps the focus that Enter in the emptied field gave it, and goes once the field holds something else", async () => {
     const w = await world();
     const hero = await made(w.dm, w.id, "character", "Kestrel");
