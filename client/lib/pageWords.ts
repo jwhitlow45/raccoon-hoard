@@ -24,8 +24,8 @@ export const PAGE_WORDS = {
   // New page and Day one's Add page while their session is asked for, before they take typing (M3B-SEC-13).
   loadingForm: "Loading…",
   noFields: "No details yet.",
-  /** Under the first facts of a page somebody reads on a phone. */
   details: "Details",
+  /** Under the first facts of a page somebody reads on a phone. */
   allDetails: "Show all details",
   // D-261202-32.
   listChanged: "This list changed, so it starts again.",
