@@ -203,7 +203,7 @@ describe("revealing and hiding again", () => {
       try {
         await editorReady(dm.page);
         // Words under the title count each kind by audience (Appendix C).
-        for (const words of ["1 secret only you see", "Real name only you see", "1 value only you see", valueWords.playersSee(ALIAS)]) await dm.page.getByText(words, { exact: true }).first().waitFor();
+        for (const words of ["1 secret only you see", "Real name only you see", "1 value only you see", valueWords.forPlayers(ALIAS)]) await dm.page.getByText(words, { exact: true }).first().waitFor();
         await layoutOk(dm.page, size, "counts");
         assert.deepEqual(await checkOverlaps(dm.page), [], `the counts at ${size.width} px`);
         const lines = await countLines(dm.page);

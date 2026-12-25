@@ -156,7 +156,7 @@ export function PropertiesPanel({
               {values !== null && valuesState !== null ? <AliasControl page={page} values={values} state={valuesState} reveal={aliasReveal} /> : aliasReveal?.(undefined)}
             </div>
           )}
-          {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.playersSee(page.values.alias)}</p>}
+          {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.forPlayers(page.values.alias)}</p>}
         </Group>
       )}
       <Group title={linkedTitle}>

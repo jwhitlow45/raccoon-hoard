@@ -17,7 +17,7 @@ import { AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { guardPage } from "./rowsInPlace.ts";
-import { AudiencePicker, SharingNotice } from "./Sharing.tsx";
+import { AudiencePicker, SharingNotice, useDms } from "./Sharing.tsx";
 
 /*
  * Revealing a secret, a real name or a field's value and hiding it again
@@ -136,6 +136,7 @@ export function ItemNotice({ reveals }: { reveals: ItemReveals | null }) {
  */
 export function RevealPicker({ reveals, page, secret, dmCount, wide, onClose }: { reveals: ItemReveals; page: Page; secret: string | null; dmCount: number; wide: boolean; onClose: () => void }) {
   const current = useCurrent(reveals);
+  const dms = useDms(current?.state ?? null, dmCount);
   if (current === null) return null;
   const shown = itemAudience(page, current.item);
   // An item the page no longer holds, as a secret another DM deleted, has nothing to reveal.
@@ -151,7 +152,7 @@ export function RevealPicker({ reveals, page, secret, dmCount, wide, onClose }: 
       item={current.item}
       sharing={current.sharing}
       state={current.state}
-      dmCount={dmCount}
+      dmCount={dms}
       wide={wide}
       anchor={null}
       onClose={onClose}

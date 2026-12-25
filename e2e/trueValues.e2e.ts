@@ -197,7 +197,7 @@ describe("an alias and a value only you see", () => {
         await form.getByText(valueWords.linksStep(real, ALIAS, 1), { exact: true }).waitFor();
         await layoutOk(dm.page, size, "alias-step");
         await press(size, form.getByRole("button", { name: valueWords.useAlias, exact: true }));
-        await dm.page.getByText(valueWords.playersSee(ALIAS), { exact: true }).first().waitFor();
+        await dm.page.getByText(valueWords.forPlayers(ALIAS), { exact: true }).first().waitFor();
         assert.equal(await dm.page.getByRole("textbox", { name: "Title" }).inputValue(), real, "the DM edits the real name");
         assert.deepEqual(await storedParts(w.mira.id), ["title"]);
         await layoutOk(dm.page, size, "alias-set");
@@ -254,7 +254,7 @@ describe("an alias and a value only you see", () => {
         await press(size, step.getByRole("button", { name: valueWords.removeAlias, exact: true }));
         await panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }).waitFor();
         assert.deepEqual(await storedParts(w.mira.id), ["status"]);
-        assert.equal(await again.page.getByText(valueWords.playersSee(ALIAS), { exact: true }).count(), 0);
+        assert.equal(await again.page.getByText(valueWords.forPlayers(ALIAS), { exact: true }).count(), 0);
       } finally {
         await done(again.context);
       }
@@ -457,7 +457,7 @@ describe("where the alias and value controls show", () => {
     };
     const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
     try {
-      await panelOf(dm.page).getByText(valueWords.playersSee(ALIAS), { exact: true }).waitFor();
+      await panelOf(dm.page).getByText(valueWords.forPlayers(ALIAS), { exact: true }).waitFor();
       await none(dm.page);
       await layoutOk(dm.page, LAPTOP, "trashed-alias");
     } finally {

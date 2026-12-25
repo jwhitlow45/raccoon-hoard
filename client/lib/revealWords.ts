@@ -133,8 +133,8 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * see", "1 secret shared with Bree", "1 secret shared with the party",
  * "Real name only you see", "1 value only you see". "Shared" names an
  * item's own setting, which its page may still keep from its readers. The
- * order is only you, chosen Players, the party. Empty for a reader, whose answer names no audience of an item, and for a page with
- * none.
+ * order is only you, chosen Players, the party. Empty for a reader, whose
+ * answer names no audience of an item, and for a page with none.
  */
 export function itemCounts(page: Pick<Page, "secrets" | "values">): ItemCount[] {
   const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; secrets: number; title: boolean; values: number }>();

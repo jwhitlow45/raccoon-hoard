@@ -688,6 +688,39 @@ describe("what comes in while the audience picker is open", () => {
     }
   });
 
+  test("the picker says how many DMs there are as its box does, by whichever read counted them last", async () => {
+    const w = await smallTable();
+    const [wren, ivo] = [await signedUpAccount(server, { displayName: "Wren" }), await signedUpAccount(server, { displayName: "Ivo" })];
+    await addMember(w.id, wren.email, "dm");
+    await addMember(w.id, ivo.email, "player");
+    const setRole = (who: TestAccount, role: string) => db.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = (select id from users where email = $2)", [w.id, who.email, role]);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
+    try {
+      const box = page.getByRole("button", { name: "Who sees this page: Only you and the other DMs", exact: true });
+      await box.waitFor();
+      // The picker's own read of the members knows that Wren plays now, which the campaign's read before it doesn't.
+      await setRole(wren, "player");
+      const picker = await openPicker(page, LAPTOP, "Only you and the other DMs", "Ledger");
+      await picker.getByText(/^Now: only you\. /).waitFor();
+      await press(LAPTOP, picker.getByRole("button", { name: "Cancel" }));
+      await page.getByRole("button", { name: "Who sees this page: Only you", exact: true }).waitFor();
+      // Then the campaign's read knows better.
+      await setRole(wren, "dm");
+      await setRole(ivo, "dm");
+      await page.evaluate(() => {
+        const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await box.waitFor();
+      // The read that would tell the picker of it fails.
+      await page.route(`**/api/campaigns/${w.id}/members`, (route) => route.abort());
+      await press(LAPTOP, box);
+      await picker.getByText(/^Now: only you and the other DMs\. /).waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
   test("in the trash the picker and the panel say that only the DMs read the page now, and who sees it once it is restored", async () => {
     const w = await smallTable();
     const at = `/api/campaigns/${w.id}/pages/${w.made.id}`;
@@ -896,13 +929,15 @@ describe("sharing's review fixes", () => {
 });
 
 describe("sharing's protections", () => {
-  test("no page met a Content Security Policy violation, and none logged an error or a warning but the refused share's", () => {
+  test("no page met a Content Security Policy violation, and none logged an error or a warning but the refused share's and the cut read's", () => {
     assert.ok(watched.length >= 5, "the suite watched its pages");
     assert.deepEqual(seenViolations, []);
     // Chrome logs every answer of 400 or more as a failed resource, such as the 409 of the share naming a Player who left.
     const refusedShare = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\/audience\)$/;
+    // One test cuts off the picker's read of the members.
+    const cutRead = /^Failed to load resource: net::ERR_FAILED \(\S+\/members\)$/;
     for (const watch of consoles) {
-      assert.deepEqual(watch.errors.filter((e) => !refusedShare.test(e)), []);
+      assert.deepEqual(watch.errors.filter((e) => !refusedShare.test(e) && !cutRead.test(e)), []);
       assert.deepEqual(watch.warnings, []);
     }
   });

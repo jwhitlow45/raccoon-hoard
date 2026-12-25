@@ -477,7 +477,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
               {alias !== null && (
                 <AudienceWord kind="party" quiet>
-                  {valueWords.playersSee(alias)}
+                  {valueWords.forPlayers(alias)}
                 </AudienceWord>
               )}
               <ItemCounts page={page} />

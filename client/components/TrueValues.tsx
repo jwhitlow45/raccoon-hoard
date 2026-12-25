@@ -178,7 +178,7 @@ export function AliasControl({ page, values, state, reveal }: { page: Page; valu
   return (
     <div {...guard} style={{ ...column, width: "100%" }}>
       <div style={{ ...row, flexWrap: "nowrap" }}>
-        <p style={{ ...line, flex: 1, minWidth: 0 }}>{valueWords.playersSee(alias)}</p>
+        <p style={{ ...line, flex: 1, minWidth: 0 }}>{valueWords.forPlayers(alias)}</p>
         <OpenButton
           ref={opener}
           open={false}

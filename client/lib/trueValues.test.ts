@@ -219,7 +219,7 @@ test("an answer that comes once the screen closed, or under another sign-in, cha
 });
 
 test("the words never call a real name a true title, nor a value only you see a true value or a DM-only field, and hold no em dash", () => {
-  const all = [...Object.values(valueWords as Record<string, unknown>).filter((w): w is string => typeof w === "string"), valueWords.noRoomForLinks("X"), valueWords.aliasStep("X", "Y"), valueWords.removeStep("X"), valueWords.playersSee("Y"), valueWords.bothValues("Status", "Alive", "Dead")];
+  const all = [...Object.values(valueWords as Record<string, unknown>).filter((w): w is string => typeof w === "string"), valueWords.noRoomForLinks("X"), valueWords.aliasStep("X", "Y"), valueWords.removeStep("X"), valueWords.forPlayers("Y"), valueWords.bothValues("Status", "Alive", "Dead")];
   for (const words of all) {
     assert.ok(!/true (title|value)|dm-only/i.test(words), words);
     assert.ok(!words.includes("\u2014"), words);

@@ -9,7 +9,7 @@ import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { MARK, PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
-import { AudiencePicker, SharingNotice } from "../components/Sharing.tsx";
+import { AudiencePicker, SharingNotice, useDms } from "../components/Sharing.tsx";
 import { OpenButton, ShowMore } from "../components/OpenButton.tsx";
 import { Words } from "../components/Words.tsx";
 import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
@@ -60,6 +60,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
   const pickingRef = useRef(picking);
   pickingRef.current = picking;
   const shared = useSyncExternalStore(sharing?.subscribe ?? noSubscribe, sharing?.snapshot ?? noState);
+  const dms = useDms(shared, dmCount);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const stoppedRef = useRef(false);
   // Each read's number, so only the newest answer of each list shows.
@@ -342,7 +343,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
           item={picking.item}
           sharing={sharing}
           state={shared}
-          dmCount={dmCount}
+          dmCount={dms}
           wide={wide}
           anchor={null}
           onClose={closePicker}

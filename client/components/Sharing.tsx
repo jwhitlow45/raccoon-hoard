@@ -103,14 +103,21 @@ function noState(): null {
   return null;
 }
 
-/** How many DMs the campaign has, by whichever counted them last: the campaign's own read, or the one that brought the picker's Players. */
-function useDms(state: SharingState | null, dmCount: number): number {
+/**
+ * How many DMs the campaign has, by whichever counted them last: the
+ * campaign's own read, or one that brought a picker's Players. What opens a
+ * picker keeps the count and hands it on, since a picker that opens again
+ * has only the Players of the last time to go by.
+ */
+export function useDms(state: SharingState | null, dmCount: number): number {
   const answer = state?.players ?? null;
   const byAnswer = answer === null || state === null ? dmCount : state.dms;
-  const [last, setLast] = useState({ answer, dmCount, now: byAnswer });
-  if (last.answer === answer && last.dmCount === dmCount) return last.now;
-  const now = last.answer === answer ? dmCount : byAnswer;
-  setLast({ answer, dmCount, now });
+  const [last, setLast] = useState({ answers: [answer], dmCount, now: byAnswer });
+  // Another item's picker comes with its own Players, which were read before if it was open before.
+  const newer = !last.answers.includes(answer);
+  if (!newer && last.dmCount === dmCount) return last.now;
+  const now = newer ? byAnswer : dmCount;
+  setLast({ answers: newer ? [...last.answers, answer] : last.answers, dmCount, now });
   return now;
 }
 
@@ -151,7 +158,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
         {audienceInWords(page.audience)}
       </AudienceBox>
       {open && sharing !== null && state !== null && (
-        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} trashed={page.trashed} sharing={sharing} state={state} dmCount={dmCount} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
+        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} trashed={page.trashed} sharing={sharing} state={state} dmCount={dms} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
       )}
     </>
   );
@@ -336,7 +343,6 @@ export function AudiencePicker({
   const [past, setPast] = useState(false);
   const players = state.players ?? [];
   const names = namesFrom(shown, state.players);
-  const dms = useDms(state, dmCount);
   // Who can read it now but for the trash, null while an item's page is still being read, and what its page or the trash keeps from whom.
   const outside = item.kind === "page" ? shown : page === null ? null : readsNow(shown, page);
   const reads = trashed ? DMS_ALONE : outside;
@@ -429,13 +435,13 @@ export function AudiencePicker({
           </h2>
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
             {named !== null && <p style={{ margin: 0, fontWeight: weight.strong, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{named}</p>}
-            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount: dms, past: kept }, changes[0] ?? null, none)}</p>
+            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
           </div>
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>
         {ready && (
           <fieldset aria-labelledby={titleId} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
-            <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dms)}>
+            <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
               {AUDIENCE_WORDS.onlyYou}
             </Choice>
             <Choice name={titleId} kind="party" checked={kind === "party"} onPick={() => setKind("party")} line={AUDIENCE_WORDS.partySees}>
