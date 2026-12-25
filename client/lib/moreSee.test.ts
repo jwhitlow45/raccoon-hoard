@@ -486,6 +486,36 @@ test("a text the device never recorded stays in its field, with its question, as
   }
 });
 
+test("a text whose copy is let go while its write asks whether the copy still stands is saved from here where the device never recorded it, and is the copy's where it did (WYS-SOL-09)", async () => {
+  for (const part of PARTS) {
+    for (const [full, theirs, closes] of [[true, false, false], [true, false, true], [true, true, false], [false, false, false]] as const) {
+      const server = new Server();
+      const key = pageKey("c1", `asked-${part}-${full}-${theirs}-${closes}`);
+      const s = await copied(server, undefined, { key, full });
+      const asked: Array<(stands: boolean) => void> = [];
+      s.store.keepCopies({ ...KEEPS, current: () => new Promise((resolve) => asked.push(resolve)) });
+      s.type(part, "alive");
+      s.save(part);
+      await settled();
+      assert.deepEqual([asked.length, s.writes.length], [1, 0]);
+      if (theirs) server.set[part] = party;
+      if (closes) closeStore(key, s.store);
+      s.device.end();
+      s.store.keepCopies(null);
+      s.stop();
+      asked[0]!(false);
+      await settled();
+      const stored = part === "title" ? "Mira Vell" : "dead";
+      assert.deepEqual(
+        [s.text(part), s.more(part), server.stored[part], typedUnsaved()],
+        full ? (theirs ? ["alive", { kind: "party" }, stored, true] : ["alive", null, "alive", false]) : [stored, null, stored, false],
+      );
+      if (theirs) s.drop(part);
+      s.store.end();
+    }
+  }
+});
+
 test("a text refused on a closed page whose tab kept no copy waits in the tab, counted, and asks on the page's next screen", async () => {
   for (const part of PARTS) {
     const server = new Server();

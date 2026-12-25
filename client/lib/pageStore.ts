@@ -44,16 +44,6 @@ const partValue = (part: string, valueAt: string) => `${part} ${valueAt}`;
 function noAnswer(): ApiError {
   return new ApiError(0, "network", null);
 }
-
-/**
- * A copy's write not sent because the copy's sign-in ended or another tab
- * took the page: neither held for the connection nor shown as a refusal,
- * since the copy that asked has stopped.
- */
-function copyEnded(): Error {
-  return new CopyEnded();
-}
-
 /** A body save dropped because the page can no longer be written, refused as the route would refuse it, for the reason the page shows. */
 function cannotWrite(state: PageState): ApiError {
   if (state.server?.trashed) return new ApiError(409, "page_in_trash", null);
@@ -908,13 +898,13 @@ export class PageStore {
     for (;;) {
       const copy = this.#copy;
       const abort = this.#copyAbort;
-      if (copy === null || !this.#live()) throw copyEnded();
+      if (copy === null || !this.#live()) throw new CopyEnded(this.#recorded());
       const go = await copy.current();
       // As a body save does, it waits out a preview that started while it asked, then checks again (M4E-SOL-01).
       if (go) await this.#released();
       if (this.#copy !== copy && this.#copy !== null && !abort.signal.aborted) continue;
-      if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw copyEnded();
-      if (this.#isGone(typedOf(op))) throw new TakenOut();
+      if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw new CopyEnded(this.#recorded());
+      if (this.#isGone(typedOf(op))) throw new TakenOut(new Set(Object.values(typedOf(op)).map(({ id }) => id)));
       return this.#deps.transport.write(body, abortable ? abort.signal : undefined);
     }
   }

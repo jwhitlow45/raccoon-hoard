@@ -427,10 +427,12 @@ export type Request =
   | { kind: "values"; body: PropertiesInput; ask: number }
   | { kind: "reveal"; ask: number };
 
-/** A write of the page's copy that never went: the copy ended or another tab holds it now. Neither held nor said. */
+/** A write of the page's copy that never went: the copy ended or another tab holds it now. Neither held nor said. `recorded`: the edits the device said it recorded, by ID, which are the copy's to send. */
 export class CopyEnded extends Error {
-  constructor() {
+  readonly recorded: ReadonlySet<string>;
+  constructor(recorded: ReadonlySet<string>) {
     super("The page's copy on this device has ended.");
+    this.recorded = recorded;
   }
 }
 
@@ -1409,6 +1411,18 @@ function withoutSubmitted(state: PageState, op: Op): PageState {
   return submittedAs(state, op).reduce((next, key) => setDraft(next, key, null), state);
 }
 
+/**
+ * `state` once nothing here sends what the fields `keys` waited to have
+ * sent, as this tab let the copy go. A text the device `recorded` is the
+ * copy's, for whoever holds it next, and its field shows the last answer
+ * again. Any other is this tab's alone, and is saved or asks from here, as
+ * in a tab with no copy.
+ */
+function handedOver(state: PageState, keys: readonly string[], recorded: ReadonlySet<string>): PageState {
+  const ours = textsLeft(state, recorded)?.fields ?? {};
+  return keys.reduce((next, key) => (ours[key] === undefined ? setDraft(next, key, null) : submit(setDraft(next, key, { ...next.drafts[key]!, state: "typing" }), key)), state);
+}
+
 /** `state` once `op`, a write of the copy, was given up: nothing here sends it again after this tab let the copy go, so no field waits on it. */
 function followed(state: PageState, op: Op): PageState {
   return state.keeps ? state : withoutSubmitted(state, op);
@@ -1432,21 +1446,16 @@ function copyBacked(op: Op): boolean {
  * the copy is the copy's, for whoever holds it next, so they leave this
  * screen with their drafts, which show the last answer again, and the
  * intended Other names with them. None of them goes from here, as their
- * epoch may have ended (M3D-SEC-03, M3D-ASTRA-22). A text the device never
- * `recorded` is this tab's alone, and is saved or asks from here, as in a
- * tab with no copy.
+ * epoch may have ended (M3D-SEC-03, M3D-ASTRA-22), but for a text the
+ * device never `recorded` (`handedOver()`).
  */
 function letGo(state: PageState, recorded: ReadonlySet<string>): PageState {
-  let next: PageState = { ...state, held: [], owed: null, owedDrafts: null, queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
+  const next: PageState = { ...state, held: [], owed: null, owedDrafts: null, queue: state.queue.filter((op) => !copyBacked(op)), names: null, namesOwn: false, ...(state.nameDraft?.submitted === true ? { nameDraft: null } : {}) };
   const waiting = [...next.sent, ...next.queue].flatMap((op) => Object.values(typedOf(op)).map(({ id }) => id));
-  const ours = textsLeft(state, recorded)?.fields ?? {};
-  for (const [key, draft] of Object.entries(next.drafts)) {
-    // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out
-    // still lands. So does a text whose question nobody answered: the next holder's page asks, and this one not beside it.
-    if (draft.state === "submitted" ? waiting.includes(draft.edit.id) : asksOf(state, key) === null && !(draft.waited === true && draft.state === "refused")) continue;
-    next = setDraft(next, key, ours[key] === undefined ? null : draft.state === "submitted" ? { ...draft, state: "refused", error: null, waited: true } : draft);
-  }
-  return next;
+  // A submitted draft whose own write went with the copy, though an older write of it out still lands, and a text whose
+  // question nobody answered: the next holder's page asks, and this one not beside it.
+  const theirs = Object.entries(next.drafts).flatMap(([key, draft]) => ((draft.state === "submitted" ? !waiting.includes(draft.edit.id) : asksOf(state, key) !== null || (draft.waited === true && draft.state === "refused")) ? [key] : []));
+  return handedOver(next, theirs, recorded);
 }
 
 /** Whether a write met no answer at all, which a copy on the device waits out. */
@@ -1887,8 +1896,12 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   const titlesSent = titleFailed(state.titlesSent, op, error);
   state = { ...state, titlesSent, owed: owedOver(state.owed, titleOf(op), titlesSent), owedDrafts: owedOver(state.owedDrafts, titleOf(op), titlesSent) };
   // The copy ended or another tab holds it: its write goes with it, and says nothing (M3D-ASTRA-22).
-  // Once this tab keeps no copy, its fields that waited on the write follow the page again (TYP-OPUS-10).
-  if (error instanceof CopyEnded) return followed({ ...state, namesOut: null, namesOutBase: null }, op);
+  // Once this tab keeps no copy, its fields that waited on the write follow the page again (TYP-OPUS-10), but for a
+  // text the device had not recorded, as the write was on its way to be sent when the copy was let go (WYS-SOL-09).
+  if (error instanceof CopyEnded) {
+    const next = { ...state, namesOut: null, namesOutBase: null };
+    return state.keeps ? next : handedOver(next, submittedAs(next, op), error.recorded);
+  }
   const notSeen = refusedUnseen(error);
   if (notSeen !== null) {
     state = reducePage(state, { type: "read" });
