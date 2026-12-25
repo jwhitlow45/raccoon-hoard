@@ -9,7 +9,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown } from "../server/fixtures/asShown.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -349,6 +349,8 @@ describe("Who knows what, end to end", () => {
         picker = await openAgain(page, size, bree, "Ledger");
         await press(size, picker.getByRole("button", { name: "Share with Bree", exact: true }));
         await undo.waitFor();
+        // The browser still goes back from the sheet's step for a moment, and a page loaded meanwhile would lose to that.
+        await waitFor("the sheet's step gone", () => page.evaluate(() => (globalThis as unknown as { history: { state: { sheet?: true } | null } }).history.state?.sheet !== true));
         await page.reload();
         await openLine(bree);
         await bree.getByRole("link", { name: /^Ledger/ }).waitFor();
