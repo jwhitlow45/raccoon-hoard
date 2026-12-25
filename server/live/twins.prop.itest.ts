@@ -221,10 +221,11 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               await answered(p, o);
               if (p.a.messages.some((m) => m.t === "opened" && m.o === o)) held.push(page);
             }
-            // Every other step's change is on a page the viewer holds open, so the 60-second check reads it again on a
-            // subscription, and only a change that wrote a row counts.
+            // Each step's change is on a page the viewer holds open until one landed there, then every other step's, so
+            // the 60-second check reads it again on a subscription, and only a change that wrote a row counts
+            // (LIVE-ANSWERS-OPUS-11).
             const before = owner.rows();
-            const aimed = (at / 4) % 2 === 0 ? await hiddenChangeOn(c, twin, owner.pool, rand, held, owner.rows) : null;
+            const aimed = onHeld === 0 || (at / 4) % 2 === 0 ? await hiddenChangeOn(c, twin, owner.pool, rand, held, owner.rows) : null;
             if (aimed !== null) onHeld++;
             const change = aimed ?? (await hiddenChange(c, twin, owner.pool, rand));
             if (change !== null) plant(canaries, change);

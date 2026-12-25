@@ -26,15 +26,18 @@ import { liveOf } from "./socket.ts";
  * every audience in random order, links and images in bodies and inside
  * secrets, the trash and the archive. Sockets of every member open pages,
  * as their own viewer or, a DM's alone, as a preview of the party or of a
- * Player (section 5.10), and random writes run between the steps: through
+ * Player (section 5.10), two for each member, so every rule meets a viewer
+ * with two tabs (LIVE-ANSWERS-OPUS-10), and random writes run between the steps: through
  * the real routes (a page's or a secret's audience, **Delete page**,
  * **Restore**, **Delete now**, a role change, a removal, a leave and an
  * archive or a reopen), each sent by an account the model lets make it or
  * by one it refuses, which must answer the exact status and code the model
  * gives, or as the owner in SQL followed by the 60-second check. Every run
- * also takes directed steps among its random ones: a Player or a Viewer
- * opens a page and loses it, and gains and loses a secret on a page it
- * holds, and a floor over all runs fails when one of those never occurred.
+ * also tries directed steps among its random ones: a Player or a Viewer
+ * opens a page on both its sockets and loses it, and gains and loses a
+ * secret on a page it holds, and a floor over 10 runs or more fails when
+ * one of those never occurred, since a run's random steps can leave a try
+ * nothing to reach (LIVE-ANSWERS-OPUS-11).
  * After each step every message each socket received is held to the model
  * as the state then stands:
  *
@@ -355,11 +358,12 @@ const stepShape = fc.oneof(
 );
 type Step = Shape<typeof stepShape>;
 /**
- * Steps every run takes beside its random ones, since chance alone reaches
+ * Steps every run tries beside its random ones, since chance alone reaches
  * them too rarely (LIVE-ANSWERS-OPUS-2): a Player or a Viewer, by place
- * among them, opens a page and loses it, and gains and loses a secret on a
- * page it holds, each at a place among the random steps before the first
- * that can change a role, so the run still holds one (LIVE-ANSWERS-SOL-05).
+ * among them, opens a page on each of its sockets and loses it, and gains
+ * and loses a secret on a page it holds, each at a place among the random
+ * steps before the first that can change a role, so the run still holds
+ * one (LIVE-ANSWERS-SOL-05).
  */
 const directedShape = fc.record({ lose: fc.nat(), secret: fc.nat(), loseAt: fc.nat(), secretAt: fc.nat() });
 type Directed = { kind: "lose" | "secret"; client: number };
@@ -428,7 +432,7 @@ async function roundTrip(c: Client): Promise<void> {
   ]);
 }
 
-/** Seeds a run's campaign as the owner, opens a socket for each member and a second for each DM, and returns the model. */
+/** Seeds a run's campaign as the owner, opens two sockets for each member, and returns the model. */
 async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
   const roles = [...shape.roles];
   roles[shape.firstDm] = "dm";
@@ -492,7 +496,7 @@ async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
   const clients: Client[] = [];
   for (const [account, role] of roles.entries()) {
     if (role === null) continue;
-    for (let k = 0; k < (role === "dm" ? 2 : 1); k++) {
+    for (let k = 0; k < 2; k++) {
       const socket = await connect(campaign, sessions[account]!);
       clients.push({ account, socket, view: new Map(), asked: new Map(), seen: socket.messages.length, m: 0, pace: new Pace(), sent: false, closed: false });
     }
@@ -972,7 +976,6 @@ async function* directedSteps(run: Run, d: Directed): AsyncGenerator<Step> {
   const noDm = () => liveClients(run).filter((x) => m.roles[x.account] === "player" || m.roles[x.account] === "viewer");
   const c = pick(noDm(), d.client);
   if (!c) return;
-  const at = () => liveClients(run).indexOf(c);
   const dms: ItemAudience = "dms";
   const none = Array.from({ length: ACCOUNTS }, () => false);
   // A DM page it reads outside the trash, the one it holds first, or a new one the party reads when there is none.
@@ -986,8 +989,12 @@ async function* directedSteps(run: Run, d: Directed): AsyncGenerator<Step> {
     m.pages.push(p);
   }
   const page = p;
-  if (!c.view.has(page.id)) {
-    if (c.view.size >= 4) yield { kind: "close", client: at(), page: 0 };
+  // On each of the account's sockets, so a loss must reach both tabs.
+  for (const tab of liveClients(run).filter((x) => x.account === c.account)) {
+    const at = () => liveClients(run).indexOf(tab);
+    if (tab.closed || tab.view.has(page.id)) continue;
+    if (tab.view.size >= 4) yield { kind: "close", client: at(), page: 0 };
+    if (tab.closed) continue;
     yield { kind: "open", client: at(), pages: [{ page: m.pages.indexOf(page), preview: null }] };
   }
   if (c.closed || !c.view.has(page.id)) return;
@@ -1106,11 +1113,12 @@ test(
           }
         }
       }),
-      // 30 seeds take about 20 seconds here, which keeps the file within a minute on GitHub: the directed steps, not the
+      // 30 seeds take about 25 seconds here, which keeps the file within a minute on GitHub: the directed steps, not the
       // count, reach the losses chance meets too rarely.
       { seed, numRuns: runs ?? 30 },
     );
-    assert.ok(met.held > 0 && met.gained > 0 && met.lost > 0, `a member who is no DM lost a page it held, and gained and lost a secret on one: ${JSON.stringify(met)}`);
+    // A single run replayed by its seed can leave its tries nothing to reach, so the floor counts over 10 runs or more.
+    if ((runs ?? 30) >= 10) assert.ok(met.held > 0 && met.gained > 0 && met.lost > 0, `a member who is no DM lost a page it held, and gained and lost a secret on one: ${JSON.stringify(met)}`);
   },
 );
 
