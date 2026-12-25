@@ -308,7 +308,7 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
     <>
       <ul aria-label="History" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
         {shown.map((c) => (
-          <li key={c.id} style={{ ...muted, fontSize: font.small, overflowWrap: "anywhere" }}>
+          <li key={c.id} style={{ ...muted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
             {historyLine(c)}
           </li>
         ))}
@@ -700,7 +700,7 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
           {children}
         </AudienceWord>
         {/* Its words start under the audience's, past its icon. */}
-        {line !== undefined && <span style={{ ...muted, paddingLeft: 14 + space(1.5), fontSize: font.small }}>{line}</span>}
+        {line !== undefined && <span style={{ ...muted, paddingLeft: 14 + space(1.5), fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>{line}</span>}
       </span>
     </label>
   );

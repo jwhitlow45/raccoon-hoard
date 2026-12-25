@@ -99,5 +99,5 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
 /** A line's title and its value beside it, or under it where both don't fit. Where a line keeps room for a longer value, the title stays at the top of it, where it was. */
 const row: CSSProperties = { gridArea: "1 / 1", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", alignContent: "flex-start", columnGap: gap.within + gap.line };
 const titleOf = (whole: boolean): CSSProperties => ({ flex: whole ? "1 1 auto" : `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" });
-const titleWords: CSSProperties = { fontWeight: weight.bold, lineHeight: leading.tight };
+const titleWords: CSSProperties = { fontWeight: weight.bold, lineHeight: wholeLine(font.input, leading.tight) };
 const valueWords: CSSProperties = { flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.small, fontWeight: weight.regular, lineHeight: wholeLine(font.small, leading.tight), color: color.textMuted };

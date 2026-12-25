@@ -209,9 +209,9 @@ describe("the middle line of a control", () => {
         await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready.then(() => null));
         const painted = (await readPainted(page, "main", { also, inPlace: true })).filter((c) => which.test(c.name));
         await page.close();
-        return painted.map(({ name, each, signs }) => {
+        return painted.map(({ name, top, each, signs }) => {
           const middles = [...each, ...signs.map((sign) => sign.middle)];
-          return { name, parts: middles.length, off: Math.max(...middles) - Math.min(...middles) };
+          return { name, top, parts: middles.length, off: Math.max(...middles) - Math.min(...middles) };
         });
       };
       try {
@@ -236,9 +236,11 @@ describe("the middle line of a control", () => {
         const again = await read(labeled.knows, (page) => page.getByRole("button", { name: /^Share again/ }).waitFor(), /^Share again/);
         assert.equal(again.length, 1);
         // Each has words and at least one sign, and a member's row a name and a role as well.
-        for (const { name, parts, off } of [...labels, ...rows, ...again]) {
+        for (const { name, top, parts, off } of [...labels, ...rows, ...again]) {
           assert.ok(parts >= (rows.some((r) => r.name === name) ? 3 : 2), `${name}: read ${parts} parts`);
           assert.ok(off <= 0.5, `${name}: its words and signs stand ${off.toFixed(2)} px off each other`);
+          // What a fraction does to them depends on the fraction, so they may be level by luck. The browser measures in 64ths of a px.
+          assert.ok(Math.abs(top - Math.round(top)) <= 0.1, `${name}: its top stands at ${top} px`);
         }
       } finally {
         await context.close();

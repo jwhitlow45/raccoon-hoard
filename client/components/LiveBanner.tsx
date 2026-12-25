@@ -6,7 +6,7 @@ import type { LiveView } from "../live/useLive.ts";
 import { LIVE_WORDS } from "../lib/liveWords.ts";
 import { useBackShuts } from "../lib/navigation.ts";
 import { screenWidth } from "../lib/scale.ts";
-import { color, font, leading, radius, space } from "../lib/theme.ts";
+import { color, font, leading, radius, space, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
@@ -46,7 +46,7 @@ export function LiveBanner({ live, writer, preview, narrow }: { live: LiveView; 
           borderBottom: `1px solid ${color.border}`,
           background: color.surfaceRaised,
           fontSize: font.small,
-          lineHeight: leading.body,
+          lineHeight: wholeLine(font.small, leading.body),
           minWidth: 0,
         }}
       >

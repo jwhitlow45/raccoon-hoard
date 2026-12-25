@@ -29,7 +29,7 @@ import { RowTurns, useRowsBusy } from "../lib/rowsBusy.ts";
 import { layoutBox } from "../lib/scale.ts";
 import { INVITE_LINE } from "../lib/sections.ts";
 import { sessionGeneration, useSession } from "../lib/session.ts";
-import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
+import { color, font, gap, leading, touch, weight, wholeLine } from "../lib/theme.ts";
 
 /**
  * A campaign's **Members**, `/c/<id>/members` (docs/design/m2-campaigns.md,
@@ -208,7 +208,7 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
             {INVITE_WORDS.roleLabel}
           </span>
           <Choose labelledBy="invite-role-label" value={role} choices={ROLES} onPick={setRole} />
-          <HeldRoom room={ROLES.map((r) => roleHint(r.value))} style={{ ...muted, fontSize: font.small }}>
+          <HeldRoom room={ROLES.map((r) => roleHint(r.value))} style={{ ...muted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>
             {roleHint(role)}
           </HeldRoom>
         </div>
@@ -332,7 +332,7 @@ function EmailInvite({ campaign, screen, role, retry, sent }: { campaign: Campai
       <h3 id="invite-email-title" style={{ ...cardHeading, fontSize: font.body }}>
         {INVITE_WORDS.emailTitle}
       </h3>
-      <HeldRoom room={ROLES.map((r) => emailHint(r.value, EMAIL_INVITE_DAYS))} style={{ ...muted, fontSize: font.small }}>
+      <HeldRoom room={ROLES.map((r) => emailHint(r.value, EMAIL_INVITE_DAYS))} style={{ ...muted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>
         {emailHint(role, EMAIL_INVITE_DAYS)}
       </HeldRoom>
       <TextField id="invite-email" label={INVITE_WORDS.emailLabel} autoComplete="off" {...emailInput} value={address} onChange={(e) => setAddress(e.target.value)} error={error} inputRef={fieldRef} />

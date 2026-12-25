@@ -40,6 +40,8 @@ export type Painted = {
   name: string;
   /** Its kind (client/lib/kindLooks.ts), or what else has words beside a sign, such as a chip. */
   kind: string;
+  /** Where its top edge stands on the page. */
+  top: number;
   /** The middle of its box, of all its words together, and of each set of them, in px on the screen. */
   box: number;
   words: number | null;
@@ -229,6 +231,7 @@ export async function readPainted(page: Page, root = "body", { also = null, inPl
     return {
       name,
       kind,
+      top: rect.y,
       box: rect.y + rect.height / 2,
       words: words.length ? (top + bottom) / 2 : null,
       each: words.map((w) => (w.top + w.bottom) / 2),

@@ -261,6 +261,7 @@
   justify-content: center;
   width: 44px;
   height: 1.6em;
+  height: round(1.6em, 1px);
 }
 
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li > label::after {

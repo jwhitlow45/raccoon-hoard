@@ -19,7 +19,7 @@ import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts"
 import { signInPath } from "../lib/router.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { reloadAccount, sessionGeneration, signedOut } from "../lib/session.ts";
-import { color, font, leading, space } from "../lib/theme.ts";
+import { color, font, leading, space, wholeLine } from "../lib/theme.ts";
 
 /**
  * **Join**, `/join` (docs/design/m2-campaigns.md, sections 5.3 and 8,
@@ -377,7 +377,7 @@ export function Join({ config, account }: { config: ServerConfig; account: Accou
           onChange={(e) => setCode(e.target.value)}
           error={error}
           inputRef={codeRef}
-          after={<p style={{ ...muted, fontSize: font.small }}>{INVITE_WORDS.codeHint}</p>}
+          after={<p style={{ ...muted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>{INVITE_WORDS.codeHint}</p>}
         />
         {checkWidget}
         {view.status !== "failed" && status}

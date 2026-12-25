@@ -53,7 +53,8 @@ export function PageEntry({ campaignId, pageId, type, cover, size, title, mark =
       <span style={{ flex: "1 1 0", minWidth: 0, minHeight: covers ? TWO_LINES : undefined, display: "flex", flexDirection: "column", justifyContent: "center" }}>
         <span id={`${id}-name`} style={{ display: "flex", alignItems: go === undefined ? "center" : "baseline", columnGap: gap.within, minWidth: 0, flexWrap: go === undefined ? "nowrap" : "wrap" }}>
           <MarkedName title={title} mark={mark} whole={go !== undefined} style={{ fontWeight: weight.strong, ...(go === undefined ? {} : { fontSize: font.input, lineHeight: `${lineHeight}px` }) }} />
-          <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small }}>{PAGE_TYPES[type].label}</span>
+          {/* A lower line than the name's, or their one baseline would make the row a fraction of a pixel taller. */}
+          <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small, ...(go === undefined ? {} : { lineHeight: wholeLine(font.small, leading.tight) }) }}>{PAGE_TYPES[type].label}</span>
         </span>
         {lines !== null && (
           <span id={`${id}-lines`} style={{ display: "flex", flexDirection: "column", fontSize: font.small, color: color.textMuted, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
