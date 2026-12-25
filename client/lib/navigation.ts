@@ -53,7 +53,8 @@ function moved(event: Event): void {
     settled(over);
   } else if (entry().sheet !== true && sheets.length > 0) {
     sheets.at(-1)!();
-    // One that asks first, or one under it, is still open once the page is drawn again, and the next Back is for that.
+    // One that asks first, or one under it, is still open once the page is drawn again, and gets a step for the next Back.
+    // Chrome's own Back button may pass over a step that no tap came before, and then that one leaves the page.
     setTimeout(sheetEntry);
   }
   notify();
