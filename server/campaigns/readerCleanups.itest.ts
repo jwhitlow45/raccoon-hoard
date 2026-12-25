@@ -10,6 +10,7 @@ import { deleteAccount } from "../accounts/deleteAccount.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx, type Queryable } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
+import { asShown } from "../fixtures/asShown.ts";
 import { insertAccount, freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { seedInvite } from "./fixtures.ts";
@@ -852,9 +853,10 @@ describe("every answer reads a list through the current Players while a cleanup 
       [c, dm.id, DOC],
     )).rows[0]!.id;
     await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    const read = async () => (await call("GET", `/api/campaigns/${c}/pages/${page}`, dm)).json<{ page: Page }>().page;
     const props = (body: unknown, on: FastifyInstance = app) => call("POST", `/api/campaigns/${c}/pages/${page}/properties`, dm, body, on);
     assert.equal((await props({ alias: "The Harbormaster" })).statusCode, 200);
-    const shared = await call("POST", `/api/campaigns/${c}/pages/${page}/audience`, dm, { audience: "chosen", readers: [l.id, y.id], item: { kind: "title" } });
+    const shared = await call("POST", `/api/campaigns/${c}/pages/${page}/audience`, dm, asShown(await read(), { audience: "chosen", readers: [l.id, y.id], item: { kind: "title" } }));
     assert.equal(shared.statusCode, 200, shared.body);
     assert.equal((await call("DELETE", `/api/campaigns/${c}/members/${l.id}`, dm, {}, paused)).statusCode, 204);
     const value = (await owner.query<{ id: string }>("select id from page_true_values where page_id = $1 and part = 'title'", [page])).rows[0]!.id;
@@ -878,9 +880,10 @@ describe("every answer reads a list through the current Players while a cleanup 
     )).rows[0]!.id;
     await owner.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '\"alive\"')", [c, page]);
     await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    const read = async () => (await call("GET", `/api/campaigns/${c}/pages/${page}`, dm)).json<{ page: Page }>().page;
     const props = (body: unknown) => call("POST", `/api/campaigns/${c}/pages/${page}/properties`, dm, body);
     assert.equal((await props({ trueValues: { status: "dead" } })).statusCode, 200);
-    const shared = await call("POST", `/api/campaigns/${c}/pages/${page}/audience`, dm, { audience: "chosen", readers: [l.id, y.id], item: { kind: "field", key: "status" } });
+    const shared = await call("POST", `/api/campaigns/${c}/pages/${page}/audience`, dm, asShown(await read(), { audience: "chosen", readers: [l.id, y.id], item: { kind: "field", key: "status" } }));
     assert.equal(shared.statusCode, 200, shared.body);
     assert.equal((await call("DELETE", `/api/campaigns/${c}/members/${l.id}`, dm, {}, paused)).statusCode, 204);
     const value = (await owner.query<{ id: string }>("select id from page_true_values where page_id = $1 and part = 'status'", [page])).rows[0]!.id;

@@ -12,6 +12,7 @@ import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { loadConfig } from "../config.ts";
+import { asShown } from "../fixtures/asShown.ts";
 import { freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { projectLabels } from "../pages/project.ts";
@@ -1106,7 +1107,7 @@ describe("a value only the DMs see", () => {
   test("a DM's list says who sees a page that isn't the party's and a Status that only some see, and no Player's, no Viewer's and no preview's list says either", async () => {
     const t = await aliased();
     const [hidden, chosen] = [await made(t.dm, t.campaign, "Ty"), await made(t.dm, t.campaign, "Una")];
-    const audience = (page: string, body: unknown) => call("POST", `/api/campaigns/${t.campaign}/pages/${page}/audience`, t.dm, body);
+    const audience = async (page: string, body: object) => call("POST", `/api/campaigns/${t.campaign}/pages/${page}/audience`, t.dm, asShown(await read(t.dm, t.campaign, page), body));
     assert.equal((await audience(chosen.id, { audience: "chosen", readers: [t.bree.id] })).statusCode, 200);
     for (const page of [t.mira, hidden, chosen]) await written(t.dm, t.campaign, page.id, { fields: { status: "alive" }, trueValues: { status: "dead" } });
     const own = await made(t.bree, t.campaign, "Bree's own");
@@ -1401,8 +1402,8 @@ describe("Other names only the DMs read, revealed and hidden", () => {
     const finds = async (who: Who) => (await match(who, t.campaign, hidden.toLowerCase())).map((p) => p.id);
     assert.deepEqual([await finds(t.bree), await finds(t.corin)], [[], []], "only the DMs read the name");
     const item = { kind: "field", key: "other_names" };
-    const reveal = async (body: unknown) => {
-      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${mira.id}/audience`, t.dm, body);
+    const reveal = async (body: object) => {
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${mira.id}/audience`, t.dm, asShown(await read(t.dm, t.campaign, mira.id), body));
       assert.equal(res.statusCode, 200, res.body);
       return res.json<{ audience: { kind: string; readers?: Array<{ id: string }> } }>().audience;
     };

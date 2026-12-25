@@ -4,6 +4,7 @@ import pg from "pg";
 import sharp from "sharp";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { asShown } from "../server/fixtures/asShown.ts";
 import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
@@ -662,8 +663,9 @@ describe("what comes in while the audience picker is open", () => {
       await page.goto(`${server.origin}/c/${w.id}/people`);
       await page.getByRole("link", { name: /Mira Vell/ }).getByText(", only you and the other DMs see it").waitFor();
       // Shared with one Player, the list names her rather than say it as if everybody knew, but not before she can read the page.
-      const shares = async (body: Record<string, unknown>) => {
-        const res = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/audience`, body);
+      const shares = async (body: object) => {
+        const read = (await (await api(w.dm, "GET", `/api/campaigns/${w.id}/pages/${mira.id}`)).json()) as { page: PageAnswer };
+        const res = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/audience`, asShown(read.page, body));
         assert.equal(res.status, 200, await res.clone().text());
         await page.reload();
       };

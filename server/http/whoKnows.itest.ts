@@ -10,6 +10,7 @@ import { SessionStore } from "../auth/sessions.ts";
 import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
+import { asShown } from "../fixtures/asShown.ts";
 import { freshIp, insertAccount, insertPage, insertPlayers, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { WHO_KNOWS_SQL } from "../pages/project.ts";
 import { LogCapture } from "../testing.ts";
@@ -120,8 +121,9 @@ async function list(who: Who, campaign: string, of: string): Promise<KnowsEntry[
   return out;
 }
 
-async function shared(who: Who, campaign: string, id: string, body: unknown): Promise<PageAudience> {
-  const res = await call("POST", `/api/campaigns/${campaign}/pages/${id}/audience`, who, body);
+async function shared(who: Who, campaign: string, id: string, body: object): Promise<PageAudience> {
+  const { page } = (await call("GET", `/api/campaigns/${campaign}/pages/${id}`, who)).json<{ page: Page }>();
+  const res = await call("POST", `/api/campaigns/${campaign}/pages/${id}/audience`, who, asShown(page, body));
   assert.equal(res.statusCode, 200, res.body);
   return res.json<{ audience: PageAudience }>().audience;
 }

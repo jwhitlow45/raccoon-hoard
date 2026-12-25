@@ -4,6 +4,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { asShown } from "../server/fixtures/asShown.ts";
 import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { SECRET_WORDS } from "../client/lib/secretWords.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
@@ -122,6 +123,12 @@ async function api(account: TestAccount, method: string, path: string, body?: un
 
 async function ok(res: Response): Promise<void> {
   if (!res.ok) throw new Error(`${res.url} answered ${res.status}: ${await res.text()}`);
+}
+
+/** Changes the audience of a page or an item of it, from what a DM's screen would show of it now. */
+async function change(account: TestAccount, campaignId: string, pageId: string, body: object): Promise<void> {
+  const { page } = (await (await api(account, "GET", `/api/campaigns/${campaignId}/pages/${pageId}`)).json()) as { page: PageAnswer };
+  await ok(await api(account, "POST", `/api/campaigns/${campaignId}/pages/${pageId}/audience`, asShown(page, body)));
 }
 
 async function newPage(account: TestAccount, campaignId: string, type: string, title: string): Promise<PageAnswer> {
@@ -401,15 +408,14 @@ describe("revealing and hiding again", () => {
         }
 
         // A value and the real name say it as the secret does, while the page is only the DMs'.
-        const change = (body: object) => api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, body).then(ok);
-        await change({ audience: "dms" });
-        for (const item of [{ kind: "field", key: "status" }, { kind: "title" }]) await change({ audience: "chosen", readers: [w.breeId], item });
+        await change(w.dm, w.id, w.mira.id, { audience: "dms" });
+        for (const item of [{ kind: "field", key: "status" }, { kind: "title" }]) await change(w.dm, w.id, w.mira.id, { audience: "chosen", readers: [w.breeId], item });
         const once = `${LONG_NAME} sees this once ${LONG_NAME} can read the page.`;
         const parts = async () => [await aliasOf(dm.page, (line) => press(size, line)), await detailsOf(dm.page, (line) => press(size, line))];
         await dm.page.reload();
         for (const part of await parts()) await part.getByText(once, { exact: true }).waitFor();
         await layoutOk(dm.page, size, "values-not-yet");
-        await change({ audience: "party" });
+        await change(w.dm, w.id, w.mira.id, { audience: "party" });
         await dm.page.reload();
         for (const part of await parts()) {
           await part.getByRole("button", { name: /^Who sees .*: Shared with / }).waitFor();
@@ -420,7 +426,7 @@ describe("revealing and hiding again", () => {
       }
       // Shared with Bree, the page and its secret are hers, and so is the real name once it is shown to her.
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "chosen", readers: [w.breeId] }));
-      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "chosen", readers: [w.breeId], item: { kind: "title" } }));
+      await change(w.dm, w.id, w.mira.id, { audience: "chosen", readers: [w.breeId], item: { kind: "title" } });
       const knows = await open(size, `/c/${w.id}/who-knows-what`, w.dm);
       try {
         await press(size, knows.page.getByRole("button", { name: new RegExp(`^${LONG_NAME}`) }).first());
@@ -478,7 +484,7 @@ describe("a widening while the page's last save waits on a conflict", () => {
       const w = await world(size);
       // The page only the DMs read, and Status the party's, so there is a page to share and a value to hide.
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "dms" }));
-      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item: { kind: "field", key: "status" } }));
+      await change(w.dm, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         await editorReady(dm.page);
@@ -626,7 +632,7 @@ describe("removing a value that was shared", () => {
       const docks = await newPage(w.dm, w.id, "place", "Saltmere Docks");
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { trueValues: { location: [{ pageId: docks.id }] } }));
       for (const key of ["status", "location"]) {
-        for (const audience of ["party", "dms"]) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience, item: { kind: "field", key } }));
+        for (const audience of ["party", "dms"]) await change(w.dm, w.id, w.mira.id, { audience, item: { kind: "field", key } });
       }
       const kestrel = await newPage(w.dm, w.id, "character", "Kestrel");
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${kestrel.id}/properties`, { trueValues: { class: "Rogue 3", played_by: "Sam" } }));
@@ -731,7 +737,7 @@ describe("removing a value while the page's history cannot tell", () => {
     test(`asks first, in the emptied field's step and in Change type's, while the history's read is out and once it failed, and removes nothing meanwhile (M4C4-ASTRA-13), at ${size.width} px`, async () => {
       const w = await world(size);
       // Status, only the DMs', was shown to the party and hidden again: it has a history, and only the DMs read it now.
-      for (const audience of ["party", "dms"]) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience, item: { kind: "field", key: "status" } }));
+      for (const audience of ["party", "dms"]) await change(w.dm, w.id, w.mira.id, { audience, item: { kind: "field", key: "status" } });
       // Every read of the page's history waits, until the test fails it.
       const held: Route[] = [];
       let failing = false;
@@ -867,7 +873,7 @@ test("an Undo that is refused says why beside the label, the page's, a value's, 
       const undo = place.getByRole("button", { name: /^Undo: / });
       await undo.waitFor();
       // Shared with everybody on another device, which this screen hasn't heard of.
-      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item }));
+      await change(w.dm, w.id, w.mira.id, { audience: "party", item });
       await press(LAPTOP, undo);
       await place.getByText(item.kind === "secret" ? REVEAL_WORDS.stale : REVEAL_WORDS.staleValue, { exact: true }).waitFor();
       await place.getByRole("button", { name: `Who sees ${name}: The party sees this`, exact: true }).waitFor();
@@ -1065,7 +1071,7 @@ describe("a DM who cannot write the page", () => {
   for (const size of [PHONE, LAPTOP]) {
     test(`reads a value's line starting with a capital, whoever reads it (B4-FABLE-12), at ${size.width} px`, async () => {
       const w = await world(size);
-      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, { audience: "party", item: { kind: "field", key: "status" } }));
+      await change(w.dm, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
       // Archived as the owner, as the archive route's own tests are run elsewhere.
       await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);

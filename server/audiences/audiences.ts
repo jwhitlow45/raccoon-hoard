@@ -26,9 +26,9 @@ type Actor = { account: string; campaign: string };
 /**
  * An audience a DM asks for, with its Players' IDs, the item it is for,
  * the page itself when absent, and when the asker sends one, the audience
- * they read, which the item must still have (D-261207-7), and which value
- * they read of a real name or a field, which a change that shows it to
- * more people must still find (D-261207-7).
+ * they read, which the item must still have, and which value they read of
+ * a real name or a field. A change that shows one of those to more people
+ * is refused without both (D-261207-7).
  */
 export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined; valueAt?: string | undefined };
 
@@ -107,8 +107,10 @@ function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof IT
  *    change shows to more people must also still be the one the request
  *    says its screen showed, or the change answers the same: another DM may
  *    have written another since, or the same DM right under **Undo**, and
- *    the audience alone would match (D-261207-7). A change that only hides
- *    it is made whatever is stored, so hiding always works.
+ *    the audience alone would match (D-261207-7). A request that leaves out
+ *    either answers the same too, since nobody could tell what it was made
+ *    on. A change that only hides it needs neither and is made whatever is
+ *    stored, so hiding always works.
  * 5. Each reader must be a current Player of the campaign, or the change
  *    answers `409 readers_changed` with the IDs that are not. A membership
  *    change takes the campaign's lock exclusively, so none can land
@@ -145,7 +147,8 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   const from = await shownAudience(tx, actor.campaign, stored);
   if (to.from !== undefined && !sameAudience(from, { kind: to.from.kind, readers: readerList(to.from.readers) })) throw new HttpError(409, "audience_changed");
   const next: AudienceIds = { kind: to.audience, readers };
-  if (to.valueAt !== undefined && to.valueAt !== stored.value_at && widens(from, next)) throw new HttpError(409, "audience_changed");
+  const ofValue = item.kind === "title" || item.kind === "field";
+  if (ofValue && widens(from, next) && (to.from === undefined || to.valueAt !== stored.value_at)) throw new HttpError(409, "audience_changed");
   await requirePlayers(tx, actor.campaign, readers);
   if (sameAudience(from, next)) return null;
   if (widens(from, next) && !(await deps.disk.free())) throw new HttpError(507, "storage_full");

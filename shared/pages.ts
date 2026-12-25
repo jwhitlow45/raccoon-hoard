@@ -297,9 +297,10 @@ const RevealItemBody = z.discriminatedUnion("kind", [
  * replaced, not what another DM had already taken away. `valueAt` goes
  * with a real name or a field's value alone: which value the asker's
  * screen showed, as `TrueValuePart` carries it. A change that shows the
- * value to more people is made only while that one is stored, else `409
- * audience_changed` too, or a DM would show players a value nobody on that
- * screen had seen (D-261207-7). One that only hides it is always made.
+ * value to more people needs both, and is made only while that value is
+ * stored, else `409 audience_changed` too, or a DM would show players a
+ * value nobody on that screen had seen (D-261207-7). One that only hides
+ * it needs neither, and is always made.
  */
 export const AudienceBody = z
   .object({

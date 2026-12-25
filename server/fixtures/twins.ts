@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import type pg from "pg";
-import { nameKeys, PAGE_SESSION_HEADER, PURGE_DAYS } from "#shared/pages.ts";
+import { nameKeys, PAGE_SESSION_HEADER, PURGE_DAYS, type Page, type RevealItem } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
@@ -16,6 +16,7 @@ import { storedImagePaths } from "../images/paths.ts";
 import { ihdr, pngOf } from "../images/testing.ts";
 import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool, type SeedCover, type SeedImage, type SeedPage, type SeedSecret, type SeedTrueValue, type SeedWorld } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
+import { asShown } from "./asShown.ts";
 import { PIPELINE } from "../images/budget.ts";
 
 /*
@@ -2018,12 +2019,13 @@ export class TwinRun {
     const step = this.#step++;
     // An upload's body is the image's own bytes, the same to both twins.
     const raw = body instanceof Upload ? body : null;
-    const payload = body === undefined || raw ? undefined : JSON.stringify(body);
+    const payload = body === undefined || raw ? undefined : JSON.stringify(body instanceof OwnTimes ? body.a : body);
+    const payloadB = body instanceof OwnTimes ? JSON.stringify(body.b) : payload && this.#toB(payload);
     this.#used.add(device);
     const [a, b] = await twinClock.hold(() =>
       Promise.all([
         this.#a.app.inject(raw ? upload(path, device, raw) : request(method, path, device, payload)),
-        this.#b.app.inject(raw ? upload(this.#toB(path), device, raw) : request(method, this.#toB(path), device, payload && this.#toB(payload))),
+        this.#b.app.inject(raw ? upload(this.#toB(path), device, raw) : request(method, this.#toB(path), device, payloadB)),
       ]),
     );
     const ends = await Promise.all([clock(this.#a.owner), clock(this.#b.owner)]);
@@ -2277,6 +2279,16 @@ function namesBaseHeld(where: string, { a, b }: { a: Res; b: Res }): void {
   }
 }
 
+/** A body that names a time of a twin's own row, which the two never share, so each twin gets its own. */
+class OwnTimes {
+  readonly a: object;
+  readonly b: object;
+  constructor(a: object, b: object) {
+    this.a = a;
+    this.b = b;
+  }
+}
+
 /** An upload's body: an image's bytes and the type it is sent as. */
 export class Upload {
   readonly bytes: Buffer;
@@ -2401,19 +2413,22 @@ export async function sweep(
     // Its items (section 5.12): its first secret, its real name and a value of a field, each revealed to the party,
     // narrowed to chosen Players on the audience its asker read, back to its own on the one before, and the first once
     // more on a stale read, so for a DM each change and its history row land alike in both twins and for anyone else
-    // each is refused alike. The page's first secret may be one only twin A holds, or one a save above deleted, which
+    // each is refused alike. A value's change names it by the time each twin's own page answers, or by a made-up one
+    // where the asker reads none. The page's first secret may be one only twin A holds, or one a save above deleted, which
     // answers alike too, and on the first page a secret no page holds and a real name it may not hold.
     const sc = (a.secrets ?? []).find((x) => x.page === id);
     const truth = (a.trueValues ?? []).find((x) => x.page === id && x.part !== "title");
     // A page the world gives no item reveals only on the first, so the run's writes stay within its devices.
     if (!sc && !(a.trueValues ?? []).some((x) => x.page === id) && !firstReveal) return;
-    const items: Array<{ item: unknown; own: { audience: string; readers?: string[] } }> = [
-      ...(sc ? [{ item: { kind: "secret", id: sc.id }, own: ownOf(sc) }] : []),
-      { item: { kind: "title" }, own: ownOf((a.trueValues ?? []).find((x) => x.page === id && x.part === "title")) },
-      ...(truth ? [{ item: { kind: "field", key: truth.part }, own: ownOf(truth) }] : []),
-      ...(firstReveal ? [{ item: { kind: "secret", id: madeUp }, own: { audience: "dms" } }] : []),
+    const items: Array<{ item: RevealItem; own: { audience: string; readers?: string[] } }> = [
+      ...(sc ? [{ item: { kind: "secret" as const, id: sc.id }, own: ownOf(sc) }] : []),
+      { item: { kind: "title" as const }, own: ownOf((a.trueValues ?? []).find((x) => x.page === id && x.part === "title")) },
+      ...(truth ? [{ item: { kind: "field" as const, key: truth.part }, own: ownOf(truth) }] : []),
+      ...(firstReveal ? [{ item: { kind: "secret" as const, id: madeUp }, own: { audience: "dms" } }] : []),
     ];
     firstReveal = false;
+    const read = await run.call("GET /api/campaigns/:id/pages/:pageId", `/api/campaigns/${C}/pages/${id}`, v.reads);
+    const [pageA, pageB] = [read.a, read.b].map((res) => (res.statusCode === 200 ? res.json<{ page: Page }>().page : null)) as [Page | null, Page | null];
     for (const [k, { item, own }] of items.entries()) {
       const steps = [
         { audience: "party", item },
@@ -2421,7 +2436,9 @@ export async function sweep(
         { ...own, item, from: { kind: "chosen", readers: chosen } },
         ...(k === 0 ? [{ audience: "party", item, from: { kind: "chosen", readers: [c.accounts.vale] } }] : []),
       ];
-      for (const body of steps) itemOutcomes.push((await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), body)).a.statusCode);
+      const guess = item.kind === "secret" ? {} : { from: { kind: "dms", readers: [] }, valueAt: "1.000000" };
+      const send = async (body: object) => (await run.call("POST /api/campaigns/:id/pages/:pageId/audience", path, writer(), new OwnTimes({ ...guess, ...asShown(pageA, body) }, { ...guess, ...asShown(pageB, body) }))).a.statusCode;
+      for (const body of steps) itemOutcomes.push(await send(body));
     }
   };
   const itemOutcomes: number[] = [];

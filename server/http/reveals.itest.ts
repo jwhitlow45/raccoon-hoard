@@ -15,6 +15,7 @@ import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import type { DiskStats } from "../disk.ts";
+import { asShown } from "../fixtures/asShown.ts";
 import { behindPage, contentTimesPast, freshIp, insertAccount, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -150,8 +151,8 @@ async function page(who: Who, campaign: string, id: string): Promise<Page> {
   return res.json<{ page: Page }>().page;
 }
 
-async function revealed(who: Who, campaign: string, id: string, body: unknown, on: FastifyInstance = app): Promise<PageAudience> {
-  const res = await reveal(who, campaign, id, body, on);
+async function revealed(who: Who, campaign: string, id: string, body: object, on: FastifyInstance = app): Promise<PageAudience> {
+  const res = await reveal(who, campaign, id, asShown(await page(who, campaign, id), body), on);
   assert.equal(res.statusCode, 200, res.body);
   return res.json<{ audience: PageAudience }>().audience;
 }
@@ -325,20 +326,31 @@ describe("revealing an item", () => {
       await write(values[0]);
       const second = await valueAt(part);
       assert.notEqual(second, first);
-      for (const to of [chosen(item, t.bree), party(item)]) {
-        const stale = await reveal(t.dm, t.campaign, t.page, { ...to, from: dmsAlone, valueAt: first });
-        assert.deepEqual([stale.statusCode, stale.json()], [409, { error: "audience_changed" }]);
+      // Another one than the screen showed, and one that leaves out the value, the audience or both.
+      for (const says of [{ from: dmsAlone, valueAt: first }, { from: dmsAlone }, { valueAt: second }, {}]) {
+        for (const to of [chosen(item, t.bree), party(item)]) {
+          const refused = await reveal(t.dm, t.campaign, t.page, { ...to, ...says });
+          assert.deepEqual([refused.statusCode, refused.json()], [409, { error: "audience_changed" }], JSON.stringify(says));
+        }
       }
       assert.deepEqual((await changes(t.dm, t.campaign, t.page)).length, ((before as { reveals: unknown[] }).reveals).length, "nothing was recorded");
       // The same words again are another writing of them, which that screen did not see either.
       await write(values[1]);
-      assert.equal((await reveal(t.dm, t.campaign, t.page, { ...party(item), valueAt: first })).statusCode, 409);
+      assert.equal((await reveal(t.dm, t.campaign, t.page, { ...party(item), from: dmsAlone, valueAt: first })).statusCode, 409);
       await revealed(t.dm, t.campaign, t.page, { ...chosen(item, t.bree, t.corin), valueAt: await valueAt(part) });
-      // Hidden from one, from everybody, and the audience it has already: none shows it to anybody more.
-      for (const to of [chosen(item, t.corin), chosen(item, t.corin), only(item)]) await revealed(t.dm, t.campaign, t.page, { ...to, valueAt: first });
+      // Hidden from one, from everybody, and the audience it has already: none shows it to anybody more, so none has to say
+      // what its screen showed.
+      for (const says of [{ valueAt: first }, {}]) {
+        for (const to of [chosen(item, t.corin), chosen(item, t.corin), only(item)]) {
+          const hid = await reveal(t.dm, t.campaign, t.page, { ...to, ...says });
+          assert.equal(hid.statusCode, 200, hid.body);
+        }
+        await revealed(t.dm, t.campaign, t.page, chosen(item, t.bree, t.corin));
+      }
       // From Corin to Bree hides it from one and shows it to another, so it is held to the value too.
       await revealed(t.dm, t.campaign, t.page, chosen(item, t.corin));
-      assert.equal((await reveal(t.dm, t.campaign, t.page, { ...chosen(item, t.bree), valueAt: first })).statusCode, 409);
+      const corins = { from: { kind: "chosen", readers: [t.corin.id] } };
+      assert.equal((await reveal(t.dm, t.campaign, t.page, { ...chosen(item, t.bree), ...corins, valueAt: first })).statusCode, 409);
       await revealed(t.dm, t.campaign, t.page, only(item));
     }
     // Removed and written anew, it is another one.
@@ -363,7 +375,7 @@ describe("revealing an item", () => {
     assert.deepEqual(await stored(t.page), once, "nothing written");
     for (const item of [{ kind: "secret", id: t.secret }, { kind: "title" }, { kind: "field", key: "status" }]) {
       for (const who of [t.viewer, t.dm2, t.stranger]) {
-        const res = await reveal(t.dm, t.campaign, t.page, chosen(item, t.bree, who));
+        const res = await reveal(t.dm, t.campaign, t.page, asShown(await page(t.dm, t.campaign, t.page), chosen(item, t.bree, who)));
         assert.equal(res.statusCode, 409, res.body);
         assert.deepEqual(res.json(), { error: "readers_changed", ids: [who.id] });
       }
@@ -396,7 +408,7 @@ describe("revealing an item", () => {
 
   test("a widening meets the free-disk stop and a narrowing never does", async () => {
     const t = await table();
-    const wide = await reveal(t.dm, t.campaign, t.page, party({ kind: "title" }), lowDisk);
+    const wide = await reveal(t.dm, t.campaign, t.page, asShown(await page(t.dm, t.campaign, t.page), party({ kind: "title" })), lowDisk);
     assert.equal(wide.statusCode, 507, wide.body);
     await revealed(t.dm, t.campaign, t.page, party({ kind: "title" }));
     assert.deepEqual(await revealed(t.dm, t.campaign, t.page, only({ kind: "title" }), lowDisk), { kind: "dms", readers: [] });

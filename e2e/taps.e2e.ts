@@ -5,6 +5,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { asShown } from "../server/fixtures/asShown.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
@@ -852,7 +853,11 @@ describe("a line whose button goes as it is answered", () => {
   /** The size a small phone's page has with its letters at 130%. */
   const phone: Size = { width: 320, height: 568, phone: true };
   type World = { dm: TestAccount; id: string; page: string };
-  const changes = (w: World, body: object) => api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.page}/audience`, body);
+  const changes = async (w: World, body: object) => {
+    const at = `/api/campaigns/${w.id}/pages/${w.page}`;
+    const { page } = (await (await api(w.dm, "GET", at)).json()) as { page: PageAnswer };
+    return api(w.dm, "POST", `${at}/audience`, asShown(page, body));
+  };
 
   for (const { what, prepare, opens, button, gone } of [
     {

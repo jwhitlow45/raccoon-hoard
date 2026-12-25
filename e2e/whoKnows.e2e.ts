@@ -6,6 +6,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import sharp from "sharp";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { asShown } from "../server/fixtures/asShown.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, type Server } from "./harness.ts";
@@ -142,8 +143,9 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
 }
 
 /** A change through the audience route, so its history row is written as a DM's would be. */
-async function share(account: TestAccount, campaignId: string, pageId: string, body: unknown): Promise<void> {
-  const res = await api(account, "POST", `/api/campaigns/${campaignId}/pages/${pageId}/audience`, body);
+async function share(account: TestAccount, campaignId: string, pageId: string, body: object): Promise<void> {
+  const { page } = (await (await api(account, "GET", `/api/campaigns/${campaignId}/pages/${pageId}`)).json()) as { page: PageAnswer };
+  const res = await api(account, "POST", `/api/campaigns/${campaignId}/pages/${pageId}/audience`, asShown(page, body));
   assert.equal(res.status, 200, await res.clone().text());
 }
 

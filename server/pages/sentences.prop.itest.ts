@@ -12,9 +12,11 @@ import { HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { FreeDisk } from "../disk.ts";
+import { asShown } from "../fixtures/asShown.ts";
 import { insertAccount, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { saveBody } from "./body.ts";
 import { setProperties, type PageDeps } from "./pages.ts";
+import { projectProperties } from "./project.ts";
 import { bodySentences, fieldSentences, marksText } from "./sentences.ts";
 
 /**
@@ -145,7 +147,7 @@ test("every link row's sentence is its own source's alone, through saves, reveal
           const audience = step.to === "bree" || step.to === "corin" ? "chosen" : step.to;
           const readers = step.to === "bree" ? [bree] : step.to === "corin" ? [corin] : [];
           try {
-            await withScope(app, scope, (tx) => changeAudience(tx, DEPS, scope, page, { audience, readers, item }));
+            await withScope(app, scope, async (tx) => changeAudience(tx, DEPS, scope, page, asShown((await projectProperties(tx, campaign, page))?.properties ?? null, { audience, readers, item })));
           } catch (err) {
             // A value the page does not hold now has no audience to change.
             if (!(err instanceof HttpError && err.status === 404)) throw err;

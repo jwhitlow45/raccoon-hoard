@@ -6,6 +6,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { asShown } from "../server/fixtures/asShown.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, askedOf, detailsOf, newCampaign, newInvite, pickInRow, REVOKE, roleButton } from "./campaigns.ts";
@@ -94,6 +95,12 @@ async function api<T>(account: TestAccount, method: string, at: string, body?: u
 }
 
 const made = async (account: TestAccount, campaign: string, type: string, title: string) => (await api<{ page: PageAnswer }>(account, "POST", `${campaign}/pages`, { type, title })).page.id;
+
+/** Shares a real name or a field's value of a page with one Player, from what a DM's screen would show of it now. */
+async function shareItem(account: TestAccount, at: string, reader: string, item: object): Promise<void> {
+  const { page } = await api<{ page: PageAnswer }>(account, "GET", at);
+  await api(account, "POST", `${at}/audience`, asShown(page, { audience: "chosen", readers: [reader], item }));
+}
 
 const accountId = async (account: TestAccount) => (await db.query<{ id: string }>("select id from users where email = $1", [account.email])).rows[0]!.id;
 
@@ -271,7 +278,7 @@ async function world() {
     alias: "The Ferrywarden",
     trueValues: { status: "dead", location: [{ pageId: den }] },
   });
-  for (const item of [{ kind: "title" }, { kind: "field", key: "status" }, { kind: "field", key: "location" }]) await api(dm, "POST", `${id}/pages/${person}/audience`, { audience: "chosen", readers: [reader], item });
+  for (const item of [{ kind: "title" }, { kind: "field", key: "status" }, { kind: "field", key: "location" }]) await shareItem(dm, `${id}/pages/${person}`, reader, item);
   await api(dm, "POST", `${id}/pages/${person}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [{ type: "secret", attrs: { id: secret }, content: [{ type: "paragraph", content: [{ type: "text", text: "Marrow sold the bells." }] }] }] }, newLinks: {} });
   const plain = await made(dm, id, "person", "Odo");
   await api(dm, "POST", `${id}/pages/${plain}/properties`, { trueValues: { status: "dead" } });
@@ -519,7 +526,7 @@ describe("a question that another device takes away", () => {
     const [watch, reeds] = await Promise.all([made(w.dm, w.id, "faction", "The Harbor Watch"), made(w.dm, w.id, "faction", "The Reeds")]);
     const factions = { kind: "field", key: "factions" };
     await api(w.dm, "POST", `${w.id}/pages/${w.person}/properties`, { trueValues: { factions: [{ pageId: watch }] } });
-    await api(w.dm, "POST", `${w.id}/pages/${w.person}/audience`, { audience: "chosen", readers: [await accountId(w.bree)], item: factions });
+    await shareItem(w.dm, `${w.id}/pages/${w.person}`, await accountId(w.bree), factions);
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.person}`);
     try {
       await editorReady(page);
@@ -575,7 +582,7 @@ describe("a question that opens under a field", () => {
     const hero = await made(w.dm, w.id, "character", "Kestrel");
     await api(w.dm, "POST", `${w.id}/pages/${hero}/properties`, { trueValues: { class: "Rogue 5" } });
     await api(w.dm, "POST", `${w.id}/pages/${hero}/audience`, { audience: "party" });
-    await api(w.dm, "POST", `${w.id}/pages/${hero}/audience`, { audience: "chosen", readers: [await accountId(w.bree)], item: { kind: "field", key: "class" } });
+    await shareItem(w.dm, `${w.id}/pages/${hero}`, await accountId(w.bree), { kind: "field", key: "class" });
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${hero}`);
     try {
       await editorReady(page);
