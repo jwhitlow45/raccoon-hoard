@@ -374,7 +374,7 @@ describe("the counting step (D-261225-7)", () => {
     }
   });
 
-  test("lists the rows past one batch by key, and leaves a state written while it counted to that state's own writer", async () => {
+  test("walks every row by key a batch a statement, reads only the states without a count, and leaves a state written while it counted to that state's own writer (DOCSTORE-SOL-02)", async () => {
     const db = await scratchDatabase();
     const pool = ownerPool(db.url);
     const client = await pool.connect();
@@ -387,6 +387,8 @@ describe("the counting step (D-261225-7)", () => {
         await pool.query("update pages set body_ydoc = $2 where id = $1", [page, stateOf(doc(`Page ${i}`))]);
         pages.push(page);
       }
+      // Three pages with no state, walked and never read.
+      for (let i = 0; i < 3; i++) await insertPage(pool, { campaign: w.campaign, createdBy: w.dm });
       const secrets: string[] = [];
       for (let i = 0; i < 5; i++) {
         const secret = await insertSecret(pool, { campaign: w.campaign, page: pages[i % 2]!, body: doc("Only the DMs."), at: 0, place: i });
@@ -406,14 +408,25 @@ describe("the counting step (D-261225-7)", () => {
         }) as pg.ClientBase["query"],
       };
       assert.deepEqual(await countStates(racing, warnings(), 2), { counted: 9, unreadable: 0 }, "every state read is counted but the raced one, whose write finds other bytes");
-      // Five bodies at two a batch list three times, five secrets three times more, and each state is read once.
-      assert.equal(reads, 3 + 3 + 10);
+      // Eight pages at two a batch walk five times, the last finding none, five secrets three times more, and each state
+      // is read once.
+      assert.equal(reads, 5 + 3 + 10);
       const left = await pool.query<{ id: string }>("select id from pages where body_ydoc is not null and ydoc_structs is null");
       assert.deepEqual(left.rows.map((r) => r.id), [raced], "the state written meanwhile keeps no count of the bytes it replaced");
       assert.equal((await pool.query("select 1 from page_secrets where ydoc is not null and ydoc_structs is null")).rowCount, 0);
       assert.deepEqual(await countStates(client, warnings(), 2), { counted: 1, unreadable: 0 });
       const now = await pool.query<{ ydoc_structs: number }>("select ydoc_structs from pages where id = $1", [raced]);
       assert.equal(now.rows[0]?.ydoc_structs, structCount(other), "the next run counts the bytes as written");
+      const texts: string[] = [];
+      const watched: Pick<pg.ClientBase, "query"> = {
+        query: (async (text: string, values?: unknown[]) => {
+          texts.push(text);
+          return client.query(text, values);
+        }) as pg.ClientBase["query"],
+      };
+      assert.deepEqual(await countStates(watched, warnings(), 2), { counted: 0, unreadable: 0 });
+      assert.equal(texts.length, 5 + 3, "a run with every state counted walks the rows and reads no state");
+      assert.ok(texts.every((t) => / order by [^)]* limit \$\d\) w\s/.test(t)), "and each walk reads one batch by key");
     } finally {
       client.release();
       await pool.end();
