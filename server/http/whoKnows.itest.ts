@@ -427,7 +427,7 @@ describe("who knows what", () => {
     for (const key of ["status", "location", "factions", "other_names"]) await shared(dm, campaign, id, { audience: "chosen", readers: [bree.id], item: { kind: "field", key } });
     const said = async () => Object.fromEntries((await list(dm, campaign, bree.id)).map((e) => [e.key, e.value]));
     assert.deepEqual(await said(), { status: "dead", location: ["The Docks"], factions: ["The Tide", "The Reeds"], other_names: ["Old Marrow", "The Quiet One"] });
-    await write(id, { trueValues: { status: "missing" } });
+    await write(id, { trueValues: { status: "missing" }, saw: { status: { kind: "chosen", readers: [bree.id] } } });
     assert.equal((await said())["status"], "missing");
   });
 

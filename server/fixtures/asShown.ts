@@ -1,4 +1,4 @@
-import type { AudienceIds, AudienceInput, Page } from "#shared/pages.ts";
+import type { AudienceIds, AudienceInput, Page, PropertiesInput } from "#shared/pages.ts";
 
 type Shown = Partial<Pick<Page, "secrets" | "values">>;
 
@@ -24,6 +24,11 @@ export function asShown<Body extends object>(page: Shown | null, body: Body): Bo
   const part = key === undefined ? undefined : page?.values?.parts.find((p) => p.part === key);
   if (part === undefined) return body;
   return { from: { kind: part.audience, readers: part.readers.map((r) => r.id) }, valueAt: part.valueAt, ...body };
+}
+
+/** Whom `page` shows its real name and each value set for, as a DM's screen says it with a text typed there (D-261225-15). */
+export function sawOn(page: Shown | null): NonNullable<PropertiesInput["saw"]> {
+  return Object.fromEntries((page?.values?.parts ?? []).map((p) => [p.part, { kind: p.audience, readers: p.readers.map((r) => r.id) }]));
 }
 
 /** Every item of a page with who it is set for, more of them than a screen says, which leaves out what only the DMs read. */

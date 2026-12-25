@@ -15,7 +15,7 @@ import { withTx } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { loadConfig } from "../config.ts";
 import type { DiskStats } from "../disk.ts";
-import { asShown } from "../fixtures/asShown.ts";
+import { asShown, sawOn } from "../fixtures/asShown.ts";
 import { behindPage, contentTimesPast, freshIp, insertAccount, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 
@@ -347,7 +347,7 @@ describe("revealing an item", () => {
       const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm2, body);
       assert.equal(res.statusCode, 200, res.body);
     };
-    await write({ trueValues: { status: "missing" } });
+    await write({ trueValues: { status: "missing" }, saw: sawOn(read) });
     await refused(asShown(read, { audience: "party" }), "the value is another");
     // The secret's text and the page's change as it is shared, and the party reads them as they are then.
     await revealed(t.dm, t.campaign, t.page, party(secret));

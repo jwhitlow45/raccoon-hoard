@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
-import { EMPTY_BODY, fieldValue, keptFields, NAMES_HIDE_PER_HOUR, nameKeys, type MadeAudience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { EMPTY_BODY, fieldValue, keptFields, NAMES_HIDE_PER_HOUR, nameKeys, widens, type AudienceIds, type MadeAudience, type NewPageInput, type PageCap, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type Field, type PageType } from "#shared/pageTypes.ts";
 import { enforceNamed, HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
@@ -12,7 +12,7 @@ import { moveCover } from "./images.ts";
 import { LINK_ROW_BYTES } from "./links.ts";
 import { STAMP_BYTES } from "./secrets.ts";
 import { contentTime } from "./time.ts";
-import { fieldRowsNaming, keptLinksName, projectNames, projectTargets, storedTruths, writeTitles } from "./project.ts";
+import { fieldRowsNaming, keptLinksName, projectItemAudience, projectNames, projectTargets, storedTruths, writeTitles } from "./project.ts";
 import { rewriteLabels } from "./rewrite.ts";
 import { fieldSentences, marksText, utf8Bytes, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, requireWriter, writerRole, type WriterRole } from "./writer.ts";
@@ -601,7 +601,9 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * real name. That shows the name to everyone who reads the page, so it says
  * which name its screen showed, or is refused (D-261225-16). While an alias stands, `title` changes the real name. Each of
  * `trueValues` writes or deletes a field's value only the DMs see,
- * raising its own time and never the page's. A DM's write that hides a
+ * raising its own time and never the page's. A real name or a value more
+ * people read by now than the screen it was typed on showed (`saw`) is
+ * refused, `409 audience_changed` with whom it is set for (D-261225-15). A DM's write that hides a
  * name (`hidesName()`), its slot spent by `spendHide()` and `hide` set,
  * tries the campaign's hide lock with no wait, `429 busy` while another
  * hide holds it, then takes the campaign's lock exclusively in place of
@@ -661,6 +663,9 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   const knownTitles = input.title === undefined ? undefined : input.base?.title;
   const titleNow = names?.realName ?? names?.title ?? "";
   if (knownTitles !== undefined && titleNow !== input.title && !knownTitles.includes(titleNow)) throw new HttpError(409, "title_changed");
+  if (input.title !== undefined && names?.realName != null && names.realName !== input.title) await refuseUnseen(tx, actor.campaign, page.id, "title", input.saw?.title);
+  // A deletion shows nobody anything, and what nobody has yet starts as the DMs' alone, which no screen can be behind.
+  for (const { key } of [...truer, ...narrowPages].filter((w) => w.value !== null && storedTrue.has(w.key))) await refuseUnseen(tx, actor.campaign, page.id, key, input.saw?.[key]);
   // A title written while an alias stands, or set with one, is the real name, a value only the DMs read that the page
   // counts, so it grows the page as a field does and is never only hiding (M4C3-SOL-02).
   const trueTitle: TrueWrite[] = input.title !== undefined && input.alias !== null && (typeof input.alias === "string" || names?.realName != null) ? [{ key: "title", value: input.title, keys: nameKeys(input.title) }] : [];
@@ -779,6 +784,18 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
   // every source the rewrite locked (section 6, rule 6).
   if (hidden) await realNameHidden(tx, actor, page.id);
   return { changed, alias };
+}
+
+/**
+ * Refuses a write of `part`, a real name or a field's value, that more
+ * people read by now than `saw`, whom the screen it was typed on showed
+ * (D-261225-15), under the page's lock, which any change of who reads it
+ * takes too. The answer says who reads it, so the screen can ask the DM at
+ * once.
+ */
+async function refuseUnseen(tx: Queryable, campaignId: string, pageId: string, part: string, saw: AudienceIds = { kind: "dms", readers: [] }): Promise<void> {
+  const audience = await projectItemAudience(tx, campaignId, pageId, part === "title" ? { kind: "title" } : { kind: "field", key: part });
+  if (audience !== null && widens(saw, { kind: audience.kind, readers: (audience.readers ?? []).map((r) => r.id) })) throw new HttpError(409, "audience_changed", { extra: { part, audience } });
 }
 
 /** Inserts a part's value only the DMs read, audience `dms`, with no readers, as every narrower value starts (section 5.10), at the write's content time. */

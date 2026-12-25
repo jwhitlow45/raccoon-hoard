@@ -638,6 +638,14 @@ export const TITLE_BASE_MAX = 10;
  * otherwise than the page holds now answers `409 alias_changed`, so it
  * never lands on the other name (B3-FABLE-17).
  *
+ * `saw` says whom the real name or a true value was set for on the screen
+ * its text was typed on, by part, `title` for the real name, absent read
+ * as the DMs alone. A write that changes one more people read by now
+ * answers `409 audience_changed` with the `part` and its `audience`, and
+ * stores nothing, or a text typed for the DMs alone would go to players
+ * (D-261225-15). One that fewer read by now, that nobody has yet, or that
+ * is deleted, always goes.
+ *
  * `base` comes from a device's copy alone (docs/design/m3-pages.md,
  * D-261223-47): the titles the copy knows of, the one its title was typed
  * over and those it sent since whose answers may have been lost. A title
@@ -665,6 +673,10 @@ export const PropertiesBody = z
       .refine((fields) => Object.keys(fields).length <= FIELDS_MAX, "at most 20 fields")
       .optional(),
     trueNamesBase: z.array(z.string().max(1_024)).max(10).optional(),
+    saw: z
+      .record(z.string().regex(/^[a-z_]{1,32}$/), z.object({ kind: z.enum(SHARED_AUDIENCES), readers: ReaderIds }))
+      .refine((parts) => Object.keys(parts).length <= FIELDS_MAX + 1, "at most the fields and the real name")
+      .optional(),
   })
   .refine((body) => body.valueAt === undefined || body.alias === null, { message: "valueAt goes with an alias taken away alone", path: ["valueAt"] })
   .refine((body) => (body.otherNames === undefined) === (body.otherNamesBase === undefined), { message: "Other names come with their base", path: ["otherNamesBase"] })

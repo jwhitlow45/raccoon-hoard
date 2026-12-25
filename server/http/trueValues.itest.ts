@@ -654,6 +654,50 @@ describe("an alias", () => {
     assert.deepEqual(await remove({ alias: null }), [200, undefined]);
   });
 
+  test("a real name or a value that more people read by now than its writer's screen showed is refused whole, says who reads it, and goes once the screen shows them (D-261225-15)", async () => {
+    const t = await aliased();
+    const salt = await made(t.dm, t.campaign, "Saltmere", "place");
+    await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS, trueValues: { status: "dead", location: [{ pageId: t.docks.id }] } });
+    const setFor = async (item: object, audience: string, readers?: string[]) => {
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.mira.id}/audience`, t.codm, asShown(await read(t.codm, t.campaign, t.mira.id), { item, audience, ...(readers === undefined ? {} : { readers }) }));
+      assert.equal(res.statusCode, 200, res.body);
+    };
+    const write = async (body: object) => {
+      const res = await properties(t.dm, t.campaign, t.mira.id, body);
+      const { error, part, audience } = res.json<{ error?: string; part?: string; audience?: { kind: string; readers: Array<{ id: string }> } }>();
+      return error === undefined ? res.statusCode : [res.statusCode, error, part, audience?.kind, audience?.readers.map((r) => r.id)];
+    };
+    const [title, status, location] = [{ kind: "title" }, { kind: "field", key: "status" }, { kind: "field", key: "location" }];
+    const onlyDms = { kind: "dms", readers: [] };
+    // Set for the DMs alone, each goes, and so does one that nobody has yet.
+    assert.equal(await write({ title: "Mira Vayne", sawAlias: true, trueValues: { status: "missing" }, saw: { title: onlyDms, status: onlyDms } }), 200);
+    const stored = async () => {
+      const page = await read(t.dm, t.campaign, t.mira.id);
+      return [page.title, page.fields.status, page.fields.location];
+    };
+    const before = await stored();
+    await setFor(title, "chosen", [t.bree.id]);
+    await setFor(status, "party");
+    await setFor(location, "party");
+    assert.deepEqual(await write({ title: "Mira the Elder", sawAlias: true, saw: { title: onlyDms } }), [409, "audience_changed", "title", "chosen", [t.bree.id]]);
+    assert.deepEqual(await write({ title: "Mira the Elder", sawAlias: true }), [409, "audience_changed", "title", "chosen", [t.bree.id]], "one that says nothing saw the DMs alone");
+    assert.deepEqual(await write({ trueValues: { status: "dead" }, saw: { status: { kind: "chosen", readers: [t.bree.id] } } }), [409, "audience_changed", "status", "party", []]);
+    assert.deepEqual(await write({ trueValues: { location: [{ pageId: salt.id }] } }), [409, "audience_changed", "location", "party", []]);
+    assert.deepEqual(await write({ fields: { status: "alive" }, trueValues: { status: "dead" } }), [409, "audience_changed", "status", "party", []], "and nothing beside it is written");
+    assert.deepEqual(await stored(), before);
+    // The text as stored shows nobody anything new, as a write sent again after its answer was lost.
+    assert.equal(await write({ title: "Mira Vayne", sawAlias: true, trueValues: { status: "missing" } }), 200);
+    // Read by fewer by now than the screen showed, it goes.
+    await setFor(title, "dms");
+    assert.equal(await write({ title: "Mira the Elder", sawAlias: true, saw: { title: { kind: "chosen", readers: [t.bree.id] } } }), 200);
+    // As the screen that shows the party says it, and gone it shows nobody anything.
+    assert.equal(await write({ trueValues: { status: "dead" }, saw: { status: { kind: "party", readers: [] } } }), 200);
+    assert.equal(await write({ trueValues: { status: null, location: null } }), 200);
+    assert.equal(await write({ trueValues: { status: "missing" } }), 200, "a new one is the DMs' alone again");
+    assert.deepEqual((await stored()).slice(0, 2), ["Mira the Elder", "missing"]);
+    assert.equal((await write({ trueValues: { status: "dead" }, saw: { status: { kind: "author", readers: [] } } }) as unknown[])[1], "invalid_body");
+  });
+
   test("while an alias stands, setting, moving or removing the cover raises the real name's time for the DMs alone, and Bree's time and list order stay (M4C3-ASTRA-01, M4C3-OPUS-2)", async () => {
     const t = await aliased();
     const later = await made(t.dm, t.campaign, "Zed");
