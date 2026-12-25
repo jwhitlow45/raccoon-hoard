@@ -35,9 +35,13 @@ import { liveOf } from "./socket.ts";
  * writes it can see run in both, a secret hidden from it, a page it reads
  * sent to the trash, and a page of its own sent to the trash and back,
  * with a DM's saves of a page it holds before the hide: a hidden secret
- * put in before a shared one and moved past it in twin B alone, the shared
- * one moved in both, and an alias set with no room held, then a hidden
- * secret saved alone in twin B and another deleted in twin B alone,
+ * that mentions pages put in before a shared one and moved past it, to
+ * between two secrets the viewer reads, in twin B alone, the shared one's
+ * text changed alone in both and then the hidden one's in twin B alone,
+ * the shared one moved in both, a block put in before it and deleted in
+ * both, a name hidden that only the hidden secret mentions, and an alias
+ * set with no room held, then a hidden secret saved alone in twin B and
+ * another deleted in twin B alone,
  * and a hidden page's narrowing hold in twin B alone, and a Player is
  * removed while connected. Before those writes, a party page whose body
  * state was stored as 4c stored it and a copy Duplicate made, each holding
@@ -438,13 +442,13 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               p.a.messages.some((m) => m.t === "reset" && m.page === secret.page && m.doc === "body"),
               "the viewer took the body a DM's open built",
             );
-            const saved = async (t: LiveTwin, side: number, rev: number, content: Block[]) => {
+            const saved = async (t: LiveTwin, side: number, rev: number, content: Block[], newLinks: Record<string, string> = {}) => {
               const res = await t.app.inject({
                 method: "POST",
                 url: `${route(secret.page)}/body`,
                 remoteAddress: "10.9.0.1",
                 headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: dms[side]!.cookie, [PAGE_SESSION_HEADER]: dms[side]!.id },
-                payload: JSON.stringify({ baseRev: rev, saveId: randomUUID(), doc: { type: "doc", content }, newLinks: {} }),
+                payload: JSON.stringify({ baseRev: rev, saveId: randomUUID(), doc: { type: "doc", content }, newLinks }),
               });
               assert.equal(res.statusCode, 200, `a DM's save: ${res.body}`);
               return res.statusCode;
@@ -469,9 +473,18 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               compare("after a DM's first save of the page");
 
               // In twin B alone, a secret only the DMs read put in before the shared one at its index, then moved past
-              // it: the shared one keeps its index and anchor, and the viewer's order stays, so nothing about the page
-              // reaches the viewer (DOCSTORE-SOL-04).
-              const passer: Block = { type: "secret", attrs: { id: randomUUID() }, content: [{ type: "paragraph", content: [{ type: "text", text: "Put in" }] }] } as Block;
+              // it, between two secrets the viewer reads at that index: the shared one keeps its index and anchor, and
+              // the viewer's order stays, so nothing about the page reaches the viewer (DOCSTORE-SOL-04). It mentions
+              // a page the body mentions too and one only it does, whose names are hidden below.
+              const named = c.world.links.find((l) => l.source === secret.page && l.part === "body" && l.secret === undefined && l.detachedAt === null && l.target !== null && shown(c.world.pages.find((pg) => pg.id === l.target)!));
+              assert.ok(named, "the page names a page the viewer reads");
+              const mentioned = new Set(c.world.links.filter((l) => l.source === secret.page).map((l) => l.target));
+              const lone = c.world.pages.find((pg) => shown(pg) && pg.id !== secret.page && pg.id !== hide?.id && !mentioned.has(pg.id));
+              const readable = new Set((c.world.secrets ?? []).filter((sc) => readsSecret(c.world, c.viewer.reader, sc)).map((sc) => sc.id));
+              const handles = { named: randomUUID(), lone: randomUUID() };
+              const mention = (handle: string) => ({ type: "pageMention", attrs: { link: handle, text: "Someone" } });
+              const passerWords = (words: string) => [{ type: "paragraph", content: [{ type: "text", text: words }, mention(handles.named), ...(lone ? [{ type: "text", text: " and " }, mention(handles.lone)] : [])] }];
+              let passer: Block = { type: "secret", attrs: { id: randomUUID() }, content: passerWords("Put in, naming ") } as Block;
               const putAt = (content: Block[], moving: Block, after: boolean) => {
                 const rest = content.filter((x) => !isSecret(x, moving.attrs!.id!));
                 rest.splice(rest.findIndex((x) => isSecret(x, secret.id)) + (after ? 1 : 0), 0, moving);
@@ -479,12 +492,43 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               };
               const quiet = p.b.messages.length;
               const first = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
-              await saved(b, 1, first.rev, putAt(first.content, passer, false));
+              await saved(b, 1, first.rev, putAt(first.content, passer, false), { [handles.named]: named.target!, ...(lone ? { [handles.lone]: lone.id } : {}) });
               const second = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
-              await saved(b, 1, second.rev, putAt(second.content, passer, true));
+              passer = second.content.find((x) => isSecret(x, passer.attrs!.id!))!;
+              const past = putAt(second.content, passer, true);
+              const after = past.slice(past.indexOf(passer) + 1);
+              const sameIndex = after.slice(0, after.some((x) => x.type !== "secret") ? after.findIndex((x) => x.type !== "secret") : after.length);
+              assert.ok(sameIndex.some((x) => readable.has(x.attrs?.id ?? "")), "the hidden secret lands between two secrets the viewer reads at one index");
+              await saved(b, 1, second.rev, past);
               await settle(p);
               compare("after a hidden secret moved past a visible one in twin B");
               assert.deepEqual(onPage(p.b, quiet), [], "nothing about the page reached the viewer");
+
+              // In both, a save that changes the shared secret's text alone: the viewer takes that secret again, by a
+              // `reset` of it alone, and the page's facts only where the text's links and images went with it
+              // (ROOMS-ASTRA-02). Then in twin B alone a save of the hidden secret's text alone, its mentions kept,
+              // which sends the viewer nothing.
+              const textOf = (block: Block, words: string) => ({ ...block, content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] }) as Block;
+              const beforeText = [p.a.messages.length, p.b.messages.length];
+              for (const [side, t] of [a, b].entries()) {
+                const now = await dmDocument(t, dms[side]!, "10.9.0.1", c.campaign, secret.page);
+                await saved(t, side, now.rev, now.content.map((x) => (isSecret(x, secret.id) ? textOf(x, "The ferry runs late tonight") : x)));
+              }
+              await settle(p);
+              compare("after a save that changed the shared secret alone");
+              const [reset, ...rest] = onPage(p.a, beforeText[0]!);
+              assert.deepEqual(reset && [reset.t, reset.doc], ["reset", secret.id], "a reset of the changed secret alone");
+              assert.ok(
+                rest.every((m) => m.t === "update" && m.facts !== undefined && Object.keys(m.secrets as object).join() === "order"),
+                "then at most the page's facts, its secrets as they were",
+              );
+              assert.ok(rest.length <= 1, "facts once");
+              const quietText = p.b.messages.length;
+              const fourth = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
+              await saved(b, 1, fourth.rev, fourth.content.map((x) => (isSecret(x, passer.attrs!.id!) ? ({ ...x, content: passerWords("Put in and saved, naming ") } as Block) : x)));
+              await settle(p);
+              compare("after a save of a hidden secret alone in twin B");
+              assert.deepEqual(onPage(p.b, quietText), [], "nothing about the page reached the viewer");
 
               // In both, the shared secret moved to another index: its new anchor reaches the viewer, who reads it.
               const beforeMove = p.a.messages.length;
@@ -503,12 +547,38 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
                 "the moved secret's new anchor reached the viewer",
               );
 
+              // In both, a block put in before the shared secret and then deleted: each save changes the body, which
+              // the viewer takes again, and the shared secret's anchor resolves to its index in each new body.
+              for (const deleting of [false, true]) {
+                for (const [side, t] of [a, b].entries()) {
+                  const now = await dmDocument(t, dms[side]!, "10.9.0.1", c.campaign, secret.page);
+                  const at = now.content.findIndex((x) => isSecret(x, secret.id));
+                  const content = deleting ? now.content.filter((x, i) => !(i === at - 1 && x.type === "paragraph" && JSON.stringify(x).includes("Put in before"))) : [...now.content.slice(0, at), { type: "paragraph", content: [{ type: "text", text: "Put in before" }] } as Block, ...now.content.slice(at)];
+                  await saved(t, side, now.rev, content);
+                }
+                await settle(p);
+                compare(deleting ? "after a block before the shared secret was deleted" : "after a block was put in before the shared secret");
+                const latest = await dmDocument(a, dms[0]!, "10.9.0.1", c.campaign, secret.page);
+                const index: number = latest.content.slice(0, latest.content.findIndex((x) => isSecret(x, secret.id))).filter((x) => x.type !== "secret").length;
+                const stream = comparableStream(p.a.messages) as Array<Record<string, unknown>>;
+                const anchors = stream.filter((m) => m.page === secret.page && m.t === "update").map((m) => (m.secrets as { anchors?: Record<string, { at: unknown }> }).anchors?.[secret.id]).filter((x) => x !== undefined);
+                assert.equal(anchors.at(-1)?.at, index, "the shared secret's anchor resolves to its index in the new body");
+              }
+
+              // A page's name hidden while, in twin B alone, only a hidden secret on the viewer's page mentions it:
+              // the rewrite changes that secret alone, so nothing about the page reaches the viewer.
+              if (lone) {
+                const beforeLone = [p.a.messages.length, p.b.messages.length];
+                await both((t, side) => call(t, dms[side], "10.9.0.1", "POST", `${route(lone.id)}/properties`, { alias: "The quiet one" }), "an alias only a hidden secret meets");
+                await settle(p);
+                compare("after a name only a hidden secret mentions was hidden");
+                assert.deepEqual([onPage(p.a, beforeLone[0]!), onPage(p.b, beforeLone[1]!)], [[], []], "nothing about the page reached the viewer");
+              }
+
               // An alias set with no room held rewrites the labels of the page it names and drops the body's state,
               // keeping the room's anchors, and then, in twin B alone, a save of a hidden secret alone makes every
               // anchor again in a build. The viewer opens the page again without the body's state, so it takes no
               // anchor (STORED-DOCS-OPUS-11).
-              const named = c.world.links.find((l) => l.source === secret.page && l.part === "body" && l.secret === undefined && l.detachedAt === null && l.target !== null && shown(c.world.pages.find((pg) => pg.id === l.target)!));
-              assert.ok(named, "the page names a page the viewer reads");
               for (const s of builders) s.send({ t: "close", page: secret.page });
               // A ping answered after each close, so the builder's subscription is gone before its room unloads.
               for (const s of builders) {
@@ -520,7 +590,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               await both((t, side) => call(t, dms[side], "10.9.0.1", "POST", `${route(named.target!)}/properties`, { alias: "The Harbormaster" }), "an alias");
               await settle(p);
               const third = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
-              await saved(b, 1, third.rev, third.content.map((x) => (isSecret(x, passer.attrs!.id!) ? ({ ...x, content: [{ type: "paragraph", content: [{ type: "text", text: "Saved alone" }] }] } as Block) : x)));
+              await saved(b, 1, third.rev, third.content.map((x) => (isSecret(x, passer.attrs!.id!) ? ({ ...x, content: passerWords("Saved alone, naming ") } as Block) : x)));
               await settle(p);
               const reopened = p.a.messages.length;
               for (const s of [p.a, p.b]) s.send({ t: "close", page: secret.page });
@@ -534,14 +604,14 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
 
               // In twin B alone, the hidden secret deleted: nothing about the page reaches the viewer (ROOMS-FABLE-6).
               const quietDelete = p.b.messages.length;
-              const fourth = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
-              const kept = fourth.content.filter((x) => !isSecret(x, passer.attrs!.id!));
+              const last = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
+              const kept = last.content.filter((x) => !isSecret(x, passer.attrs!.id!));
               const deleted = await b.app.inject({
                 method: "POST",
                 url: `${route(secret.page)}/body`,
                 remoteAddress: "10.9.0.1",
                 headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: dms[1]!.cookie, [PAGE_SESSION_HEADER]: dms[1]!.id },
-                payload: JSON.stringify({ baseRev: fourth.rev, saveId: randomUUID(), doc: { type: "doc", content: kept }, newLinks: {}, deleted: [passer.attrs!.id!] }),
+                payload: JSON.stringify({ baseRev: last.rev, saveId: randomUUID(), doc: { type: "doc", content: kept }, newLinks: {}, deleted: [passer.attrs!.id!] }),
               });
               assert.equal(deleted.statusCode, 200, `a DM's deletion: ${deleted.body}`);
               await settle(p);

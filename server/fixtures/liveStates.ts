@@ -1,4 +1,6 @@
 import * as Y from "yjs";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { editorSchema } from "#shared/editor/schema.ts";
 import { DRAWN_CLIENT_MIN, drawClient } from "../live/rooms.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 
@@ -52,6 +54,21 @@ export function decoded(state: string): Y.Doc {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, Buffer.from(state, "base64"));
   return doc;
+}
+
+/** A state's document as the editor's JSON, read through the editor's schema, to compare with the JSON it should hold. */
+export function jsonOf(state: string): unknown {
+  const doc = decoded(state);
+  try {
+    return yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(BODY_FRAGMENT), editorSchema).toJSON();
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** A JSON document as the editor's schema writes it, adjacent text joined, to compare with `jsonOf()`. */
+export function editorJson(json: unknown): unknown {
+  return editorSchema.nodeFromJSON(json).toJSON();
 }
 
 /** A state's text as XML, the same for one content whatever client or history built it. */

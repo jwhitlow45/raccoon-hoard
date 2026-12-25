@@ -14,9 +14,10 @@ import { seedCampaign } from "../campaigns/fixtures.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { asShown } from "../fixtures/asShown.ts";
 import { insertSession, liveConfig, openSocket, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
-import { freshIp, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, SECRET_BODY, testPool } from "../itesting.ts";
+import { freshIp, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { projectImages, projectLabels, projectLinks } from "../pages/project.ts";
 import { LogCapture } from "../testing.ts";
+import { docsOf, editorJson, jsonOf } from "../fixtures/liveStates.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -42,7 +43,8 @@ import { liveOf } from "./socket.ts";
  * After each step every message each socket received is held to the model
  * as the state then stands:
  *
- * - An `opened` or `update` concerns only a page its viewer reads, and names exactly the secrets that viewer reads, in the model's order, with their anchors.
+ * - An `opened` or `update` concerns only a page its viewer reads, and names exactly the secrets that viewer reads, in the model's order, with their anchors beside the body's state alone.
+ * - Every state an `opened`, an `update` or a `reset` carries holds the JSON of the very document it names, each seeded with words of its own, a state comes only with its history, and a stored state vector reaches a writer with no preview alone.
  * - A page the viewer lost closes `gone`, a refused open answers `gone` whatever the reason, and every page still held keeps the model's mode, reason and secrets.
  * - `mode` is edit exactly when the model says W, no preview and outside the trash (D-261222-150). A `mode` comes only for a change of the mode or its reason, carries the model's reason when it turns a page read, and the page's facts.
  * - `rev` and `labels` reach a writer with no preview alone, as `bodyRev` does (M5D-OPUS-43).
@@ -147,8 +149,15 @@ after(async () => {
 // The model: R, W and O of docs/design/m4-audiences.md, section 2, with a preview's viewer (section 5.4), and the live
 // socket's mode, revision and reason of docs/design/m5-coediting.md, sections 2 and 5.9.
 
-type SecretModel = { id: string; audience: ItemAudience; readers: number[]; at: number; place: number; anchor: string };
-type PageModel = { id: string; owner: number | null; audience: ItemAudience | "author"; readers: number[]; trashed: boolean; deleted: boolean; rev: number; secrets: SecretModel[] };
+/** A document's JSON as seeded, its own words in each, which no write of a run changes. */
+type DocJson = { type: "doc"; content: unknown[] };
+type SecretModel = { id: string; audience: ItemAudience; readers: number[]; at: number; place: number; anchor: string; body: DocJson };
+type PageModel = { id: string; owner: number | null; audience: ItemAudience | "author"; readers: number[]; trashed: boolean; deleted: boolean; rev: number; secrets: SecretModel[]; body: DocJson };
+
+/** A body or secret of its own words, so a state sent for one document that holds another's fails. */
+function wordsDoc(words: string): DocJson {
+  return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: words }] }] };
+}
 /** A link row by its source page's place, inside one of its secrets or its body, to a page by place or to none. */
 type LinkModel = { handle: string; source: number; secret: string | null; target: number | null; detached: boolean; label: string | null };
 /** An image's use by a page's body or one of its secrets. */
@@ -450,8 +459,10 @@ async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
   for (const [n, ps] of shape.pages.entries()) {
     const target = audienceOf(m, { audience: ps.audience === "author" ? "dms" : ps.audience, readers: ps.readers });
     const ownerOf = ps.audience === "author" ? ps.owner : null;
+    const body = wordsDoc(`The body of page ${n}`);
     const id = await insertPage(owner, {
       campaign,
+      body,
       owner: ownerOf === null ? undefined : accounts[ownerOf],
       audience: ownerOf === null ? target.audience : undefined,
       readers: ownerOf === null && target.audience === "chosen" ? idsOf(target.readers) : undefined,
@@ -459,7 +470,7 @@ async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
     });
     // A revision of its own, so a page's `rev` read from another page fails.
     await owner.query("update pages set body_rev = $2 where id = $1", [id, n + 1]);
-    const page: PageModel = { id, owner: ownerOf, audience: ownerOf === null ? target.audience : "author", readers: ownerOf === null ? target.readers : [], trashed: ps.trashed, deleted: false, rev: n + 1, secrets: [] };
+    const page: PageModel = { id, owner: ownerOf, audience: ownerOf === null ? target.audience : "author", readers: ownerOf === null ? target.readers : [], trashed: ps.trashed, deleted: false, rev: n + 1, secrets: [], body };
     m.pages.push(page);
     // Secrets are a DM page's alone.
     if (ownerOf === null) for (const s of ps.secrets) await addSecret(m, page, s);
@@ -511,18 +522,19 @@ async function addSecret(m: Model, page: PageModel, s: Shape<typeof secretShape>
   const { audience, readers } = audienceOf(m, s.item);
   const id = randomUUID();
   const anchor = randomBytes(6);
+  const body = wordsDoc(`The secret ${id}`);
   await owner.query("insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
     m.campaign,
     page.id,
     id,
     audience,
     idsOf(readers),
-    JSON.stringify(SECRET_BODY),
+    JSON.stringify(body),
     anchor,
     s.at,
     s.place,
   ]);
-  page.secrets.push({ id, audience, readers, at: s.at, place: s.place, anchor: anchor.toString("base64") });
+  page.secrets.push({ id, audience, readers, at: s.at, place: s.place, anchor: anchor.toString("base64"), body });
 }
 
 function pick<T>(list: readonly T[], n: number): T | undefined {
@@ -899,6 +911,7 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
         secrets.map((s) => (anchored ? { id: s.id, anchor: s.anchor } : { id: s.id })),
         `exactly the secrets the viewer reads, in order, with their anchors beside a body's state alone: ${at}`,
       );
+      checkDocuments(p, msg, writer, at);
       await checkFacts(run, c, asked.preview, p, msg.facts as LiveFacts, at);
       c.view.set(page, { o: asked.o, preview: asked.preview, mode, why: reasonOf(m, c.account, asked.preview, p), secrets: secrets.map((s) => s.id), anchored, anchors: new Map(anchored ? secrets.map((s) => [s.id, s.anchor]) : []) });
       return;
@@ -936,6 +949,7 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
         { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids },
         `the secrets gained and lost and the viewer's order: ${at}`,
       );
+      checkDocuments(p, msg, writes(m, c.account, sub.preview, p), at);
       await checkFacts(run, c, sub.preview, p, msg.facts as LiveFacts, at);
       sub.secrets = ids;
       for (const id of [...sub.anchors.keys()]) if (!ids.includes(id)) sub.anchors.delete(id);
@@ -970,6 +984,7 @@ async function checkMessage(run: Run, c: Client, msg: Record<string, unknown>, l
       assert.ok(p && readable(m, c.account, sub.preview, p), `a reset concerns a page its viewer reads: ${at}`);
       assert.deepEqual(keys(msg), ["doc", "history", "page", "rebase", "state", "t"], `a reset's fields: ${at}`);
       assert.ok(msg.doc === "body" || sub.secrets.includes(msg.doc as string), `a reset names the body or a secret the viewer reads: ${at}`);
+      checkDocuments(p, msg, false, at);
       if (msg.doc === "body") sub.anchored = true;
       return;
     }
@@ -1019,10 +1034,11 @@ async function* directedSteps(run: Run, d: Directed): AsyncGenerator<Step> {
   const shown = (x: PageModel) => x.owner === null && !x.trashed && readable(m, c.account, null, x);
   let p = livePages(m).find((x) => shown(x) && c.view.has(x.id)) ?? livePages(m).find(shown);
   if (!p) {
-    const id = await insertPage(owner, { campaign: m.campaign, audience: "party" });
+    const body = wordsDoc(`The body of page ${m.pages.length}`);
+    const id = await insertPage(owner, { campaign: m.campaign, audience: "party", body });
     const rev = m.pages.length + 1;
     await owner.query("update pages set body_rev = $2 where id = $1", [id, rev]);
-    p = { id, owner: null, audience: "party", readers: [], trashed: false, deleted: false, rev, secrets: [] };
+    p = { id, owner: null, audience: "party", readers: [], trashed: false, deleted: false, rev, secrets: [], body };
     m.pages.push(p);
   }
   const page = p;
@@ -1047,6 +1063,23 @@ async function* directedSteps(run: Run, d: Directed): AsyncGenerator<Step> {
   const secret = () => liveSecrets(m).findIndex((x) => x.secret.id === added.id);
   if (!m.archived) yield { kind: "reveal", fit: true, actor: 0, secret: secret(), to: { audience: dms, readers: none } };
   else yield { kind: "sql", change: { what: "reveal", secret: secret(), to: { audience: dms, readers: none } } };
+}
+
+/**
+ * Each document a message carries holds the model's JSON for that very document, the body's or the secret's by ID,
+ * read back through the editor's schema, so no state carries another document's words, and only a writer with no
+ * preview takes a stored state vector.
+ */
+function checkDocuments(p: PageModel, msg: Record<string, unknown>, writer: boolean, at: string): void {
+  for (const { doc, d } of docsOf(msg)) {
+    const json = doc === "body" ? p.body : p.secrets.find((s) => s.id === doc)?.body;
+    assert.ok(json, `a document of the page: ${at}`);
+    assert.ok(!("diff" in d), `an open with no \`have\` takes whole states: ${at}`);
+    if (d.storedSv !== undefined) assert.ok(writer, `a stored state vector reaches a writer alone: ${at}`);
+    // A write that drops a document's state gives it a new history, which then stands alone (ROOMS-ASTRA-01).
+    if (d.state !== null) assert.ok(d.history !== null, `a state comes only under its history: ${at}`);
+    if (d.state !== null) assert.deepEqual(jsonOf(d.state), editorJson(json), `the state of ${doc} holds its own JSON: ${at}`);
+  }
 }
 
 /** The documents of the secrets an `opened` or `update` sends, as their IDs and anchors alone, which the model holds. */
