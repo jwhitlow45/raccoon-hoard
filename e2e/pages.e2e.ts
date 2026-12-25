@@ -331,6 +331,9 @@ describe("a DM's pages, end to end", () => {
       assert.equal(await row.getByText("Mira Vell", { exact: true }).evaluate((el) => (globalThis as unknown as { getComputedStyle(e: unknown): { textDecorationLine: string } }).getComputedStyle(el).textDecorationLine), "line-through");
       await page.getByRole("link", { name: "New person" }).tap();
       await page.getByRole("heading", { level: 1, name: "New page" }).waitFor();
+      const path = page.getByRole("navigation", { name: "Breadcrumb" });
+      assert.match((await path.textContent()) ?? "", /^People\s\/\sNew page$/);
+      await path.getByRole("link", { name: "People", exact: true }).waitFor();
       assert.equal(await page.getByLabel("Type").inputValue(), "person");
       await page.getByText("Only you see a new page.", { exact: true }).waitFor();
       await layoutOk(page, PHONE, "new-page");
