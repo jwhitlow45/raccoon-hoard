@@ -107,6 +107,35 @@ describe("a timed check whose read fails", () => {
       r.stop();
     }
   });
+
+  test("while a page hold's recheck that fails ends at once only the sockets that hold its page", async () => {
+    const seats = [seat("c1", "s1"), seat("c1", "s2")];
+    const lines: string[] = [];
+    const r = new Rechecks({
+      executors: new Executors(),
+      seatsOf: (campaign) => seats.filter((s) => s.campaign === campaign),
+      pages: {
+        recheck: () => Promise.reject(new Error("the pool had no connection")),
+        drop: () => 0,
+      },
+      readMember: async (): Promise<MemberRead> => ({ turn: 1, live: true, member: { role: "player" as Role, name: "n" } }),
+      setRole: () => undefined,
+      log: { warn: (_f, msg) => lines.push(msg), error: (_f, msg) => lines.push(msg) },
+      checkMs: 3_600_000,
+    });
+    try {
+      r.attach({ seat: seats[0]!, closing: false, pages: new Set(["p1"]) });
+      r.attach({ seat: seats[1]!, closing: false, pages: new Set(["p2"]) });
+      await r.recheck("c1", "p1");
+      assert.deepEqual(
+        seats.map((s) => s.ended),
+        [true, false],
+      );
+      assert.deepEqual(lines, ["membership recheck failed"]);
+    } finally {
+      r.stop();
+    }
+  });
 });
 
 describe("each campaign's timer", () => {
@@ -121,10 +150,10 @@ describe("each campaign's timer", () => {
     const { r, reads } = rechecks(seats, { checkMs: P, readMs: (c) => (c === "c3" ? 0.6 * P : 0) });
     const started = Date.now();
     const now = () => Date.now() - started;
-    const open = new Map<string, { seat: Seat; closing: false }>();
+    const open = new Map<string, { seat: Seat; closing: false; pages: Set<string> }>();
     const spans: Array<{ campaign: string; from: number; to: number | null }> = [];
     const attach = (c: string) => {
-      const s = { seat: of(c), closing: false as const };
+      const s = { seat: of(c), closing: false as const, pages: new Set<string>() };
       open.set(c, s);
       r.attach(s);
       spans.push({ campaign: c, from: now(), to: null });
@@ -176,7 +205,7 @@ describe("each campaign's timer", () => {
     const seats = [seat("c1", "s1")];
     const readMs = 1.5 * P;
     const { r, reads } = rechecks(seats, { checkMs: P, readMs: () => readMs });
-    const s = { seat: seats[0]!, closing: false as const };
+    const s = { seat: seats[0]!, closing: false as const, pages: new Set<string>() };
     try {
       r.attach(s);
       await sleep(P + 3 * readMs);

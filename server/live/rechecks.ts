@@ -42,8 +42,8 @@ import { end, type Seat } from "./registry.ts";
  * every socket that has it, without reading.
  */
 
-/** A socket as its campaign's rechecks see it, which keeps its campaign's executor and its checks while it is open. */
-export type CheckedSocket = { readonly seat: Seat; readonly closing: boolean };
+/** A socket as its campaign's rechecks see it, which keeps its campaign's executor and its checks while it is open, with the pages it holds. */
+export type CheckedSocket = { readonly seat: Seat; readonly closing: boolean; readonly pages: { has(page: string): boolean } };
 
 /** A session's state and its account's membership, with the turn of the read, so an older read never replaces a newer role. */
 export type MemberRead = { turn: number; live: boolean; member: { role: Role; name: string } | null };
@@ -138,11 +138,13 @@ export class Rechecks<S extends CheckedSocket> {
         if (closed > 0) this.#d.log.warn({ campaignId: key, pageId: page, pages: closed }, "pages closed for a commit whose outcome is unknown");
         return;
       }
+      // Taken before the read, which may already have closed the page on some of them when it fails.
+      const holding = sockets.filter((s) => s.pages.has(page));
       try {
         await this.#d.pages.recheck(key, sockets, page);
       } catch (err) {
-        this.#d.log.error({ err, campaignId: key }, "membership recheck failed");
-        for (const s of sockets) end(s.seat);
+        this.#d.log.error({ err, campaignId: key, pageId: page }, "membership recheck failed");
+        for (const s of holding) end(s.seat);
       }
       return;
     }

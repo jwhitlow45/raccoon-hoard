@@ -19,7 +19,7 @@ const ACCESS_READ = /as secret_ids/;
  * A query the test holds: the next one on the app's pool whose text
  * matches `pattern`, before it runs, until the test resolves `resume`.
  */
-let gate: { pattern: RegExp; reached: () => void; resume: Promise<void> } | null = null;
+let gate: { pattern: RegExp; reached: () => void; resume: Promise<void>; fail?: boolean } | null = null;
 
 /**
  * How the next hold's COMMIT on the app's pool loses its answer: `landed`
@@ -53,6 +53,7 @@ function gated(inner: pg.Pool): pg.Pool {
                 gate = null;
                 held.reached();
                 await held.resume;
+                if (held.fail) throw new Error("the read failed");
               }
               if (sql.includes("pg_current_xact_id_if_assigned()")) watched = true;
               const lose = loseCommit;
@@ -70,6 +71,14 @@ function gated(inner: pg.Pool): pg.Pool {
       };
     },
   });
+}
+
+/** Fails the next access read, once it is reached. */
+function failNextRead(): Promise<void> {
+  let reached!: () => void;
+  const reachedP = new Promise<void>((resolve) => (reached = resolve));
+  gate = { pattern: ACCESS_READ, reached, resume: Promise.resolve(), fail: true };
+  return reachedP;
 }
 
 /** Each held read's way on, which a test that fails before it lets go of one leaves to `afterEach`. */
@@ -283,6 +292,27 @@ describe("a DM's preview", () => {
 });
 
 describe("access narrowed", () => {
+  test("a page hold's recheck whose read fails ends only the sockets that had the page open", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    const other = await insertPage(owner, { campaign: w.campaign, audience: "party" });
+    const player = await connect(w, w.player);
+    const dm = await connect(w, w.dm);
+    player.open(page);
+    await player.next("opened");
+    dm.open(other);
+    await dm.next("opened");
+    const failed = failNextRead();
+    const hid = await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "dms" });
+    assert.equal(hid.statusCode, 200, hid.body);
+    await failed;
+    assert.equal((await player.closed).code, CLOSE.ended);
+    assert.ok(log.entries().some((e) => e.msg === "membership recheck failed" && e.pageId === page));
+    dm.send({ t: "ping" });
+    await dm.next("pong");
+    dm.ws.close();
+  });
+
   test("hiding a page closes it gone for the Player, and a secret shared then hidden comes and goes", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
