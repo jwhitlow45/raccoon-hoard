@@ -262,6 +262,65 @@ describe("unsaved edits kept on the device", () => {
       }
     });
 
+  for (const size of [PHONE, LAPTOP])
+    test(`further down a page the formatting bar says what isn't saved, moves none of the text for it, and says nothing beside the page's own status, at ${size.width} px`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "character", "The Tide");
+      const lines = Array.from({ length: 60 }, (_, i) => ({ type: "paragraph", content: [{ type: "text", text: `Line ${i + 1}.` }] }));
+      await db.query("update pages set body = $2 where id = $1", [made.id, JSON.stringify({ type: "doc", content: lines })]);
+      const context = await newContext(size, dm);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        const barSays = page.getByRole("toolbar", { name: "Formatting" }).locator("[data-bar-status]");
+        const last = editorOf(page).getByText(/^Line 60\./);
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        await last.click();
+        await page.keyboard.press("End");
+        await page.keyboard.type(" Low");
+        await waitFor("the first words stored", async () => (await storedText(made.id)).text.includes(" Low") || null);
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+        assert.equal(await barSays.count(), 0);
+
+        const before = (await last.boundingBox())!;
+        await context.setOffline(true);
+        await page.keyboard.type(" tide");
+        await barSays.getByText("Offline, saved on this device", { exact: true }).waitFor();
+        const box = (await barSays.boundingBox())!;
+        assert.ok(box.y >= 0 && box.y + box.height <= size.height && box.x >= 0 && box.x + box.width <= size.width, `in the window: ${JSON.stringify(box)}`);
+        assert.equal((await last.boundingBox())!.y, before.y, "the text stays");
+        await layoutOk(page, size, "bar-offline");
+
+        // At the page's top its own status says it, and the bar no longer does.
+        await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 0));
+        await waitFor("the bar's words gone", async () => (await barSays.count()) === 0 || null);
+        assert.equal(await status(page), "Offline, saved on this device");
+        await last.scrollIntoViewIfNeeded();
+        await barSays.waitFor();
+
+        await context.setOffline(false);
+        await waitFor("the rest stored", async () => (await storedText(made.id)).text.includes(" Low tide") || null);
+        await waitFor("the bar's words gone once saved", async () => (await barSays.count()) === 0 || null);
+
+        // A field's text that waits, here since another device's Change type took the field away, is said there too.
+        const changed = await fetch(`${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/type`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(dm) },
+          body: JSON.stringify({ type: "lore" }),
+        });
+        assert.equal(changed.status, 200);
+        const panel = await detailsOf(page);
+        await panel.getByRole("button", { name: "Add Class and level", exact: true }).click();
+        await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+        await page.keyboard.press("Enter");
+        await page.getByText("Class and level isn't part of a Lore page any more", { exact: false }).waitFor();
+        await last.click();
+        await barSays.getByText("Not saved yet", { exact: true }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
   test("a save the server stored, whose answer was lost before a reload, goes again first and unchanged, and the edits since build on it", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

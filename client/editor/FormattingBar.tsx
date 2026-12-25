@@ -24,7 +24,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
-import { color, fade, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
+import { color, fade, font, gap, layout, leading, radius, space, touch, wholeLine } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
@@ -126,7 +126,16 @@ export type BarCover = { top: number; bottom: number };
  */
 export type BarSecret = { make: () => void };
 
-export function FormattingBar({ editor, narrow, finger, links, image = null, secret = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; cover: (covered: BarCover) => void }) {
+/**
+ * What the page's status says of the save while it is out of sight
+ * (`barSays` in client/lib/editorWords.ts), as further down a page nothing
+ * else says that the text waits on this device. It moves nothing: on a
+ * phone it stands at the bar's top, and on a laptop it hangs from the bar's
+ * end over the text. A screen reader heard it from the page's own.
+ */
+export type BarStatus = { words: string; warns: boolean };
+
+export function FormattingBar({ editor, narrow, finger, links, image = null, secret = null, status = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; status?: BarStatus | null; cover: (covered: BarCover) => void }) {
   const inset = useVisualViewport(keyboardInset);
   const keyboard = useVisualViewport(keyboardHeight);
   const inView = useVisualViewport(heightInView);
@@ -175,6 +184,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
   // with the keyboard once that has come.
   const barGuard = usePressGuard([narrow ? (shown ? `above ${keyboard} px` : "away") : "in the page"]);
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
+  const hangs = useRef<HTMLParagraphElement>(null);
   const coverRef = useRef(cover);
   coverRef.current = cover;
   // The bar's height changes as it wraps, and as the link field or the table's menu comes in.
@@ -182,13 +192,15 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     const el = bar.current;
     if (!el) return coverRef.current({ top: 0, bottom: 0 });
     const measure = () => {
+      // What hangs under a laptop's bar covers the text too.
       const height = el.getBoundingClientRect().height;
-      coverRef.current(narrow ? { top: 0, bottom: height } : { top: height, bottom: 0 });
+      const under = hangs.current?.getBoundingClientRect().height ?? 0;
+      coverRef.current(narrow ? { top: 0, bottom: height } : { top: height + under, bottom: 0 });
     };
     measure();
     // On a phone the page's room at its end grows with the bar.
     return watchSize(el, measure);
-  }, [shown, narrow, scale]);
+  }, [shown, narrow, scale, status?.words]);
   useEffect(() => () => coverRef.current({ top: 0, bottom: 0 }), []);
   // Where on the bar the last press was, whose buttons then keep their place, or null for one in the text.
   const pressed = useRef<"icons" | "rows" | null>(null);
@@ -271,6 +283,29 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
         ))}
     </IconRow>
   );
+  const says = status !== null && (
+    <p
+      ref={hangs}
+      key="status"
+      aria-hidden="true"
+      data-bar-status=""
+      style={{
+        margin: 0,
+        fontSize: font.small,
+        lineHeight: leading.body,
+        overflowWrap: "anywhere",
+        color: status.warns ? color.dangerText : color.textMuted,
+        borderStyle: "solid",
+        borderColor: color.border,
+        borderWidth: narrow ? "0 0 1px" : "0 1px 1px",
+        ...(narrow
+          ? { flex: "0 0 auto", padding: `${space(1)}px ${space(3)}px` }
+          : { position: "absolute", top: "100%", right: 0, maxWidth: "100%", boxSizing: "border-box", padding: `${space(1)}px ${space(2)}px`, background: color.surface, borderRadius: `0 0 ${radius.sm}px ${radius.sm}px`, pointerEvents: "none" }),
+      }}
+    >
+      {status.words}
+    </p>
+  );
   return (
     <>
       {/* A phone's is a sheet over the page, which stays as the text, and the bar with it, loses the focus. */}
@@ -295,7 +330,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
             borderBlock: `1px solid ${color.border}`,
           }}
         >
-          {narrow ? [rows, icons] : [icons, rows]}
+          {narrow ? [says, rows, icons] : [icons, rows, says]}
         </div>
       )}
     </>

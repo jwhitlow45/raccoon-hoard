@@ -51,7 +51,7 @@ import { followProps, type Replay } from "../lib/copyProps.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, recordEdits, recordKnown, stillKnown, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
-import { FormattingBar, type BarCover, type BarImage, type BarLinks } from "./FormattingBar.tsx";
+import { FormattingBar, type BarCover, type BarImage, type BarLinks, type BarStatus } from "./FormattingBar.tsx";
 import { ImageAdding, imagesIn, isPlacement, placeAtCursor } from "./imageAdding.ts";
 import { ImageFacts } from "./imageFacts.ts";
 import { editsNow, imageKit, leaveWords, takeWords, useImageQueue, useStopWhenNotEditing, type SurfaceImages } from "./imageKit.ts";
@@ -143,6 +143,8 @@ export type PageEditorProps = {
    */
   beforeClose: (run: () => void) => () => void;
   onStatus: (status: StatusLine | null) => void;
+  /** What the formatting bar says of the save, while the page's own status is out of sight. */
+  barStatus?: BarStatus | null;
   /** A refusal that means the campaign or the reader's role changed, so the page asks for the campaign again. */
   campaignMoved: () => void;
   /** The page's key for text kept in this tab (client/lib/keptText.ts), which this editor shows when it opens. */
@@ -207,7 +209,7 @@ function linksKept(view: LinkView, links: Readonly<Record<string, string>> = {})
   for (const [handle, pageId] of Object.entries(links)) view.made(handle, pageId, null);
 }
 
-export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
+export default function PageEditor({ page: latest, campaignId, canEdit, readOnly, narrow, store, read, saveBody, beforeClose, onStatus, barStatus = null, campaignMoved, keepKey, copies = true, keep, calls, canCreate, audience, restore = null, trashLine, images = null, formerDm: toldFormerDm }: PageEditorProps) {
   // The sign-in this editor opened under: what it keeps is that sign-in's, and nothing of it outlives it (M3C-ASTRA-08).
   const [signIn] = useState(sessionGeneration);
   // The page's link map and the links made here, which every view of a link reads (section 5.7), and its previews (section 5.8).
@@ -965,6 +967,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       editable={editable}
       reads={reads}
       narrow={narrow}
+      barStatus={barStatus}
       session={mode === "edit" ? session : null}
       notice={
         <>
@@ -1196,6 +1199,7 @@ function EditorSurface({
   images,
   secrets,
   narrow,
+  barStatus,
   session,
   notice,
   copyLine,
@@ -1223,6 +1227,8 @@ function EditorSurface({
   images: SurfaceImages;
   secrets: SurfaceSecrets;
   narrow: boolean;
+  /** What the formatting bar says of the save, or null. */
+  barStatus: BarStatus | null;
   session: PageSession | null;
   notice: ReactNode;
   /** Why a page shown read only keeps a copy on this device, over the copy's text. */
@@ -1676,7 +1682,7 @@ function EditorSurface({
       {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
-        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} cover={coverBy} />}
+        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} status={barStatus} cover={coverBy} />}
         <div role="region" aria-label="Page text" data-reads={reads ? "" : undefined} style={{ minHeight: 96, color: color.text, lineHeight: leading.body }}>
           <EditorContent editor={editor} />
         </div>

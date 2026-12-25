@@ -35,7 +35,7 @@ import { useLook } from "../lib/look.ts";
 import { commonWords } from "../lib/accountWords.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
-import { EDITOR_WORDS, pageStatusLine, type StatusLine } from "../lib/editorWords.ts";
+import { barSays, EDITOR_WORDS, pageStatusLine, type StatusLine } from "../lib/editorWords.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
@@ -63,6 +63,7 @@ import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
 import { audience, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
+import { useInView } from "../lib/useInView.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { useWide } from "../lib/useWide.ts";
 import { watchSize } from "../lib/watchSize.ts";
@@ -153,6 +154,11 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [editorTrashLine, setEditorTrashLine] = useState(false);
   const [saveStatus, setSaveStatus] = useState<StatusLine | null>(null);
+  const waits = state !== null && (textWaits(state) || saveStatus?.keeps === true);
+  const autosave = state === null ? null : pageStatusLine(saveStatus, { writes: writing(state), waits });
+  const barWords = barSays(autosave);
+  const statusLine = useRef<HTMLSpanElement>(null);
+  const statusSeen = useInView(statusLine, barWords !== null);
   const wide = useWide();
   const titleStyle = useTitleStyle();
   // "Mira Vell (copy) is added." on a copy just made, until the reader moves on (docs/design/m4-audiences.md, section 5.6).
@@ -398,8 +404,6 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
   };
   const status = pageStatus(page, dmCount);
-  const waits = textWaits(state) || saveStatus?.keeps === true;
-  const autosave = pageStatusLine(saveStatus, { writes: writing(state), waits });
   const namesValues = archived || preview ? null : values;
   const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
@@ -537,7 +541,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </AudienceWord>
           )}
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}
-          <span role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: autosave?.tone === "warning" ? color.dangerText : color.textMuted }}>
+          <span ref={statusLine} role="status" aria-label="Autosave" style={{ marginLeft: "auto", minWidth: 0, display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: space(2), color: autosave?.tone === "warning" ? color.dangerText : color.textMuted }}>
             {/* The words wrap: the line for a device that keeps no copy is longer than a phone is wide. As a flex item they
                 move under the row's other words first, so short words keep to one line. */}
             <span style={{ display: "grid", gridTemplateColumns: "minmax(0, auto)", justifyItems: "end", minWidth: 0 }}>
@@ -619,6 +623,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}
               onStatus={setSaveStatus}
+              barStatus={barWords === null || statusSeen ? null : { words: barWords, warns: autosave?.tone === "warning" }}
               campaignMoved={retry}
               keepKey={keepKey}
               copies={!preview}

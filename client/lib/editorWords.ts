@@ -100,6 +100,17 @@ export function statusWords(status: SaveStatus, kept = true): string {
   }
 }
 
+/**
+ * What the formatting bar says of the save, where the page's own status is
+ * out of sight: all but "Saved", and but a plain "Saving…", which comes and
+ * goes at each pause and would cover a line of the text each time.
+ */
+export function barSays(status: { words: string; detail: string | null } | null): string | null {
+  if (status === null || status.words === EDITOR_WORDS.saved) return null;
+  if (status.detail !== null) return `${status.words} ${status.detail}`;
+  return status.words === EDITOR_WORDS.saving ? null : status.words;
+}
+
 /** What waits beside "Saving…" after a temporary failure: the server short of space, or when the next try goes. */
 export function waitingWords(why: Temporary, at: number, now: number, kept = true): string | null {
   if (why === "storage") return kept ? EDITOR_WORDS.shortOfSpace : EDITOR_WORDS.shortOfSpaceInTab;

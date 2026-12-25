@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EDITOR_WORDS, haltWords, keptFieldWords, pageStatusLine, strayWords, type StatusLine } from "./editorWords.ts";
+import { barSays, EDITOR_WORDS, haltWords, keptFieldWords, pageStatusLine, strayWords, type StatusLine, statusWords, waitingWords } from "./editorWords.ts";
+
+test("the formatting bar says every state of the save but Saved and a plain Saving…", () => {
+  const says = (words: string, detail: string | null = null) => barSays({ words, detail });
+  assert.equal(barSays(null), null, "before the editor knows");
+  assert.equal(says(statusWords("saved")), null);
+  assert.equal(says(statusWords("saving")), null, "it comes and goes at each pause");
+  assert.equal(says(statusWords("saving"), waitingWords("busy", 30_000, 0)), "Saving… Trying again in 30 seconds.");
+  assert.equal(says(statusWords("offline")), "Offline, saved on this device");
+  assert.equal(says(statusWords("offline", false)), EDITOR_WORDS.offlineUnkept);
+  assert.equal(says(statusWords("not_saved")), "Not saved");
+});
 
 test("a refusal an edit can fix says to undo the last change, and any other says to copy the text and reload (M3C-OPUS-5)", () => {
   for (const code of ["invalid_body", "bad_request"]) assert.equal(haltWords({ kind: "refused", code, detail: {} }), EDITOR_WORDS.invalid, code);
