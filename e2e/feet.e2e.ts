@@ -287,7 +287,9 @@ describe("where a form ends", () => {
       }
       for (const to of [0, 9999]) {
         await sheet.evaluate((el, top) => void ((el as unknown as { scrollTop: number }).scrollTop = top), to);
-        assert.deepEqual(await read(), first, `nor with the list scrolled to ${to}`);
+        // At the list's end the browser leaves a quarter of a pixel, which can round either way.
+        const now = await read();
+        assert.ok(now.every((box, i) => near(box.top, first[i]!.top) && box.left === first[i]!.left && box.right === first[i]!.right), `nor with the list scrolled to ${to}: ${JSON.stringify([first, now])}`);
       }
     } finally {
       await context.close();

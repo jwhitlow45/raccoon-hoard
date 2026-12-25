@@ -277,10 +277,12 @@ export function ChangeHeard({ state }: { state: SharingState | null }) {
   );
 }
 
+const errorLine: CSSProperties = { margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" };
+
 /** Why a change was refused, under what it was of. */
 export function ChangeRefused({ children }: { children: string }) {
   return (
-    <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
+    <p role="status" style={errorLine}>
       {children}
     </p>
   );
@@ -500,26 +502,50 @@ export function AudiencePicker({
       : { position: "fixed", top: place?.top ?? 0, left: place?.left ?? 0, margin: 0, width: `min(${PICKER_WIDTH}px, calc(${screenWidth(100)} - ${2 * space(4)}px))`, maxHeight: place?.maxHeight ?? "none", borderRadius: radius.lg }
     : { position: "fixed", top: "auto", right: 0, bottom: 0, left: 0, margin: 0, width: "100%", maxWidth: "none", maxHeight: screenHeight(85), borderRadius: `${radius.lg}px ${radius.lg}px 0 0` };
 
-  // The words and the buttons stay in view while a long list scrolls, unless they would leave it less than 180 px, as on
-  // a phone held sideways. The room they cover keeps a row the keyboard reaches out from under them.
+  // The words and the buttons stay in view while a long list scrolls, with the room of the longest words as long as two
+  // whole choices show over it. On a lower window, as a small phone's with larger letters, the words said now stand `over`
+  // the list, as tall as they are, and the room they hold is at the list's end, so a choice still changes no height. Where
+  // one line of them and the buttons would leave less than 180 px, as on a phone held sideways, the foot `flows` after the
+  // list.
+  const [footIs, setFootIs] = useState<"held" | "over" | "flows">("held");
+  /** What the foot covers, which a row that the keyboard reaches stands clear of. */
+  const [covered, setCovered] = useState(0);
+  const choices = useRef<HTMLFieldSetElement>(null);
   const foot = useRef<HTMLDivElement>(null);
-  const [footStays, setFootStays] = useState(true);
-  const [footHeight, setFootHeight] = useState(0);
+  const footWords = useRef<HTMLDivElement>(null);
+  const footRoom = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const dialog = ref.current;
-    const box = foot.current;
-    if (dialog === null || box === null) return;
     const measure = () => {
-      setFootHeight(box.offsetHeight);
-      setFootStays(dialog.clientHeight - box.offsetHeight >= 180);
+      const [dialog, box, words, room] = [ref.current, foot.current, footWords.current, footRoom.current];
+      if (dialog === null || box === null || words === null || room === null) return;
+      const second = choices.current?.children[1] as HTMLElement | undefined;
+      const choicesEnd = second === undefined ? 0 : second.offsetTop + second.offsetHeight;
+      const buttons = box.offsetHeight - (footIs === "over" ? 0 : words.offsetHeight);
+      const left = dialog.clientHeight - buttons - WORDS_EDGE;
+      const is = left - room.offsetHeight >= Math.max(choicesEnd, 180) ? "held" : left - lineHeight >= 180 ? "over" : "flows";
+      setFootIs(is);
+      setCovered(is === "flows" ? 0 : buttons + words.offsetHeight);
     };
-    // At once, or the foot would be drawn once at the end of a list that has just come, past the screen's edge. It changes
-    // no size that this observes.
+    measure();
+    // At once, or the foot would be drawn once at the end of a list that has just come, past the screen's edge. The buttons
+    // and the room are as tall wherever the words stand, so what this decides never changes the answer.
     const sizes = new ResizeObserver(() => flushSync(measure));
-    sizes.observe(dialog);
-    sizes.observe(box);
+    for (const box of [ref.current, foot.current, footWords.current]) if (box !== null) sizes.observe(box);
     return () => sizes.disconnect();
-  }, []);
+  }, [ready, footIs]);
+  /** The lines for the audience picked, as said now, with the room of the longest where they hold it, or that room alone. */
+  const footLines = (says: boolean, holds: boolean) => (
+    <>
+      <HeldRoom id={says ? whyId : undefined} room={holds && ready ? choiceRoom(from, widestFirst, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
+        {!says ? null : !ready ? AUDIENCE_WORDS.loadingPlayers : (line ?? (kind === "chosen" && stillPicked.length === 0 ? AUDIENCE_WORDS.pickOne : AUDIENCE_WORDS.nothingChanged))}
+      </HeldRoom>
+      {ready && notYetHeld.length > 0 && (holds || notYet !== null) && (
+        <HeldRoom room={holds ? notYetHeld : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
+          {says ? notYet : null}
+        </HeldRoom>
+      )}
+    </>
+  );
 
   return (
     <dialog
@@ -533,7 +559,7 @@ export function AudiencePicker({
         // A click on the dialog's own box rather than its content is the backdrop.
         if (e.target === e.currentTarget) onClose();
       }}
-      style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", scrollPaddingBottom: footStays ? footHeight : 0, ...sheet }}
+      style={{ boxSizing: "border-box", padding: 0, border: `1px solid ${color.border}`, background: color.surface, color: color.text, overflowY: "auto", scrollPaddingBottom: covered, ...sheet }}
     >
       <div ref={content} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${space(5)}px ${space(5)}px calc(${space(5)}px + ${safeArea("bottom")})` }}>
         <div style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
@@ -547,7 +573,7 @@ export function AudiencePicker({
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>
         {ready && (
-          <fieldset aria-labelledby={titleId} data-by-key={byKey ? "" : undefined} onKeyDown={() => setByKey(true)} onPointerDown={() => setByKey(false)} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
+          <fieldset ref={choices} aria-labelledby={titleId} data-by-key={byKey ? "" : undefined} onKeyDown={() => setByKey(true)} onPointerDown={() => setByKey(false)} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
             <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
               {AUDIENCE_WORDS.onlyYou}
             </Choice>
@@ -582,35 +608,26 @@ export function AudiencePicker({
             )}
           </div>
         )}
-        <div
-          ref={foot}
-          style={{
-            position: footStays ? "sticky" : "relative",
-            bottom: 0,
-            zIndex: 1,
-            display: "flex",
-            flexDirection: "column",
-            gap: gap.between,
-            // Its ground reaches the sheet's edges.
-            margin: `0 -${space(5)}px ${under(-1)}`,
-            padding: `${gap.between}px ${space(5)}px ${under(1)}`,
-            borderTop: `1px solid ${color.border}`,
-            background: color.surface,
-          }}
-        >
-          <HeldRoom id={whyId} room={ready ? choiceRoom(from, widestFirst, lineFor) : []} style={{ lineHeight: leading.body, overflowWrap: "anywhere", color: line === null ? color.textMuted : undefined }}>
-            {!ready ? AUDIENCE_WORDS.loadingPlayers : (line ?? (kind === "chosen" && stillPicked.length === 0 ? AUDIENCE_WORDS.pickOne : AUDIENCE_WORDS.nothingChanged))}
-          </HeldRoom>
-          {ready && notYetHeld.length > 0 && (
-            <HeldRoom room={notYetHeld} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
-              {notYet}
-            </HeldRoom>
-          )}
-          {state.error !== null && (
-            <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body, overflowWrap: "anywhere" }}>
-              {state.error}
-            </p>
-          )}
+        {footIs === "over" && (
+          // Up to the foot, which the words' own edge stands on, wherever they end.
+          <div aria-hidden="true" style={{ ...lines, visibility: "hidden", padding: `${gap.between}px 0`, borderTop: "1px solid transparent", marginBottom: -gap.between }}>
+            <div ref={footRoom} style={lines}>
+              {footLines(false, true)}
+            </div>
+            {state.error !== null && <div style={errorLine}>{state.error}</div>}
+          </div>
+        )}
+        {/* Its ground reaches the sheet's edges. */}
+        <div ref={foot} style={{ position: footIs === "flows" ? "relative" : "sticky", bottom: 0, zIndex: 1, margin: `0 -${space(5)}px ${under(-1)}`, padding: `0 ${space(5)}px ${under(1)}`, background: color.surface }}>
+          <div
+            ref={footWords}
+            style={{ ...lines, padding: `${gap.between}px ${space(5)}px`, borderTop: `1px solid ${color.border}`, background: color.surface, ...(footIs === "over" ? { position: "absolute", right: 0, bottom: "100%", left: 0 } : { margin: `0 -${space(5)}px` }) }}
+          >
+            <div ref={footIs === "over" ? undefined : footRoom} style={lines}>
+              {footLines(true, footIs !== "over")}
+            </div>
+            {state.error !== null && <ChangeRefused>{state.error}</ChangeRefused>}
+          </div>
           <Foot
             over
             oneLine
@@ -632,6 +649,10 @@ export function AudiencePicker({
     </dialog>
   );
 }
+
+/** The lines over the picker's buttons, and the room around them with their edge. */
+const lines: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.between, minWidth: 0 };
+const WORDS_EDGE = 2 * gap.between + 1;
 
 /** The picker's width from 1,024 px. */
 const PICKER_WIDTH = 400;

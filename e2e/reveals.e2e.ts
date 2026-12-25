@@ -11,6 +11,7 @@ import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } fr
 import { addMember, aliasOf, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
+import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
  * Revealing a secret, a real name and a field's value, and hiding each
@@ -903,6 +904,51 @@ test("once a picker closes, the keyboard's focus is back on the label that opene
     await picker.getByRole("button", { name: "Cancel", exact: true }).click();
     await picker.waitFor({ state: "hidden" });
     await waitFor("the page's box focused", async () => (await focused()).label === "Who sees this page: The party sees this page" || null);
+  } finally {
+    await done(dm.context);
+  }
+});
+
+test("on a small phone with larger letters two whole choices show over the picker's words and buttons, and picking one changes no height (OPUS, MEMBERS-FIRST-FABLE-12)", async () => {
+  const size = { width: 320, height: 640, phone: true };
+  const w = await world(size);
+  const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+  try {
+    await editorReady(dm.page);
+    await lookFromAnotherTab(dm.page, { scale: 130, easyFont: false });
+    await press(size, labelOf(dm.page.getByRole("group", { name: "Secret: Only you" }), "this secret"));
+    const picker = pickerOf(dm.page);
+    await picker.getByRole("heading", { name: "Who sees this secret" }).waitFor();
+    /** Where the second choice ends and the words of the pick begin, on the screen, and how tall the sheet and all it holds are. */
+    const stands = () =>
+      picker.evaluate((dialog) => {
+        type El = { scrollHeight: number; clientHeight: number; scrollTop: number; parentElement: El; getBoundingClientRect(): { top: number; bottom: number }; querySelector(s: string): El; querySelectorAll(s: string): ArrayLike<El> };
+        const el = dialog as unknown as El;
+        const rows = el.querySelectorAll("fieldset > label");
+        const said = Array.from(el.querySelectorAll("p[id]")).at(-1)!;
+        return { choice: rows[1]!.getBoundingClientRect().bottom, words: said.getBoundingClientRect().top, said: said.getBoundingClientRect().bottom, holds: el.scrollHeight, shows: el.clientHeight };
+      });
+    const before = await stands();
+    assert.ok(before.choice <= before.words - 16, `two whole choices: ${JSON.stringify(before)}`);
+    const cancel = (await picker.getByRole("button", { name: "Cancel", exact: true }).boundingBox())!;
+    assert.ok(cancel.y + cancel.height <= size.height, `and the buttons under them: ${JSON.stringify(cancel)}`);
+    await layoutOk(dm.page, size, "picker-130", { fullPage: false });
+    // No press counts for a moment after it opened.
+    await sleep(600);
+    await press(size, picker.getByText("The party", { exact: true }));
+    const share = picker.getByRole("button", { name: "Share with the party", exact: true });
+    await share.waitFor();
+    const after = await stands();
+    assert.deepEqual([after.holds, after.shows], [before.holds, before.shows], "a longer line changes no height, so the next press counts at once");
+    assert.ok(after.said <= (await share.boundingBox())!.y, `the line stands whole over the buttons: ${JSON.stringify(after)}`);
+    // At its end the list stands clear of the longest words a choice can bring.
+    await press(size, picker.getByRole("checkbox", { name: LONG_NAME, exact: true }));
+    await picker.evaluate((dialog) => void ((dialog as unknown as { scrollTop: number }).scrollTop = 10_000));
+    const last = (await picker.getByRole("checkbox", { name: "Corin", exact: true }).boundingBox())!;
+    const longest = await stands();
+    assert.ok(last.y + last.height <= longest.words, `Corin's row ends at ${last.y + last.height}, the words begin at ${longest.words}`);
+    await press(size, share.or(picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true })));
+    await picker.waitFor({ state: "hidden" });
   } finally {
     await done(dm.context);
   }
