@@ -56,8 +56,10 @@ export const ROUTE_HOLDS: ReadonlyMap<string, HoldDeclaration> = new Map<string,
   ["POST /api/campaigns/:id/members/:accountId/role", { hold: "campaign", narrows: true }],
   ["DELETE /api/campaigns/:id/members/:accountId", { hold: "campaign", narrows: true }],
   ["POST /api/campaigns/:id/leave", { hold: "campaign", narrows: true }],
-  // Freeing a seat purges the departure's only-me pages, which their owner may have shared before leaving.
-  ["DELETE /api/campaigns/:id/held-seats/:departureId", { hold: "campaign", narrows: true }],
+  [
+    "DELETE /api/campaigns/:id/held-seats/:departureId",
+    { hold: "none", why: "marks a departure's seat freed and takes nobody's access: an only-me page is never shared, and the purge holds the campaign when the pages go" },
+  ],
   ["POST /api/campaigns/:id/invites", { hold: "none", why: INVITES }],
   ["POST /api/campaigns/:id/invites/email", { hold: "none", why: INVITES }],
   ["POST /api/campaigns/:id/invites/:inviteId/code", { hold: "none", why: INVITES }],

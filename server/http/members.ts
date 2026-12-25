@@ -58,17 +58,14 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
       const departureId = (req.params as { departureId: string }).departureId;
-      await roleFirst(pool, actor, DM_ONLY);
-      await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], narrows: "others", record: null }, () =>
-        withScope(pool, actor, async (tx) => {
-          await requireMember(tx, actor, DM_ONLY);
-          if (!isUuid(departureId)) return;
-          const freed = await freeSeat(tx, departureId.toLowerCase());
-          if (freed !== null) {
-            afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: freed, departureId: departureId.toLowerCase() }, "seat freed"));
-          }
-        }),
-      );
+      await withScope(pool, actor, async (tx) => {
+        await requireMember(tx, actor, DM_ONLY);
+        if (!isUuid(departureId)) return;
+        const freed = await freeSeat(tx, departureId.toLowerCase());
+        if (freed !== null) {
+          afterCommit(tx, () => req.log.info({ campaignId: actor.campaign, accountId: actor.account, freedAccountId: freed, departureId: departureId.toLowerCase() }, "seat freed"));
+        }
+      });
       return reply.code(204).send();
     });
 
