@@ -802,6 +802,32 @@ describe("the controls at every interface size", () => {
     assert.deepEqual(ends, { "sign-in": LOOK_SCALES.map(() => "fills"), "account-open": LOOK_SCALES.map(() => "its own width") });
   });
 
+  test("a sheet that a tap opens draws no focus ring, and one that a key opens does", async () => {
+    const { context, page } = await openContext(PHONE);
+    try {
+      await opened(page, "people", 100);
+      const [menu, index] = [page.getByRole("button", { name: "Menu", exact: true }), page.getByRole("dialog", { name: "Index" })];
+      const ring = () =>
+        index.evaluate((dialog) => {
+          const w = globalThis as unknown as { getComputedStyle(el: unknown): { outlineStyle: string }; document: { activeElement: unknown } };
+          const at = w.document.activeElement;
+          return (dialog as unknown as { contains(el: unknown): boolean }).contains(at) ? w.getComputedStyle(at).outlineStyle : "the focus is not in the sheet";
+        });
+      await menu.tap();
+      await index.waitFor();
+      assert.equal(await ring(), "none");
+      await page.keyboard.press("Escape");
+      await index.waitFor({ state: "hidden" });
+      await sleep(600);
+      await menu.focus();
+      await page.keyboard.press("Enter");
+      await index.waitFor();
+      assert.equal(await ring(), "solid");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("in the audience picker an arrow key moves the pick and the focus ring with it, and a tap draws none", async () => {
     const { context, page } = await openContext(LAPTOP);
     try {
@@ -810,6 +836,8 @@ describe("the controls at every interface size", () => {
       const picker = page.getByRole("dialog", { name: "Who sees this page", exact: true });
       const picks = picker.getByRole("radio");
       const ring = () => picks.evaluateAll((all) => (all as unknown as Array<{ checked: boolean; ownerDocument: { defaultView: { getComputedStyle(el: unknown): { outlineStyle: string } } } }>).map((radio) => `${radio.checked ? "picked" : "not"} ${radio.ownerDocument.defaultView.getComputedStyle(radio).outlineStyle}`));
+      await picks.first().waitFor();
+      assert.deepEqual((await ring()).filter((r) => r.endsWith("solid")), [], "nor does the tap that opened it");
       await picks.first().check();
       assert.deepEqual((await ring()).filter((r) => r.endsWith("solid")), []);
       await picks.first().focus();

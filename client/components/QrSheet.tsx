@@ -10,6 +10,7 @@ import { breaksAnywhere } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { QrCode } from "./QrCode.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
+import { showSheet } from "./showSheet.ts";
 
 /** The QR code's side, in CSS pixels (docs/design/m2-campaigns.md, section 8). */
 export const QR_SIZE = 240;
@@ -29,7 +30,7 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) showSheet(dialog);
     if (!open && dialog.open) dialog.close();
   }, [open]);
   const guard = useSheetGuard(open);

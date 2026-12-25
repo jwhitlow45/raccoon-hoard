@@ -252,12 +252,21 @@ export function pressedPlace(): LayoutBox | null {
   return pressed;
 }
 
+/** Whether the page was last touched by a key or a screen reader, and not by a finger or the mouse. */
+let byKeys = false;
+
+/** Whether what a script gives the focus shows its ring: after a key it does, as the browser's own rule has it. */
+export function lastByKeys(): boolean {
+  return byKeys;
+}
+
 /** Hears each press at the window, before any guard: judges it for all of them, and refuses it where a sheet or a button has just gone. */
 function hearPress(e: globalThis.MouseEvent): void {
   if (!e.isTrusted) return;
   steered = e.type === "click" && presses.press(e.detail);
+  byKeys = e.type === "click" && e.detail === 0;
   if (e.type === "click") {
-    const control = steered || e.detail === 0 ? null : (e.target as Element).closest("button, a, label");
+    const control = byKeys ? null : (e.target as Element).closest("button, a, label");
     pressed = control === null ? null : layoutBox(control.getBoundingClientRect());
   }
   if (alwaysCounts(e) || !behind.refuses(WINDOW, e.timeStamp)) return;
@@ -267,7 +276,14 @@ function hearPress(e: globalThis.MouseEvent): void {
 
 // As the file loads and not with the first guard, which a press may bring up. A test loads it with no window.
 if (typeof window !== "undefined") {
-  window.addEventListener("keydown", (e) => presses.key(e.key), true);
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      presses.key(e.key);
+      byKeys = true;
+    },
+    true,
+  );
   for (const type of ["pointerdown", "mousedown", "click"] as const) window.addEventListener(type, hearPress, true);
 }
 

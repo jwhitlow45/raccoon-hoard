@@ -3,6 +3,7 @@ import { AddressField } from "../components/AddressField.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { useSheetGuard } from "../components/rowsInPlace.ts";
+import { showSheet } from "../components/showSheet.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { useBackShuts } from "../lib/navigation.ts";
@@ -110,7 +111,7 @@ function Sheet({ close, first, children }: { close: () => void; first: RefObject
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
-    if (dialog !== null && !dialog.open) dialog.showModal();
+    if (dialog !== null && !dialog.open) showSheet(dialog);
     first.current?.focus({ preventScroll: true });
     return () => dialog?.close();
   }, [first]);

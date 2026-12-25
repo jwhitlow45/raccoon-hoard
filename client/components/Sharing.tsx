@@ -24,6 +24,7 @@ import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { OpenButton, ShowMore } from "./OpenButton.tsx";
 import { guardPage, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
+import { focusInSheet, showSheet } from "./showSheet.ts";
 
 /*
  * The box under a page's title that says who sees it, the audience picker it
@@ -372,9 +373,12 @@ export function AudiencePicker({
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (dialog === null || !opens) return;
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) showSheet(dialog);
     // The choices that came late take the focus the dialog gave **Cancel**, as they have it from the start otherwise.
-    else if (ready) dialog.querySelector("input")?.focus({ preventScroll: true });
+    else if (ready) {
+      const first = dialog.querySelector("input");
+      if (first !== null) focusInSheet(first);
+    }
   }, [opens, ready]);
 
   // Another DM's change, read while the picker is open, joins the choice, so a share drops no one they added unsaid. As

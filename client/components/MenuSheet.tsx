@@ -5,6 +5,7 @@ import { color, space } from "../lib/theme.ts";
 import { IconButton } from "./IconButton.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 import { liftsClick, pullCloses, pullOffset, swipeIntent, type SheetClick } from "./sheetSwipe.ts";
+import { showSheet } from "./showSheet.ts";
 
 /** How long the sheet takes to slide in or out, as globals.css's slide in has it. */
 const SLIDE_MS = 200;
@@ -43,7 +44,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
     if (open) {
       lifted.current = null;
       settle(dialog);
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) showSheet(dialog);
     } else if (dialog.open) {
       close(dialog);
     }

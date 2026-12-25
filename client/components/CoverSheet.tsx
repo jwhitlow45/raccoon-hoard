@@ -19,6 +19,7 @@ import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { fieldStyle } from "./Field.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
+import { showSheet } from "./showSheet.ts";
 
 /*
  * **Add a cover**, **Change cover**, **Move** and **Description**
@@ -102,7 +103,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
 
   useEffect(() => {
     const d = dialog.current;
-    if (d !== null && !d.open) d.showModal();
+    if (d !== null && !d.open) showSheet(d);
     // The dialog's own first focus would be the heading, which the step's control takes over as the sheet opens.
     first.current?.focus({ preventScroll: true });
     return () => {

@@ -10,6 +10,7 @@ import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
+import { showSheet } from "./showSheet.ts";
 
 /**
  * The connection banner under the header (docs/design/m5-coediting.md,
@@ -134,7 +135,7 @@ export function ReloadQuestion({ question, busy, answer, stay }: { question: Uns
 
   useEffect(() => {
     const dialog = ref.current;
-    if (dialog && !dialog.open) dialog.showModal();
+    if (dialog && !dialog.open) showSheet(dialog);
   }, []);
 
   return (
