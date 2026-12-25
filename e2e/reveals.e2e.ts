@@ -568,7 +568,7 @@ describe("a page's share, and what goes out with it", () => {
         await change(wren, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
         await press(size, picker.getByText("The party", { exact: true }));
         await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
-        const why = "Status changed while this was open. Check it, then share again.";
+        const why = "Who sees Status changed while this was open. Check it, then share again.";
         // On a small phone the picker holds the words' room once more, hidden, at its list's end.
         const refused = dm.page.getByText(why, { exact: true }).filter({ visible: true });
         await refused.first().waitFor();

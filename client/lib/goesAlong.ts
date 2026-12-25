@@ -64,8 +64,9 @@ export function alongKnown(shown: readonly Along[], now: readonly Along[], own: 
 
 /**
  * What goes out with a page `now` in another way than the DM `knew`: set
- * for others, with another value, there no more or new. A share names the
- * real name whoever reads it, so that one comes and goes with its alias.
+ * for others alone (`sees`), with another value, there no more or new. A
+ * share names the real name whoever reads it, so that one comes and goes
+ * with its alias.
  */
 export function alongNews(knew: readonly Along[], now: readonly Along[]): PageNews["items"] {
   const [was, is] = [knew, now].map((items) => new Map(alongBody(items).map((a) => [itemKey(a.item), a]))) as [Map<string, AlongItem>, Map<string, AlongItem>];
@@ -73,7 +74,9 @@ export function alongNews(knew: readonly Along[], now: readonly Along[]): PageNe
     const [a, b] = [was.get(key), is.get(key)];
     const item = (b ?? a)?.item;
     if (item === undefined || JSON.stringify(a) === JSON.stringify(b)) return [];
-    return item.kind === "title" && (a === undefined || b === undefined) ? [{ kind: "alias" }] : [item];
+    if (item.kind === "title" && (a === undefined || b === undefined)) return [{ kind: "alias" }];
+    const [before, by] = [knew, now].map((items) => items.find((it) => itemKey(it.item) === key));
+    return [before !== undefined && by !== undefined && before.valueAt === by.valueAt ? { ...item, sees: true } : item];
   });
 }
 

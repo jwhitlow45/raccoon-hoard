@@ -65,12 +65,16 @@ test("what is gone or hidden since goes to nobody and is no news, but for a real
 test("what changed names each item that goes out in another way, and the alias where the real name came or went with it", () => {
   const base = [secret("s1", "party"), secret("s2", "dms")];
   const knew = alongOf(holds(base, part("title", "1.000000", "dms"), part("status", "2.000000", "party"), part("class", "3.000000", "dms")));
-  const news = (...page: Parameters<typeof holds>) => alongNews(knew, alongOf(holds(...page))).map((item) => (item.kind === "alias" ? "alias" : itemKey(item)));
+  const news = (...page: Parameters<typeof holds>) => alongNews(knew, alongOf(holds(...page))).map((item) => (item.kind === "alias" ? "alias" : `${item.sees === true ? "sees " : ""}${itemKey(item)}`));
   const [title, status] = [part("title", "1.000000", "dms"), part("status", "2.000000", "party")];
   assert.deepEqual(news(base, title, status, part("class", "4.000000", "dms")), [], "what only the DMs read goes to nobody, written anew too");
   assert.deepEqual(news(base, title, part("status", "5.000000", "party")), ["field/status"]);
-  assert.deepEqual(news(base, title, part("status", "2.000000", "chosen", [bree])), ["field/status"], "set for fewer");
-  assert.deepEqual(news([secret("s1", "party"), secret("s2", "chosen", [bree])], title, status), ["secret/s2"]);
+  assert.deepEqual(news(base, title, part("status", "2.000000", "chosen", [bree])), ["sees field/status"], "set for fewer");
+  assert.deepEqual(news(base, title, part("status", "5.000000", "chosen", [bree])), ["field/status"], "another value too");
+  assert.deepEqual(news(base, title, status, part("class", "3.000000", "party")), ["sees field/class"], "what only the DMs read goes to the party");
+  assert.deepEqual(news(base, title, status, part("class", "4.000000", "party")), ["field/class"]);
+  assert.deepEqual(news([secret("s1", "party"), secret("s2", "chosen", [bree])], title, status), ["sees secret/s2"]);
+  assert.deepEqual(news([...base, secret("s3", "party")], title, status), ["secret/s3"], "a new one");
   assert.deepEqual(news([secret("s2", "dms")], title), ["secret/s1", "field/status"], "gone");
   assert.deepEqual(news(base, part("title", "6.000000", "dms"), status), ["title"], "another real name");
   assert.deepEqual(news(base, status), ["alias"]);
@@ -156,6 +160,9 @@ test("a refused share of the page names what changed once the page is read again
   h.reads(holds([], part("status", "3.000000", "party")));
   h.sharing.shows();
   assert.equal(error(), "Status changed while this was open. Check it, then share again.");
+  h.reads(holds([], part("status", "2.000000", "chosen", [bree])));
+  h.sharing.shows();
+  assert.equal(error(), "Who sees Status changed while this was open. Check it, then share again.");
   h.reads(holds([], part("status", "3.000000", "party")), { kind: "chosen", readers: [bree] });
   h.sharing.shows();
   assert.equal(error(), "Who sees this page, and what it holds for them, changed while this was open. Check them, then share again.");

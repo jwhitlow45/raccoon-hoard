@@ -181,7 +181,7 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
  * a history without one can't.
  */
 export function nowWords({ set, reads, dmCount, past = null, value = null }: { set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null; value?: StoredValue | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
-  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[historyWhen(last.at, now), ...changedBy(last, value)].join(DOT)}` : null;
+  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[historyWhen(last.at, now), madeBy(last)].join(DOT)}${mayRemember(last, value).map((words) => `. ${capital(words)}.`).join("")}` : null;
   const more = [none, own, past].filter((words) => words !== null);
   return `${whoNow(set, reads, dmCount)}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
 }
@@ -397,13 +397,15 @@ export function historyWhen(at: string, now: Date = new Date()): string {
 export function historyLine(change: HistoryChange, now: Date = new Date()): string {
   const { gain, lose } = wentTo(change);
   const what = [gain === null ? null : "party" in gain ? "Shared with the party" : `Shared with ${playersWords(gain.players)}`, lose === null ? null : gain === null ? `Hidden from ${lose}` : `hidden from ${lose}`].filter((w) => w !== null).join(" and ");
-  return [what, historyWhen(change.at, now), ...changedBy(change)].join(DOT);
+  return [what, historyWhen(change.at, now), madeBy(change), ...mayRemember(change)].join(DOT);
 }
 
-/** Who made a change, and who may remember what it hid from them, which is an older one than `now`, the value stored, where that was written since. */
-function changedBy(change: HistoryChange, now: StoredValue | null = null): string[] {
+const madeBy = (change: HistoryChange) => `by ${change.by ?? AUDIENCE_WORDS.formerMember}`;
+
+/** Who may remember what a change hid from them, if anybody, which is an older one than `now`, the value stored, where that was written since. */
+function mayRemember(change: HistoryChange, now: StoredValue | null = null): string[] {
   const { lose } = wentTo(change);
-  return [`by ${change.by ?? AUDIENCE_WORDS.formerMember}`, ...(lose === null ? [] : [`${lose} ${rememberWords(now, change.at)}`])];
+  return lose === null ? [] : [`${lose} ${rememberWords(now, change.at)}`];
 }
 
 /** Which value a screen shows, by the time it was written: of a field, or a real name's, whose time moves with its cover too. */
@@ -413,11 +415,11 @@ export type StoredValue = { kind: "title" | "field"; valueAt: string };
  * What those that a hide at `hiddenAt` took something from may remember:
  * an older value than `now` where that was written after the hide, since
  * they never read it. The two times are compared in whole milliseconds,
- * the most the hide's own says.
+ * the most the hide's own says. "an older value" stays on one line.
  */
 export function rememberWords(now: StoredValue | null, hiddenAt: string): string {
   if (now === null || Math.floor(Number(now.valueAt) * 1_000) <= Date.parse(hiddenAt)) return MAY_REMEMBER;
-  return `${MAY_REMEMBER} an older ${now.kind === "title" ? "name or cover" : "value"}`;
+  return `${MAY_REMEMBER} an\u00a0older\u00a0${now.kind === "title" ? "name or cover" : "value"}`;
 }
 
 export const MAY_REMEMBER = "may remember";

@@ -79,6 +79,13 @@ test("a refused share of the page names up to two things that changed, and count
   assert.equal(says(secret("a"), field("class")), "A secret, and Class and level changed while this was open. Check them, then share again.");
   assert.equal(says(secret("a"), secret("b")), "2 secrets changed while this was open. Check them, then share again.");
   assert.equal(says(secret("a"), secret("b"), field("class")), "3 things on this page changed while this was open. Check them, then share again.");
+  // Only who sees it, so nobody looks for a new value.
+  const sees = <T extends object>(item: T) => ({ ...item, sees: true as const });
+  assert.equal(says(sees(field("status"))), "Who sees Status changed while this was open. Check it, then share again.");
+  assert.equal(says(sees(secret("a"))), "Who sees a secret changed while this was open. Check it, then share again.");
+  assert.equal(says(sees(field("status")), sees({ kind: "title" as const })), "Who sees Status and the real name changed while this was open. Check them, then share again.");
+  assert.equal(says(sees(field("status")), { kind: "title" }), "The real name, and who sees Status, changed while this was open. Check them, then share again.");
+  assert.equal(says(sees(secret("a")), secret("b")), "2 secrets changed while this was open. Check them, then share again.");
 });
 
 test("the picker's lines name each item, and say who cannot read the page yet", () => {

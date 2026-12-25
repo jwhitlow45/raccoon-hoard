@@ -43,25 +43,37 @@ export function itemSubject(item: RevealItem, page: Pick<Page, "type">): string 
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-/** What changed of a page while a share of it was open: who sees it, and which of its items go out with it in another way (`alongNews()`). */
-export type PageNews = { audience: boolean; items: ReadonlyArray<Exclude<RevealItem, { kind: "page" }> | { kind: "alias" }> };
+/** What changed of a page while a share of it was open: who sees it, and which of its items go out with it in another way (`alongNews()`). `sees`: only who sees the item changed, and not what it holds. */
+export type PageNews = { audience: boolean; items: ReadonlyArray<(Exclude<RevealItem, { kind: "page" }> & { sees?: true }) | { kind: "alias" }> };
 
 /**
  * Why a change of who sees the page was refused, once the page is read
  * again (D-261225-17): it names up to two things that changed, since the
- * picker shows only how many go along, and counts more. `shares` says
- * whether the change showed the page to somebody.
+ * picker shows only how many go along, and counts more. One whose value
+ * still stands is named by who sees it, or the DM looks for a new value.
+ * `shares` says whether the change showed the page to somebody.
  */
 export function pageNewsWords({ audience, items }: PageNews, shares: boolean, page: Pick<Page, "type">): string {
-  const secrets = items.filter((item) => item.kind === "secret").length;
-  const others = items.flatMap((item) => (item.kind === "secret" ? [] : [item.kind === "alias" ? "the alias" : itemName(item, page)]));
-  const names = [...(secrets === 0 ? [] : [secrets === 1 ? "a secret" : `${secrets} secrets`]), ...others];
+  const secrets = items.filter((item) => item.kind === "secret");
+  const named = [
+    ...(secrets.length === 0 ? [] : [{ name: secrets.length === 1 ? "a secret" : `${secrets.length} secrets`, sees: secrets.every((secret) => secret.sees) }]),
+    ...items.flatMap((item) => (item.kind === "secret" ? [] : [item.kind === "alias" ? { name: "the alias", sees: false } : { name: itemName(item, page), sees: item.sees === true }])),
+  ];
+  const list = (sees: boolean) => {
+    const names = named.filter((it) => it.sees === sees).map((it) => it.name);
+    // A label may hold an "and" itself, as "Class and level" does.
+    return names.join(names.some((name) => name.includes(" and ")) ? ", and " : " and ");
+  };
+  const [values, seen] = [list(false), list(true)];
   const what = audience
     ? `who sees this page${items.length === 0 ? "" : ", and what it holds for them,"}`
     : items.length > 2
       ? `${items.length} things on this page`
-      : // A label may hold an "and" itself, as "Class and level" does.
-        names.join(names.some((name) => name.includes(" and ")) ? ", and " : " and ");
+      : seen === ""
+        ? values
+        : values === ""
+          ? `who sees ${seen}`
+          : `${values}, and who sees ${seen},`;
   const check = items.length + (audience ? 1 : 0) > 1 ? "them" : "it";
   return `${what.charAt(0).toUpperCase()}${what.slice(1)} changed while this was open. Check ${check}, then ${shares ? "share" : "try"} again.`;
 }

@@ -654,7 +654,7 @@ describe("Who knows what, refused and gated", () => {
         const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      await picker.getByText(/^Now: Corin and you\. Hidden .+ ·\sBree may remember$/).waitFor();
+      await picker.getByText(/^Now: Corin and you\. Hidden .+ ·\sby \S+\. Bree may remember\.$/).waitFor();
     } finally {
       await done(context);
     }
@@ -847,7 +847,7 @@ describe("Who knows what, refused and gated", () => {
       await picker.getByText("Status: Missing", { exact: true }).waitFor();
       await list.getByText("Status: Missing", { exact: true }).waitFor();
       // Bree read "Dead" and never this one.
-      for (const at of [picker, list]) await at.getByText(/may remember an older value$/).waitFor();
+      for (const at of [picker, list]) await at.getByText(/may remember an\solder\svalue\.?$/).waitFor();
       await share.click();
       await picker.waitFor({ state: "hidden" });
       assert.deepEqual(await stored(), { value: "missing", audience: "chosen" });
@@ -873,7 +873,7 @@ describe("Who knows what, refused and gated", () => {
       await share(w.dm, w.id, mira.id, { audience: "chosen", readers: [bree], item: { kind: "field", key: "status" } });
       const press = picker.getByRole("button", { name: "Share with Bree", exact: true });
       await press.click();
-      await picker.getByText("Status changed while this was open. Check it, then share again.", { exact: true }).waitFor();
+      await picker.getByText("Who sees Status changed while this was open. Check it, then share again.", { exact: true }).waitFor();
       assert.deepEqual(await stored(mira.id), { audience: "dms", readers: 0 });
       await goes.waitFor();
       await press.click();

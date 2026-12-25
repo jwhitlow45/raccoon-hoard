@@ -175,7 +175,7 @@ test("who sees it now and when it was set so, by the change that led there, and 
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin] }), null, null, now), "Now: Ash, Bree, Corin and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }), null, null, now), "Now: 4 players and you");
   assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: everyone in the campaign. Shared Dec 23, 2:15 am ·\u00a0by a former member");
-  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you. Hidden Dec 23, 2:15 am ·\u00a0by Ash ·\u00a0Bree may remember", "hidden again");
+  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you. Hidden Dec 23, 2:15 am ·\u00a0by Ash. Bree may remember.", "hidden again");
   assert.equal(nowWords(of(none), null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
   assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "party", readers: [] }), null, now), "Now: Bree, Corin and you", "a change that led elsewhere tells nothing of now");
   // Every DM reads it, so a campaign with more than one names them.
@@ -215,8 +215,8 @@ test("the line tells when the sharing changed, and never since when somebody rea
   // Shared on Dec 22, while only the DMs read its page, and the page two days later.
   const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 22, 21, 41).toISOString(), by: "Ash", from: only, to: set };
   assert.equal(nowWords({ set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm ·\u00a0by Ash");
-  assert.equal(nowWords({ set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm ·\u00a0by Ash ·\u00a0Bree may remember");
-  assert.equal(nowWords({ set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm ·\u00a0by Ash ·\u00a0Corin may remember");
+  assert.equal(nowWords({ set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm ·\u00a0by Ash. Bree may remember.");
+  assert.equal(nowWords({ set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm ·\u00a0by Ash. Corin may remember.");
   assert.equal(nowWords({ set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
 });
 
@@ -225,11 +225,11 @@ test("the line says that they may remember an older value where the one the pick
   const only = { kind: "dms" as const, readers: [] };
   const hidden = new Date(2026, 11, 22, 21, 41);
   const last: HistoryChange = { id: "h", item: "field", at: hidden.toISOString(), by: "Ash", from: { kind: "chosen", readers: [bree] }, to: only };
-  const words = (kind: "title" | "field", seconds: number) => nowWords({ set: only, reads: only, dmCount: 1, value: { kind, valueAt: `${hidden.getTime() / 1_000 + seconds}.000001` } }, last, null, now).split("\u00a0").at(-1);
-  assert.equal(words("field", -1), "Bree may remember");
-  assert.equal(words("field", 0), "Bree may remember", "within the millisecond that the hide's time leaves out");
-  assert.equal(words("field", 1), "Bree may remember an older value");
-  assert.equal(words("title", 1), "Bree may remember an older name or cover");
+  const words = (kind: "title" | "field", seconds: number) => nowWords({ set: only, reads: only, dmCount: 1, value: { kind, valueAt: `${hidden.getTime() / 1_000 + seconds}.000001` } }, last, null, now).split("by Ash. ").at(-1);
+  assert.equal(words("field", -1), "Bree may remember.");
+  assert.equal(words("field", 0), "Bree may remember.", "within the millisecond that the hide's time leaves out");
+  assert.equal(words("field", 1), "Bree may remember an\u00a0older\u00a0value.");
+  assert.equal(words("title", 1), "Bree may remember an\u00a0older\u00a0name or cover.");
 });
 
 test("a page in the trash is read by the DMs alone, and says who sees it once it is restored", () => {
