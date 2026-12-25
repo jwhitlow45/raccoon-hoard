@@ -337,10 +337,17 @@ function IconRow({ narrow, oneRow, children }: { narrow: boolean; oneRow: boolea
 }
 
 /**
+ * How far in from its end a row that goes on fades out: over all of the last
+ * button in view and part of the one before it, or an edge that falls
+ * between two of them would look like the end.
+ */
+const FADE = space(14);
+
+/**
  * Buttons in one row that scrolls sideways, where they would take so many
- * lines that little of the text is left above the keyboard. An arrow at its
- * end says that more come, in room it keeps, since the row's edge can fall
- * between two buttons and then looks like the end.
+ * lines that little of the text is left above the keyboard. It fades out at
+ * its end while more come, and no more once the last is there. An arrow in
+ * its place would look like a button, and one to the right means Go.
  */
 function OneRow({ style, children }: { style?: CSSProperties; children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
@@ -354,14 +361,14 @@ function OneRow({ style, children }: { style?: CSSProperties; children: ReactNod
     return watchSize(row.current!, look);
   }, []);
   return (
-    <div style={{ display: "flex", alignItems: "center", flex: "0 0 auto", minWidth: 0 }}>
-      {/* The room at its sides is also what a focus ring needs when the row scrolls to a button. */}
-      <div ref={row} data-scrolls-sideways="" onScroll={look} style={{ ...buttonRow, ...style, flex: "1 1 0", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: space(1) }}>
-        {children}
-      </div>
-      <span style={{ flex: "0 0 auto", display: "flex", color: color.textMuted, visibility: more ? "visible" : "hidden" }}>
-        <Icon name="chevron-right" size={14} />
-      </span>
+    // The room at its sides is also what a focus ring needs when the row scrolls to a button, which stands clear of the fade.
+    <div
+      ref={row}
+      data-scrolls-sideways=""
+      onScroll={look}
+      style={{ ...buttonRow, ...style, flex: "0 0 auto", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${FADE}px`, maskImage: more ? `linear-gradient(to left, transparent, #000 ${FADE}px)` : undefined }}
+    >
+      {children}
     </div>
   );
 }

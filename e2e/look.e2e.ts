@@ -1028,7 +1028,7 @@ describe("the controls at every interface size", () => {
     });
   }
 
-  test("the phone's bar is one row that scrolls sideways in a layout under 320 px, and so are a table's buttons on a 320 px phone, each with an arrow while more come", async () => {
+  test("the phone's bar is one row that scrolls sideways in a layout under 320 px, and so are a table's buttons on a 320 px phone, each faded at its end while more come", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     try {
       for (const scale of [130, 100] as const) {
@@ -1036,14 +1036,14 @@ describe("the controls at every interface size", () => {
         const bar = page.getByRole("toolbar", { name: "Formatting" });
         await newLine(page);
         await bar.waitFor();
-        /** The row that holds the button of this name: the tops of all its buttons, and whether its arrow shows. */
+        /** The row that holds the button of this name: the tops of all its buttons, and whether it fades out at its end. */
         const rowOf = (name: string) =>
           bar.getByRole("button", { name, exact: true }).evaluate((button) => {
-            type El = { querySelectorAll(s: string): ArrayLike<El>; closest(s: string): El | null; nextElementSibling: El; getBoundingClientRect(): { top: number } };
-            const w = globalThis as unknown as { getComputedStyle(el: El): { visibility: string } };
+            type El = { querySelectorAll(s: string): ArrayLike<El>; closest(s: string): El | null; getBoundingClientRect(): { top: number } };
+            const w = globalThis as unknown as { getComputedStyle(el: El): { maskImage: string } };
             const row = (button as unknown as El).closest("[data-scrolls-sideways]");
             if (row === null) return null;
-            return { tops: [...new Set(Array.from(row.querySelectorAll("button")).map((b) => Math.round(b.getBoundingClientRect().top)))].length, more: w.getComputedStyle(row.nextElementSibling).visibility === "visible" };
+            return { tops: [...new Set(Array.from(row.querySelectorAll("button")).map((b) => Math.round(b.getBoundingClientRect().top)))].length, more: w.getComputedStyle(row).maskImage !== "none" };
           });
         /** Scrolls the row to its end, as a finger does. */
         const toEnd = (name: string) =>
@@ -1054,7 +1054,7 @@ describe("the controls at every interface size", () => {
         if (scale === 130) {
           assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
           await toEnd("Undo");
-          await waitFor("the arrow gone at the row's end", async () => (await rowOf("Undo"))?.more === false);
+          await waitFor("the fade gone at the row's end", async () => (await rowOf("Undo"))?.more === false);
         } else {
           assert.equal(await rowOf("Undo"), null, "at 320 px the icons wrap, and all of them are in view");
         }
@@ -1067,7 +1067,7 @@ describe("the controls at every interface size", () => {
         assert.deepEqual(await rowOf("Add row above"), { tops: 1, more: true });
         assert.ok((await box(menu)).height < 60 * (scale / 100), "the table's buttons take one line");
         await toEnd("Add row above");
-        await waitFor("the arrow gone at the table's end", async () => (await rowOf("Add row above"))?.more === false);
+        await waitFor("the fade gone at the table's end", async () => (await rowOf("Add row above"))?.more === false);
         await shots.take(page, `bar-rows-${scale}`, { fullPage: false });
         // Another test's table may stand over it, where the cursor goes next, so the row can stay.
         await menu.getByRole("button", { name: "Delete table", exact: true }).tap();

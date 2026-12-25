@@ -63,8 +63,8 @@ second page.
     - Tab rows and the session lane scroll sideways instead of
       wrapping onto a second line. So does the formatting bar in a layout
       under 320 px, where its icons would take three lines of what the
-      keyboard leaves, and a table's buttons in one under 360 px. An arrow
-      at the end of such a row says that more come.
+      keyboard leaves, and a table's buttons in one under 360 px. Such a row
+      fades out at its end while more come.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
       word from the glossary, never a second line. Three kinds of button take
       one all the same, inside their box and only where a whole line is too
