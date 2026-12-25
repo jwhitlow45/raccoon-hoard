@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { initProseMirrorDoc, prosemirrorJSONToYXmlFragment, updateYFragment } from "y-prosemirror";
+import * as Y from "yjs";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { RICH_BODY } from "../fixtures/richBody.ts";
+import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { collect, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+import { checkAnchor, walkPasses } from "./walk.ts";
+
+/**
+ * The structure walk of an edit's scratch and its anchors
+ * (docs/design/m5-coediting.md, section 5.5 step 3, Appendix L step 4), and
+ * the scratch itself (Appendix L step 3).
+ */
+
+const ROOM_CLIENT = 2 ** 30 + 7;
+
+/** A room's document of the rich body, built as the server builds one. */
+function roomDoc(): Y.Doc {
+  const ydoc = new Y.Doc({ gc: true });
+  ydoc.clientID = 2 ** 29;
+  prosemirrorJSONToYXmlFragment(editorSchema, RICH_BODY, ydoc.getXmlFragment(BODY_FRAGMENT));
+  return ydoc;
+}
+
+/** A tab's copy of a document, writing as a client of its own, keeping what it deletes, as a client made by hand can. */
+function tabOf(room: Y.Doc, client = 41): Y.Doc {
+  const tab = new Y.Doc({ gc: false });
+  tab.clientID = client;
+  Y.applyUpdate(tab, Y.encodeStateAsUpdate(room));
+  return tab;
+}
+
+/** What a tab's change sends: its update against the room's state. */
+function editOf(room: Y.Doc, change: (fragment: Y.XmlFragment, tab: Y.Doc) => void): Uint8Array {
+  const tab = tabOf(room);
+  tab.transact(() => change(tab.getXmlFragment(BODY_FRAGMENT), tab));
+  return Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room));
+}
+
+function scratchOf(room: Y.Doc, update: Uint8Array): Scratch {
+  const made = makeScratch(Y.encodeStateAsUpdate(room), update, ROOM_CLIENT);
+  assert.ok(made.ok, "the scratch applies");
+  return made.scratch;
+}
+
+function passes(change: (fragment: Y.XmlFragment, tab: Y.Doc) => void): boolean {
+  const room = roomDoc();
+  return walkPasses(scratchOf(room, editOf(room, change)).ydoc);
+}
+
+const firstParagraph = (fragment: Y.XmlFragment) => fragment.get(1) as Y.XmlElement;
+const firstText = (fragment: Y.XmlFragment) => firstParagraph(fragment).get(0) as Y.XmlText;
+
+describe("the structure walk", () => {
+  test("passes every struct y-prosemirror writes for every node, attribute and mark, and the editor's changes over them, deleted ones included", () => {
+    const room = roomDoc();
+    assert.ok(walkPasses(room), "the build");
+    const tab = tabOf(room);
+    const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+    const { doc, meta } = initProseMirrorDoc(fragment, editorSchema);
+    // Typing, a mark, a heading's level, a cut of a whole block and a new block, as the binding writes each.
+    let next = doc;
+    const edits = [
+      () => next.type.schema.nodeFromJSON({ ...next.toJSON(), content: [...(next.toJSON().content as unknown[]).slice(0, 3), { type: "paragraph", content: [{ type: "text", text: "new", marks: [{ type: "italic" }] }] }] }),
+      () => {
+        const json = next.toJSON() as { content: Array<{ attrs?: unknown }> };
+        json.content[0] = { ...json.content[0], attrs: { level: 3 } };
+        return next.type.schema.nodeFromJSON(json);
+      },
+    ];
+    for (const edit of edits) {
+      next = edit();
+      tab.transact(() => updateYFragment(tab, fragment, next, meta));
+    }
+    const update = Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room));
+    const scratch = scratchOf(room, update);
+    assert.ok(walkPasses(scratch.ydoc), "the scratch, its deleted blocks kept");
+    collect(scratch);
+    assert.ok(walkPasses(scratch.ydoc), "collected");
+  });
+
+  test("passes y-prosemirror's key for a mark that may overlap itself", () => {
+    assert.ok(passes((f) => firstText(f).insert(0, "x", { "bold--a1B2+/=9": {} })));
+  });
+
+  const refused: Array<[string, (fragment: Y.XmlFragment, tab: Y.Doc) => void]> = [
+    ["another root", (_f, tab) => tab.getMap("other").set("a", 1)],
+    ["an attribute its node does not have", (f) => firstParagraph(f).setAttribute("onclick", "x")],
+    ["an object as an attribute's value", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", { a: 1 } as unknown as string)],
+    ["an array of arrays as an attribute's value", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", [[1]] as unknown as string)],
+    ["a number JSON does not hold", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", Number.POSITIVE_INFINITY as unknown as string)],
+    ["bytes as an attribute's value", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", new Uint8Array([1]) as unknown as string)],
+    ["a shared type as an attribute's value", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", new Y.Array() as unknown as string)],
+    ["a secret", (f) => f.insert(0, [new Y.XmlElement("secret")])],
+    ["a document inside the fragment", (f) => f.insert(0, [new Y.XmlElement("doc")])],
+    ["a text element", (f) => f.insert(0, [new Y.XmlElement("text")])],
+    ["a node the schema does not have", (f) => f.insert(0, [new Y.XmlElement("script")])],
+    ["a hook", (f) => f.insert(0, [new Y.XmlHook("x") as unknown as Y.XmlElement])],
+    ["an attribute on a text", (f) => firstText(f).setAttribute("a", "b")],
+    ["an embed in a text", (f) => firstText(f).insertEmbed(0, { a: 1 })],
+    ["a type inside a text", (f) => firstText(f).insertEmbed(0, new Y.XmlText())],
+    ["a mark the schema does not have", (f) => firstText(f).insert(0, "x", { underline: {} })],
+    ["a mark's attribute it does not have", (f) => firstText(f).insert(0, "x", { link: { href: "https://example.com/", onclick: "y" } })],
+    ["a mark's value that is no object", (f) => firstText(f).insert(0, "x", { bold: true })],
+    ["a mark's attribute holding an object", (f) => firstText(f).insert(0, "x", { link: { href: { a: 1 } } })],
+    ["a bad attribute, deleted again", (f) => {
+      const el = new Y.XmlElement("paragraph");
+      f.insert(0, [el]);
+      el.setAttribute("onclick", "x");
+      f.delete(0, 1);
+    }],
+    ["a secret, deleted again", (f) => {
+      f.insert(0, [new Y.XmlElement("secret")]);
+      f.delete(0, 1);
+    }],
+  ];
+  for (const [name, change] of refused) test(`refuses ${name}`, () => assert.equal(passes(change), false));
+
+  test("refuses a map entry on the fragment, sent under its root name", () => {
+    const room = roomDoc();
+    const other = new Y.Doc();
+    other.clientID = 43;
+    other.getMap(BODY_FRAGMENT).set("a", 1);
+    assert.equal(walkPasses(scratchOf(room, Y.encodeStateAsUpdate(other)).ydoc), false);
+  });
+
+  test("refuses a root no struct holds, made by a resent struct that names another root by name", () => {
+    const room = roomDoc();
+    const varuint = (n: number) => {
+      const out: number[] = [];
+      for (; n >= 0x80; n = Math.floor(n / 0x80)) out.push((n % 0x80) | 0x80);
+      return [...out, n];
+    };
+    const name = [...Buffer.from("other")];
+    // The room's own first struct again, a text type (ref 7, type 6) under the root "other": Yjs makes the root as it reads it and skips the struct it already holds.
+    const resent = Uint8Array.from([1, 1, ...varuint(2 ** 29), 0, 7, 1, name.length, ...name, 6, 0]);
+    const scratch = scratchOf(room, resent);
+    assert.ok(scratch.ydoc.share.has("other") && sameAsRoom(room, scratch));
+    assert.equal(walkPasses(scratch.ydoc), false);
+  });
+
+  test("refuses a live attribute item holding two values, which no editor writes and Yjs reads as its last", () => {
+    const room = roomDoc();
+    const level = (room.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement)._map.get("level")!.lastId;
+    const varuint = (n: number) => {
+      const out: number[] = [];
+      for (; n >= 0x80; n = Math.floor(n / 0x80)) out.push((n % 0x80) | 0x80);
+      return [...out, n];
+    };
+    // One client, one struct as client 41 at clock 0: a value list (ref 8) whose origin (0x80) is the level's value, so it takes the key after it.
+    const item = (values: number[]) => Uint8Array.from([1, 1, 41, 0, 0x88, ...varuint(level.client), ...varuint(level.clock), values.length, ...values.flatMap((v) => [125, v]), 0]);
+    assert.ok(walkPasses(scratchOf(room, item([3])).ydoc), "one value");
+    assert.equal(walkPasses(scratchOf(room, item([3, 4])).ydoc), false);
+  });
+
+  test("bounds how deep types nest at the body's 20 levels, a deleted chain included", () => {
+    const chain = (levels: number, deleted: boolean) => (f: Y.XmlFragment) => {
+      const top = new Y.XmlElement("blockquote");
+      let at = top;
+      for (let i = 1; i < levels; i++) {
+        const inner = new Y.XmlElement("blockquote");
+        at.insert(0, [inner]);
+        at = inner;
+      }
+      f.insert(0, [top]);
+      if (deleted) f.delete(0, 1);
+    };
+    assert.ok(passes(chain(20, false)), "20 levels");
+    assert.equal(passes(chain(21, false)), false, "21");
+    assert.equal(passes(chain(21, true)), false, "21, deleted");
+  });
+
+  test("refuses a chain of 30,000 levels without recursing, and a deletion of one answers invalid at the apply", () => {
+    const room = roomDoc();
+    // Each level goes into a type already in the document, so the tab never integrates the chain by recursion.
+    const deep = (f: Y.XmlFragment) => {
+      let at: Y.XmlFragment | Y.XmlElement = f;
+      for (let i = 0; i < 30_000; i++) {
+        const inner = new Y.XmlElement("blockquote");
+        at.insert(0, [inner]);
+        at = inner;
+      }
+    };
+    const built = editOf(room, deep);
+    assert.equal(walkPasses(scratchOf(room, built).ydoc), false);
+    // The chain's first element is client 41's first struct: a delete set of it alone, sent with the chain.
+    const deletion = Uint8Array.of(0, 1, 41, 1, 0, 1);
+    assert.deepEqual(makeScratch(Y.encodeStateAsUpdate(room), Y.mergeUpdates([built, deletion]), ROOM_CLIENT), { ok: false, why: "invalid" }, "Yjs deletes a type's children by recursion");
+  });
+});
+
+describe("an anchor", () => {
+  test("resolves to the top-level index it was made at, its bytes encoded again", () => {
+    const room = roomDoc();
+    const fragment = room.getXmlFragment(BODY_FRAGMENT);
+    for (const at of [0, 1, 4, fragment.length]) {
+      const bytes = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(fragment, at, -1));
+      const checked = checkAnchor(room, Uint8Array.from([...bytes, 7, 7]));
+      assert.deepEqual(checked, { anchor: bytes, at }, `at ${at}, a trailing byte dropped`);
+    }
+  });
+
+  test("refuses bytes that do not decode, a place inside a block, another root, and an item the body does not hold, and makes no root", () => {
+    const room = roomDoc();
+    const inner = firstParagraph(room.getXmlFragment(BODY_FRAGMENT));
+    const cases = [
+      Uint8Array.of(9),
+      Uint8Array.of(),
+      Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(inner, 0, -1)),
+      Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(new Y.Doc().getXmlFragment("other"), 0, -1)),
+      Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 0 }, assoc: -1 })),
+      Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: { client: 99, clock: 0 }, assoc: -1 })),
+    ];
+    for (const bytes of cases) assert.equal(checkAnchor(room, bytes), null, `${Buffer.from(bytes).toString("hex")}`);
+    assert.deepEqual([...room.share.keys()], [BODY_FRAGMENT]);
+  });
+});
+
+describe("the scratch", () => {
+  test("answers invalid for an update that does not apply, and stale for structs or deletions waiting on others", () => {
+    const room = roomDoc();
+    const state = Y.encodeStateAsUpdate(room);
+    assert.deepEqual(makeScratch(state, Uint8Array.of(1, 1, 200, 1, 0, 4, 0, 1, 99), ROOM_CLIENT), { ok: false, why: "invalid" });
+    const tab = tabOf(room);
+    const text = firstText(tab.getXmlFragment(BODY_FRAGMENT));
+    text.insert(0, "a");
+    const afterFirst = Y.encodeStateVector(tab);
+    text.insert(0, "b");
+    assert.deepEqual(makeScratch(state, Y.encodeStateAsUpdate(tab, afterFirst), ROOM_CLIENT), { ok: false, why: "stale" }, "a struct after one the room lacks");
+    const other = new Y.Doc();
+    other.clientID = 77;
+    other.getXmlFragment(BODY_FRAGMENT).insert(0, [new Y.XmlElement("paragraph")]);
+    other.getXmlFragment(BODY_FRAGMENT).delete(0, 1);
+    const deletion = Y.encodeStateAsUpdate(other, Y.encodeStateVector(other));
+    assert.deepEqual(makeScratch(state, deletion, ROOM_CLIENT), { ok: false, why: "stale" }, "a deletion of a struct the room lacks");
+  });
+
+  test("reads the same as the room for an empty update and one the room already holds, and not for a new deletion", () => {
+    const room = roomDoc();
+    assert.ok(sameAsRoom(room, scratchOf(room, Y.encodeStateAsUpdate(new Y.Doc()))));
+    assert.ok(sameAsRoom(room, scratchOf(room, Y.encodeStateAsUpdate(room))));
+    const typed = editOf(room, (f) => firstText(f).insert(0, "a"));
+    Y.applyUpdate(room, typed);
+    assert.ok(sameAsRoom(room, scratchOf(room, typed)), "a resend");
+    assert.equal(sameAsRoom(room, scratchOf(room, editOf(room, (f) => firstText(f).delete(0, 1)))), false);
+  });
+
+  test("collected, its difference from the room carries no deleted text, and holds at most 3 structs for each incoming one and 2 for each range more than the room", () => {
+    const room = roomDoc();
+    const update = editOf(room, (f) => {
+      firstText(f).insert(3, "SECRET WORDS");
+      firstText(f).delete(3, 12);
+      f.delete(2, 1);
+    });
+    const scratch = scratchOf(room, update);
+    const decoded = Y.decodeUpdate(update);
+    const ranges = [...decoded.ds.clients.values()].reduce((n, r) => n + r.length, 0);
+    assert.ok(heldStructs(scratch.ydoc) <= heldStructs(room) + 3 * decoded.structs.length + 2 * ranges);
+    collect(scratch);
+    const difference = Y.encodeStateAsUpdate(scratch.ydoc, Y.encodeStateVector(room));
+    assert.ok(!Buffer.from(difference).includes("SECRET WORDS"));
+    Y.applyUpdate(room, difference);
+    assert.ok(sameAsRoom(room, scratch));
+  });
+});
