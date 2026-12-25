@@ -305,6 +305,30 @@ describe("an alias and a value only you see", () => {
     });
   }
 
+  for (const size of SIZES)
+    test(`the second Add of every field starts at one place in Details, and a name too long to stand beside it has it below, at ${size.width} px (WORDS-FABLE-8)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Ash" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      await addMember(campaign.id, (await signedUpAccount(server, { displayName: "Rowan" })).email, "dm");
+      const corin = await newPage(dm, campaign.id, "character", "Corin");
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
+      try {
+        const panel = await detailsOf(page, (line) => press(size, line));
+        const at = async (name: string) => (await panel.getByRole("button", { name, exact: true }).boundingBox())!;
+        const beside: number[] = [];
+        for (const field of ["Status", "Class and level", "Played by", "Location", "Factions"]) {
+          const [first, second] = [await at(`Add ${field}`), await at(`Add ${field === "Played by" ? "Player's name" : field} only the DMs see`)];
+          if (Math.abs(first.y - second.y) < 1) beside.push(second.x);
+          else assert.ok(second.y >= first.y + first.height && second.x > first.x, `${field}: below its name`);
+        }
+        assert.ok(beside.length >= 3, `most stand beside: ${beside}`);
+        assert.ok(Math.max(...beside) - Math.min(...beside) < 0.1, `one place: ${beside}`);
+        await layoutOk(page, size, "details-two-adds");
+      } finally {
+        await done(context);
+      }
+    });
+
   test("the line about the text counts as the typing pauses, and goes without a word once its last place does, as a secret is hidden again, an alias holds the name or the page is renamed, and what stands under it stays (WORDS-OPUS-1)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Ash" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

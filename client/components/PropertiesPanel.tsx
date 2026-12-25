@@ -19,6 +19,7 @@ import { useAfterPress } from "../lib/useAfterPress.ts";
 import { valueWords } from "../lib/valueWords.ts";
 import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
+import { firstAdd, useAddColumns } from "./addColumns.ts";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { useDmCount } from "./dmCount.ts";
 import { fieldStyle, selectStyle } from "./Field.tsx";
@@ -74,6 +75,7 @@ export function PropertiesPanel({
 }) {
   const [linkedTitle, setLinkedTitle] = useState(linkedFromHeading(null));
   const page = state.server;
+  const fields = useAddColumns(page?.type ?? "");
   if (page === null) return null;
   const canEdit = editable(state);
   const links = { calls, canCreate: canEdit, audience: role === "dm" ? ("dms" as const) : ("author" as const) };
@@ -110,7 +112,7 @@ export function PropertiesPanel({
             <p style={muted}>{PAGE_WORDS.noFields}</p>
           ) : (
             // For a writer a field can hold a second value and what adds one, 16 px apart, so the fields stand further apart than that.
-            <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.section : gap.between, width: "100%", minWidth: 0 }}>
+            <div ref={fields} style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.section : gap.between, width: "100%", minWidth: 0 }}>
               {shown.map((f) => (
                 <FieldBlock
                   key={`${page.type}-${f.key}`}
@@ -267,11 +269,13 @@ function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeFi
         </label>
       )}
       {canEdit && empty && !adding && (
-        <AddLine under={tall ? "control" : "words"} indents={!tall} style={tall ? { marginBottom: 0 } : undefined}>
-          {/* A plus says "add" to the eye alone. */}
-          <Add ref={opener} leads={!tall} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
-            {tall ? "Add" : field.label}
-          </Add>
+        <AddLine under={tall ? "control" : "words"} indents={!tall} two={!tall && also !== null} style={tall ? { marginBottom: 0 } : undefined}>
+          <div style={tall ? { display: "flex" } : firstAdd}>
+            {/* A plus says "add" to the eye alone. */}
+            <Add ref={opener} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
+              {tall ? "Add" : field.label}
+            </Add>
+          </div>
           {!tall && also}
         </AddLine>
       )}
