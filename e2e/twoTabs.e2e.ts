@@ -147,7 +147,8 @@ describe("a request that waited while another account signed in in a second tab 
     }
   });
 
-  test("an only-you value taken away behind another field's write", async () => {
+  // A text or a choice is the page's copy's on the device, which ends with its sign-in, so a waiting one never goes at all.
+  test("an only-you list of pages emptied behind another field's write", async () => {
     const { wren, odo, id, headers, session } = await twoDms();
     const act = async <T>(path: string, body: unknown): Promise<T> => {
       const res = await fetch(`${server.origin}/api/campaigns/${id}/pages${path}`, { method: "POST", headers, body: JSON.stringify(body) });
@@ -155,21 +156,25 @@ describe("a request that waited while another account signed in in a second tab 
       return (await res.json()) as T;
     };
     const { page: marrow } = await act<{ page: PageAnswer }>("", { type: "person", title: "Marrow" });
-    await act(`/${marrow.id}/properties`, { trueValues: { status: "dead" } });
+    const { page: saltmere } = await act<{ page: PageAnswer }>("", { type: "place", title: "Saltmere" });
+    await act(`/${marrow.id}/properties`, { trueValues: { location: [{ pageId: saltmere.id }] } });
     const tab = await deafTab(wren, `/c/${id}/pages/${marrow.id}`);
     try {
       const panel = await detailsOf(tab.page);
-      const hidden = panel.getByLabel("Status, only you", { exact: true });
-      await hidden.waitFor();
+      const change = panel.getByRole("button", { name: "Change Location, only you", exact: true });
+      await change.waitFor();
       const out = await holdFirstAnswer(tab.page, (request) => request.method() === "POST" && request.url().endsWith("/properties"));
       await panel.getByRole("button", { name: "Add Status", exact: true }).click();
       await panel.getByLabel("Status", { exact: true }).selectOption("alive");
       await waitFor("the first write stored", out.answered);
-      await hidden.selectOption("");
-      await waitFor("the removal's wait", async () => (await hidden.inputValue()) === "" && (await tab.page.getByRole("status", { name: "Autosave" }).textContent()) === "Saving…");
+      // The copy's later write would find its sign-in ended, and the tab would hear of it before its request goes.
+      await waitFor("the first write in the device's copy", () => tab.page.evaluate(() => Object.entries((globalThis as unknown as { localStorage: Record<string, string> }).localStorage).some(([key, value]) => key.startsWith("hoard.draft.") && value.includes("alive"))));
+      await change.click();
+      await panel.getByRole("button", { name: "None, which empties Location, only you", exact: true }).click();
+      await waitFor("the page says that it waits", async () => (await tab.page.getByRole("status", { name: "Autosave" }).textContent()) === "Saving…");
       await refusedAfterItsWait(tab, { session, from: wren, to: odo }, out);
       const { rows } = await db.query<{ part: string }>("select part from page_true_values where page_id = $1", [marrow.id]);
-      assert.deepEqual(rows, [{ part: "status" }]);
+      assert.deepEqual(rows, [{ part: "location" }]);
     } finally {
       await tab.context.close();
     }
