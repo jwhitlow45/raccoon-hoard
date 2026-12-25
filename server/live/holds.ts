@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { Role } from "#shared/campaigns.ts";
@@ -23,9 +24,11 @@ import type { Settler } from "./settle.ts";
  *
  * Every route that changes data declares in the route catalog
  * (server/http/holds.ts) the widest hold its request might need, and a
- * hold wider than its route's declaration, or one inside a transaction,
+ * hold wider than its route's declaration, one inside a transaction,
  * which would wait on executors while holding a connection and its locks,
- * is refused as the bug it is.
+ * or one inside another hold, which would wait for ever on the executor
+ * it holds, since a narrowing hold never expires, is refused as the bug
+ * it is.
  *
  * A hold waits as a compact record of its validated write within the
  * server's hold capacity: 1,024 holds and 16 MiB, each charged twice its
@@ -147,6 +150,15 @@ export async function roleFirst(pool: pg.Pool, actor: { account: string; campaig
  */
 export const SHORT_READ = { readsOnly: true } as const;
 
+/** Marks the work of a running hold, so a hold inside it is refused. */
+const holding = new AsyncLocalStorage<true>();
+
+/** Refuses a hold inside a transaction or inside another hold. */
+function outside(): void {
+  if (insideTx()) throw new Error("a live hold inside a transaction");
+  if (holding.getStore()) throw new Error("a live hold inside another hold");
+}
+
 /** A hold refused for load: past the capacity, its account's bounds, its wait or its connection. */
 function busy(): HttpError {
   return new HttpError(429, "busy", { retryAfter: BUSY_RETRY_S });
@@ -208,7 +220,7 @@ export class Holds {
    * caller's role, and outside any transaction.
    */
   async run<T>(req: FastifyRequest, account: string, need: HoldRequest, fn: () => Promise<T>): Promise<T> {
-    if (insideTx()) throw new Error("a live hold inside a transaction");
+    outside();
     const key = routeKey(req);
     allowed(ROUTE_HOLDS.get(key), key, need);
     const charge = this.capacity.charge(need.record);
@@ -231,7 +243,7 @@ export class Holds {
 
   /** The system's own hold of one campaign, as the purge takes it: it narrows, never expires and is charged nothing. */
   async system<T>(campaign: string, fn: () => Promise<T>): Promise<T> {
-    if (insideTx()) throw new Error("a live hold inside a transaction");
+    outside();
     liveKey(campaign);
     const releases = await this.#acquire([campaign], SYSTEM, 0, null);
     try {
@@ -246,15 +258,15 @@ export class Holds {
     const records: CommitRecord[] = [];
     let outcome: Outcome = "known";
     try {
-      return await watchCommits((record) => records.push(record), fn);
+      return await holding.run(true, () => watchCommits((record) => records.push(record), fn));
     } catch (err) {
-      const last = records.at(-1);
-      if (err instanceof CommitOutcomeUnknown && last !== undefined) {
-        const settled = await this.#settler.settle(last);
+      const lost = err instanceof CommitOutcomeUnknown ? err.record : null;
+      if (lost !== null) {
+        const settled = await this.#settler.settle(lost);
         this.#log.info({ campaignId: need.campaigns[0], task: "hold", ...settled }, "commit settled");
         if (settled.outcome === "unknown") {
           outcome = "unknown";
-          for (const campaign of need.campaigns) this.#follow(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, last);
+          for (const campaign of need.campaigns) this.#follow(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, lost);
         }
       }
       throw err;
@@ -276,7 +288,8 @@ export class Holds {
     const watch = { records: [record], page };
     this.#late.set(campaign, watch);
     const started = Date.now();
-    void (async () => {
+    // The follow outlives the hold that started it, so it runs outside that hold's mark.
+    void holding.exit(async () => {
       let outcome: Awaited<ReturnType<Settler["follow"]>> = null;
       while (watch.records.length > 0) {
         outcome = await this.#settler.follow(watch.records[0]!);
@@ -287,7 +300,7 @@ export class Holds {
       if (outcome === null) return;
       this.#log.info({ campaignId: campaign, task: "hold", outcome, late: true, tookMs: Date.now() - started }, "commit settled");
       await this.#executors.run(campaign, SYSTEM, 0, () => this.#recheck(campaign, watch.page, "known"));
-    })().catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
+    }).catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */

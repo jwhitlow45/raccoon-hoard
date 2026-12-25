@@ -536,6 +536,53 @@ describe("holds and transactions", () => {
     assert.deepEqual(unwatched.statements, ["begin", "commit"], "nothing is read with no watch");
   });
 
+  test("a lost COMMIT carries the record its watch took, and a watch hears nothing once its write has ended", async () => {
+    const lost = fakePool({ xid: "31", commitFails: true });
+    const heard: CommitRecord[] = [];
+    const err = await watchCommits(
+      (record) => heard.push(record),
+      () => withTx(lost.pool, async () => undefined),
+    ).catch((e: unknown) => e);
+    assert.ok(err instanceof CommitOutcomeUnknown);
+    assert.deepEqual(err.record, { xid: "31", pid: 4242 });
+    // Work the write started that outlives it keeps the watch's context, as a background loop does.
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let later!: Promise<void>;
+    const wrote = fakePool({ xid: "32" });
+    await watchCommits(
+      (record) => heard.push(record),
+      async () => {
+        later = gate.then(() => withTx(wrote.pool, async () => undefined));
+      },
+    );
+    go();
+    await later;
+    assert.deepEqual(wrote.statements, ["begin", "select", "commit"], "the later transaction ran in the watch's context");
+    assert.deepEqual(
+      heard.map((r) => r.xid),
+      ["31"],
+    );
+    const unwatchedErr = await withTx(lost.pool, async () => undefined).catch((e: unknown) => e);
+    assert.ok(unwatchedErr instanceof CommitOutcomeUnknown);
+    assert.equal(unwatchedErr.record, null);
+  });
+
+  test("a hold inside another hold is refused as a bug, its own room and turn given back", async () => {
+    const { executors, holds } = setup();
+    await assert.rejects(
+      holds.run(request(CAMPAIGN_NARROWS), "a", need(["c1"], "others"), () => holds.system("c1", async () => undefined)),
+      /a live hold inside another hold/,
+    );
+    await assert.rejects(
+      holds.system("c1", () => holds.run(request(CAMPAIGN_NARROWS), "a", need(["c2"], "others"), async () => undefined)),
+      /a live hold inside another hold/,
+    );
+    await turn();
+    for (const part of ["common", "others", "own"] as const) assert.deepEqual(holds.capacity.used(part), { count: 0, bytes: 0 });
+    assert.equal(executors.find("c1")?.idle ?? true, true);
+  });
+
   test("a hold inside a transaction is refused, and nothing is queued or charged", async () => {
     const { executors, holds } = setup();
     const { pool } = fakePool({ xid: null });

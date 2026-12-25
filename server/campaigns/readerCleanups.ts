@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { HttpError } from "../auth/http.ts";
-import { withTx } from "../auth/tx.ts";
+import { unwatched, withTx } from "../auth/tx.ts";
 
 /*
  * The second step of a leave (docs/design/m4-audiences.md, section 2,
@@ -118,8 +118,9 @@ export class ReaderCleanups {
     if (this.#running || this.#closed) return;
     // The loop keeps the context of the request that started it, whose `{ done }` (server/auth/tx.ts, POOL-BUSY) its
     // commits can then mark. That changes no answer, so it stays: `after()` runs once the request's own work committed,
-    // and the request `hurry()` serves answers `429 busy` without taking another connection.
-    this.#running = this.#loop().finally(() => {
+    // and the request `hurry()` serves answers `429 busy` without taking another connection. It starts outside the
+    // request's hold's watch, whose write has ended, so its transactions tell that watch nothing.
+    this.#running = unwatched(() => this.#loop()).finally(() => {
       this.#running = null;
       if (this.#queue.size > 0) this.#start();
     });

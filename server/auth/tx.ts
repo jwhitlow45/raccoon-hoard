@@ -18,9 +18,13 @@ export interface Queryable {
 
 /** The error thrown when the COMMIT itself failed, so the outcome must be read back before any retry. */
 export class CommitOutcomeUnknown extends Error {
-  constructor(cause: unknown) {
+  /** The record a caller's watch took of this transaction just before its COMMIT, or null when none watched or it wrote nothing. */
+  readonly record: CommitRecord | null;
+
+  constructor(cause: unknown, record: CommitRecord | null = null) {
     super("commit outcome unknown", { cause });
     this.name = "CommitOutcomeUnknown";
+    this.record = record;
   }
 }
 
@@ -72,8 +76,21 @@ const watches = new AsyncLocalStorage<(record: CommitRecord) => void>();
  * wrote nothing, so its lost COMMIT changes nothing and needs no record
  * (docs/design/m5-coediting.md, section 5.2, D-261223-135).
  */
-export function watchCommits<T>(watch: (record: CommitRecord) => void, fn: () => Promise<T>): Promise<T> {
-  return watches.run(watch, fn);
+export async function watchCommits<T>(watch: (record: CommitRecord) => void, fn: () => Promise<T>): Promise<T> {
+  // Work `fn` started that outlives it keeps this context, and must not tell a watch whose write has ended.
+  let ended = false;
+  try {
+    return await watches.run((record) => {
+      if (!ended) watch(record);
+    }, fn);
+  } finally {
+    ended = true;
+  }
+}
+
+/** Runs `fn` outside any watch, for work that outlives the write that started it, as a loop of background cleanups. */
+export function unwatched<T>(fn: () => T): T {
+  return watches.exit(fn);
 }
 
 // The after-commit callbacks of each open transaction, by its client, so a
@@ -137,6 +154,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
   let broken = false;
   let committing = false;
   const after: Array<(known: boolean) => void> = [];
+  let record: CommitRecord | null = null;
   callbacks.set(client, after);
   try {
     await client.query("begin");
@@ -145,7 +163,10 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
     if (watch) {
       const { rows } = await client.query<{ xid: string | null; pid: number }>("select pg_current_xact_id_if_assigned()::text as xid, pg_backend_pid() as pid");
       const row = rows[0];
-      if (row && row.xid !== null) watch({ xid: row.xid, pid: row.pid });
+      if (row && row.xid !== null) {
+        record = { xid: row.xid, pid: row.pid };
+        watch(record);
+      }
     }
     committing = true;
     await client.query("commit");
@@ -160,7 +181,7 @@ export async function withTx<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promis
       broken = true;
       if (!opts.readsOnly) noteWorkDone();
       runAll(after, false);
-      throw new CommitOutcomeUnknown(err);
+      throw new CommitOutcomeUnknown(err, record);
     }
     await client.query("rollback").catch(() => {
       broken = true;
