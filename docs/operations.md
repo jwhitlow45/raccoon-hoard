@@ -980,7 +980,11 @@ page's history and counts, keeping the page's state, which the older
 build rebuilds at its saves, and counts each page's bytes again, all in
 one transaction. The saved text is the record and stays as it is.
 Coming back to this build needs no step, since its next start counts
-what the older build left.
+what the older build left. The older build counts no deleted secret's
+ID, which a live edit's store keeps for each secret it deletes, so a page
+it saved counts 64 bytes too few for each such ID, and so does its
+campaign's total, until this build's next save of that page counts the
+whole page again.
 
 ```bash
 docker compose -f docker-compose.server.yml stop hoard

@@ -5,12 +5,16 @@ import { describe, test } from "node:test";
 import pg from "pg";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { PREVIEW_PARTY } from "#shared/preview.ts";
+import type { SlowLimits } from "../auth/ratelimit.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { prepareDatabase, provisionLogin, runSchemaOn } from "../db.ts";
+import { FreeDisk } from "../disk.ts";
 import { insertAccount, insertPage, insertSecret, ownerPool, scratchDatabase, TEST_APP_ROLE, testPool, testSettings } from "../itesting.ts";
 import { forgetSchemaRun } from "../schemaRun.ts";
+import { saveBody } from "./body.ts";
 import { countStates } from "./counting.ts";
-import { buildAnchors } from "./secrets.ts";
+import type { PageDeps } from "./pages.ts";
+import { buildAnchors, DELETED_SECRET_BYTES } from "./secrets.ts";
 import { structCount, UNREADABLE_STRUCTS } from "./structs.ts";
 
 /**
@@ -349,6 +353,65 @@ describe("going back to a build before the counts (docs/operations.md)", () => {
       assert.equal((await pool.query("select 1 from page_secrets where page_id = $1 and ydoc is not null", [saved])).rowCount, 0);
     } finally {
       client.release();
+      await pool.end();
+      await db.drop();
+    }
+  });
+});
+
+describe("coming back to this build after an older one (docs/operations.md)", () => {
+  test("a page milestone 4c saved with a deleted secret's ID counts 64 bytes too few for it, and so does its campaign's total, until this build's next save of the page counts the whole page again (DOCSTORE-SOL-05)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    const client = await pool.connect();
+    let app: pg.Pool | undefined;
+    try {
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      const w = await world(pool);
+      const page = await insertPage(pool, { campaign: w.campaign, createdBy: w.dm, body: doc("Saltmere") });
+      await pool.query("insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) values ($1, $2, $3, 1)", [w.campaign, page, randomUUID()]);
+      await pool.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+      const bytes = async () =>
+        (
+          await pool.query<{ text_bytes: number; counted: number; total: number }>(
+            "select p.text_bytes, hoard_page_bytes(p.id) as counted, b.bytes::int as total from pages p join page_bytes b on b.campaign_id = p.campaign_id and b.owner_id is null where p.id = $1",
+            [page],
+          )
+        ).rows[0]!;
+      const before = await bytes();
+      assert.deepEqual([before.text_bytes, before.total], [before.counted, before.counted]);
+
+      // Going back: the guide's command, milestone 4c's schema as its start runs it, and its save, which counts the page by
+      // its own hoard_page_bytes(), knowing no deleted ID.
+      await client.query("begin");
+      for (const sql of await goingBack()) await client.query(sql);
+      await client.query("commit");
+      await runFile(pool, await milestone4cSchema());
+      await pool.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = $3 where id = $1", [page, doc("Saltmere", "by the sea"), stateOf(doc("Saltmere", "by the sea"))]);
+      await pool.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+
+      // Back on this build: its schema and the counting step leave the bytes as 4c counted them.
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      await countStates(client, warnings());
+      const back = await bytes();
+      assert.deepEqual([back.text_bytes, back.total], [back.counted - DELETED_SECRET_BYTES, back.counted - DELETED_SECRET_BYTES], "the page and the campaign's total count 64 bytes too few");
+
+      // This build's next save of the page counts the whole page again.
+      await login(db.url);
+      app = testPool({ connectionString: db.url, max: 2 });
+      const deps: PageDeps = {
+        limits: null as unknown as SlowLimits,
+        config: { PAGES_PER_CAMPAIGN: 100, PAGES_PER_PLAYER: 100, NEW_PAGES_PER_DAY: 500, PAGE_BYTES_DMS: 268_435_456, PAGE_BYTES_PER_PLAYER: 2_097_152 },
+        disk: new FreeDisk(undefined, async () => ({ bavail: 1n << 40n, bsize: 1n })),
+      };
+      const actor = { account: w.dm, campaign: w.campaign };
+      const rev = Number((await pool.query<{ body_rev: number }>("select body_rev from pages where id = $1", [page])).rows[0]!.body_rev);
+      await withScope(app, actor, (tx) => saveBody(tx, deps, actor, page, { baseRev: rev, saveId: randomUUID(), body: doc("Saltmere", "by the sea", "at dusk"), secrets: [], newLinks: {}, deleted: [] }));
+      const saved = await bytes();
+      assert.deepEqual([saved.text_bytes, saved.total], [saved.counted, saved.counted], "the next save counts the deleted ID again, in the page and its campaign's total");
+    } finally {
+      client.release();
+      await app?.end();
       await pool.end();
       await db.drop();
     }
