@@ -66,7 +66,7 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
 
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
-  s.pages.set(page, { page, o: 0, preview: null, mode: "read", secrets: [] });
+  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [] });
 }
 
 /**
@@ -271,6 +271,37 @@ describe("an open's read", () => {
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(t.closedBy, [CLOSE.internal]);
     assert.deepEqual(s.ws.sent, []);
+  });
+});
+
+describe("a recheck", () => {
+  test("sends a mode, with the page's facts, when only the reason the viewer reads changed", async () => {
+    let access: LiveAccess = { edit: false, why: "trashed", rev: 3, secrets: [] };
+    let facts: LiveFacts = { links: {}, images: [], labels: {} };
+    const pages = new LivePages({
+      read: async (_campaign, _viewer, ids, factsFor) => {
+        const found = new Map(ids.map((id) => [id, access] as const));
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)) };
+      },
+      executors: new Executors(),
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: () => undefined,
+      now: () => 0,
+    });
+    const s = socket();
+    pages.open(s, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(s.ws.sent.at(-1)?.t, "opened");
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.equal(s.ws.sent.length, 1, "nothing changed, nothing sent");
+    access = { edit: false, why: "archived", rev: 3, secrets: [] };
+    facts = { links: {}, images: [], labels: { h: "Label" } };
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "read", m: 2, why: "archived", rev: 3, facts });
+    access = { edit: true, why: null, rev: 4, secrets: [] };
+    await pages.recheck(CAMPAIGN, [s], null);
+    assert.deepEqual(s.ws.sent.at(-1), { t: "mode", page: "p1", mode: "edit", m: 3, rev: 4, facts });
   });
 });
 

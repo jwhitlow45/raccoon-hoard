@@ -63,7 +63,7 @@ describe("the subscription guard", () => {
     const messages: SubscriptionMessage[] = [
       { t: "opened", page: "p2", o: 1, mode: "read", m: 1, secrets: [], facts },
       { t: "update", page: "p2", secrets: { order: [] }, facts },
-      { t: "mode", page: "p2", mode: "read", m: 2, why: "role" },
+      { t: "mode", page: "p2", mode: "read", m: 2, why: "role", facts },
     ];
     for (const msg of messages) assert.throws(() => send(o, msg), /for a page the socket does not hold/, msg.t);
     assert.deepEqual(o.ws.sent, []);
@@ -107,8 +107,8 @@ describe("the subscription guard", () => {
   test("a message the guard passes is not queued to a socket that is closing or no longer open, and one it refuses still throws there", () => {
     const closing = subscriber({ p1: [] });
     closing.closing = true;
-    assert.equal(send(closing, { t: "mode", page: "p1", mode: "read", m: 2 }), false);
-    assert.throws(() => send(closing, { t: "mode", page: "p2", mode: "read", m: 2 }), /does not hold/);
+    assert.equal(send(closing, { t: "mode", page: "p1", mode: "read", m: 2, facts }), false);
+    assert.throws(() => send(closing, { t: "mode", page: "p2", mode: "read", m: 2, facts }), /does not hold/);
     const shut = subscriber({ p1: [] });
     shut.ws.readyState = shut.ws.CLOSED;
     assert.equal(send(shut, { t: "closed", page: "p1", o: 1, why: "gone" }), false);

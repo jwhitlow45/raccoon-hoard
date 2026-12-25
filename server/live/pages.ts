@@ -1,6 +1,6 @@
 import type pg from "pg";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
-import type { ClosedWhy, LiveFacts, LiveMode, OpenedMessage } from "#shared/live/messages.ts";
+import type { ClosedWhy, LiveFacts, LiveMode, ModeMessage, ModeWhy, OpenedMessage } from "#shared/live/messages.ts";
 import { PREVIEW_PARTY } from "#shared/preview.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { PoolBusy } from "../db.ts";
@@ -39,6 +39,8 @@ export type Subscription = {
   /** The previewed viewer, `party` or a Player's account ID, or null for the socket's own. */
   readonly preview: string | null;
   mode: LiveMode;
+  /** Why a viewer reads a page, null in edit mode, which a `mode` carries when it changes, as the mode does. */
+  why: ModeWhy | null;
   /** The secrets the viewer reads, in its order. */
   secrets: string[];
 };
@@ -252,7 +254,7 @@ export class LivePages {
       this.#lost(s, page, o, "gone");
       return;
     }
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", secrets: access.secrets.map((x) => x.id) };
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: access.secrets.map((x) => x.id) };
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
     const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, secrets: access.secrets, facts };
@@ -263,11 +265,11 @@ export class LivePages {
   /** Applies one viewer's new access to each of its subscriptions. */
   async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>): Promise<void> {
     const pages = [...new Set(subs.map((x) => x.sub.page))];
-    // Facts are read in the same transaction for each page whose secrets changed for any of the viewer's subscriptions.
+    // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's subscriptions.
     const read = await this.#d.read(campaign, viewer, pages, (access) =>
       pages.filter((page) => {
         const now = access.get(page);
-        return now !== undefined && subs.some(({ sub }) => sub.page === page && !same(sub.secrets, now.secrets.map((x) => x.id)));
+        return now !== undefined && subs.some(({ sub }) => sub.page === page && (changedMode(sub, now) || !same(sub.secrets, now.secrets.map((x) => x.id))));
       }),
     );
     for (const { s, sub } of subs) {
@@ -277,10 +279,15 @@ export class LivePages {
         this.#lost(s, sub.page, sub.o, "gone");
         continue;
       }
-      const mode: LiveMode = access.edit ? "edit" : "read";
-      if (mode !== sub.mode) {
-        sub.mode = mode;
-        this.#send(s, access.why === null ? { t: "mode", page: sub.page, mode, m: ++s.modes } : { t: "mode", page: sub.page, mode, m: ++s.modes, why: access.why });
+      const facts = read?.facts.get(sub.page);
+      if (changedMode(sub, access)) {
+        if (!facts) throw new Error("a page whose mode changed was read without its facts");
+        sub.mode = access.edit ? "edit" : "read";
+        sub.why = access.why;
+        const msg: ModeMessage = { t: "mode", page: sub.page, mode: sub.mode, m: ++s.modes, facts };
+        if (access.why !== null) msg.why = access.why;
+        if (access.rev !== null) msg.rev = access.rev;
+        this.#send(s, msg);
       }
       const ids = access.secrets.map((x) => x.id);
       if (same(sub.secrets, ids)) continue;
@@ -288,7 +295,6 @@ export class LivePages {
       const after = new Set(ids);
       const add = access.secrets.filter((x) => !before.has(x.id));
       const remove = sub.secrets.filter((id) => !after.has(id));
-      const facts = read?.facts.get(sub.page);
       if (!facts) throw new Error("a page whose secrets changed was read without its facts");
       // The list changes before the message goes, so the delivery's check reads the subscription as it now is.
       sub.secrets = ids;
@@ -341,6 +347,11 @@ export function readAccess(pool: pg.Pool): AccessRead {
       return body(tx);
     });
   };
+}
+
+/** Whether a subscription's mode or the reason for it differs from what the viewer's access now gives. */
+function changedMode(sub: Subscription, access: LiveAccess): boolean {
+  return (access.edit ? "edit" : "read") !== sub.mode || access.why !== sub.why;
 }
 
 /** The pages a socket holds or is opening, each once: what the 4 count. */

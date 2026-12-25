@@ -67,7 +67,13 @@ export type UpdateMessage = { t: "update"; page: string; secrets: { add?: LiveSe
 /** Why a writer reads a page it wrote: the page went to the trash, the campaign was archived, or the role changed. */
 export type ModeWhy = "trashed" | "archived" | "role";
 
-export type ModeMessage = { t: "mode"; page: string; mode: LiveMode; m: number; why?: ModeWhy };
+/**
+ * A subscription's mode or its reason changed: the new mode, its number
+ * and its reason, with the page's revision for a writer and its whole
+ * facts as the viewer now reads them, since a mode follows a change of
+ * who reads what (D-261223-138).
+ */
+export type ModeMessage = { t: "mode"; page: string; mode: LiveMode; m: number; why?: ModeWhy; rev?: number; facts: LiveFacts };
 
 /**
  * A page's subscription ended, or an open refused: `gone` for any page its
