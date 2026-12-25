@@ -965,12 +965,26 @@ the size of every stored page state that has no count yet, reading one
 state at a time. A state that cannot be read is left as it is and marked, its
 page still opens from its saved text, and the server logs
 `document state unreadable` at warn with the page's ID and the code
-`undecodable`, once. An older build saves a page's state without its
-count, so after running one, set every count and history to null before
-starting this build again, and its next start counts them afresh:
+`undecodable`, once. The first start on a database from before these
+counts counts every stored state: 100,000 pages took about 3 minutes on
+the test machine, and `hoard` shows `(unhealthy)` in
+`docker compose ps` until it ends. Later starts find nothing to count
+and walk the pages in under a second.
+
+**Going back to a build before these counts.** An older build refuses
+to hide a name on a page whose state this build counted, answering
+`500`, and saves a secret's text without its state, which this build
+would later take over that text. So before the older build starts, with
+the app stopped, this runs once: it drops every secret's state, every
+page's history and counts, keeping the page's state, which the older
+build rebuilds at its saves, and counts each page's bytes again, all in
+one transaction. The saved text is the record and stays as it is.
+Coming back to this build needs no step, since its next start counts
+what the older build left.
 
 ```bash
-docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -c 'update pages set ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null' -c 'update page_secrets set ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null'
+docker compose -f docker-compose.server.yml stop hoard
+docker compose -f docker-compose.server.yml exec postgres psql -U hoard -d hoard -v ON_ERROR_STOP=1 -1 -c 'update page_secrets set ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null' -c 'update pages set ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null, text_bytes = hoard_page_bytes(id)'
 ```
 
 **Memory and connection limits.** The image sets the server's heap to

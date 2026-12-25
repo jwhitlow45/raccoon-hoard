@@ -283,6 +283,78 @@ describe("milestone 5a's document columns and table", () => {
   });
 });
 
+/** The statements docs/operations.md runs, in one transaction, before an older build starts. */
+async function goingBack(): Promise<string[]> {
+  const guide = await readFile(new URL("../../docs/operations.md", import.meta.url), "utf8");
+  const runs = [...guide.matchAll(/^docker compose -f docker-compose\.server\.yml exec postgres psql -U hoard -d hoard -v ON_ERROR_STOP=1 -1 (.*)$/gm)];
+  assert.equal(runs.length, 1, "the guide gives the command once");
+  const statements = [...runs[0]![1]!.matchAll(/-c '([^']*)'/g)].map((m) => m[1]!);
+  assert.equal(statements.length, 2);
+  return statements;
+}
+
+describe("going back to a build before the counts (docs/operations.md)", () => {
+  test("the guide's command drops every secret's state and every history and count, keeps the bodies' states and counts the bytes again, so milestone 4c's hide, save and secret write all run after it, and this build's next start counts what they left (DOCSTORE-SOL-01, STORED-DOCS-OPUS-2)", async () => {
+    const db = await scratchDatabase();
+    const pool = ownerPool(db.url);
+    const client = await pool.connect();
+    try {
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      const w = await world(pool);
+      const [hidden, saved] = [await insertPage(pool, { campaign: w.campaign, createdBy: w.dm, body: doc("Met Mira at the docks.") }), await insertPage(pool, { campaign: w.campaign, createdBy: w.dm, body: doc("Saltmere") })];
+      const secret = await insertSecret(pool, { campaign: w.campaign, page: saved, body: doc("Mira is the spy.") });
+      // States, histories and counts as this build's rooms store them.
+      const facts = (body: BodyJson) => [stateOf(body), randomUUID(), structCount(stateOf(body))];
+      for (const [page, body] of [[hidden, doc("Met Mira at the docks.")], [saved, doc("Saltmere")]] as const) {
+        await pool.query("update pages set body_ydoc = $2, ydoc_id = $3, ydoc_structs = $4, ydoc_build_structs = $4 where id = $1", [page, ...facts(body)]);
+      }
+      await pool.query("update page_secrets set ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where page_id = $1 and id = $2", [saved, secret, ...facts(doc("Mira is the spy."))]);
+      // Bytes left off by one, as a state an older build changed would leave them, which the command counts again.
+      await pool.query("update pages set text_bytes = hoard_page_bytes(id) + 1 where id = any($1)", [[hidden, saved]]);
+      const total = async () => Number((await pool.query<{ bytes: string }>("select bytes::text from page_bytes where campaign_id = $1 and owner_id is null", [w.campaign])).rows[0]!.bytes);
+      const before = await total();
+
+      // Milestone 4c's hide rewrites the public body and drops its state, never knowing the count.
+      const hide = () => pool.query("update pages set body = $2::jsonb, body_ydoc = null where id = $1", [hidden, doc("Met someone at the docks.")]);
+      const refused = await errorOf(hide());
+      assert.deepEqual([refused.code, refused.constraint], [CHECK, "pages_count_has_state"], "before the command, an older build's hide fails");
+
+      await client.query("begin");
+      for (const sql of await goingBack()) await client.query(sql);
+      await client.query("commit");
+      const secretRow = await pool.query("select ydoc, ydoc_id, ydoc_structs, ydoc_build_structs from page_secrets where page_id = $1 and id = $2", [saved, secret]);
+      assert.deepEqual(secretRow.rows[0], { ydoc: null, ydoc_id: null, ydoc_structs: null, ydoc_build_structs: null }, "a secret's state goes, since an older build writes its text beside it");
+      const pageRows = await pool.query<{ id: string; body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; counted: boolean }>(
+        "select id, body_ydoc, ydoc_id, ydoc_structs, ydoc_build_structs, text_bytes = hoard_page_bytes(id) as counted from pages where id = any($1)",
+        [[hidden, saved]],
+      );
+      for (const row of pageRows.rows) {
+        assert.ok(row.body_ydoc !== null, "a body keeps its state, which an older build rebuilds at its saves");
+        assert.deepEqual([row.ydoc_id, row.ydoc_structs, row.ydoc_build_structs, row.counted], [null, null, null, true], "and loses its history and counts, its bytes counted again");
+      }
+      assert.equal(await total(), before - 2 - stateOf(doc("Mira is the spy.")).length, "the campaign's total follows its pages' bytes, the secret's state gone");
+
+      // Milestone 4c's writes: the hide, a save that rebuilds the body's state, and a secret's text written beside no state.
+      await hide();
+      await pool.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = $3 where id = $1", [saved, doc("Saltmere", "by the sea"), stateOf(doc("Saltmere", "by the sea"))]);
+      await pool.query("update page_secrets set body = $3::jsonb where page_id = $1 and id = $2", [saved, secret, doc("Mira is the spy, and Bree knows.")]);
+      await pool.query("update pages set text_bytes = hoard_page_bytes(id) where id = any($1)", [[hidden, saved]]);
+
+      // Back on this build, the next start counts the state 4c built, and nothing else is left to count.
+      assert.deepEqual(await countStates(client, warnings()), { counted: 1, unreadable: 0 });
+      const after = await pool.query<{ id: string; body_ydoc: Buffer | null; ydoc_structs: number | null }>("select id, body_ydoc, ydoc_structs from pages where id = any($1)", [[hidden, saved]]);
+      const byId = new Map(after.rows.map((r) => [r.id, r]));
+      assert.deepEqual(byId.get(hidden), { id: hidden, body_ydoc: null, ydoc_structs: null });
+      assert.equal(byId.get(saved)?.ydoc_structs, structCount(stateOf(doc("Saltmere", "by the sea"))));
+      assert.equal((await pool.query("select 1 from page_secrets where page_id = $1 and ydoc is not null", [saved])).rowCount, 0);
+    } finally {
+      client.release();
+      await pool.end();
+      await db.drop();
+    }
+  });
+});
+
 describe("the counting step (D-261225-7)", () => {
   test("at the boot after the schema, counts every state milestone 4c stored, and gives a build count only to a state with a history", async () => {
     const db = await scratchDatabase();
